@@ -3,11 +3,11 @@
   // 助手气泡、过程块（思考回放+工具卡+审批记录）、引导行、排队气泡、压缩标记、消息附件
   // （视频无帧降级）、多选、编辑态、详情弹窗入口。滚动壳（chat-body）与「回到底部」留根——
   // 钉底/估位/滚动锚定是根上的滚动状态机；折叠开合/跟随态/滚动容器 els/视频降级是组件私有
-  // 随之走。动作事件上行；editingMsg 是根上 beginEdit 塞进来的对象，编辑框直接改它的 text。
+  // 随之走。动作事件上行。
   // 样式：本轮聊天样式留在 App 以 :global 命中本组件（类名全 app 唯一），后续轮机械下沉。
   import { createEventDispatcher } from 'svelte';
   import { md, highlightText } from '../md.js';
-  import { fmtDurCn, messageParts, buildMessageBlocks, completedHasProcess, processSummary, processIsLive, toolMeta, parseArgs, prettyArgs, userMsgHtml, finalAnswerText } from '../chat.js';
+  import { fmtDurCn, messageParts, buildMessageBlocks, completedHasProcess, processSummary, processIsLive, toolMeta, parseArgs, prettyArgs, userMsgHtml, finalAnswerText, bubbleConvTags } from '../chat.js';
   import { riskLabelFor } from '../format.js';
   import MsgCopyButton from './MsgCopyButton.svelte';
   const dispatch = createEventDispatcher();
@@ -17,7 +17,6 @@
   export let startupError = '';
   export let msgSelectMode = false;
   export let msgSelected = [];
-  export let editingMsg = null;
   export let nowTick = 0; // 实时计时滴答（根上流式期间每秒更新）
   export let tailCompactMarker = null;
   export let scrollSpacerPx = 0;
@@ -214,23 +213,13 @@
               </span>
             {/if}
             <div class="msg-stack">
-            {#if editingMsg && editingMsg.id === m.id}
-              <!-- 编辑态：原位变输入框；保存=回滚到这条之前+以新文本重发（先停输出） -->
-              <div class="bubble user-bubble edit-box">
-                <textarea class="edit-area" bind:value={editingMsg.text} rows="3"></textarea>
-                {#if editingMsg.attachments && editingMsg.attachments.length > 0}
-                  <div class="edit-att-hint">附件 {editingMsg.attachments.length} 个会随这条一起重发</div>
-                {/if}
-                <div class="edit-actions">
-                  <button class="btn primary" on:click={() => dispatch('saveedit')} on:mousedown|preventDefault>保存并重发</button>
-                  <button class="btn ghost" on:click={() => dispatch('editcancel')}>取消</button>
-                  <span class="edit-hint">保存会先停止正在跑的输出</span>
-                </div>
-              </div>
-            {:else}
               <div class="bubble user-bubble">
               {#if m.attachments && m.attachments.length > 0}
-                <div class="msg-attachments">
+                <!-- 同一条消息里既有图片/视频又有文档时走卡片排版（2026-11-27）：
+                     图片缩成缩略图、文件条撑成同尺寸卡片，避免「大图配小条」 -->
+                {@const attHasMedia = m.attachments.some((a) => a.mime && (a.mime.startsWith('image/') || a.mime.startsWith('video/')))}
+                {@const attHasFile = m.attachments.some((a) => !a.mime || !(a.mime.startsWith('image/') || a.mime.startsWith('video/') || a.mime.startsWith('audio/')))}
+                <div class="msg-attachments" class:att-mixed={attHasMedia && attHasFile}>
                   {#each m.attachments as a}
                     <!-- 本轮消息带 data（data URL，即时显示）；刷新/重开会话后只剩元数据，
                          走 /api/workspace/raw 从 .attachments/ 读回（2026-11-10 修「刷新丢附件」） -->
@@ -251,7 +240,7 @@
                           class="msg-att-file msg-att-file-act"
                           title="该视频的编码本机无法预览画面（多为 H.265/HEVC），点击用系统播放器打开"
                           on:click|stopPropagation={() => dispatch('attexternal', a)}
-                        ><svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 12.5 6.5-6.5a2.8 2.8 0 0 1 4 4L9 19.5a4.5 4.5 0 0 1-6.4-6.4l8.5-8.5"/></svg> {a.name}</button>
+                        ><svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 12.5 6.5-6.5a2.8 2.8 0 0 1 4 4L9 19.5a4.5 4.5 0 0 1-6.4-6.4l8.5-8.5"/></svg> <span class="att-fname">{a.name}</span></button>
                       {:else}
                         <!-- preload=metadata + playsinline：帧信息尽早加载、内联播放（2026-11-10）。
                              src 带 #t=0.1：强制解码并显示首帧——有些环境（WebView2+手机录屏 mp4）
@@ -272,7 +261,7 @@
                     {:else if a.mime && a.mime.startsWith('audio/')}
                       <audio class="msg-att-audio" controls {src}></audio>
                     {:else}
-                      <div class="msg-att-file"><svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 12.5 6.5-6.5a2.8 2.8 0 0 1 4 4L9 19.5a4.5 4.5 0 0 1-6.4-6.4l8.5-8.5"/></svg> {a.name}</div>
+                      <div class="msg-att-file" title={a.name}><svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 12.5 6.5-6.5a2.8 2.8 0 0 1 4 4L9 19.5a4.5 4.5 0 0 1-6.4-6.4l8.5-8.5"/></svg> <span class="att-fname">{a.name}</span></div>
                     {/if}
                   {/each}
                 </div>
@@ -281,11 +270,13 @@
                 <!-- /技能 与 @引用 发出去后仍带强调色（与输入框浮层同一套 token 与配色） -->
                 <div class="user-text">{@html userMsgHtml(m.content)}</div>
               {/if}
-              {#if m.convs && m.convs.length}
+              {#if bubbleConvTags(m.content, m.convs).length}
                 <!-- 引用只在气泡上挂 chip（正文发送时已整块拼给模型，不上屏刷屏）：
-                     kind='quote' 是引用某条回答，其余是引用整个对话 -->
+                     kind='quote' 是引用某条回答，其余是引用整个对话。
+                     2026-11-30：@会话 已经以橙色 token 画在正文里，不再重复挂
+                     「对话 · 标题」；引用回答/旧消息照旧 -->
                 <div class="msg-convs">
-                  {#each m.convs as cv}
+                  {#each bubbleConvTags(m.content, m.convs) as cv}
                     <span class="conv-tag" title={cv.kind === 'quote' ? '已把这条回答作为引用附在消息里' : `已把对话「${cv.title}」作为上下文发给模型`}>{cv.kind === 'quote' ? '回答' : '对话'} · {cv.title}</span>
                   {/each}
                 </div>
@@ -317,15 +308,11 @@
                   <button class="msg-act" title="从这条消息分叉：复制到这条消息为止的对话到新会话，原对话不动" aria-label="分叉" on:click|stopPropagation={() => dispatch('fork', m)}>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 6.5h11"/><circle cx="18.3" cy="6.5" r="1.7"/><path d="M5 6.5c5.5 0 3.5 11 9.5 11"/><circle cx="18.3" cy="17.5" r="1.7"/></svg>
                   </button>
-                  <button class="msg-act" title="删除这条消息（同一问答的另一半保留；不可恢复）" aria-label="删除" on:click|stopPropagation={() => dispatch('delete', m)}>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
-                  </button>
                   <button class="msg-act" title="多选消息：批量删除" aria-label="多选" on:click|stopPropagation={() => dispatch('enterselect')}>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 6.5h7"/><path d="M14 17.5h7"/></svg>
                   </button>
                 </span>
               </div>
-            {/if}
             {/if}
             </div>
           </div>

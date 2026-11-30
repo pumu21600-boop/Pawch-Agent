@@ -326,6 +326,11 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     // 例外：带附件的追加暂不支持（媒体流水线在轮首一次性构建），明确拒绝而不是悄悄丢附件。
     // M2：这里的 history 在「接管」分支里会被换成会话快照 + 队列消息，故为可变绑定。
     let mut history = history;
+    // 首轮 brief 的持久副本（2026-11-30 缓存前缀修复）：首轮算出的 brief 随会话文件
+    // 存下来，后续每轮从文件重放同一段——保证「发出去的历史」跨轮逐字节一致
+    //（此前 brief 只活在首轮请求里、落盘被剥，第 2 轮从文件重建时首条 user 变短，
+    // 从它起的整段前缀全部 miss）。
+    let mut stored_brief: Option<String> = None;
     // 历史的事实源是**会话文件**，不是请求里的 messages（2026-10-05 真机实测）。
     // 前端只带气泡正文（role+content）：工具调用/思考/用时是挂在气泡上的界面字段，
     // 序列化时不进请求。若照单全收请求的 messages 当本轮上下文，之后每次 Snapshot
@@ -333,6 +338,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     // 只剩正在跑的那一轮（重启后只有最后一条能展开，前面全是光秃秃的文字）。
     // 所以：文件里有历史就用文件，只把本条新用户消息接上去；文件空/新会话再说。
     if let Some(f) = session.get(&session_id) {
+        stored_brief = f.brief.clone();
         history = merge_file_history(f.messages, &history, &message);
     }
     // 新会话没有文件可合并（history 直接来自请求）：补上本条 user 的发送时间，
@@ -746,8 +752,14 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             .rev()
             .find(|m| m["role"] == "user")
             .map(|m| (m.get("id").cloned().unwrap_or(Value::Null), m["content"].clone()));
-        // 新会话第一轮：项目现状 brief 并进首条 user 消息（不进系统提示，保缓存前缀）
-        let brief = first_turn_brief(&state, &session_id, &crate::tools::workspace_root()).await;
+        // 首轮「项目现状」brief：首次算出后随会话落盘持久化，之后每轮从存储重放
+        // 同一段并进首条 user 消息（不进系统提示，保缓存前缀）。此前只在新会话
+        // 第一轮注入、落盘又被剥掉：第 2 轮从文件重建时首条 user 变短，从它起的
+        // 整段前缀作废（实测 599→57 字符、命中 22%）。
+        let brief = match stored_brief.clone().filter(|b| !b.trim().is_empty()) {
+            Some(b) => b,
+            None => first_turn_brief(&state, &session_id, &crate::tools::workspace_root()).await,
+        };
         inject_brief_into_first_user(&mut history, &brief);
         if !attachments.is_empty() {
             // features.roles=false（「功能桥接」关）= 不走专家渠道，媒体附件统一占位文本
@@ -1055,6 +1067,8 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                         // DSH 规范：上限 1500 tokens，清空思考参数
                         params.max_tokens = Some(params.max_tokens.unwrap_or(1500).min(1500));
                         params.thinking = None;
+                        // 一次性媒体转写：前缀不会复用，不发缓存标记（省 cache write 溢价）
+                        params.cache_retention = gateway::compat::CacheRetention::None;
 
                         // 协议能力预检（2026-11-11）：媒体块形状按协议分叉，Anthropic 没有
                         // 音频/视频输入，Responses 没有视频输入——这类组合注定失败，
@@ -1340,7 +1354,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                     // 里不能有——会话文件就是界面回显的数据源（turn.rs 有完整纪律注释）
                     AgentEvent::Snapshot { messages } => {
                         let mut messages = messages;
-                        strip_brief_from_first_user(&mut messages);
+                        strip_brief_from_first_user(&mut messages, &brief);
                         // 本轮用户消息落盘用原文（投影/内联媒体只活在请求里）
                         restore_orig_user_content(&mut messages, orig_user.as_ref());
                         // 信息卡的「来源配置」要随消息落盘：stats 由核心层生成（只有模型/供应商），
@@ -1348,7 +1362,9 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                         // （2026-11-01 真机实测：好多条消息的来源配置都是一条横杆）
                         stamp_stats_config(&mut messages, &active_cfg.name);
                         *last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = messages.clone();
-                        match session.save(&session_id, &messages, None) {
+                        // brief 随这次落盘一起持久化（首轮之后每轮重放的同一段）；
+                        // 空 brief（老会话/无项目现状）保留盘上旧值
+                        match session.save_with_brief(&session_id, &messages, None, Some(&brief)) {
                             Ok(()) => observability::event(
                                 EventType::State,
                                 json!({ "kind": "session.saved", "session": session_id, "messages": messages.len() }),
@@ -1425,7 +1441,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                     let mut snap = last_snapshot.lock().unwrap_or_else(|e| e.into_inner());
                     snap.push(json!({ "role": "system", "content": format!("[错误] {err_text}"), "display_only": true }));
                     restore_orig_user_content(snap.as_mut_slice(), orig_user.as_ref());
-                    if let Err(se) = session.save(&session_id, &snap, None) {
+                    if let Err(se) = session.save_with_brief(&session_id, &snap, None, Some(&brief)) {
                         observability::event(
                             EventType::Error,
                             json!({ "message": format!("会话落盘失败: {se}") }),

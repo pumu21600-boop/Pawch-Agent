@@ -457,6 +457,86 @@ Content-Length: 2
         assert_eq!(s["per_message"][1]["role"], "user");
     }
 
+    /// 前缀诊断（2026-11-30）：纯追加是正常增量、不报；**已发送过的历史被改写**
+    /// 才报第一处差异（brief 被剥 / 截图变文字 / 附件投影丢失都是这一类）。
+    #[test]
+    fn prefix_diff_flags_rewritten_history_not_appends() {
+        let sid = format!("prefix-{}", uuid::Uuid::new_v4());
+        let ctx = UsageCtx::aux(&sid, "main");
+        let body = |msgs: Value| json!({ "model": "m", "messages": msgs, "tools": [{"type": "function"}] });
+        let url = "https://example.invalid/v1";
+        let with_brief = "问\n\n【项目现状 · 新对话接手】\n项目目录：C:\\ws\n";
+        // 第一条请求没有上一条可比
+        assert!(
+            track_prefix(&ctx, url, "m", &body(json!([{"role": "user", "content": with_brief}]))).is_none()
+        );
+        // 纯追加：正常增量命中，不记
+        assert!(
+            track_prefix(
+                &ctx,
+                url,
+                "m",
+                &body(json!([{"role":"user","content":with_brief},{"role":"assistant","content":"答"}]))
+            )
+            .is_none(),
+            "纯追加不许报前缀变化"
+        );
+        // 已发送过的第一条被改写（brief 被剥的形态：更长 → 更短）：必须报出来
+        let d = track_prefix(
+            &ctx,
+            url,
+            "m",
+            &body(json!([{"role":"user","content":"问"},{"role":"assistant","content":"答"},{"role":"user","content":"二问"}])),
+        )
+        .unwrap_or_else(|| panic!("历史改写必须报"));
+        assert_eq!(d["first_diff"], json!(0));
+        assert!(d["before"]["chars"].as_u64().unwrap() > d["after"]["chars"].as_u64().unwrap());
+        assert_eq!(d["after"]["chars"], json!(1));
+        assert_eq!(d["prev_len"], json!(2));
+        assert_eq!(d["cur_len"], json!(3));
+        assert_eq!(d["tools_changed"], json!(false));
+    }
+
+    /// tools 定义变化同样会作废整段前缀（system+tools 在 messages 前面）——
+    /// 消息完全一致也要单独标出来。
+    #[test]
+    fn prefix_diff_flags_tools_change() {
+        let sid = format!("prefix-tools-{}", uuid::Uuid::new_v4());
+        let ctx = UsageCtx::aux(&sid, "main");
+        let url = "https://example.invalid/v1";
+        let msgs = json!([{"role": "user", "content": "问"}]);
+        track_prefix(&ctx, url, "m", &json!({ "messages": msgs, "tools": [{"type":"function"}] }));
+        let d = track_prefix(
+            &ctx,
+            url,
+            "m",
+            &json!({ "messages": msgs, "tools": [{"type":"function"},{"type":"function"}] }),
+        )
+        .unwrap_or_else(|| panic!("tools 变化必须报"));
+        assert_eq!(d["tools_changed"], json!(true));
+        assert_eq!(d["first_diff"], json!(1), "消息全同，差异在历史末尾之后");
+    }
+
+    /// 不同用途/会话各记各的：摘要调用不会把主循环的上一条请求顶掉。
+    #[test]
+    fn prefix_diff_is_isolated_per_purpose_and_session() {
+        let sid = format!("prefix-iso-{}", uuid::Uuid::new_v4());
+        let url = "https://example.invalid/v1";
+        let main = UsageCtx::aux(&sid, "main");
+        let compact = UsageCtx::aux(&sid, "compact");
+        let body = |c: &str| json!({ "messages": [{"role": "user", "content": c}] });
+        assert!(track_prefix(&main, url, "m", &body("主")).is_none());
+        assert!(track_prefix(&compact, url, "m", &body("压")).is_none(), "不同用途首次请求无基线");
+        // 主循环继续追加：不与压缩调用串台
+        assert!(
+            track_prefix(&main, url, "m", &json!({ "messages": [
+                {"role":"user","content":"主"},{"role":"assistant","content":"答"}
+            ]}))
+            .is_none(),
+            "其他用途的请求不得影响主循环基线"
+        );
+    }
+
     /// prompt_cache_key：仅官方 OpenAI 端点发，且随会话 id 走（同会话前缀命中同一
     /// 缓存条目）；中转/国产端点一个都不发（普遍 400）；none 档连键也不发。
     #[test]

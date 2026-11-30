@@ -303,6 +303,37 @@ export function mergeAssistantRun(list) {
   return out;
 }
 
+/// 多选删除：把视图上勾选的消息翻成会话文件里的 (role, content) 目标。
+/// 视图一气泡 ≠ 文件一条消息：多步回答（带工具）在文件里是若干条 assistant，
+/// 工具消息隔在中间，视图把它们合成一个气泡、正文按 parts 分段——每段各发一条
+/// 目标，服务端逐条精确删除。简单回答只有一段，行为与整条发送一致。
+/// 目标按视图顺序给（勾选顺序是点击顺序，从下往上勾会倒着发，匹配时对不上）；
+/// 排队气泡没进文件、纯工具段没有正文，不产生目标。
+export function deleteTargetsFromView(list, ids) {
+  const arr = list || [];
+  const at = new Map(arr.map((m, i) => [m && m.id, i]));
+  const picked = (ids || [])
+    .filter((id) => at.has(id))
+    .sort((a, b) => at.get(a) - at.get(b))
+    .map((id) => arr[at.get(id)]);
+  const targets = [];
+  for (const m of picked) {
+    if (m.role === 'user') {
+      if (!m.queued) targets.push({ role: 'user', content: m.content || '' });
+      continue;
+    }
+    if (m.role !== 'assistant') continue;
+    const parts = m.parts && m.parts.length ? m.parts : legacyParts(m);
+    const segs = parts.filter((p) => p && p.type === 'content' && String(p.text || '').trim());
+    if (segs.length) {
+      for (const p of segs) targets.push({ role: 'assistant', content: String(p.text) });
+    } else if (m.content) {
+      targets.push({ role: 'assistant', content: m.content });
+    }
+  }
+  return targets;
+}
+
 /// 目标消息在会话文件里的「第几条 user 消息」序数（0 基）——回滚/单条删除/编辑重发
 /// 按它向服务端定位截断点（删文件里第 N 条 user 及其后）。前提：视图与文件的 user
 /// 行一一对应——
@@ -705,6 +736,14 @@ function subjectOf(args) {
     const fallback = cleanSubject(raw);
     return fallback.length > 110 ? fallback.slice(0, 110) + '…' : fallback;
   }
+  // ask 多题形状（2026-11-25）：主语取第一题题面；只认顶层 question 会让整行空掉
+  if (Array.isArray(o.questions) && o.questions.length) {
+    const q0 = o.questions[0];
+    if (q0 && typeof q0.question === 'string' && q0.question.trim()) {
+      const s = cleanSubject(q0.question);
+      return s.length > 110 ? s.slice(0, 110) + '…' : s;
+    }
+  }
   for (const k of SUBJECT_KEYS) {
     const v = o[k];
     if (typeof v === 'string' && v.trim()) {
@@ -810,16 +849,47 @@ export function toolIcon(kind) {
   function escHtml(s) {
     return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   }
-  export function highlightComposer(text) {
+  // 引用 token 是否在正文里、且落在行首/空白边界上。
+  export function refTokenPresent(text, token) {
+    const s = String(text || '');
+    if (!token) return false;
+    let at = s.indexOf(token);
+    while (at >= 0) {
+      const before = at === 0 || /\s/.test(s[at - 1]);
+      const after = at + token.length >= s.length || /\s/.test(s[at + token.length]);
+      if (before && after) return true;
+      at = s.indexOf(token, at + 1);
+    }
+    return false;
+  }
+  // 只保留输入框里还在的「菜单插入」token（手动删掉/改字后不再算引用）。
+  export function pruneRefTokens(tokens, text) {
+    return (tokens || []).filter((t) => t && refTokenPresent(text, t));
+  }
+  // 正文里所有形如 /能力、@上下文的 token（编辑旧消息/气泡着色用）。
+  export function tokensIn(text) {
+    const s = String(text || '');
+    const re = /(^|\s)([/@][^\s]+)/g;
+    const out = [];
+    let m;
+    while ((m = re.exec(s))) out.push(m[2]);
+    return [...new Set(out)];
+  }
+  // tokens=null：所有 /、@ token 都上色（气泡历史着色）；
+  // tokens=[...]：只有从菜单插入的那几个算引用整块，手打的 /、@ 保持普通文字。
+  export function highlightComposer(text, tokens = null) {
     const s = text || '';
+    const allow = tokens ? new Set(tokens) : null;
     let out = '';
     let last = 0;
     COMPOSER_REF_RE.lastIndex = 0;
     let m;
     while ((m = COMPOSER_REF_RE.exec(s))) {
+      const tok = m[2];
+      if (allow && !allow.has(tok)) continue;
       const start = m.index + m[1].length;
-      out += escHtml(s.slice(last, start)) + `<span class="ref">${escHtml(m[2])}</span>`;
-      last = start + m[2].length;
+      out += escHtml(s.slice(last, start)) + `<span class="ref">${escHtml(tok)}</span>`;
+      last = start + tok.length;
     }
     out += escHtml(s.slice(last));
     return out;
@@ -830,6 +900,75 @@ export function toolIcon(kind) {
   export function userMsgHtml(content) {
     return highlightComposer(typeof content === 'string' ? content : String(content ?? ''));
   }
+
+// 在 [start,end) 处插入引用文本（/能力、@文件）。
+// 引用 token 只有落在**空白边界**上才会被 highlightComposer 识别成整段并上色；
+// 光标紧贴正文（如「帮我看看」末尾）直接插入会粘成「帮我看看/pdf」——既不是
+// 独立一段，也不会变色。这里在紧贴非空白字符时补一个前导空格，返回新文本和
+// 光标位置（纯函数，单测覆盖）。
+export function insertRefAt(text, start, end, insert) {
+  const s = Math.max(0, Math.min(start ?? (text || '').length, (text || '').length));
+  const e = Math.max(s, Math.min(end ?? s, (text || '').length));
+  const t = text || '';
+  let add = insert || '';
+  if (/^[/@]/.test(add) && s > 0 && !/\s/.test(t[s - 1])) add = ' ' + add;
+  return { value: t.slice(0, s) + add + t.slice(e), caret: s + add.length };
+}
+
+// 「@会话」引用 token（2026-11-30）：和 @文件 一样插进输入框，作为整段橙色引用。
+// 标题去空白、截 12 字（token 不能带空格，否则高亮/解析会断）；重名追加序号。
+export function convRefToken(title, id, taken = []) {
+  const base = String(title || id || '').replace(/\s+/g, '').slice(0, 12) || '对话';
+  let token = `@对话·${base}`;
+  let n = 2;
+  while (taken.includes(token)) token = `@对话·${base}${n++}`;
+  return token;
+}
+
+// 发送时只带「输入框里还留着 token」的会话引用：用户把 @会话 删掉 = 不引用。
+// 引用回答（chip，无 token）不受影响。
+export function usedConvs(convs, text) {
+  return (convs || []).filter(
+    (cv) => cv && (cv.kind === 'quote' || !cv.token || (text || '').includes(cv.token))
+  );
+}
+
+// 正文里的 @会话 token 与引用条目配对（2026-11-30）：引用块从会话文件恢复时
+// 只有标题/正文，没有 token 字段——按标题推出的 token 在正文里找回（同标题多条
+// 按出现顺序配）。不配对的话编辑/恢复后既显示 token 又显示 chip，等于重复引用。
+export function bindConvTokens(convs, text) {
+  const s = String(text || '');
+  const tokens = [...s.matchAll(/@对话·[^\s]+/g)].map((m) => m[0]);
+  const used = new Set();
+  // 同标题多条：序号小的优先配给靠前的条目（token 生成顺序就是选取顺序）
+  const rank = (t, base) => {
+    if (t === base) return 1;
+    const n = parseInt(t.slice(base.length), 10);
+    return Number.isFinite(n) ? n : 1e9;
+  };
+  return (convs || []).map((cv) => {
+    if (!cv || typeof cv !== 'object') return cv;
+    if (cv.token) {
+      used.add(cv.token);
+      return cv;
+    }
+    if (cv.kind === 'quote') return cv;
+    const base = convRefToken(cv.title, '');
+    const cands = tokens.filter((t) => !used.has(t) && t.startsWith(base));
+    if (!cands.length) return cv;
+    cands.sort((a, b) => rank(a, base) - rank(b, base));
+    const hit = cands[0];
+    used.add(hit);
+    return { ...cv, token: hit };
+  });
+}
+
+// 气泡上的引用 chip：@会话 已经作为橙色 token 画在消息正文里，不再重复挂
+// 「对话 · 标题」；引用回答（quote）与旧消息（正文里没有 @对话· token）照旧显示。
+export function bubbleConvTags(content, convs) {
+  const hasToken = typeof content === 'string' && content.includes('@对话·');
+  return (convs || []).filter((cv) => cv && (cv.kind === 'quote' || !hasToken));
+}
 
 /// 回答的正文（收尾态上屏的那一段）：最后一段非空 content。多步任务里的中途说明
 /// 折在过程块里，不算「这条回答」——复制与引用都只取用户看到的那段。
@@ -876,5 +1015,5 @@ export function splitConvBlocks(text) {
     convs.push({ title, text: omitted ? body.slice(0, -omittedMark.length) : body, omitted });
     return '';
   });
-  return { text: cleaned, convs };
+  return { text: cleaned, convs: bindConvTokens(convs, cleaned) };
 }

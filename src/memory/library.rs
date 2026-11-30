@@ -734,6 +734,7 @@ mod tests {
                 json!({"role":"assistant","content":"已改完签发与校验"}),
             ],
             summary: Some("任务目标：登录改 JWT".into()),
+            brief: None,
             workspace: "C:\\ws\\demo".into(),
             pinned: false,
             archived: false,

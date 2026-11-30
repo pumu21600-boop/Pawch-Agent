@@ -114,6 +114,126 @@ fn request_summary(body: &Value) -> Value {
     })
 }
 
+/// 相邻请求的前缀诊断（2026-11-30 缓存命中率排查）。
+///
+/// 提示缓存按前缀命中：**新消息追加**是正常的（增量命中），真正让整段作废的是
+/// 「已经发出去过的历史被改写」——截图 base64 被剥成文字、brief 被删、附件投影
+/// 只在当轮、system/tools 换了一版。这里按 (用途, 会话, 模型, 端点) 记住上一条
+/// 请求的逐条消息指纹，请求发出时对比，只在**已发送过的部分发生变化**时记一条
+/// `cache.prefix_diff`（纯追加不记，避免每步一条噪音）。
+///
+/// 指纹用「角色 + 内容长度 + 前后各 64 字节的廉价哈希」，不做全量哈希：截图历史
+/// 单条 base64 几百 KB，逐请求全量哈希白烧 CPU。
+#[derive(Clone, PartialEq, Debug)]
+struct MsgFingerprint {
+    role: String,
+    chars: u64,
+    hash: u64,
+}
+
+fn cheap_hash(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: u8| {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for b in (bytes.len() as u64).to_le_bytes() {
+        eat(b);
+    }
+    let head = bytes.len().min(64);
+    for &b in &bytes[..head] {
+        eat(b);
+    }
+    if bytes.len() > 128 {
+        for &b in &bytes[bytes.len() - 64..] {
+            eat(b);
+        }
+    }
+    h
+}
+
+fn msg_fingerprint(m: &Value) -> MsgFingerprint {
+    let role = m.get("role").and_then(Value::as_str).unwrap_or("").to_string();
+    let (chars, mut hash) = match m.get("content") {
+        Some(Value::String(s)) => (s.chars().count() as u64, cheap_hash(s.as_bytes())),
+        Some(v) => {
+            let text = v.to_string();
+            (text.chars().count() as u64, cheap_hash(text.as_bytes()))
+        }
+        None => (0, 0),
+    };
+    // content 之外的字段（tool_calls / attachments / reasoning_content…）一并进指纹：
+    // 工具参数、附件元数据变了同样是前缀变化
+    if let Some(obj) = m.as_object() {
+        for (k, v) in obj {
+            if k == "content" || k == "role" {
+                continue;
+            }
+            let text = v.to_string();
+            hash = hash.rotate_left(13) ^ cheap_hash(k.as_bytes()) ^ cheap_hash(text.as_bytes());
+        }
+    }
+    MsgFingerprint { role, chars, hash }
+}
+
+struct PrefixTrack {
+    fps: Vec<MsgFingerprint>,
+    tools: u64,
+    at: Instant,
+}
+
+static PREFIX_TRACK: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, PrefixTrack>>> =
+    std::sync::OnceLock::new();
+
+fn prefix_track() -> &'static std::sync::Mutex<std::collections::HashMap<String, PrefixTrack>> {
+    PREFIX_TRACK.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 对比并更新上一条请求的指纹。返回 Some(变化描述) = 已发送过的历史被改写。
+fn track_prefix(ctx: &UsageCtx, base_url: &str, model: &str, body: &Value) -> Option<Value> {
+    let msgs = body.get("messages")?.as_array()?;
+    let cur: Vec<MsgFingerprint> = msgs.iter().map(msg_fingerprint).collect();
+    let tools = body
+        .get("tools")
+        .map(|t| cheap_hash(t.to_string().as_bytes()))
+        .unwrap_or(0);
+    let key = format!("{}|{}|{}|{}", ctx.purpose, ctx.session_id, model, host_of(base_url));
+    let prev = {
+        let mut map = prefix_track().lock().unwrap_or_else(|e| e.into_inner());
+        // 会话数量有界：键数超限时清掉 10 分钟没动过的，防长跑进程无界增长
+        if map.len() > 256 {
+            map.retain(|_, t| t.at.elapsed().as_secs() < 600);
+        }
+        map.insert(key, PrefixTrack { fps: cur.clone(), tools, at: Instant::now() })
+    }?;
+    if prev.fps.is_empty() {
+        return None;
+    }
+    let n = prev.fps.len().min(cur.len());
+    let mut i = 0;
+    while i < n && prev.fps[i] == cur[i] {
+        i += 1;
+    }
+    let tools_changed = prev.tools != tools;
+    // i == prev.len() 且 tools 没变 = 纯追加（正常增量），不记
+    if i >= prev.fps.len() && !tools_changed {
+        return None;
+    }
+    let at = |v: &[MsgFingerprint], idx: usize| {
+        v.get(idx)
+            .map(|f| json!({ "role": f.role, "chars": f.chars, "hash": format!("{:016x}", f.hash) }))
+            .unwrap_or(Value::Null)
+    };
+    Some(json!({
+        "first_diff": i,
+        "prev_len": prev.fps.len(),
+        "cur_len": cur.len(),
+        "tools_changed": tools_changed,
+        "before": at(&prev.fps, i),
+        "after": at(&cur, i),
+    }))
+}
+
 /// 请求参数：全部可选，None=不发字段走渠道默认。
 /// 思考接线不再自带厂商字段——由 compat 按端点探测；用户设置只有开/关 + 档位。
 #[derive(Debug, Clone)]
@@ -946,12 +1066,24 @@ impl Gateway {
         let mut outgoing = messages.clone();
         replay::apply_outgoing_transforms(&mut outgoing, model, &compat);
         let body = build_body_with_compat(model, &outgoing, false, &eff_params, None, &compat, &ctx.session_id);
+        // 前缀诊断（2026-11-30）：只在与上一条请求对比发现**已发送过的历史被改写**
+        // 时记一条；纯追加（正常增量命中）不记。一次性调用（retention=none，如摘要/
+        // 身份/媒体转写/连接测试）本来就不进缓存，不参与跟踪（不给日志添噪）。
+        let prefix_diff = (eff_params.cache_retention != CacheRetention::None)
+            .then(|| track_prefix(ctx, base_url, model, &body))
+            .flatten();
         // 同主渠道：JSONL 只留摘要。aux 体量本就小（摘要/标题），但滚雪球时（prior_summary
         // 越带越大）一样能把日志顶爆，规则统一不搞双标
         observability::event(
             EventType::State,
             json!({ "kind": "gateway.request", "url": redact_url(&url), "body": request_summary(&body), "purpose": "aux" }),
         );
+        if let Some(diff) = prefix_diff {
+            observability::event(
+                EventType::State,
+                json!({ "kind": "cache.prefix_diff", "session": ctx.session_id, "purpose": ctx.purpose, "model": model, "url": redact_url(&url), "diff": diff }),
+            );
+        }
         // 红线1：花费上限硬闸——辅助调用与主流程同一道闸
         if let Some(msg) = crate::usage::cap_block() {
             observability::event(
@@ -1234,6 +1366,11 @@ impl Gateway {
             _ => false,
         };
         let body = build_body_with_compat(model, &outgoing, true, &send_params, tools, &compat, &ctx.session_id);
+        // 前缀诊断（2026-11-30）：只在与上一条请求对比发现**已发送过的历史被改写**
+        // 时记一条；纯追加（正常增量命中）不记。一次性调用（retention=none）不参与跟踪。
+        let prefix_diff = (send_params.cache_retention != CacheRetention::None)
+            .then(|| track_prefix(ctx, base_url, model, &body))
+            .flatten();
 
         // 硬约束：debug 日志输出实际请求体（body 不含 key）
         // JSONL 里只留摘要：完整请求体（messages 历史 + tools）单条就能到 2MB+，
@@ -1248,6 +1385,12 @@ impl Gateway {
                 "thinking": channel.params.thinking,
             } }),
         );
+        if let Some(diff) = prefix_diff {
+            observability::event(
+                EventType::State,
+                json!({ "kind": "cache.prefix_diff", "session": ctx.session_id, "purpose": ctx.purpose, "model": model, "url": redact_url(&url), "diff": diff }),
+            );
+        }
         observability::debug(&format!("[gateway] POST {}", redact_url(&url)));
         observability::debug(&format!("[gateway] request body: {body}"));
 

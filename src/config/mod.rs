@@ -413,10 +413,19 @@ pub struct ContextConfig {
     ///  旧机制只在超 budget 才动手，阈值以下的大结果全文照发）
     #[serde(default = "default_max_tool_result_chars")]
     pub max_tool_result_chars: usize,
+    /// 请求期重放的图片上限（最近 N 张，0=关闭）：工具截图/用户图片附件落盘留稳定
+    /// 引用，每轮组装请求时把最近 N 张重新内联成同一份字节，更早的保持文字——
+    /// 「已发送过的历史」跨轮尽量不改写，提示缓存前缀才能命中（2026-11-30 P1）。
+    #[serde(default = "default_replay_images")]
+    pub replay_images: usize,
 }
 
 fn default_max_tool_result_chars() -> usize {
     16000
+}
+
+fn default_replay_images() -> usize {
+    8
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -564,6 +573,7 @@ impl Default for ContextConfig {
             budget_tokens: default_budget_tokens(),
             recent_tool_results_kept: default_recent_kept(),
             max_tool_result_chars: default_max_tool_result_chars(),
+            replay_images: default_replay_images(),
         }
     }
 }

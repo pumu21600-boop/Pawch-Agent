@@ -102,6 +102,13 @@ pub struct SessionFile {
     /// 滚动摘要（跨任务延续；无摘要时缺省）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// 首轮「项目现状」brief 的持久副本（2026-11-30 缓存前缀修复）。
+    /// 第一轮发给模型后原样存这里，后续每轮组装请求时重新并进首条 user——
+    /// 保证「已发出的历史」跨轮逐字节一致（此前只在首轮注入、落盘又剥掉，
+    /// 第 2 轮从文件重建时首条 user 变短，从它起的整段前缀全部 miss）。
+    /// 消息本体里仍不含 brief：会话文件照旧是界面回显的数据源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
     /// 创建时所在的工作区（DSH 式侧边栏「按工作区」分组用；旧文件缺省=未分组）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub workspace: String,
@@ -247,6 +254,59 @@ pub fn transcript(f: &SessionFile, max_total: usize, max_msg: usize) -> (Vec<(St
     (kept, truncated)
 }
 
+/// 消息在气泡上显示的纯文本（与前端 contentText + splitConvBlocks 同口径）：
+/// 内容块数组只拼 text 块（多模态消息的文字部分）；引用对话/引用回答块只有
+/// **user** 气泡会拆成 chip（assistant 正文原样渲染），比对时按角色决定剥不剥。
+fn msg_display_text(m: &Value) -> String {
+    let joined = match m.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<String>(),
+        _ => String::new(),
+    };
+    if m.get("role").and_then(Value::as_str) == Some("user") {
+        strip_conv_blocks(&joined)
+    } else {
+        joined
+    }
+}
+
+/// 剥掉「\n\n【引用对话：…】…\n【引用对话结束】」/「\n\n【引用回答】…\n【引用回答结束】」
+/// 块（连同前置换行）——与 web/src/lib/chat.js `splitConvBlocks` 的正则同口径：
+/// 会话文件存拼好的全文（模型上下文要它），气泡只显示原话 + 引用 chip，删除比对
+/// 必须按气泡上的字来。
+fn strip_conv_blocks(s: &str) -> String {
+    const BLOCKS: [(&str, &str); 2] = [
+        ("\n\n【引用对话：", "\n【引用对话结束】"),
+        ("\n\n【引用回答】", "\n【引用回答结束】"),
+    ];
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    loop {
+        // 同前端正则：先找最近的起点；半个块（没有块尾）当普通文本，继续找下一个完整块
+        let mut candidates: Vec<(usize, usize, &str)> = BLOCKS
+            .iter()
+            .filter_map(|&(start, end)| rest.find(start).map(|p| (p, start.len(), end)))
+            .collect();
+        candidates.sort_by_key(|&(p, ..)| p);
+        let mut cut: Option<(usize, usize)> = None;
+        for (pos, start_len, end_marker) in candidates {
+            if let Some(end_rel) = rest[pos + start_len..].find(end_marker) {
+                cut = Some((pos, pos + start_len + end_rel + end_marker.len()));
+                break;
+            }
+        }
+        let Some((pos, next)) = cut else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..pos]);
+        rest = &rest[next..];
+    }
+}
+
 impl SessionManager {
     /// dir 为日志目录，会话文件落 `<dir>/sessions/`。
     pub fn new(log_dir: &Path) -> Self {
@@ -338,6 +398,7 @@ impl SessionManager {
             updated_at: now,
             messages: Vec::new(),
             summary: None,
+            brief: None,
             workspace: workspace.to_string(),
             pinned: false,
             archived: false,
@@ -361,6 +422,18 @@ impl SessionManager {
         self.save_with_workspace(id, messages, summary, None)
     }
 
+    /// save 的 brief 版：首轮 brief 随这次落盘一起持久化（下一轮从文件重放，
+    /// 保缓存前缀）。None/空串=保留盘上旧值。
+    pub fn save_with_brief(
+        &self,
+        id: &str,
+        messages: &[Value],
+        summary: Option<&str>,
+        brief: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.save_inner(id, messages, summary, None, brief)
+    }
+
     /// save 的显式工作区版：`workspace` 只用于**新会话**的归属目录——无头任务传
     /// 任务工作区，不再靠改进程全局根来给会话记账（那会污染同时在跑的前台会话，
     /// 2026-11-10 审查 P1）。已存在会话始终保留盘上的原 workspace。
@@ -370,6 +443,29 @@ impl SessionManager {
         messages: &[Value],
         summary: Option<&str>,
         workspace: Option<&std::path::Path>,
+    ) -> anyhow::Result<()> {
+        self.save_inner(id, messages, summary, workspace, None)
+    }
+
+    /// 显式工作区 + brief（无头轮用：任务工作区 + 首轮 brief 一起落盘）。
+    pub fn save_with_workspace_brief(
+        &self,
+        id: &str,
+        messages: &[Value],
+        summary: Option<&str>,
+        workspace: Option<&std::path::Path>,
+        brief: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.save_inner(id, messages, summary, workspace, brief)
+    }
+
+    fn save_inner(
+        &self,
+        id: &str,
+        messages: &[Value],
+        summary: Option<&str>,
+        workspace: Option<&std::path::Path>,
+        brief: Option<&str>,
     ) -> anyhow::Result<()> {
         if !safe_id(id) {
             anyhow::bail!("非法 session id");
@@ -385,7 +481,7 @@ impl SessionManager {
         let path = self.path(id);
         let existed = path.exists();
         // 用量快照随文件保留：save 由消息侧高频调用，不能把 update_usage 写的快照抹掉
-        let (title, created_at, old_summary, workspace, pinned, old_usage, old_compact) = match self.get(id) {
+        let (title, created_at, old_summary, workspace, pinned, old_usage, old_compact, old_brief) = match self.get(id) {
             Some(old) => (
                 // 空会话先落盘（标题=占位），首条消息到了就把标题补成前 10 字并持久化；
                 // 不再靠 list() 的显示兜底，打开会话的顶栏也能拿到同一个标题。
@@ -401,6 +497,7 @@ impl SessionManager {
                 old.pinned,
                 old.usage,
                 old.compact,
+                old.brief,
             ),
             None if !existed => (
                 first_user_title(messages),
@@ -410,6 +507,7 @@ impl SessionManager {
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| crate::tools::workspace_root().display().to_string()),
                 false,
+                None,
                 None,
                 None,
             ),
@@ -428,6 +526,12 @@ impl SessionManager {
             // 缺 id 的消息补 uuid：压缩边界/标记行锚点都按 id 定位（老会话首次重存即升级）
             messages: Self::ensure_ids(messages.to_vec()),
             summary: summary.map(|s| s.to_string()).or(old_summary),
+            brief: brief
+                // 只拿 trim 判空，落盘的必须是原样字节：brief 前后带空白（\n\n 开头、
+                // 结尾换行），改写一个字节下一轮重放就不是同一段前缀了
+                .filter(|b| !b.trim().is_empty())
+                .map(str::to_string)
+                .or(old_brief),
             workspace,
             pinned,
             archived: false,
@@ -641,8 +745,11 @@ impl SessionManager {
     }
 
     /// 按 (role, content) 精确删除消息（2026-10-27 多选删除：勾了谁就删谁，
-    /// 不连带问答对里的另一方）。targets 按前端视图顺序给，服务端在文件里
-    /// **按序**匹配同序的未消耗目标——重复文本也能各自对上。
+    /// 不连带问答对里的另一方）。targets 是勾选消息的显示文本，顺序不敏感：
+    /// 每个目标在文件里找一条尚未消耗的匹配消息——从下往上勾选、重复文本
+    /// 都能各自对上（2026-11-30 真机：倒序勾两条，服务端按序单趟扫只配上一条，
+    /// 报「1 条没匹配上」）。比对口径与前端气泡一致：内容块数组拼 text 块，
+    /// 引用对话/引用回答块剥掉（气泡上它们是 chip，正文不含这几行）。
     /// 连带规则仅一条：被删 assistant 的 tool 结果消息必须跟着删
     /// （tool_call_id 失去主消息=下轮请求带悬空 tool_result，协议直接 400），
     /// 这不是“连带彼此”，是消息结构完整性。返回删除条数；有目标没匹配上则
@@ -653,25 +760,27 @@ impl SessionManager {
         let Some(mut f) = self.get(id) else {
             anyhow::bail!("会话不存在: {id}");
         };
-        let mut ti = 0usize;
+        let mut used = vec![false; targets.len()];
         let mut doomed: Vec<usize> = Vec::new();
         for (i, m) in f.messages.iter().enumerate() {
-            if ti >= targets.len() {
+            if used.iter().all(|&u| u) {
                 break;
             }
             let role = m.get("role").and_then(serde_json::Value::as_str).unwrap_or("");
-            let content = match m.get("content") {
-                Some(serde_json::Value::String(s)) => s.clone(),
-                Some(serde_json::Value::Null) | None => String::new(),
-                Some(v) => serde_json::to_string(v).unwrap_or_default(),
-            };
-            if role == targets[ti].0 && content == targets[ti].1 {
+            let content = msg_display_text(m);
+            if let Some(ti) = targets
+                .iter()
+                .enumerate()
+                .find(|(j, t)| !used[*j] && t.0 == role && t.1 == content)
+                .map(|(j, _)| j)
+            {
+                used[ti] = true;
                 doomed.push(i);
-                ti += 1;
             }
         }
-        if ti < targets.len() {
-            anyhow::bail!("有 {} 条消息没匹配上（含附件/多模态的消息暂不支持精确删除）", targets.len() - ti);
+        let unmatched = used.iter().filter(|&&u| !u).count();
+        if unmatched > 0 {
+            anyhow::bail!("有 {unmatched} 条勾选的消息没匹配上，刷新会话后再试（会话可能已在别处更新）");
         }
         // 被删 assistant 的 tool_calls id → 其 tool 结果消息一并删（消息结构完整性）
         let mut call_ids: Vec<String> = Vec::new();
@@ -833,6 +942,10 @@ impl SessionManager {
             updated_at: now,
             messages,
             summary,
+            // 分叉是新会话：brief 不带走——它描述的是原会话开始时的项目现状，
+            // 且分叉的首轮请求本来就要重新起前缀（复制旧 brief 只会让历史多一段
+            // 与新会话无关的注入）
+            brief: None,
             workspace: f.workspace,
             pinned: false,
             archived: false,
@@ -925,6 +1038,85 @@ mod tests {
     }
 
     #[test]
+    fn delete_selected_accepts_targets_in_any_order() {
+        // 2026-11-30 真机：多选勾了相邻的一问一答（先点下面那条、再点上面那条），
+        // 服务端按 targets 顺序单趟扫只配上一条，报「有 1 条消息没匹配上」。
+        // 目标顺序不该影响结果；原子性照旧（有一条配不上就整单不删）。
+        let _ = crate::observability::init(
+            &std::env::temp_dir().join("agent-test-logs"),
+            "sessions.jsonl",
+            format!("session-test-{}", uuid::Uuid::new_v4()),
+        );
+        let (_d, m) = mgr("delete-selected-order");
+        let a = m.new_id();
+        m.save(
+            &a,
+            &[
+                json!({"role":"user","content":"你好"}),
+                json!({"role":"assistant","content":"你好！有什么可以帮你的？"}),
+                json!({"role":"user","content":"你是什么模型"}),
+                json!({"role":"assistant","content":"我是DeepSeek，由深度求索公司创造。"}),
+                json!({"role":"user","content":"？哪个版本的？你的训练数据截止日期是什么时候"}),
+                json!({"role":"assistant","content":"具体版本号我拿不准。"}),
+            ],
+            None,
+        )
+        .unwrap();
+
+        let targets = vec![
+            ("assistant".to_string(), "具体版本号我拿不准。".to_string()),
+            ("user".to_string(), "？哪个版本的？你的训练数据截止日期是什么时候".to_string()),
+        ];
+        assert_eq!(m.delete_messages(&a, &targets).unwrap(), 2);
+        let texts: Vec<String> = m
+            .get(&a)
+            .unwrap()
+            .messages
+            .iter()
+            .map(|x| x.get("content").and_then(Value::as_str).unwrap_or("").to_string())
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["你好", "你好！有什么可以帮你的？", "你是什么模型", "我是DeepSeek，由深度求索公司创造。"]
+        );
+
+        let bad = vec![
+            ("user".to_string(), "不存在的问题".to_string()),
+            ("assistant".to_string(), "我是DeepSeek，由深度求索公司创造。".to_string()),
+        ];
+        assert!(m.delete_messages(&a, &bad).is_err(), "有目标配不上 → 整单不删");
+        assert_eq!(m.get(&a).unwrap().messages.len(), 4);
+    }
+
+    #[test]
+    fn delete_selected_matches_what_bubble_shows() {
+        // 删除目标发的是气泡上的文字：引用回答块在气泡里是 chip（正文不含它），
+        // 多模态消息只显示 text 块。服务端按同一口径比对，这两种消息才删得掉。
+        let _ = crate::observability::init(
+            &std::env::temp_dir().join("agent-test-logs"),
+            "sessions.jsonl",
+            format!("session-test-{}", uuid::Uuid::new_v4()),
+        );
+        let (_d, m) = mgr("delete-selected-display");
+        let a = m.new_id();
+        m.save(
+            &a,
+            &[
+                json!({"role":"user","content":"这个问题怎么看\n\n【引用回答】\n被引用的回答\n【引用回答结束】"}),
+                json!({"role":"assistant","content":[{"type":"text","text":"第一段"},{"type":"text","text":"第二段"}]}),
+            ],
+            None,
+        )
+        .unwrap();
+        let targets = vec![
+            ("assistant".to_string(), "第一段第二段".to_string()),
+            ("user".to_string(), "这个问题怎么看".to_string()),
+        ];
+        assert_eq!(m.delete_messages(&a, &targets).unwrap(), 2);
+        assert_eq!(m.get(&a).unwrap().messages.len(), 0);
+    }
+
+    #[test]
     fn usage_snapshot_survives_save_and_restart() {
         let _ = crate::observability::init(
             &std::env::temp_dir().join("agent-test-logs"),
@@ -983,6 +1175,41 @@ mod tests {
 
         // 不存在的会话：明确报错而不是悄悄写盘
         assert!(m.update_usage("no-such-session", SessionUsage::default()).is_err());
+    }
+
+    /// 首轮 brief 的持久副本（2026-11-30）：首轮 save 带 brief → 落盘；
+    /// 后续不带 brief 的 save（消息侧快照/用量更新）不得抹掉它。
+    #[test]
+    fn brief_persists_across_saves_and_restart() {
+        let _ = crate::observability::init(
+            &std::env::temp_dir().join("agent-test-logs"),
+            "sessions.jsonl",
+            format!("session-test-{}", uuid::Uuid::new_v4()),
+        );
+        let (_d, m) = mgr("brief-snap");
+        let a = m.new_id();
+        let brief = "\n\n【项目现状 · 新对话接手】\n项目目录：C:\\ws（ws）\n- 上一条会话：「旧」\n";
+        // 首轮：消息本体不含 brief（快照落盘前已剥），brief 单独持久化
+        m.save_with_brief(
+            &a,
+            &[json!({"role":"user","content":"你好"})],
+            None,
+            Some(brief),
+        )
+        .unwrap();
+        let f = m.get(&a).unwrap();
+        assert_eq!(f.brief.as_deref(), Some(brief), "首轮就要存下来");
+
+        // 后续轮：普通 save / 显式空 brief 都保留盘上旧值
+        m.save(&a, &[json!({"role":"user","content":"你好"}), json!({"role":"assistant","content":"在"})], None)
+            .unwrap();
+        m.save_with_brief(&a, &[json!({"role":"user","content":"你好"})], None, Some("  "))
+            .unwrap();
+        assert_eq!(m.get(&a).unwrap().brief.as_deref(), Some(brief), "空 brief 不得覆盖旧值");
+
+        // 重新读盘（模拟重启）：brief 原样可读
+        let mm = SessionManager::new(_d.path());
+        assert_eq!(mm.get(&a).unwrap().brief.as_deref(), Some(brief));
     }
 
     #[test]
@@ -1621,6 +1848,7 @@ mod concurrency_tests {
                 json!({"role":"assistant","content":"查完了"}),
             ],
             summary: None,
+            brief: None,
             workspace: String::new(),
             pinned: false,
             archived: false,

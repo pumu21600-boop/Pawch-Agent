@@ -48,6 +48,11 @@
   let bounds = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
   let dust = [];
   let sprites = new Map();
+  // 星点 sprite（2026-11-25 性能）：每个星点四层径向渐变 + 星芒在 30fps 下逐帧重建，
+  // 会话一多（记忆库几百个会话）就把主线程和 GPU 都顶起来（本机 82 个会话实测
+  // 渲染进程 ~7% + GPU ~10% 常驻）。星点外观不随时间变（只有透明度在呼吸），
+  // 预渲染成小画布后每帧只 drawImage + globalAlpha，视觉一致、开销降到零头。
+  let starSprites = new Map();
 
   // 视图
   let W = 0;
@@ -143,6 +148,7 @@
       s.core = c ? c.core : PAL.core;
     }
     buildSprites();
+    buildStarSprites();
     buildDust();
   }
 
@@ -178,6 +184,82 @@
         a: 0.12 + rnd() * 0.26,
         phase: rnd() * TAU,
       });
+    }
+  }
+
+  // 纵深三层：近层大而暖、远层细而暗
+  const tierScaleOf = (s) => (s.tier === 'near' ? 1.18 : s.tier === 'mid' ? 0.95 : 0.72);
+
+  /// 把一颗星点的固定外观（宽晕/中晕/花芯/白热/星芒/远层失焦晕）画到任意 2D 上下文，
+  /// 以 (0,0) 为圆心、按透明度 a 混合。主画布和 sprite 预渲染共用这一份，视觉不漂。
+  function paintStar(g, s, r, a) {
+    const wideR = r * 8.5;
+    const gw = g.createRadialGradient(0, 0, 0, 0, 0, wideR);
+    gw.addColorStop(0, rgba(s.color, 0.16 * a));
+    gw.addColorStop(0.35, rgba(s.color, 0.06 * a));
+    gw.addColorStop(1, rgba(s.color, 0));
+    g.fillStyle = gw;
+    g.beginPath();
+    g.arc(0, 0, wideR, 0, TAU);
+    g.fill();
+
+    const gm = g.createRadialGradient(0, 0, 0, 0, 0, r * 3.1);
+    gm.addColorStop(0, rgba(s.core, 0.42 * a));
+    gm.addColorStop(0.55, rgba(s.core, 0.13 * a));
+    gm.addColorStop(1, rgba(s.core, 0));
+    g.fillStyle = gm;
+    g.beginPath();
+    g.arc(0, 0, r * 3.1, 0, TAU);
+    g.fill();
+
+    const gc = g.createRadialGradient(0, 0, 0, 0, 0, r * 1.35);
+    gc.addColorStop(0, '#ffffff');
+    gc.addColorStop(0.4, s.core);
+    gc.addColorStop(1, rgba(s.core, 0));
+    g.fillStyle = gc;
+    g.beginPath();
+    g.arc(0, 0, r * 1.35, 0, TAU);
+    g.fill();
+    if (r > 2.4) {
+      g.fillStyle = `rgba(255,252,246,${0.85 * a})`;
+      g.beginPath();
+      g.arc(0, 0, r * 0.42, 0, TAU);
+      g.fill();
+    }
+
+    if (s.spike) drawSpikes(g, 0, 0, r, a, s.spike, s.core);
+    // 远层补一点失焦晕
+    if (s.tier === 'far') {
+      const gb = g.createRadialGradient(0, 0, 0, 0, 0, r * 1.9);
+      gb.addColorStop(0, rgba(s.core, 0.1 * a));
+      gb.addColorStop(1, rgba(s.core, 0));
+      g.fillStyle = gb;
+      g.beginPath();
+      g.arc(0, 0, r * 1.9, 0, TAU);
+      g.fill();
+    }
+  }
+
+  /// 星点 sprite：按基础半径（不含 hover/选中放大）烘焙一次，绘制时整体缩放。
+  function buildStarSprites() {
+    starSprites = new Map();
+    if (typeof document === 'undefined') return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    for (const s of stars) {
+      const rBase = s.size * tierScaleOf(s);
+      if (!(rBase > 0)) continue;
+      // 星芒最长 10.5r，留 2px 余量
+      const half = Math.ceil(rBase * 10.5 + 2);
+      const side = half * 2;
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.ceil(side * dpr));
+      cv.height = cv.width;
+      const g = cv.getContext('2d');
+      if (!g) continue;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.translate(half, half);
+      paintStar(g, s, rBase, 1);
+      starSprites.set(s.id, { cv, half, side, rBase });
     }
   }
 
@@ -276,11 +358,14 @@
     const r = hostEl.getBoundingClientRect();
     W = Math.max(320, r.width);
     H = Math.max(240, r.height);
+    const prevDPR = DPR;
     DPR = Math.min(2, window.devicePixelRatio || 1);
     uiCanvas.width = Math.round(W * DPR);
     uiCanvas.height = Math.round(H * DPR);
     uiCanvas.style.width = `${W}px`;
     uiCanvas.style.height = `${H}px`;
+    // 跨屏拖动（不同缩放比例的显示器）后 sprite 分辨率要跟着换，否则星点发糊
+    if (prevDPR !== DPR && starSprites.size) buildStarSprites();
     buildGradients();
     if (!fitted && stars.length) {
       fitted = true;
@@ -466,7 +551,7 @@
 
   // 羽化星芒：沿 0/90°（六芒再加 45/135°）画细长线性渐变，两端渐隐——不是硬线，
   // 当年去掉十字星芒是因为和星座连线打架；现在每项目只 1~2 颗、带渐变，读得出层次。
-  function drawSpikes(x, y, r, a, level, tint) {
+  function drawSpikes(g, x, y, r, a, level, tint) {
     const strong = level === 3;
     const thin = level === 1;
     const len = r * (strong ? 10.5 : 9.5) * (thin ? 0.78 : 1);
@@ -475,34 +560,34 @@
     const al = strong ? 0.9 : thin ? 0.5 : 0.7;
     for (const ang of angs) {
       const L = ang === Math.PI / 4 || ang === -Math.PI / 4 ? len * 0.62 : len;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(ang);
-      const g = ctx.createLinearGradient(-L, 0, L, 0);
-      g.addColorStop(0, rgba(tint, 0));
-      g.addColorStop(0.38, rgba('#ffedd0', al * 0.5 * a));
-      g.addColorStop(0.5, rgba('#ffffff', al * 0.85 * a));
-      g.addColorStop(0.62, rgba('#ffedd0', al * 0.5 * a));
-      g.addColorStop(1, rgba(tint, 0));
-      ctx.fillStyle = g;
-      ctx.fillRect(-L, -w, L * 2, w * 2);
-      ctx.restore();
+      g.save();
+      g.translate(x, y);
+      g.rotate(ang);
+      const lg = g.createLinearGradient(-L, 0, L, 0);
+      lg.addColorStop(0, rgba(tint, 0));
+      lg.addColorStop(0.38, rgba('#ffedd0', al * 0.5 * a));
+      lg.addColorStop(0.5, rgba('#ffffff', al * 0.85 * a));
+      lg.addColorStop(0.62, rgba('#ffedd0', al * 0.5 * a));
+      lg.addColorStop(1, rgba(tint, 0));
+      g.fillStyle = lg;
+      g.fillRect(-L, -w, L * 2, w * 2);
+      g.restore();
     }
     if (!thin) {
-      ctx.strokeStyle = rgba('#ffe9c8', (strong ? 0.24 : 0.18) * a);
-      ctx.lineWidth = 0.7;
-      ctx.beginPath();
-      ctx.arc(x, y, r * 2.1, 0, TAU);
-      ctx.stroke();
+      g.strokeStyle = rgba('#ffe9c8', (strong ? 0.24 : 0.18) * a);
+      g.lineWidth = 0.7;
+      g.beginPath();
+      g.arc(x, y, r * 2.1, 0, TAU);
+      g.stroke();
     }
     if (strong) {
-      const gb = ctx.createRadialGradient(x, y, 0, x, y, r * 6);
+      const gb = g.createRadialGradient(x, y, 0, x, y, r * 6);
       gb.addColorStop(0, rgba('#ffdfb8', 0.1 * a));
       gb.addColorStop(1, rgba('#ffdfb8', 0));
-      ctx.fillStyle = gb;
-      ctx.beginPath();
-      ctx.arc(x, y, r * 6, 0, TAU);
-      ctx.fill();
+      g.fillStyle = gb;
+      g.beginPath();
+      g.arc(x, y, r * 6, 0, TAU);
+      g.fill();
     }
   }
 
@@ -623,64 +708,26 @@
       const isHover = hoverId === s.id;
       const isSel = selected?.id === s.id;
       // 纵深三层：近层大而暖、远层细而暗
-      const tierScale = s.tier === 'near' ? 1.18 : s.tier === 'mid' ? 0.95 : 0.72;
+      const tierScale = tierScaleOf(s);
       const tierAlpha = s.tier === 'far' ? 0.64 : 1;
       a *= tierAlpha;
       const r = s.size * tierScale * (isHover ? 1.45 : 1) * (isSel ? 1.2 : 1);
       screenPos.set(s.id, { x: p.x, y: p.y, r });
 
-      // 富星点四层：斜置宽晕 → 中晕 → 渐隐花芯 → 白热点
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate((((s.phase * 37) % 40) - 20) * (Math.PI / 180));
-      const wideR = r * 8.5;
-      const gw = ctx.createRadialGradient(0, 0, 0, 0, 0, wideR);
-      gw.addColorStop(0, rgba(s.color, 0.16 * a));
-      gw.addColorStop(0.35, rgba(s.color, 0.06 * a));
-      gw.addColorStop(1, rgba(s.color, 0));
-      ctx.fillStyle = gw;
-      ctx.beginPath();
-      ctx.arc(0, 0, wideR, 0, TAU);
-      ctx.fill();
-      ctx.restore();
-
-      const gm = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 3.1);
-      gm.addColorStop(0, rgba(s.core, 0.42 * a));
-      gm.addColorStop(0.55, rgba(s.core, 0.13 * a));
-      gm.addColorStop(1, rgba(s.core, 0));
-      ctx.fillStyle = gm;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, r * 3.1, 0, TAU);
-      ctx.fill();
-
-      const gc = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 1.35);
-      gc.addColorStop(0, '#ffffff');
-      gc.addColorStop(0.4, s.core);
-      gc.addColorStop(1, rgba(s.core, 0));
-      ctx.fillStyle = gc;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, r * 1.35, 0, TAU);
-      ctx.fill();
-      if (r > 2.4) {
-        ctx.fillStyle = `rgba(255,252,246,${0.85 * a})`;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, r * 0.42, 0, TAU);
-        ctx.fill();
+      // 预渲染 sprite + 透明度呼吸：每帧只 drawImage，不再逐星重建径向渐变
+      const sp = starSprites.get(s.id);
+      if (sp) {
+        const k = r / sp.rBase;
+        ctx.globalAlpha = a;
+        ctx.drawImage(sp.cv, p.x - sp.half * k, p.y - sp.half * k, sp.side * k, sp.side * k);
+        ctx.globalAlpha = 1;
+      } else {
+        // 兜底（sprite 还没烘好）：直接画，行为与改版前一致
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        paintStar(ctx, s, r, a);
+        ctx.restore();
       }
-
-      // 衍射星芒：每个项目 1~2 颗 + 全图最亮一颗六芒（羽化渐变，不是硬线）
-      if (s.spike) drawSpikes(p.x, p.y, r, a, s.spike, s.core);
-      // 远层补一点失焦晕
-      if (s.tier === 'far') {
-        const gb = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 1.9);
-        gb.addColorStop(0, rgba(s.core, 0.1 * a));
-        gb.addColorStop(1, rgba(s.core, 0));
-        ctx.fillStyle = gb;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, r * 1.9, 0, TAU);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
 
       if (isSel) {
         ctx.strokeStyle = rgba(s.color, 0.55);
@@ -710,7 +757,19 @@
   function draw(now) {
     raf = requestAnimationFrame(draw);
     if (!now || !ctx) return;
-    if (now - lastDraw < 1000 / 30) return;
+    // 交替帧率（2026-11-25）：拖拽/悬停/选中/检索/镜头动画中用 30fps；
+    // 完全静止后降到 10fps——星点呼吸是 0.9rad/s 的慢正弦（一圈 7 秒，10fps 采样
+    // 70 点看不出差别），常驻 CPU/GPU 只剩三分之一。
+    const moving =
+      dragging ||
+      hoverId ||
+      selected ||
+      matchIds ||
+      Math.abs(camT.cx - cam.cx) > 0.02 ||
+      Math.abs(camT.cy - cam.cy) > 0.02 ||
+      Math.abs(camT.s - cam.s) > 0.0004;
+    const fps = moving ? 30 : 10;
+    if (now - lastDraw < 1000 / fps) return;
     lastDraw = now;
     cam.cx += (camT.cx - cam.cx) * 0.16;
     cam.cy += (camT.cy - cam.cy) * 0.16;

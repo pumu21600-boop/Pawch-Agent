@@ -94,15 +94,21 @@
     </div>
   {/if}
 {:else if previewKind(path) === 'media'}
-  <div class="rp-media-wrap">
-    {#if MEDIA_VIDEO.includes(extOf(path))}
-      <video class="rp-media" controls autoplay={false} src={rawSrc(path)}>
-        <track kind="captions" />
-      </video>
-    {:else}
-      <audio class="rp-media rp-audio" controls src={rawSrc(path)}></audio>
-    {/if}
-  </div>
+  {#if entry.loading}
+    <pre class="rp-preview">读取中…</pre>
+  {:else if entry.error}
+    <pre class="rp-preview">{`渲染失败: ${entry.error}`}</pre>
+  {:else}
+    <div class="rp-media-wrap">
+      {#if MEDIA_VIDEO.includes(extOf(path))}
+        <video class="rp-media" controls autoplay={false} src={rawSrc(path)} on:error={() => dispatch('mediaerror', path)}>
+          <track kind="captions" />
+        </video>
+      {:else}
+        <audio class="rp-media rp-audio" controls src={rawSrc(path)} on:error={() => dispatch('mediaerror', path)}></audio>
+      {/if}
+    </div>
+  {/if}
 {:else if entry.loading}
   <pre class="rp-preview">读取中…</pre>
 {:else if entry.error}

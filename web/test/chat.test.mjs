@@ -30,11 +30,34 @@ import {
   attachAskToToolPart,
   settleAskOnParts,
   fileUserIndexOf,
+  deleteTargetsFromView,
   outboxNotYetSent,
   splitConvBlocks,
   finalAnswerText,
   quoteSnippet,
+  insertRefAt,
+  convRefToken,
+  usedConvs,
+  bubbleConvTags,
+  bindConvTokens,
+  highlightComposer,
+  pruneRefTokens,
+  refTokenPresent,
+  tokensIn,
 } from '../src/lib/chat.js';
+
+test('insertRefAt：引用紧贴正文插入要补前导空格（否则不成段、不上色）', () => {
+  // 光标停在「帮我看看」末尾点 /pdf：必须变成「帮我看看 /pdf」，引用才是独立一段
+  assert.deepEqual(insertRefAt('帮我看看', 4, 4, '/pdf '), { value: '帮我看看 /pdf ', caret: 10 });
+  // 前面已有空白（或行首）：原样插入，不重复补空格
+  assert.deepEqual(insertRefAt('帮我看看 ', 5, 5, '/pdf '), { value: '帮我看看 /pdf ', caret: 10 });
+  assert.deepEqual(insertRefAt('', 0, 0, '@a.md '), { value: '@a.md ', caret: 6 });
+  assert.deepEqual(insertRefAt('看\n', 2, 2, '/pdf '), { value: '看\n/pdf ', caret: 7 });
+  // 非引用文本（技能模板等普通插入）不加空格
+  assert.deepEqual(insertRefAt('你好', 2, 2, '世界'), { value: '你好世界', caret: 4 });
+  // 选中一段替换：按起点前一个字符判断
+  assert.deepEqual(insertRefAt('前文旧词', 2, 4, '/pdf '), { value: '前文 /pdf ', caret: 8 });
+});
 
 test('splitConvBlocks：文件里的引用对话块还原成 chip，正文只留用户原话', () => {
   const one = '帮我看下这个\n\n【引用对话：甲对话】\n用户: 问题一\n\n助手: 回答一\n【引用对话结束】';
@@ -566,6 +589,16 @@ test('提问记录挂到最后一个没挂过的 ask 工具段，回填按 id �
   // 挂不上（没有 ask 段）原样返回
   const q = [{ type: 'content', text: 'hi' }];
   assert.equal(attachAskToToolPart(q, rec), q);
+  // 多题（2026-11-25）：answers 整组挂在一次 ask 调用的工具段上
+  const ps = addToolPart([], {
+    name: 'ask',
+    args: '{"questions":[{"question":"一？"},{"question":"二？"}]}',
+    toolIndex: 0,
+  });
+  const recMulti = { id: 'q2', answers: [{ selected: ['甲'], other: '' }, { selected: [], other: '自己填' }] };
+  const ps2 = attachAskToToolPart(ps, recMulti);
+  assert.equal(ps2[0].ask.answers.length, 2);
+  assert.equal(ps2[0].ask.answers[1].other, '自己填');
 });
 
 test('filesTouchedInMessages：会话写入记录兜底产物清单', () => {
@@ -597,6 +630,9 @@ test('toolMeta：label 恒等于英文调用名，图标仍按族映射（2026-1
   // ask 的问题文本进 subject
   const a = toolMeta('ask', '{"question":"选哪个？","options":[]}');
   assert.equal(a.subject, '选哪个？');
+  // 多题形状（2026-11-25）：取第一题题面，别让整行主语空掉
+  const m = toolMeta('ask', '{"questions":[{"question":"先问这个？","options":[]},{"question":"再问这个？","options":[]}]}');
+  assert.equal(m.subject, '先问这个？');
 });
 
 test('fileUserIndexOf：排队排除、引导行/引导 part 计入（回滚序数的命根）', () => {
@@ -695,4 +731,132 @@ test('latestTodoCall：清单带指纹（条目内容拼接、不含状态），
   // 同一条消息里后面的调用优先（整表替换=最新生效）
   const e = { id: 'e', role: 'assistant', parts: [{ type: 'content', text: 'x' }, { type: 'tool', name: 'todo', args: '{"todos":[{"content":"后写的"}]}' }] };
   assert.equal(latestTodoCall([a, e]).ref, '后写的');
+});
+
+test('convRefToken：@会话 token 去空白、截断、重名加序号', () => {
+  assert.equal(convRefToken('新对话', 'id1'), '@对话·新对话');
+  assert.equal(convRefToken('Word 文档 排版', 'id2'), '@对话·Word文档排版');
+  assert.equal(convRefToken('一二三四五六七八九十十一十二', 'id3'), '@对话·一二三四五六七八九十十一');
+  // 重名：追加序号，不和已有 token 冲突
+  assert.equal(convRefToken('新对话', 'id4', ['@对话·新对话']), '@对话·新对话2');
+  assert.equal(convRefToken('新对话', 'id5', ['@对话·新对话', '@对话·新对话2']), '@对话·新对话3');
+  // 无标题回退
+  assert.equal(convRefToken('', 'abcdef'), '@对话·abcdef');
+});
+
+test('usedConvs：输入框里删掉 @会话 token 就不再引用；引用回答 chip 不受影响', () => {
+  const convs = [
+    { id: 'a', title: '甲', text: 'T1', token: '@对话·甲' },
+    { id: 'q', kind: 'quote', title: '回答摘要', text: 'T2' },
+  ];
+  assert.deepEqual(usedConvs(convs, '@对话·甲 帮我总结').map((c) => c.id), ['a', 'q']);
+  assert.deepEqual(usedConvs(convs, '帮我总结').map((c) => c.id), ['q']);
+  // 旧草稿没有 token 的对话引用：保持原行为（照发）
+  assert.deepEqual(usedConvs([{ id: 'old', title: '旧', text: 'T3' }], '随便').map((c) => c.id), ['old']);
+});
+
+test('bubbleConvTags：正文里有 @对话 token 就不再重复挂对话 chip；引用回答照旧', () => {
+  const convs = [
+    { id: 'a', title: '写一段Rust代码带', text: 'T1', token: '@对话·写一段Rust代码带' },
+    { id: 'q', kind: 'quote', title: '回答摘要', text: 'T2' },
+  ];
+  // 正文里带着 @会话 token：只留引用回答 chip
+  assert.deepEqual(bubbleConvTags('@对话·写一段Rust代码带 这个对话在说什么', convs).map((c) => c.id), ['q']);
+  // 旧消息（正文没有 token）：对话 chip 照旧显示
+  assert.deepEqual(bubbleConvTags('帮我看下这个', convs).map((c) => c.id), ['a', 'q']);
+  // 只有引用回答时不受影响
+  assert.deepEqual(bubbleConvTags('随便', [convs[1]]).map((c) => c.id), ['q']);
+});
+
+test('splitConvBlocks：恢复引用块时把正文里的 @会话 token 配回去（不再重复挂 chip）', () => {
+  const NL = String.fromCharCode(10);
+  const raw = '@对话·写一段Rust代码带 这个对话在说什么' + NL + NL + '【引用对话：写一段Rust代码带】' + NL + '用户: 问题' + NL + '助手: 回答' + NL + '【引用对话结束】';
+  const r = splitConvBlocks(raw);
+  assert.equal(r.text, '@对话·写一段Rust代码带 这个对话在说什么');
+  assert.equal(r.convs.length, 1);
+  assert.equal(r.convs[0].token, '@对话·写一段Rust代码带', 'token 要配回引用条目');
+  assert.deepEqual(bubbleConvTags(r.text, r.convs), [], '配回后气泡不再重复挂 chip');
+  // 旧消息（正文没有 token）保持没有 token，照旧显示 chip
+  const old = splitConvBlocks('帮我看下' + NL + NL + '【引用对话：旧对话】' + NL + '用户: 问题' + NL + '【引用对话结束】');
+  assert.equal(old.convs[0].token, undefined);
+});
+
+test('bindConvTokens：同标题多条按序号配，引用回答不参与', () => {
+  const convs = [
+    { title: '甲', text: 'T1' },
+    { title: '甲', text: 'T2' },
+    { kind: 'quote', title: '回答', text: 'Q' },
+  ];
+  // 正文里 token 顺序被打乱也按序号配：无序号给第一条，2 给第二条
+  const out = bindConvTokens(convs, '@对话·甲2 @对话·甲 正文');
+  assert.equal(out[0].token, '@对话·甲');
+  assert.equal(out[1].token, '@对话·甲2');
+  assert.equal(out[2].token, undefined);
+  // 没有匹配 token 的旧引用保持原样
+  assert.equal(bindConvTokens([{ title: '乙', text: 'T' }], '普通消息')[0].token, undefined);
+});
+
+test('highlightComposer：只给菜单插入的 token 上色，手打的 /、@ 保持普通文字', () => {
+  const text = '/pdf @foo 手打的';
+  // 不传 tokens：全上色（气泡历史着色口径）
+  assert.equal((highlightComposer(text).match(/class="ref"/g) || []).length, 2);
+  // 传 tokens：只给 /pdf 上色，@foo 是普通文字
+  const html = highlightComposer(text, ['/pdf']);
+  assert.equal((html.match(/class="ref"/g) || []).length, 1);
+  assert.ok(html.includes('<span class="ref">/pdf</span>'));
+  assert.ok(html.includes('@foo'));
+  assert.ok(!html.includes('<span class="ref">@foo</span>'));
+});
+
+test('pruneRefTokens / refTokenPresent：token 删掉或改字后不再算引用', () => {
+  assert.deepEqual(pruneRefTokens(['/pdf', '@a.md'], '/pdf 和 @a.md 都在'), ['/pdf', '@a.md']);
+  assert.deepEqual(pruneRefTokens(['/pdf', '@a.md'], '/pdf 和 @a.md2'), ['/pdf'], '不是完整边界不算');
+  assert.deepEqual(pruneRefTokens(['/pdf'], '删掉了'), []);
+  assert.equal(refTokenPresent('x/pdf', '/pdf'), false);
+  assert.equal(refTokenPresent('/pdf x', '/pdf'), true);
+});
+
+test('tokensIn：编辑旧消息时取正文里的引用 token（去重）', () => {
+  assert.deepEqual(tokensIn('/pdf @a.md /pdf'), ['/pdf', '@a.md']);
+});
+
+test('deleteTargetsFromView：按视图顺序发目标（从下往上勾不会倒序）', () => {
+  const list = [
+    { id: 'u1', role: 'user', content: '你好' },
+    { id: 'a1', role: 'assistant', content: '你好！有什么可以帮你的？' },
+    { id: 'u2', role: 'user', content: '你是什么模型' },
+    { id: 'a2', role: 'assistant', content: '我是DeepSeek。' },
+  ];
+  // 2026-11-30 真机：勾相邻两条、后勾上面那条 → msgSelected 是点击顺序，
+  // 服务端按序匹配只配上一条，报「1 条没匹配上」。目标必须按视图顺序给。
+  assert.deepEqual(deleteTargetsFromView(list, ['a2', 'u2']), [
+    { role: 'user', content: '你是什么模型' },
+    { role: 'assistant', content: '我是DeepSeek。' },
+  ]);
+});
+
+test('deleteTargetsFromView：多步回答按正文段拆目标，排队气泡/纯工具段不发', () => {
+  const list = [
+    { id: 'u1', role: 'user', content: '看看目录', queued: true },
+    { id: 'u2', role: 'user', content: '帮我改一下' },
+    {
+      id: 'a1',
+      role: 'assistant',
+      content: '我先看看。改好了。',
+      parts: [
+        { type: 'thinking', text: '想一下' },
+        { type: 'content', text: '我先看看。' },
+        { type: 'tool', name: 'shell' },
+        { type: 'content', text: '改好了。' },
+      ],
+    },
+    { id: 'a2', role: 'assistant', content: '还有别的吗？', parts: [{ type: 'content', text: '还有别的吗？' }] },
+    { id: 'a3', role: 'assistant', content: '', parts: [{ type: 'tool', name: 'shell' }] },
+  ];
+  assert.deepEqual(deleteTargetsFromView(list, ['a1', 'u1', 'u2', 'a2', 'a3']), [
+    { role: 'user', content: '帮我改一下' },
+    { role: 'assistant', content: '我先看看。' },
+    { role: 'assistant', content: '改好了。' },
+    { role: 'assistant', content: '还有别的吗？' },
+  ]);
 });

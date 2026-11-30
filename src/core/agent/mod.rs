@@ -28,11 +28,13 @@ const MAX_STREAM_RETRIES: u32 = 3;
 
 mod checkpoint;
 mod exec;
+mod image_replay;
 mod plan;
 mod summary;
 
 pub(crate) use checkpoint::*;
 pub(crate) use exec::*;
+pub(crate) use image_replay::*;
 pub use plan::*;
 pub(crate) use summary::*;
 
@@ -652,6 +654,19 @@ pub async fn run_task(
         );
     }
     msgs.extend(messages.iter().cloned());
+    // 请求期图片重放（2026-11-30 P1）：会话文件里的历史只存了图片引用（工具截图
+    // tool_images / 用户附件 attachments），这里把最近 N 张重新内联成同一份字节——
+    // 「已发送过的历史」跨轮逐字节一致，提示缓存前缀才能命中。压缩后用 tail_start
+    // 当起点：被摘要掉的旧图不该占重放窗口。
+    let replay_start = compact
+        .as_ref()
+        .and_then(|v| {
+            msgs.iter()
+                .position(|m| m.get("id").and_then(Value::as_str) == Some(v.tail_start_id.as_str()))
+        })
+        .unwrap_or(1)
+        .max(1);
+    hydrate_images(&mut msgs, &ws, ctx_cfg.replay_images, primary.params.vision, replay_start);
     // 会话落盘：任务一开始就把用户消息存住（崩溃也丢不了这轮请求）
     on_event(AgentEvent::Snapshot { messages: snapshot_msgs(&msgs) });
     // 事件流水：任务开始
@@ -1200,7 +1215,7 @@ pub async fn run_task(
                 plan_reason,
                 hook_reason,
                 skip_conflict: false,
-                force_serial: false,
+                force_serial: is_serial_tool(&call.name),
             });
         }
 
@@ -1298,8 +1313,8 @@ pub async fn run_task(
             executed[i] = true;
         }
 
-        // 串行组：只剩没批准 / 被计划拦截 / 同路径写冲突被跳过的（2026-11-02 起
-        // 写类也进并行组，见上）。逐个发回执，不打乱顺序。
+        // 串行组：没批准 / 被计划拦截 / 同路径写冲突被跳过的，外加必须串行的工具
+        // （ask，见 is_serial_tool）。逐个发回执，不打乱顺序。
         for i in 0..turn.tool_calls.len() {
             if parallel.contains(&i) {
                 continue;
@@ -1418,14 +1433,38 @@ pub async fn run_task(
                     ),
                 }
             }
-            let content_value = match image {
-                Some(img) => json!([
-                    { "type": "text", "text": text },
-                    { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{img}") } }
-                ]),
-                None => json!(text),
+            let (content_value, image_ref) = match image {
+                Some(img) => {
+                    // 「发给模型的那一份字节」原样落盘 + 消息挂稳定引用（2026-11-30 P1）：
+                    // 下一轮按窗口重放同一份 bytes，历史前缀跨轮才对得上。模型看不到图
+                    // （vision=false 时网关会压平）就没有重放价值，不落盘。
+                    let rel = if channels.primary.params.vision {
+                        let r = persist_tool_image(&ws, &call.id, img);
+                        if r.is_none() {
+                            observability::event(
+                                EventType::Error,
+                                json!({ "kind": "media.persist_failed", "tool": call.name, "session": sid }),
+                            );
+                        }
+                        r
+                    } else {
+                        None
+                    };
+                    (
+                        json!([
+                            { "type": "text", "text": text },
+                            { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{img}") } }
+                        ]),
+                        rel,
+                    )
+                }
+                None => (json!(text), None),
             };
-            msgs.push(json!({ "role": "tool", "tool_call_id": call.id, "content": content_value }));
+            let mut msg = json!({ "role": "tool", "tool_call_id": call.id, "content": content_value });
+            if let Some(rel) = image_ref {
+                msg[TOOL_IMAGES] = json!([{ "path": rel, "mime": "image/png" }]);
+            }
+            msgs.push(msg);
         }
         // 会话落盘：本步工具回填完毕，状态常驻磁盘
         on_event(AgentEvent::Snapshot { messages: snapshot_msgs(&msgs) });
@@ -1464,6 +1503,8 @@ async fn describe_screenshot(
     let mut params = ch.params.clone();
     params.max_tokens = Some(params.max_tokens.unwrap_or(1500).min(1500));
     params.thinking = None;
+    // 一次性的单图转写：前缀不会复用，不发缓存标记（省 cache write 溢价）
+    params.cache_retention = crate::gateway::compat::CacheRetention::None;
     let ctx = UsageCtx::aux(session, "media");
     tokio::select! {
         r = gateway.complete(&ctx, &ch.base_url, &ch.model, &ch.api_key, &prompt, &params) => match r {
@@ -1487,6 +1528,12 @@ async fn describe_screenshot(
 /// 本步哪些调用进并行组。「和 ZCode 一样」：ZCode 的
 /// executeTools 是 `Promise.all(toolCalls.map(...))`——已批准的全量并发，不按读/写
 /// 分组。四种情况仍不进：没批准、被计划拦截、同轮写同一路径被跳过、同路径多写要串行。
+/// 同一轮里必须串行执行的工具。ask 是阻塞式提问：前端一条消息只有一个提问槽，
+/// 两个 ask 并发时后挂上的卡会把先挂上的顶掉（第一题永远等不到答案），所以逐个问。
+fn is_serial_tool(name: &str) -> bool {
+    name == "ask"
+}
+
 fn parallel_flags(flags: &[(bool, bool, bool, bool)]) -> Vec<usize> {
     flags
         .iter()
@@ -1524,6 +1571,14 @@ mod tests {
             ]),
             vec![4]
         );
+    }
+
+    /// ask 必须串行：前端一条消息只有一个提问槽，两个并发提问会互相顶掉。
+    #[test]
+    fn ask_is_serial() {
+        assert!(is_serial_tool("ask"));
+        assert!(!is_serial_tool("read_file"));
+        assert!(!is_serial_tool("write_file"));
     }
 
     /// 同一路径两次写（含 edit_file）必须串行：并行会互相覆盖、静默丢改动。

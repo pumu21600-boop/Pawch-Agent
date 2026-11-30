@@ -198,7 +198,14 @@ http
         const hasToolsParam = Array.isArray(parsed.tools) && parsed.tools.length > 0;
         // 死循环剧本：最后一条 user 消息含「死循环」时，每轮都返回工具调用（验证步数上限）
         const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
-        const lastText = (lastUser?.content || '').split('【项目现状')[0];
+        // 末条 user 可能是数组形态（工具截图被投递成紧随 tool 的 user 图片消息），
+        // 剧本匹配只取其中的 text 块——直接 .split 会 TypeError 把 mock 进程打崩
+        const userText = typeof lastUser?.content === 'string'
+          ? lastUser.content
+          : Array.isArray(lastUser?.content)
+            ? lastUser.content.filter((p) => p.type === 'text').map((p) => p.text || '').join('\n')
+            : '';
+        const lastText = userText.split('【项目现状')[0];
         const loopForever = /死循环/.test(lastText);
         // 慢循环：同死循环，但每步先等 1.5s——留出「运行中插话」的窗口（验证 steering）
         const slowLoop = /慢循环/.test(lastText);
@@ -214,6 +221,13 @@ http
         // 慢写剧本：write_file 名字先到、参数 20 片 × 500ms 流 10 秒——验证「调用先显示
         // 请求再显示结果」的节奏（tool_call 先建行、tool_call_args 按节流补长）。
         const slowWrite = hasToolsParam && !hasToolMsg && /慢写/.test(lastText);
+        // 多题提问剧本（2026-11-25）：一轮发 3 题 ask，验证多题卡与按题作答回填
+        const multiAsk = hasToolsParam && !hasToolMsg && /多题/.test(lastText);
+        // 单题旧形状回归：平铺 question/options，验证一键作答没被多题改造带坏
+        const singleAsk = hasToolsParam && !hasToolMsg && /单题/.test(lastText);
+        // 操作电脑（2026-11-30 图片重放 e2e）：computer screenshot（真实截屏 + 内联标记）；
+        // 工具结果回填后走最终回答，用于验证截图跨轮重放后前缀逐字节不变
+        const wantComputer = hasToolsParam && !hasToolMsg && /操作电脑/.test(lastText);
         const toolMsgCount = msgs.filter((m) => m.role === 'tool').length;
         // 工具结果回填后（hasToolMsg）不再吐工具调用，直接走最终回答；死循环/慢循环/多步剧本除外
         const wantsTool =
@@ -222,6 +236,9 @@ http
             slowLoop ||
             browseUrl ||
             cleaning ||
+            multiAsk ||
+            singleAsk ||
+            wantComputer ||
             (!hasToolMsg && /读|编辑|插件搜索/.test(lastText)));
         // 降级剧本：「降级」= 请求带思考字段（thinking/enable_thinking/reasoning_effort/
         // chat_template_kwargs）就 400 拒收；剥参重试（不带思考字段）才 200——验证网关
@@ -353,6 +370,49 @@ http
             } else {
               emitFinal('已清洗 data.csv 并写出 clean.csv（去空行、去重复行）。（mock 清洗循环闭环）');
             }
+          } else if (singleAsk) {
+            emitToolCall(res, 'ask', {
+              question: '单题：用哪个？',
+              header: '单题',
+              options: [
+                { label: '甲', description: '第一个' },
+                { label: '乙', description: '第二个' },
+              ],
+            });
+          } else if (multiAsk) {
+            // 一次 3 题：单选、单选、多选，验证页签/上一题下一题/未答跳过
+            emitToolCall(res, 'ask', {
+              questions: [
+                {
+                  question: '第一题：用哪个方案？',
+                  header: '方案',
+                  options: [
+                    { label: '方案甲', description: '快' },
+                    { label: '方案乙', description: '稳（推荐）' },
+                  ],
+                },
+                {
+                  question: '第二题：要不要测试？',
+                  header: '测试',
+                  options: [
+                    { label: '要', description: '加验收' },
+                    { label: '不要', description: '先上线' },
+                  ],
+                },
+                {
+                  question: '第三题：装到哪些位置？',
+                  header: '位置',
+                  multiSelect: true,
+                  options: [
+                    { label: '默认目录', description: '共享目录' },
+                    { label: '工作区', description: '跟着项目走' },
+                  ],
+                },
+              ],
+            });
+          } else if (wantComputer) {
+            // 真实截屏（GDI + 内联 PNG 标记）——图片重放 e2e 用
+            emitToolCall(res, 'computer', { method: 'screenshot' });
           } else if (!loopForever && /插件搜索/.test(lastText)) {
             // 插件工具剧本：调用目录形态工具插件 wasm__web_search__search，
             // 验证 模型 → 审批门（wasm 工具风险研判）→ WASM 引擎 → 结果回填 全链路
@@ -386,7 +446,9 @@ http
           sendSSE(res, { choices: [{ index: 0, delta: { reasoning_content: "总结回答即可。" } }] });
           const toolMsg = [...msgs].reverse().find((m) => m.role === 'tool');
           const preview = (toolMsg?.content || '').slice(0, 60);
-          const final = `已读取文件。开头是：${preview}\n（mock 工具循环闭环）`;
+          const final = /多题|单题/.test(lastText)
+            ? `已收到提问回答：${preview}\n（mock 多题闭环）`
+            : `已读取文件。开头是：${preview}\n（mock 工具循环闭环）`;
           for (let i = 0; i < final.length; i += 6) {
             sendSSE(res, { choices: [{ index: 0, delta: { content: final.slice(i, i + 6) } }] });
           }

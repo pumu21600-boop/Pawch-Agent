@@ -26,6 +26,7 @@
     messageParts,
     mergeAssistantRun,
     fileUserIndexOf,
+    deleteTargetsFromView,
     outboxNotYetSent,
     attachToolPreview,
     attachApprovalToToolPart,
@@ -41,6 +42,12 @@
     processIsLive,
     toolMeta,
     highlightComposer,
+    insertRefAt,
+    pruneRefTokens,
+    tokensIn,
+    convRefToken,
+    usedConvs,
+    bindConvTokens,
     parseArgs,
     prettyArgs,
     splitConvBlocks,
@@ -228,7 +235,7 @@
   // —— 消息操作 ——
   // 回滚/删除共用服务端截断端点（/api/sessions/truncate，按文件里第 N 条 user 消息定位）；
   // 编辑=停流→回滚到该消息之前→以新文本重发；多选用于批量删除。
-  let editingMsg = null; // { id, text } 正在编辑的用户消息
+  let editTarget = null; // { id, backup:{input,atts,convs} } 正在输入框里编辑的消息（2026-11-30）
   let msgSelectMode = false;
   let msgSelected = []; // 选中的消息 id
   let statsModal = null; // 信息卡：正在展示的那条 assistant 消息
@@ -1292,6 +1299,8 @@
       let e = s + m[2].length;
       const hit = dir === 'back' ? s < pos && pos <= e : s <= pos && pos < e;
       if (!hit) continue;
+      // 只有菜单插入的引用才整块删；手打的 /、@ 普通文字按字符删
+      if (!refTokens.includes(m[2])) continue;
       if (text[e] === ' ') e += 1; // 引用插入时带尾随空格，删块连它一起
       return [s, e];
     }
@@ -1751,9 +1760,12 @@
   // .composer-input 一字不差**，否则浮层字和输入框光标会错位。
   let composerHlEl = null;
   let composerHl = '';
+  // 从加号菜单插入的引用 token 清单（2026-11-30）：只有这些算「整块引用」并上色；
+  // 手打 / 或 @ 的普通文字不再自动变成引用块。删掉/改字后由 pruneRefTokens 剔除。
+  let refTokens = [];
   // 中文输入法拼写期间让输入框自己显示文字（浮层隐藏）：否则 IME 候选/下划线看不见
   let composerComposing = false;
-  $: composerHl = highlightComposer(input);
+  $: composerHl = highlightComposer(input, refTokens);
   function syncComposerHl() {
     if (!composerHlEl || !composerInputEl) return;
     // 浮层宽度必须跟输入框的**内容区**走：草稿超过 max-height 后 textarea 出竖向滚动条，
@@ -1774,6 +1786,11 @@
 
   // —— 加号菜单：光标处插入文本（@ 引用 / 能力模板 / $ 技能）——
   async function insertAtCursor(text) {
+    // 菜单插入的 /能力、@上下文 才登记成「引用整块」（手动输入的不算）
+    if (/^[/@]/.test(text)) {
+      const tok = text.trimEnd();
+      if (tok && !refTokens.includes(tok)) refTokens = [...refTokens, tok];
+    }
     const el = composerInputEl;
     if (!el) {
       input += text;
@@ -1781,11 +1798,13 @@
     }
     const s = el.selectionStart ?? input.length;
     const epos = el.selectionEnd ?? input.length;
-    input = input.slice(0, s) + text + input.slice(epos);
+    // 引用 token 紧贴正文插入会粘成「帮我看看/pdf」——既不是整段也不上色，
+    // 由 insertRefAt 补前导空格（纯函数，单测覆盖）
+    const r = insertRefAt(input, s, epos, text);
+    input = r.value;
     await tick(); // 等 Svelte 把新 value 刷进 DOM 后再恢复光标
     el.focus();
-    const caret = s + text.length;
-    el.setSelectionRange(caret, caret);
+    el.setSelectionRange(r.caret, r.caret);
     resetComposerHeight();
   }
 
@@ -1827,14 +1846,25 @@
   }
   async function pickCtxSession(s) {
     ctxPickerOpen = false;
+    // 同一会话已在待发送里：不重复插 token（再点一次 = 无操作）
+    if (pendingConvs.some((c) => c.id === s.id)) {
+      tick().then(() => composerInputEl && composerInputEl.focus());
+      return;
+    }
     try {
       const r = await fetch(`/api/sessions/transcript?id=${encodeURIComponent(s.id)}`).then((r) => r.json());
       const lines = (r.messages || []).map((m) => `${m.role === 'user' ? '用户' : '助手'}: ${m.content}`);
       const text = lines.join('\n\n');
+      const title = r.title || s.title || s.id;
+      // 2026-11-30：不再挂 chip，改成往输入框插 @会话·标题（与 @文件 同一套橙色
+      // 引用）；发送时只拼「输入框里还留着这个 token」的对话。
+      const token = convRefToken(title, s.id, pendingConvs.map((c) => c.token).filter(Boolean));
       pendingConvs = [
         ...pendingConvs.filter((c) => c.id !== s.id),
-        { id: s.id, title: r.title || s.title || s.id, text, omitted: !!r.omitted },
+        { id: s.id, title, text, omitted: !!r.omitted, token },
       ];
+      await insertAtCursor(`${token} `);
+      persistComposer(curKey()); // 程序化插入不触发 input 事件，草稿立即落一份
     } catch (e) {
       ctxMsg = `读取对话失败: ${e.message || e}`;
     }
@@ -2092,17 +2122,34 @@
   }
   // 任务跑动中让 git 面板跟上：工具结果/检查点到达时重拉总览+当前清单。
   // 只开着 git 标签时做，3000ms 节流（大工作区一次要跑若干 git 命令），尾随补一拍。
+  // 上一拍没跑完就丢弃新请求：一次总览+清单+顶条要发好几条 git 命令（真机实测
+  // 累计档 2s 级），并发叠起来会在跑任务时把 CPU 顶满（2026-11-25 用户报高 CPU）。
   let gitPaneTimer = 0;
   let gitPaneLastAt = 0;
+  let gitPaneBusy = false;
+  let gitPanePending = false;
   function refreshGitPane(immediate = false) {
     if (!rightPanelOpen || rpTab !== 'git') return;
+    if (gitPaneBusy) {
+      gitPanePending = true; // 在跑：记一笔，跑完补最后一拍（别丢收尾状态）
+      return;
+    }
     const run = async () => {
       gitPaneLastAt = Date.now();
-      const { id } = await resolveBaseline();
-      if (id) rvBaseline = id;
-      await loadGitOverview(id);
-      await loadReview(false, id);
-      refreshGit();
+      gitPaneBusy = true;
+      try {
+        const { id } = await resolveBaseline();
+        if (id) rvBaseline = id;
+        await loadGitOverview(id);
+        await loadReview(false, id);
+        refreshGit();
+      } finally {
+        gitPaneBusy = false;
+        if (gitPanePending) {
+          gitPanePending = false;
+          refreshGitPane();
+        }
+      }
     };
     const wait = 3000 - (Date.now() - gitPaneLastAt);
     if (immediate || wait <= 0) {
@@ -3417,8 +3464,31 @@
     const hit = rpPreviewCache[path];
     if (hit && !hit.loading && !hit.error && hit.content !== undefined && !force) return;
     rpSet(path, { loading: true, error: '', editing: false, draft: '', base: '', editNote: '', savedAt: '' });
-    // 图片/PDF/音视频走 /api/workspace/raw 直出渲染，不去拉文本（拉了必 400，白留一条控制台报错）
-    if (kind === 'image' || kind === 'pdf' || kind === 'media') {
+    // 图片/PDF 走 /api/workspace/raw 直出渲染，不去拉文本（拉了必 400，白留一条控制台报错）
+    if (kind === 'image' || kind === 'pdf') {
+      rpSet(path, { loading: false, content: '', error: '' });
+      return;
+    }
+    // 音视频先探一次：raw 明确的失败（文件不存在/越界/过大）必须显示出来。
+    // 只挂 <audio>/<video> 时 HTTP 400 是静默的——面板上只剩一个播不动的播放器，
+    // 用户只看到「播放不了」（2026-11-24 实锤：录音文件名被 PS 5.1 编码糊成乱码，
+    // 链接指向的名字不存在，400 被吞）。Range 0-0 只取 1 字节，代价可忽略。
+    if (kind === 'media') {
+      try {
+        const r = await fetch(`/api/workspace/raw?path=${encodeURIComponent(path)}`, { headers: { Range: 'bytes=0-0' } });
+        if (!r.ok) {
+          let msg = `HTTP ${r.status}`;
+          try {
+            const j = await r.json();
+            if (j && j.error) msg = j.error;
+          } catch {}
+          rpSet(path, { loading: false, content: '', error: msg });
+          return;
+        }
+      } catch (e) {
+        rpSet(path, { loading: false, content: '', error: `读取失败: ${e.message || e}` });
+        return;
+      }
       rpSet(path, { loading: false, content: '', error: '' });
       return;
     }
@@ -4747,12 +4817,16 @@
   // 气泡上出现「立即发送」按钮，点它 = 引导当前这一轮（并进去、不打断）。
   // 别的会话在跑不影响这里（每条会话各有自己的流）。
   async function send() {
+    // 编辑态：发送键 = 保存并重发（先停当前输出、截断到编辑点）
+    if (editTarget) return saveComposerEdit();
     const msg = input.trim();
     const atts = [...pendingAttachments];
-    const convs = [...pendingConvs];
+    // @会话 是输入框里的 token：用户删掉 token = 不引用（只剩 chip 的引用回答照发）
+    const convs = usedConvs(pendingConvs, msg);
     if (!msg && atts.length === 0 && convs.length === 0) return;
     const key = curKey();
     input = '';
+    refTokens = [];
     // F4：发送后清空是程序化赋值，不触发 input 事件，高度得手动回收。
     // **必须先 await tick()**：DOM 的 value 要等 tick 才刷成空，不等就量高度，
     // 量到的是清空前的长内容——框停在半截高（真机实测「长消息发出去输入框不收回」）。
@@ -5155,8 +5229,9 @@
                 });
               else if (d.ask_request)
                 // 阻塞式提问（ZCode AskUserQuestion 同款）：挂到当前流式消息上，
-                // 与审批共用输入框上方的 dock 槽位派生；回答经 /api/ask 回传给挂起中的工具
-                patch((m) => ({ ...m, question: { ...d.ask_request, answered: null, picked: [], other: '' } }));
+                // 与审批共用输入框上方的 dock 槽位派生；回答经 /api/ask 回传给挂起中的工具。
+                // 2026-11-25 起一次可带 1~4 题（ask_request.questions），作答草稿在 askUi。
+                patch((m) => ({ ...m, question: { ...d.ask_request, answered: null } }));
               else if (d.checkpoint) {
                 pushMsg(skey, { id: nextId(), role: 'cp', cp: d.checkpoint });
                 refreshDock(); // git 面板数据（基线/分支/脏数）更新
@@ -5218,9 +5293,15 @@
                 }
               }
               else if (d.api_usage) {
-                // 渠道实报只进「累计流量」账（平均缓存命中率行）；圆环不在这里改
+                // 渠道实报只进「累计流量」账（平均缓存命中率行）；单条请求的
+                // 命中率看回答详情的信息卡，不在这里重复展示
                 const prev = (usageBySession[skey] || {}).api || { prompt: 0, cached: 0 };
-                const api = { prompt: prev.prompt + (d.api_usage.prompt_tokens || 0), cached: prev.cached + (d.api_usage.cached_tokens || 0) };
+                const p = d.api_usage.prompt_tokens || 0;
+                const c = d.api_usage.cached_tokens || 0;
+                const api = {
+                  prompt: prev.prompt + p,
+                  cached: prev.cached + c,
+                };
                 usageBySession = {
                   ...usageBySession,
                   [skey]: { ctx: (usageBySession[skey] || {}).ctx || ctxUsage, api },
@@ -5630,7 +5711,7 @@
 
   async function rollbackMsg(m) {
     const key = curKey();
-    editingMsg = null;
+    editTarget = null;
     if (!(await confirmAsk(m.cp
       ? '回滚到这条消息？\n工作区文件会恢复到它发出前的检查点状态，这条和它之后的所有消息都会删除，不可恢复。'
       : '回滚到这条消息？\n这条消息没有文件基线记录（旧会话），只回滚对话、文件不动；这条和它之后的所有消息都会删除。'))) return;
@@ -5680,67 +5761,110 @@
     }
   }
 
-  async function deleteMsg(m) {
-    const key = curKey();
-    // 删除类纪律：不可恢复的删除先弹确认（「弹窗在哪」）。
-    // 只删点中的这条；同一问答的另一半保留（不许一问一答一起删）。
-    if (!(await confirmAsk('删除这条消息？\n只删这一条，同一问答里的回答会保留；删除后不可恢复，工作区文件不受影响。'))) return;
-    await ensureIdle(key);
-    try {
-      await truncateRequest(key, fileUserIndex(key, m), 'delete_user', '', contentText(m.content).trim().slice(0, 80));
-      await reloadSessionView(key);
-    } catch (e) {
-      pushMsg(key, { id: nextId(), role: 'error', content: `[删除失败] ${e.message || e}` });
+  // 单条「删除」按钮已撤（2026-11-30）：删除统一走多选，避免操作条误点。
+  // 保留后端 truncate 'delete_user' 链路给多选/其他入口复用。
+
+  /// 编辑并重发（2026-11-30 改版）：不再在气泡原位放输入框，而是把这条消息装回
+  /// 下方输入框——可以继续加图片、插 /能力、@上下文；发送 = 保存并重发，取消 = 还原。
+  async function beginEdit(m) {
+    if (editTarget) return; // 已在编辑一条：先保存或取消
+    // 编辑前的输入区快照：取消时原样还回去（草稿/附件/引用都不丢）
+    const backup = { input, atts: [...pendingAttachments], convs: [...pendingConvs], refs: [...refTokens] };
+    editTarget = { id: m.id, backup };
+    input = typeof m.content === 'string' ? m.content : '';
+    // 旧消息里的引用 token 当作菜单插入的引用整块显示（气泡里本来也是橙色）
+    refTokens = tokensIn(input);
+    pendingAttachments = [];
+    // 从文件恢复的引用块没有 token 字段：按正文里的 @对话· token 配回去，
+    // 否则编辑时 chip 会和正文 token 重复
+    pendingConvs = Array.isArray(m.convs) ? bindConvTokens(m.convs, input) : [];
+    await tick();
+    resetComposerHeight();
+    persistComposer(curKey());
+    if (composerInputEl) {
+      composerInputEl.focus();
+      const pos = input.length;
+      composerInputEl.setSelectionRange(pos, pos);
     }
+    // 附件（刷新后只剩 path，要读回 data 才能预览/继续追加/重发）后到；
+    // 期间被取消或切走会话就丢弃
+    const atts = await attachmentsForComposer(m.attachments || []);
+    if (editTarget && editTarget.id === m.id) pendingAttachments = atts;
   }
 
-  function beginEdit(m) {
-    // 引用 chip 跟着这条走：编辑框里只有原话，重发时再把引用块拼回去
-    editingMsg = { id: m.id, text: m.content, attachments: m.attachments || [], convs: m.convs || [] };
-  }
-
-  /// 消息上的附件 → 可发送的附件对象（编辑重发用）：本轮消息自带 data；
-  /// 刷新/重开后只剩 path，按 path 从工作区把文件读回来（2026-11-10）
-  async function attachmentsForSend(list) {
+  /// 消息附件 → 输入框附件对象：刷新/重开后只剩 path，按 path 读回 data
+  /// （预览、继续追加、重发都靠它；本轮消息自带 data 的直接用）。
+  async function attachmentsForComposer(list) {
     const out = [];
     for (const a of list || []) {
-      if (a.data) {
-        out.push({ name: a.name, mime: a.mime, data: a.data });
-        continue;
+      let data = a.data || '';
+      if (!data && a.path) {
+        try {
+          const r = await fetch('/api/workspace/raw?path=' + encodeURIComponent(a.path));
+          if (r.ok) {
+            const blob = await r.blob();
+            data = await new Promise((res) => {
+              const fr = new FileReader();
+              fr.onload = () => res(String(fr.result || ''));
+              fr.onerror = () => res('');
+              fr.readAsDataURL(blob);
+            });
+          }
+        } catch {}
       }
-      if (!a.path) continue;
-      try {
-        const r = await fetch('/api/workspace/raw?path=' + encodeURIComponent(a.path));
-        if (!r.ok) continue;
-        const blob = await r.blob();
-        const dataUrl = await new Promise((res) => {
-          const fr = new FileReader();
-          fr.onload = () => res(String(fr.result || ''));
-          fr.onerror = () => res('');
-          fr.readAsDataURL(blob);
-        });
-        if (dataUrl) out.push({ name: a.name, mime: a.mime || blob.type, data: dataUrl });
-      } catch {}
+      if (!data) continue;
+      const b64 = String(data).split(',')[1] || '';
+      out.push({
+        name: a.name || 'attachment',
+        mime: a.mime || 'application/octet-stream',
+        size: a.size || Math.round(b64.length * 0.75),
+        data,
+        path: a.path,
+      });
     }
     return out;
   }
 
-  async function saveEdit() {
+  /// 取消编辑：输入区还原成进入编辑前的内容（编辑目标本身不动）。
+  function cancelComposerEdit() {
+    if (!editTarget) return;
+    const b = editTarget.backup;
+    input = b.input;
+    refTokens = b.refs || [];
+    pendingAttachments = b.atts;
+    pendingConvs = b.convs;
+    editTarget = null;
+    tick().then(() => {
+      resetComposerHeight();
+      persistComposer(curKey());
+      if (composerInputEl) composerInputEl.focus();
+    });
+  }
+
+  /// 发送键在编辑态 = 保存并重发：先停掉正在跑的输出，截断到这条之前，
+  /// 再按输入框当前内容（文字/附件/引用）重新发一轮。
+  async function saveComposerEdit() {
     const key = curKey();
-    const text = (editingMsg?.text || '').trim();
-    const target = (sessionMsgs[key] || []).find((x) => x.id === editingMsg?.id);
-    const wasPinned = chatPinned;
-    // 点保存这一刻的视口就是标准：编辑框收起、截断、重发全过程都用它
-    if (!wasPinned) beginScrollFreeze(key);
-    // 编辑重发不能把附件/引用对话丢掉（2026-11-10 / 2026-11-16）：跟着这条一起重发
-    const atts = await attachmentsForSend(editingMsg?.attachments || target?.attachments || []);
-    const convs = (editingMsg?.convs || target?.convs || []).slice();
-    editingMsg = null;
-    if (!text || !target) {
-      scrollFreeze = null;
-      scrollSpacerPx = 0;
+    const target = (sessionMsgs[key] || []).find((x) => x.id === editTarget?.id);
+    const text = input.trim();
+    const atts = pendingAttachments.map((a) => ({ name: a.name, mime: a.mime, data: a.data }));
+    const convs = usedConvs(pendingConvs, text);
+    if (!target) {
+      editTarget = null;
       return;
     }
+    if (!text && !atts.length && !convs.length) return; // 空的先不发
+    const wasPinned = chatPinned;
+    // 点发送这一刻的视口就是标准：输入框收起、截断、重发全过程都用它
+    if (!wasPinned) beginScrollFreeze(key);
+    editTarget = null;
+    input = '';
+    refTokens = [];
+    pendingAttachments = [];
+    pendingConvs = [];
+    await tick();
+    resetComposerHeight();
+    persistComposer(key);
     await ensureIdle(key);
     try {
       await truncateRequest(key, fileUserIndex(key, target), 'rollback', '', contentText(target.content).trim().slice(0, 80));
@@ -5759,7 +5883,7 @@
       } else if (scrollFreeze) {
         scrollFreeze = null;
       }
-      // 编辑后的文本走正常发送路（时间戳/流式/落盘全在既有链路上）
+      // 编辑后的内容（含新加的附件/能力/上下文）走正常发送路
       await deliver(key, text, atts, { convs });
     } catch (e) {
       scrollFreeze = null;
@@ -5771,7 +5895,7 @@
   function enterSelect() {
     msgSelectMode = true;
     msgSelected = [];
-    editingMsg = null;
+    editTarget = null;
   }
   function exitSelect() {
     msgSelectMode = false;
@@ -5788,21 +5912,24 @@
     toggleSelect(m.id);
   }
 
-  // 勾选消息 → (role, content) 目标表（多选精确删除：勾谁删谁，不连带问答对另一方）
+  // 勾选消息 → 会话文件里的 (role, content) 目标表（多选精确删除：勾谁删谁，
+  // 不连带问答对另一半）。目标按视图顺序发、多步回答按正文段拆成多条——
+  // 见 lib/chat.js 的 deleteTargetsFromView（单测兜底）。
   function selectedDeleteTargets() {
-    const arr = sessionMsgs[curKey()] || [];
-    return msgSelected
-      .map((id) => arr.find((m) => m.id === id))
-      .filter((m) => m && m.role === 'user' ? !m.queued : m && m.role === 'assistant')
-      .map((m) => ({ role: m.role, content: m.content || '' }));
+    return deleteTargetsFromView(sessionMsgs[curKey()] || [], msgSelected);
   }
 
   async function deleteSelected() {
     const key = curKey();
+    const arr = sessionMsgs[key] || [];
     const targets = selectedDeleteTargets();
     if (!targets.length) return;
+    // 确认文案按「勾了几条」说话：多步回答一个气泡在文件里是多条目标
+    const selCount = msgSelected.filter((id) =>
+      arr.some((m) => m && m.id === id && (m.role === 'assistant' || (m.role === 'user' && !m.queued)))
+    ).length;
     // 删除类纪律：不可恢复的删除先弹确认（只删勾选的，文件不动）
-    if (!(await confirmAsk(`删除所选的 ${targets.length} 条消息？\n只删勾选的这些，问答对里的另一半不连带；删除后不可恢复，工作区文件不受影响。`))) return;
+    if (!(await confirmAsk(`删除所选的 ${selCount} 条消息？\n只删勾选的这些，问答对里的另一半不连带；删除后不可恢复，工作区文件不受影响。`))) return;
     await ensureIdle(key);
     try {
       const r = await fetch('/api/sessions/truncate', {
@@ -6038,7 +6165,10 @@
           tools_schema: su.tools_schema || 0,
         },
       },
-      api: { prompt: su.api_prompt || 0, cached: su.api_cached || 0 },
+      api: {
+        prompt: su.api_prompt || 0,
+        cached: su.api_cached || 0,
+      },
     };
   }
 
@@ -6830,24 +6960,44 @@
     .filter((m) => m.question && m.question.answered === null)
     .map((m) => m.question);
 
-  // 提问卡的本地勾选/自由输入状态（按提问 id 存，直接改消息对象不触发 Svelte 更新）
+  // 提问卡的本地作答状态（按提问 id 存）：多题时 items 按题序一份草稿，
+  // 单题取 items[0]；idx = 当前正在看的题。直接改对象不触发 Svelte 更新。
   let askUi = {};
+  const askSending = new Set();
+  function askQs(q) {
+    return Array.isArray(q.questions) && q.questions.length ? q.questions : [q];
+  }
   function askUiOf(q) {
-    return askUi[q.id] || { picked: [], other: '' };
+    const cur = askUi[q.id];
+    if (cur) return cur;
+    return { idx: 0, items: askQs(q).map(() => ({ picked: [], other: '' })) };
   }
-  function setAskUi(id, patch) {
-    askUi = { ...askUi, [id]: { ...(askUi[id] || { picked: [], other: '' }), ...patch } };
+  function setAskIdx(q, idx) {
+    const cur = askUiOf(q);
+    askUi = { ...askUi, [q.id]: { ...cur, idx } };
   }
-  function pickAskOption(q, label) {
-    const ui = askUiOf(q);
-    if (q.multiSelect) {
-      const picked = ui.picked.includes(label) ? ui.picked.filter((x) => x !== label) : [...ui.picked, label];
-      setAskUi(q.id, { picked });
+  function setAskItem(q, i, patch) {
+    const cur = askUiOf(q);
+    const items = cur.items.map((it, j) => (j === i ? { ...it, ...patch } : it));
+    askUi = { ...askUi, [q.id]: { ...cur, items } };
+  }
+  function pickAskOption(q, label, item = 0) {
+    const qs = askQs(q);
+    const it = askUiOf(q).items[item] || { picked: [], other: '' };
+    if ((qs[item] || qs[0]).multiSelect) {
+      const picked = it.picked.includes(label) ? it.picked.filter((x) => x !== label) : [...it.picked, label];
+      setAskItem(q, item, { picked });
+    } else if (qs.length === 1) {
+      answerAsk(q, { selected: [label] }); // 单题保持一键作答
     } else {
-      answerAsk(q, { selected: [label] });
+      setAskItem(q, item, { picked: [label] }); // 多题先选，切下一题/最后提交
     }
   }
   async function answerAsk(q, payload) {
+    // 防连点：同一个提问只允许一次 POST 在飞（后端 decide 是一次性消费，
+    // 第二个请求会 404 并被误判成提交失败、把卡恢复出来）
+    if (askSending.has(q.id)) return;
+    askSending.add(q.id);
     // 乐观收卡；后端确认后再把回答记录挂回时间线的 ask 工具卡（失败回滚 + 人话提示）
     updMsgs(curKey(), (a) =>
       a.map((m) => (m.question && m.question.id === q.id ? { ...m, question: { ...m.question, answered: payload } } : m))
@@ -6865,13 +7015,30 @@
         a.map((m) => (m.question && m.question.id === q.id ? { ...m, question: { ...m.question, answered: null } } : m))
       );
       pushMsg(curKey(), { id: nextId(), role: 'error', content: `[回答提交失败，已恢复待回答] ${e}` });
+    } finally {
+      askSending.delete(q.id);
     }
   }
-  function submitAskOther(q) {
-    const ui = askUiOf(q);
-    const other = (ui.other || '').trim();
+  function submitAskOther(q, item = 0) {
+    const it = askUiOf(q).items[item] || { picked: [], other: '' };
+    const other = (it.other || '').trim();
     if (!other) return;
-    answerAsk(q, { selected: q.multiSelect ? ui.picked : [], other });
+    const qs = askQs(q);
+    answerAsk(q, { selected: (qs[item] || qs[0]).multiSelect ? [...it.picked] : [], other });
+  }
+  // 多题卡整组提交：按题序组装 answers（没答的题是空 selected+other，后端按跳过处理）
+  function submitAskAll(q) {
+    const ui = askUiOf(q);
+    const answers = askQs(q).map((_, i) => {
+      const it = ui.items[i] || { picked: [], other: '' };
+      return { selected: [...it.picked], other: (it.other || '').trim() };
+    });
+    answerAsk(q, { answers });
+  }
+  // 多题卡回车 = 下一题；最后一题 = 提交整组
+  function nextAsk(q, idx) {
+    if (idx >= askQs(q).length - 1) submitAskAll(q);
+    else setAskIdx(q, idx + 1);
   }
 
   // —— 主题系统（深/浅/跟随系统）——
@@ -8701,7 +8868,7 @@
   /// 把当前输入区存到 key 名下；空输入 = 删除该会话的草稿。
   function persistComposer(key) {
     const map = composerMap();
-    const entry = { text: input, atts: pendingAttachments, convs: pendingConvs, ts: Date.now() };
+    const entry = { text: input, atts: pendingAttachments, convs: pendingConvs, refs: refTokens, ts: Date.now() };
     const empty = !entry.text.trim() && !entry.atts.length && !entry.convs.length;
     if (empty) {
       if (map[key]) {
@@ -8713,7 +8880,7 @@
     try {
       localStorage.setItem(COMPOSER_KEY, JSON.stringify({ ...map, [key]: entry }));
     } catch {
-      map[key] = { text: entry.text, atts: [], convs: entry.convs, dropped: entry.atts.length, ts: entry.ts };
+      map[key] = { text: entry.text, atts: [], convs: entry.convs, refs: entry.refs, dropped: entry.atts.length, ts: entry.ts };
       composerWrite(map);
     }
   }
@@ -8722,8 +8889,12 @@
     const map = composerMap();
     const e = map[key];
     input = e && typeof e.text === 'string' ? e.text : '';
+    // 草稿里的引用 token（菜单插入的整块引用）跟着恢复；老草稿没这个字段就不上色
+    refTokens = e && Array.isArray(e.refs) ? pruneRefTokens(e.refs, input) : [];
     pendingAttachments = e && Array.isArray(e.atts) ? e.atts : [];
-    pendingConvs = e && Array.isArray(e.convs) ? e.convs : [];
+    // 草稿里可能只有 token 正文 + 旧格式引用条目（编辑中途保存过）：配回 token，
+    // 避免恢复后 chip 和正文 token 重复引用
+    pendingConvs = e && Array.isArray(e.convs) ? bindConvTokens(e.convs, input) : [];
     if (e && e.dropped) {
       // 不能在这里直接 pushMsg：会话消息还没载入时 push 会建出一个「只有通知」的数组，
       // loadSession 见到 sessionMsgs[key] 已存在就不再从文件重建——历史会整个不显示。
@@ -8741,6 +8912,8 @@
     // 子代理回看面板按对话归属：切走就收，不跨对话常驻
     if (prev !== next) subagentPanelOpen = false;
     if (!skipComposer && prev !== next) {
+      // 编辑态跟着会话走：切走就退出编辑（输入区按草稿保存，编辑目标消息不动）
+      editTarget = null;
       persistComposer(prev);
       restoreComposer(next);
       // 电脑操作流水按会话存放（computerLogBySession）：切走自然收起，切回还在。
@@ -9009,7 +9182,7 @@
       <!-- 2026-11-15 阶段 C：聊天区消息渲染抽成 lib/chatview/ChatMessages.svelte（启动失败行/
            空态引导/气泡/过程块/思考回放/工具卡/压缩标记/附件视频降级/多选/编辑态）。滚动壳
            （chat-body）与「回到底部」留根——钉底/估位/滚动锚定是根上的滚动状态机；折叠开合/
-           跟随态/滚动容器 els/视频降级是组件私有随之走。动作事件上行；editingMsg 走共享对象。
+           跟随态/滚动容器 els/视频降级是组件私有随之走。动作事件上行。
            聊天样式本轮留在根上以 :global 命中组件内容（类名全 app 唯一不碰撞），后续再机械下沉。 -->
       <ChatMessages
         messageChunks={messageChunks}
@@ -9017,17 +9190,13 @@
         startupError={startupError}
         msgSelectMode={msgSelectMode}
         msgSelected={msgSelected}
-        editingMsg={editingMsg}
         nowTick={nowTick}
         tailCompactMarker={tailCompactMarker}
         scrollSpacerPx={scrollSpacerPx}
         on:selectrow={(e) => selectRow(e.detail)}
-        on:saveedit={saveEdit}
-        on:editcancel={() => (editingMsg = null)}
         on:rollback={(e) => rollbackMsg(e.detail)}
         on:beginedit={(e) => beginEdit(e.detail)}
         on:fork={(e) => forkMsg(e.detail)}
-        on:delete={(e) => deleteMsg(e.detail)}
         on:enterselect={enterSelect}
         on:quote={(e) => quoteAnswer(e.detail)}
         on:sendnow={(e) => sendNow(e.detail.id, e.detail.mode)}
@@ -9090,6 +9259,15 @@
         </div>
       {/if}
       <div class="composer">
+        {#if editTarget}
+          <!-- 编辑并重发改到输入框（2026-11-30）：可以继续加图片、插 /能力、@上下文；
+               发送键 = 保存并重发，取消还原编辑前的输入区 -->
+          <div class="composer-edit-bar">
+            <span class="composer-edit-dot"></span>
+            <span class="composer-edit-text">正在编辑消息 · 发送 = 保存并重发（会先停止正在跑的输出）</span>
+            <button class="composer-edit-cancel" on:click={cancelComposerEdit}>取消</button>
+          </div>
+        {/if}
         <!-- 2026-11-15 阶段 B：输入栏抽成 lib/composer/ 五组件（todo dock / 审批+提问 dock /
              附件+引用对话+已引导 chips / 高亮输入区 / 左右工具条）。状态簇全留根——菜单互斥
              （closeBarMenus + 全局点外收起）、发送流、审批流、模型/思考切换、上下文派生都在根上；
@@ -9108,9 +9286,12 @@
           pendingQuestions={pendingQuestions}
           askUi={askUi}
           on:decide={(e) => decideApproval(e.detail.id, e.detail.allow, e.detail.always)}
-          on:pickopt={(e) => pickAskOption(e.detail.q, e.detail.label)}
-          on:setui={(e) => setAskUi(e.detail.id, e.detail.patch)}
-          on:submitother={(e) => submitAskOther(e.detail)}
+          on:pickopt={(e) => pickAskOption(e.detail.q, e.detail.label, e.detail.item ?? 0)}
+          on:setui={(e) => setAskItem(e.detail.q, e.detail.item ?? 0, e.detail.patch)}
+          on:submitother={(e) => submitAskOther(e.detail.q, e.detail.item ?? 0)}
+          on:setidx={(e) => setAskIdx(e.detail.q, e.detail.idx)}
+          on:next={(e) => nextAsk(e.detail.q, e.detail.idx)}
+          on:submitall={(e) => submitAskAll(e.detail.q)}
           on:answer={(e) => answerAsk(e.detail.q, e.detail.payload)}
         />
         <ComposerChips
@@ -9130,7 +9311,11 @@
           bind:inputEl={composerInputEl}
           bind:hlEl={composerHlEl}
           on:key={(e) => handleKey(e.detail)}
-          on:inputev={(e) => autoRows(e.detail)}
+          on:inputev={(e) => {
+            autoRows(e.detail);
+            // 输入变了：已经不在文本里的菜单引用 token 不再算引用
+            refTokens = pruneRefTokens(refTokens, e.detail?.target?.value ?? input);
+          }}
           on:scrollev={syncComposerHl}
           on:paste={(e) => handlePaste(e.detail)}
         />
@@ -9412,6 +9597,8 @@
                   on:startedit={(e) => startEditPreview(e.detail)}
                   on:refresh={(e) => loadPreview(e.detail, true)}
                   on:draft={(e) => rpSet(t.path, { draft: e.detail })}
+                  on:mediaerror={() =>
+                    rpSet(t.path, { error: '浏览器解不了这个音视频（编码不支持或文件已损坏）；可转成 mp3 / m4a 再预览' })}
                 />
               {:else if t.kind === 'ext'}
                 <!-- 2026-11-15 阶段 A-4：插件 dock 标签抽成组件（插件桥留根；iframe 元素
@@ -9796,7 +9983,7 @@
             <div class="trace-empty">加载中…</div>
           {:else}
             {#each ctxFiles.filter((f) => !ctxQuery || f.toLowerCase().includes(ctxQuery.toLowerCase())) as f (f)}
-              <button class="ctx-file" on:click={() => pickCtxFile(f)}>{f}</button>
+              <button class="ctx-file" on:click={() => pickCtxFile(f)}><span class="ctx-file-at">@</span>{f}</button>
             {:else}
               <div class="menu-empty">没有匹配的文件</div>
             {/each}
@@ -10033,16 +10220,15 @@
     background: color-mix(in srgb, var(--g1) 72%, transparent);
     border-color: color-mix(in srgb, var(--g2) 50%, transparent);
   }
-  :global(body.has-wallpaper) .composer {
-    background: color-mix(in srgb, var(--g2) 72%, transparent);
-  }
+  /* 输入框外壳已统一用 --glass-float（92%），壁纸下不再单独降透明度 */
   :global(body.has-wallpaper) :global(.process),
   :global(body.has-wallpaper) :global(.tool-detail),
-  :global(body.has-wallpaper) :global(.approval-box),
-  :global(body.has-wallpaper) :global(.ctx-card) {
+  :global(body.has-wallpaper) :global(.approval-box) {
     background: color-mix(in srgb, var(--g1) 66%, transparent);
     border-color: color-mix(in srgb, var(--g3) 50%, transparent);
   }
+  /* 上下文明细卡是浮层，跟模型/思考下拉同一块浮层底（--glass-float 92%）：
+     之前被并进上面这组 66% 的正文面板，壁纸下比旁边的下拉透一大截（2026-11-25 用户实锤） */
   /* 右侧产物/预览面板：整块 g0 实色，之前漏了壁纸半透明，表现为"改了内部元素透明度还是黑" */
   :global(body.has-wallpaper) .right-panel {
     background: color-mix(in srgb, var(--g0) 60%, transparent);
@@ -10808,8 +10994,8 @@
     color: var(--g6);
   }
   :global(.msg-att-file .att-ico) {
-    vertical-align: -2px;
-    margin-right: 2px;
+    vertical-align: 0;
+    margin: 0;
   }
 
   :global(.approval-kicker) {
@@ -11258,40 +11444,6 @@
     cursor: pointer;
     /* 整行点击负责勾选：复选框只做指示，避免 label/change + 行 click 双触发 */
     pointer-events: none;
-  }
-  :global(.edit-box) {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    width: 78%;
-  }
-  :global(.edit-area) {
-    width: 100%;
-    background: transparent;
-    color: var(--g7);
-    border: 1.5px solid var(--g3);
-    border-radius: 8px;
-    padding: 8px 10px;
-    font-size: 13.5px;
-    line-height: 1.55;
-    resize: vertical;
-    min-height: 64px;
-    box-sizing: border-box;
-    font-family: inherit;
-  }
-  :global(.edit-actions) {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  :global(.edit-hint) {
-    font-size: 11px;
-    color: var(--g4);
-  }
-  :global(.edit-att-hint) {
-    margin: 2px 0 6px;
-    font-size: 11.5px;
-    color: var(--g5);
   }
   .select-bar {
     display: flex;
@@ -11871,9 +12023,23 @@
   :global(.msg-attachments) {
     display: flex;
     flex-wrap: wrap;
+    align-items: flex-start; /* 换行后按各自内容高排：图片同一行的文件条不被拉成同高的大空块 */
     justify-content: flex-end; /* 用户消息整体靠右，附件也要贴右缘 */
     gap: 8px;
     margin-bottom: 6px;
+  }
+  /* 图片/视频与文档混排：图片保持缩略图尺寸；文件条仍是原来的一行 chip，
+     只保证不被同一行的图片拉高（容器 align-items: flex-start） */
+  :global(.msg-attachments.att-mixed > .msg-att-img),
+  :global(.msg-attachments.att-mixed > .msg-att-video) {
+    flex: 0 0 170px;
+    max-width: 170px;
+    height: 118px;
+    box-sizing: border-box;
+    object-fit: contain; /* 缩略图保留整张图，裁掉的内容没法从缩略图看出来 */
+    border-radius: 8px;
+    border: 1px solid var(--veil);
+    background: var(--g0);
   }
   :global(.msg-att-img) {
     max-width: 280px;
@@ -11895,11 +12061,23 @@
     border-radius: 6px;
   }
   :global(.msg-att-file) {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    max-width: 100%;
     font-size: 12px;
     color: var(--tint-blue-fg);
     padding: 4px 8px;
     background: var(--veil);
     border-radius: 4px;
+  }
+  /* 文件名固定一行，放不下就省略：文件名长度不再把文件条撑成两行 */
+  :global(.msg-att-file .att-fname) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   /* 解码兜底的文件条是按钮（点击系统播放器打开）：重置按钮外观，hover 提亮 */
   :global(.msg-att-file-act) {
@@ -12374,7 +12552,9 @@
     box-sizing: border-box;
   }
   .composer {
-    background: color-mix(in srgb, var(--g2) 55%, transparent);
+    /* 输入框外壳跟菜单/上下文明细卡同一档浮层玻璃（2026-11-27）：原来是 55%，
+       壁纸下比周围的卡片透一大截；统一到 --glass-float 92% 不再单独调 */
+    background: var(--glass-float);
     border: 1.5px solid var(--g3);
     border-radius: 16px;
     padding: 6px 12px 10px;
@@ -12384,6 +12564,42 @@
   .composer:focus-within {
     border-color: var(--g6);
     box-shadow: none;
+  }
+  /* 编辑并重发：输入框顶部的「正在编辑」条 */
+  .composer-edit-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 2px 6px;
+    font-size: 12px;
+    color: var(--brand-text);
+  }
+  .composer-edit-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--brand-text);
+    flex: none;
+  }
+  .composer-edit-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-edit-cancel {
+    flex: none;
+    border: 1px solid color-mix(in srgb, var(--brand-text) 45%, transparent);
+    background: transparent;
+    color: var(--brand-text);
+    border-radius: 999px;
+    padding: 2px 10px;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .composer-edit-cancel:hover {
+    background: color-mix(in srgb, var(--brand-text) 12%, transparent);
   }
   /* @ 弹窗的 对话/文件 页签 */
   .ctx-tabs {
@@ -12401,10 +12617,11 @@
     cursor: pointer;
   }
   .ctx-tab.active {
-    /* 选中口径统一（2026-11-12）：橙字高亮，无底色无描边；底色模式铺 --sel-bg */
+    /* 选中口径（2026-11-30 用户：选中态也要有边框）：橙字 + 同色系描边；
+       底色模式（--sel-bg 非透明）照旧铺底 */
     background: var(--sel-bg);
     color: var(--sel-fg);
-    border-color: transparent;
+    border-color: color-mix(in srgb, var(--sel-fg) 50%, transparent);
     font-weight: 600;
   }
   /* 对话行：块级上下两行——标题一行（超长省略），
@@ -12501,6 +12718,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* 「添加上下文 → 文件」行首的 @ 标记：与能力菜单的 / 标记同口径 */
+  .ctx-file-at {
+    display: inline-block;
+    width: 14px;
+    color: var(--g5);
   }
   /* 对话行用正文字体（列表是会话标题不是代码路径） */
   .ctx-file:hover {

@@ -9,6 +9,10 @@
   export let pendingAttachments = [];
   export let pendingConvs = [];
   export let guidedList = []; // 当前会话的已引导行（根上按 guided[curKey()] 传）
+
+  // 2026-11-30：@会话 改成插进输入框的 token（与 @文件 同一套引用），不再占
+  // 上方 chip；这里只渲染「引用回答」（chip）与旧草稿里没有 token 的对话引用。
+  $: chipConvs = pendingConvs.filter((cv) => cv.kind === 'quote' || !cv.token);
 </script>
 
                   {#if pendingAttachments.length > 0}
@@ -43,9 +47,9 @@
             {/each}
           </div>
         {/if}
-        {#if pendingConvs.length > 0}
+        {#if chipConvs.length > 0}
           <div class="composer-attachments">
-            {#each pendingConvs as cv}
+            {#each chipConvs as cv}
               <!-- kind='quote' = 引用某条回答（与引用对话同一套 chip/发送拼块） -->
               <div
                 class="att-chip conv-chip"
@@ -185,6 +189,14 @@
   }
   .att-del:hover {
     color: var(--tint-red-fg);
+  }
+  /* 引用对话/回答的 chip：文字与图标跟随品牌橙（2026-11-30 用户：对话文字
+     要是橙色的，不是蓝色的）——与输入框里的 /引用、@引用 强调色同一口径 */
+  .conv-chip {
+    color: var(--brand-text);
+  }
+  .conv-chip .att-ico {
+    color: var(--brand-text);
   }
   .conv-chip .att-name {
     max-width: 200px;

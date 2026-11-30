@@ -574,33 +574,45 @@ fn builtin_tools() -> Vec<ToolSpec> {
             }),
             danger_level: 0,
         },
-        // 阻塞式提问（ZCode AskUserQuestion 同款，2026-11-03）：挂起等用户决策。
-        // 与审批门并存不混淆：审批是权限闸（这里不涉及），提问是方案决策。
+        // 阻塞式提问（ZCode AskUserQuestion 同款，2026-11-03；2026-11-25 补齐 1~4 题）：
+        // 挂起等用户决策。与审批门并存不混淆：审批是权限闸（这里不涉及），提问是方案决策。
         ToolSpec {
             name: "ask",
-            description: "需要用户决策时才用：提出一个带 2~4 个选项的问题并挂起等待回答，用户也可以选 Other 自由输入。只用于「答案会改变你接下来做什么」的决策——有惯例默认值或能自己查证的事别问，选明显合理的做法并在回答里说明。推荐选项放第一个并在 label 末尾加「（推荐）」。仅当选项不互斥时才开 multiSelect。",
+            description: "需要用户决策时才用：一次提出 1~4 个问题（每题 2~4 个选项）并挂起等待回答，用户也可以选 Other 自由输入、或跳过不答。只用于「答案会改变你接下来做什么」的决策——有惯例默认值或能自己查证的事别问，选明显合理的做法并在回答里说明。相关的几件事一次问完（1~4 题），别拆成多次调用；题目文本必须互不相同。推荐选项放第一个并在 label 末尾加「（推荐）」。仅当某题选项不互斥时才给该题开 multiSelect。",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "question": { "type": "string", "description": "完整问题，具体、以问号结尾" },
-                    "header": { "type": "string", "description": "问题的超短标签（≤12 字），显示为小徽标，如「认证方式」" },
-                    "options": {
+                    "questions": {
                         "type": "array",
-                        "minItems": 2,
+                        "minItems": 1,
                         "maxItems": 4,
+                        "description": "1~4 个要问用户的问题（一次问完，别分多次调用；题目文本互不相同）",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "label": { "type": "string", "description": "选项显示文字（简洁 1~5 个词）" },
-                                "description": { "type": "string", "description": "选项含义/后果的一句话说明" }
+                                "question": { "type": "string", "description": "完整问题，具体、以问号结尾" },
+                                "header": { "type": "string", "description": "问题的超短标签（≤12 字），显示为小徽标，如「认证方式」" },
+                                "options": {
+                                    "type": "array",
+                                    "minItems": 2,
+                                    "maxItems": 4,
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "label": { "type": "string", "description": "选项显示文字（简洁 1~5 个词）" },
+                                            "description": { "type": "string", "description": "选项含义/后果的一句话说明" }
+                                        },
+                                        "required": ["label", "description"]
+                                    },
+                                    "description": "该题的 2~4 个互斥选项（该题 multiSelect 时可多选）；不要自带 Other，界面自动提供"
+                                },
+                                "multiSelect": { "type": "boolean", "description": "true=该题允许多选；默认单选" }
                             },
-                            "required": ["label", "description"]
-                        },
-                        "description": "2~4 个互斥选项（multiSelect 时可多选）；不要自带 Other，界面自动提供"
-                    },
-                    "multiSelect": { "type": "boolean", "description": "true=允许多选；默认单选" }
+                            "required": ["question", "options"]
+                        }
+                    }
                 },
-                "required": ["question", "options"]
+                "required": ["questions"]
             }),
             danger_level: 0,
         },

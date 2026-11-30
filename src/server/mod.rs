@@ -44,7 +44,7 @@ pub(crate) use crate::{
 pub(crate) use crate::config::AgentConfig;
 pub(crate) use crate::core::agent::{self, AgentEvent, LoopOutcome};
 
-mod chat;
+pub(crate) mod chat; // 截图落盘要调用 ensure_attachments_ignored（core/agent/image_replay）
 pub(crate) mod attachments; // 输入框附件用系统程序打开（文档类预览兜底，2026-11-10）
 mod client_log; // 前端未捕获异常 / Promise 拒绝上报（2026-11-13 埋点补齐）
 pub(crate) mod auth;

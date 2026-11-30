@@ -84,6 +84,8 @@
 | `settings.channel_changed` | 配置渠道地址变更，模型清单作废 | `base_url` |
 | `approval.requested` | 工具调用待审批 | `id`、`tool` |
 | `approval.decided` | 审批决定 | `id`、`approved` |
+| `ask.requested` | 阻塞式提问已推给界面，等用户作答（2026-11-25 补登记；一次 1~4 题） | `id`、`count`（题数）、`question`（首题题面） |
+| `ask.answered` | 用户已作答/跳过提问 | `id`、`answered`（已答题数）、`skipped`（跳过的题数） |
 | `context.compacted` | 上下文超预算触发裁剪 | `step`、`archived_tools`、`folded_messages`、`tokens_before`、`tokens_after` |
 | `checkpoint.created` | 影子仓库检查点已提交 | `id`、`ts`、`reason`（任务起点/工具名+参数头/任务结束快照）|
 | `checkpoint.restored` | 撤销：回退检查点之后 agent 改过的文件 | `id` |

@@ -281,12 +281,14 @@ pub(crate) async fn run_headless_inner(
     } else {
         std::path::PathBuf::from(&ws_override)
     };
-    // 历史：被唤醒的已有会话接着自己的上下文跑；新会话就是这一条消息
-    let mut history = state
-        .session
-        .get(&session_id)
-        .map(|f| f.messages)
+    // 历史：被唤醒的已有会话接着自己的上下文跑；新会话就是这一条消息。
+    // 文件一次读出：消息 + 首轮 brief 的持久副本（2026-11-30 缓存前缀修复）
+    let session_file = state.session.get(&session_id);
+    let mut history = session_file
+        .as_ref()
+        .map(|f| f.messages.clone())
         .unwrap_or_default();
+    let stored_brief = session_file.as_ref().and_then(|f| f.brief.clone());
     history.push(json!({ "role": "user", "content": message }));
     // 静默压缩视图：会话文件里的 compact 记录 → 请求侧「摘要 + 尾段」
     let compact_view = state
@@ -296,9 +298,12 @@ pub(crate) async fn run_headless_inner(
         .map(|r| crate::compact::CompactView::from_record(&r));
     let ch = assemble_turn_channels(&state, &s, &active_cfg, eff_model, &req.base_url, &req.api_key);
     let system_prompt = turn_system_prompt(&state, &ch.primary, &pinned_ws).await;
-    // 新会话第一轮：项目现状 brief 并进首条 user 消息（不进系统提示，保缓存前缀，
-    // 与 /api/chat 同一路径——见 turn.rs 的 inject_brief_into_first_user 纪律注释）
-    let brief = first_turn_brief(&state, &session_id, &pinned_ws).await;
+    // 首轮「项目现状」brief：首次算出后随会话落盘持久化；后续唤醒从存储重放同一段
+    //（与 /api/chat 同一路径，见 turn.rs 的 inject_brief_into_first_user 纪律注释）
+    let brief = match stored_brief.filter(|b| !b.trim().is_empty()) {
+        Some(b) => b,
+        None => first_turn_brief(&state, &session_id, &pinned_ws).await,
+    };
     inject_brief_into_first_user(&mut history, &brief);
 
     let mut notices = ch.notices.clone();
@@ -484,10 +489,11 @@ pub(crate) async fn run_headless_inner(
                     // 用户的原话不许被系统注入污染
                     agent::AgentEvent::Snapshot { messages } => {
                         let mut messages = messages;
-                        crate::server::chat::strip_brief_from_first_user(&mut messages);
+                        crate::server::chat::strip_brief_from_first_user(&mut messages, &brief);
                         *col_task.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = messages.clone();
-                        // 会话归属用本轮钉住的工作区（不再依赖被抢改的全局根）
-                        if let Err(e) = session_mgr.save_with_workspace(&sid, &messages, None, Some(&pinned_ws)) {
+                        // 会话归属用本轮钉住的工作区（不再依赖被抢改的全局根）；
+                        // brief 一起持久化（后续唤醒重放同一段，保缓存前缀）
+                        if let Err(e) = session_mgr.save_with_workspace_brief(&sid, &messages, None, Some(&pinned_ws), Some(&brief)) {
                             observability::event(
                                 EventType::Error,
                                 json!({ "message": format!("会话落盘失败: {e}") }),

@@ -278,29 +278,71 @@ pub(crate) fn inject_brief_into_first_user(messages: &mut [Value], brief: &str) 
 /// 显示的必须是用户的原话——brief 拼进消息后随 Snapshot 落进会话文件，用户过会
 /// 重开对话就看见自己的提问后面拖着一截系统注入（2026-10-26 真机实测「提示词
 /// 消息自己变了」）。运行中的轮次上下文不动（保缓存前缀），只在持久化边界剥离。
-pub(crate) fn strip_brief_from_first_user(messages: &mut [Value]) {
+///
+/// **必须逐字节可逆**（2026-11-30）：brief 已随会话文件持久化，下一轮从这个剥过
+/// 的消息重新注入同一段——剥多剥少一个字节（例如把用户原文的结尾空白 trim 掉），
+/// 重放出来就不是上一轮发出去的那条消息，第一条 user 起整段缓存前缀作废。
+/// 所以优先按注入形态精确剥：字符串形态注入的是 `"\n\n"+brief`；数组形态是独立
+/// text part（媒体流水线合并后变成 `"\n"+brief` 结尾）。只有都匹配不上（异常形态）
+/// 才退回按标记截断，宁可少保一点原文也不让 brief 漏进会话文件。
+pub(crate) fn strip_brief_from_first_user(messages: &mut [Value], brief: &str) {
     const MARKER: &str = "【项目现状 · 新对话接手】";
+    if brief.trim().is_empty() {
+        return;
+    }
     let Some(first) = messages
         .iter_mut()
         .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
     else {
         return;
     };
+    // 精确后缀剥离：返回剥掉后的原文；匹配不上返回 None
+    let strip_suffix = |s: &str| -> Option<String> {
+        // 依次尝试注入时可能带的分隔符：字符串形态是 "\n\n"+brief；数组被媒体
+        // 流水线 join 后是 "\n"+brief；老形态/直接拼接是 brief 本身
+        for sep in ["\n\n", "\n", ""] {
+            let injected = format!("{sep}{brief}");
+            if s.ends_with(&injected) {
+                return Some(s[..s.len() - injected.len()].to_string());
+            }
+        }
+        None
+    };
+    let fallback = |s: &str| -> Option<String> {
+        s.find(MARKER).map(|pos| s[..pos].trim_end().to_string())
+    };
     match first.get_mut("content") {
         Some(Value::String(s)) => {
-            if let Some(pos) = s.find(MARKER) {
-                *s = s[..pos].trim_end().to_string();
+            if let Some(rest) = strip_suffix(s).or_else(|| fallback(s)) {
+                *s = rest;
             }
         }
         Some(Value::Array(parts)) => {
-            for part in parts.iter_mut() {
-                if part.get("type").and_then(Value::as_str) != Some("text") {
-                    continue;
+            // 独立注入的 brief part：整块撤掉；合并进正文末尾的：精确截掉后缀
+            if let Some(i) = parts.iter().rposition(|p| {
+                p.get("type").and_then(Value::as_str) == Some("text")
+                    && p.get("text").and_then(Value::as_str) == Some(brief)
+            }) {
+                parts.remove(i);
+            } else if let Some(part) = parts.iter_mut().rev().find(|p| {
+                p.get("type").and_then(Value::as_str) == Some("text")
+                    && p.get("text").and_then(Value::as_str).is_some_and(|t| strip_suffix(t).is_some())
+            }) {
+                let txt = part.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+                if let Some(rest) = strip_suffix(&txt) {
+                    part["text"] = Value::String(rest);
                 }
-                if let Some(txt) = part.get("text").and_then(Value::as_str)
-                    && let Some(pos) = txt.find(MARKER) {
-                        part["text"] = Value::String(txt[..pos].trim_end().to_string());
+            } else {
+                // 异常形态兜底：按标记截断（数组里所有 text part 都扫一遍）
+                for part in parts.iter_mut() {
+                    if part.get("type").and_then(Value::as_str) != Some("text") {
+                        continue;
                     }
+                    if let Some(txt) = part.get("text").and_then(Value::as_str)
+                        && let Some(rest) = fallback(txt) {
+                            part["text"] = Value::String(rest);
+                        }
+                }
             }
             // 纯 brief part（数组形态注入的那块）截断后成空串：整个撤掉
             parts.retain(|p| {
@@ -582,8 +624,29 @@ mod brief_injection_tests {
         // 注入再剥离 = 原文一个字不差（落盘内容对用户可见，必须可逆）
         let mut msgs = json!([{"role":"user","content":"你是什么模型"}]).as_array().cloned().unwrap();
         inject_brief_into_first_user(&mut msgs, BRIEF);
-        strip_brief_from_first_user(&mut msgs);
+        strip_brief_from_first_user(&mut msgs, BRIEF);
         assert_eq!(msgs[0]["content"], json!("你是什么模型"));
+    }
+
+    #[test]
+    fn strip_keeps_user_trailing_whitespace_byte_exact() {
+        // 用户原文带结尾空白：剥离必须原样还原——brief 会随会话文件持久化，
+        // 下一轮重放同一段；差一个字节，第一条 user 起整段缓存前缀就作废
+        let mut msgs = json!([{"role":"user","content":"第一问 \n"}]).as_array().cloned().unwrap();
+        inject_brief_into_first_user(&mut msgs, BRIEF);
+        strip_brief_from_first_user(&mut msgs, BRIEF);
+        assert_eq!(msgs[0]["content"], json!("第一问 \n"));
+    }
+
+    #[test]
+    fn injected_bytes_replay_identically_after_strip() {
+        // 第一轮：原文+brief 发出去；落盘剥掉；第二轮从存储重放 → 必须逐字节一致
+        let mut msgs = json!([{"role":"user","content":"第一问"}]).as_array().cloned().unwrap();
+        inject_brief_into_first_user(&mut msgs, BRIEF);
+        let sent = msgs[0]["content"].clone();
+        strip_brief_from_first_user(&mut msgs, BRIEF);
+        inject_brief_into_first_user(&mut msgs, BRIEF);
+        assert_eq!(msgs[0]["content"], sent, "重放必须等于第一次发出去的请求");
     }
 
     #[test]
@@ -594,7 +657,7 @@ mod brief_injection_tests {
             {"type":"image_url","image_url":{"url":"https://example.com/cat.jpg"}}
         ]}]).as_array().cloned().unwrap();
         inject_brief_into_first_user(&mut msgs, BRIEF);
-        strip_brief_from_first_user(&mut msgs);
+        strip_brief_from_first_user(&mut msgs, BRIEF);
         let parts = msgs[0]["content"].as_array().unwrap();
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0]["text"], json!("看图"));
@@ -609,7 +672,7 @@ mod brief_injection_tests {
             {"type":"text","text":merged},
             {"type":"image_url","image_url":{"url":"https://example.com/cat.jpg"}}
         ]}]).as_array().cloned().unwrap();
-        strip_brief_from_first_user(&mut msgs);
+        strip_brief_from_first_user(&mut msgs, BRIEF);
         let parts = msgs[0]["content"].as_array().unwrap();
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0]["text"], json!("你是什么模型"));
@@ -622,7 +685,7 @@ mod brief_injection_tests {
             {"role":"assistant","content":"答"},
             {"role":"user","content":format!("第二问{}", BRIEF)}
         ]).as_array().cloned().unwrap();
-        strip_brief_from_first_user(&mut msgs);
+        strip_brief_from_first_user(&mut msgs, BRIEF);
         assert_eq!(msgs[0]["content"], json!("第一问"));
         assert_eq!(msgs[2]["content"], json!(format!("第二问{}", BRIEF)), "后续 user 消息不沾");
     }
@@ -630,7 +693,7 @@ mod brief_injection_tests {
     #[test]
     fn strip_without_marker_is_noop() {
         let mut msgs = json!([{"role":"user","content":"普通提问"}]).as_array().cloned().unwrap();
-        strip_brief_from_first_user(&mut msgs);
+        strip_brief_from_first_user(&mut msgs, BRIEF);
         assert_eq!(msgs[0]["content"], json!("普通提问"));
     }
 }

@@ -140,6 +140,10 @@ pub(crate) async fn probe(state: &AppState, ch: &Channel, session_id: &str) -> a
         return Ok(a);
     }
     let mut probe_ch = ch.clone();
+    // 一次性探测：不发任何缓存标记（Anthropic 下 cache_control 会付 cache write
+    // 溢价，而这段 prompt 只发一次、永远不会命中）——与 pi 对一次性调用的
+    // cacheRetention:"none" 同口径（2026-11-30）
+    probe_ch.params.cache_retention = crate::gateway::compat::CacheRetention::None;
     // 512 而不是 128：部分渠道不认 thinking=off，推理 token 会把 128 吃光，
     // 正文为空（2026-10-27 tokeness 真机踩到）；身份回答本身只有一句话。
     probe_ch.params.max_tokens = Some(512);

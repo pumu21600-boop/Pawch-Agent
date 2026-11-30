@@ -89,6 +89,9 @@ budget_tokens = 96000
 recent_tool_results_kept = 6
 # 单条工具结果字符硬上限：超限按头 60%/尾 40% 压缩并标注（0=关闭）
 max_tool_result_chars = 16000
+# 最近 N 张工具截图/用户图片附件在每轮请求里重放（0=关闭）：更早的保持文字指路。
+# 重放同一份字节才能让历史前缀跨轮一致，提示缓存才命中；N 越大上下文越贵。
+replay_images = 8
 
 [recovery]
 # 恢复与续命：danger≥1 工具执行前拍影子仓库检查点（<workspace>/.agent/shadow）

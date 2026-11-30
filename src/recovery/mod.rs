@@ -912,19 +912,135 @@ pub(crate) fn dirty_paths(ws: &Path) -> std::collections::HashSet<String> {
 static FIRST_SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
     std::sync::OnceLock::new();
 
-fn first_seen_commit(bin: &Path, gitdir: &Path, ws: &Path, rel: &str) -> Option<String> {
-    let key = format!("{}|{}", gitdir.display(), rel.replace('\\', "/"));
+/// 累计档每组 numstat 的缓存：`<基点>|<每个文件的 path|size|mtime>` → 增删行。
+/// 文件内容一变键就变，天然失效；git 面板 3s 一刷时绝大多数文件没动，直接复用。
+type DiffStat = Vec<(String, String, String)>;
+static CUM_DIFF: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, DiffStat>>> =
+    std::sync::OnceLock::new();
+
+/// 检查点提交的时间戳 / 树成员：提交 id 不可变，进程内永久缓存（`missing` 分支
+/// 每次都要按基点取一次时间+树，9 组就是 10 次 git 启动）。
+static COMMIT_TS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> =
+    std::sync::OnceLock::new();
+static COMMIT_TREE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+> = std::sync::OnceLock::new();
+
+fn commit_time_cached(bin: &Path, gitdir: &Path, ws: &Path, id: &str) -> Option<i64> {
+    let cache = COMMIT_TS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(v) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+        return Some(*v);
+    }
+    let out = git_ok(bin, Some(gitdir), ws, &["show", "-s", "--format=%ct", id]).ok()?;
+    let t = out.trim().parse::<i64>().ok()?;
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), t);
+    Some(t)
+}
+
+fn commit_tree_cached(
+    bin: &Path,
+    gitdir: &Path,
+    ws: &Path,
+    id: &str,
+) -> std::collections::HashSet<String> {
+    let cache =
+        COMMIT_TREE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(v) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+        return v.clone();
+    }
+    let tree: std::collections::HashSet<String> = git_ok(
+        bin,
+        Some(gitdir),
+        ws,
+        &["ls-tree", "-r", "--name-only", "-z", id],
+    )
+    .map(|s| {
+        s.split('\0')
+            .filter(|p| !p.is_empty())
+            .map(|p| p.replace('\\', "/"))
+            .collect()
+    })
+    .unwrap_or_default();
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 16 {
+        guard.clear(); // 基点数有限，清空比做 LRU 省事
+    }
+    guard.insert(id.to_string(), tree.clone());
+    tree
+}
+
+/// 批量解析首见快照：整批路径只跑一条 `git log --reverse --name-only -- <paths>`，
+/// 按提交从旧到新扫一遍，取每个路径第一次出现的那条提交。
+/// 原实现按文件各跑一条 git（Windows 上每次进程启动 ~50ms）：本机累计档 60 个文件
+/// 要 2.2s，git 面板每次刷新都吃满一个核（2026-11-25 用户报「有时 CPU 很高」）。
+/// 一条命令 50 条路径只要 ~60ms。命令行走不了 Windows 32767 上限：按 6000 字一截分批。
+/// 返回 path → commit（只含命中的；从未进过影子的路径不在 map 里 = 整文件新增）。
+fn first_seen_map(
+    bin: &Path,
+    gitdir: &Path,
+    ws: &Path,
+    rels: &[String],
+) -> std::collections::HashMap<String, String> {
     let cache = FIRST_SEEN.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return Some(hit.clone());
+    let mut out = std::collections::HashMap::new();
+    let mut misses: Vec<String> = Vec::new();
+    let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        for rel in rels {
+            let rel = rel.replace('\\', "/");
+            if !seen_keys.insert(rel.clone()) {
+                continue;
+            }
+            match guard.get(&format!("{}|{}", gitdir.display(), rel)) {
+                Some(hit) => {
+                    out.insert(rel, hit.clone());
+                }
+                None => misses.push(rel),
+            }
+        }
     }
-    let out = git_ok(bin, Some(gitdir), ws, &["log", "--reverse", "--format=%H", "--", rel]).ok()?;
-    let id = out.lines().next()?.trim().to_string();
-    if id.is_empty() {
-        return None;
+    let mut i = 0;
+    while i < misses.len() {
+        let mut bytes = 0usize;
+        let start = i;
+        while i < misses.len() {
+            let len = misses[i].len() + 1;
+            if i > start && bytes + len > 6000 {
+                break;
+            }
+            bytes += len;
+            i += 1;
+        }
+        let chunk = &misses[start..i];
+        let mut args: Vec<&str> =
+            vec!["log", "--reverse", "--no-renames", "--format=%x00%H", "--name-only", "--"];
+        args.extend(chunk.iter().map(String::as_str));
+        // 单批失败（路径含怪字符/仓库损坏）只丢命中，不致命：调用方按「未记录」处理
+        let Ok(log) = git_ok(bin, Some(gitdir), ws, &args) else { continue };
+        let mut cur: Option<String> = None;
+        let mut found: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for line in log.lines() {
+            if let Some(hash) = line.strip_prefix('\0') {
+                let hash = hash.trim();
+                cur = (!hash.is_empty()).then(|| hash.to_string());
+                continue;
+            }
+            let path = line.trim();
+            if path.is_empty() {
+                continue;
+            }
+            if let Some(hash) = &cur {
+                found.entry(path.replace('\\', "/")).or_insert_with(|| hash.clone());
+            }
+        }
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        for (path, hash) in found {
+            guard.insert(format!("{}|{}", gitdir.display(), path), hash.clone());
+            out.insert(path, hash);
+        }
     }
-    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, id.clone());
-    Some(id)
+    out
 }
 
 /// 仓库根提交（无上游时的稳定累计基线：提交新内容不会让它移动）。
@@ -961,8 +1077,10 @@ pub fn cumulative_files(ws: &Path) -> anyhow::Result<(String, Vec<ChangedFile>)>
     let shadow_ok = gitdir.exists();
     let mut out: Vec<ChangedFile> = Vec::new();
     let mut groups: std::collections::HashMap<String, Vec<ChangedFile>> = std::collections::HashMap::new();
+    let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+    let first_seen = if shadow_ok { first_seen_map(&bin, &gitdir, ws, &paths) } else { Default::default() };
     for f in files.drain(..) {
-        let base = if shadow_ok { first_seen_commit(&bin, &gitdir, ws, &f.path) } else { None };
+        let base = first_seen.get(&f.path.replace('\\', "/")).cloned();
         match base {
             Some(base) => groups.entry(base).or_default().push(f),
             None => out.push(f), // 从没被记录过：整文件新增（调用方补行数）
@@ -973,34 +1091,69 @@ pub fn cumulative_files(ws: &Path) -> anyhow::Result<(String, Vec<ChangedFile>)>
     for (base, items) in groups {
         group_bases.push(base.clone());
         let paths: Vec<&str> = items.iter().map(|f| f.path.as_str()).collect();
-        let mut ns: Vec<&str> = vec!["-c", "core.quotepath=false", "diff", "--no-renames", "--numstat", &base, "--"];
-        ns.extend(paths.iter().copied());
-        let Ok(numstat) = git_ok(&bin, Some(&gitdir), ws, &ns) else {
-            // 算不了真实增删：退回整文件新增，别让文件从清单里消失
-            out.extend(items);
-            continue;
-        };
-        let mut stargs: Vec<&str> =
-            vec!["-c", "core.quotepath=false", "diff", "--no-renames", "--name-status", &base, "--"];
-        stargs.extend(paths.iter().copied());
-        let status_out = git_ok(&bin, Some(&gitdir), ws, &stargs).unwrap_or_default();
-        let mut status_of: std::collections::HashMap<String, char> = std::collections::HashMap::new();
-        for line in status_out.lines() {
-            let mut it = line.splitn(2, '\t');
-            if let (Some(s), Some(p)) = (it.next(), it.next())
-                && let Some(code) = s.chars().next()
-            {
-                status_of.insert(p.trim().to_string(), code);
+        // 每组一条 numstat 就够（增删 + 是否还在工作区即可判 M/D，不必再跑
+        // --name-status：首见基点里一定有这个文件，diff 不可能是 A）。
+        // 结果按「基点 + 每个文件的大小/修改时间」缓存：git 面板 3s 一刷时，
+        // 绝大多数文件没变，直接复用，省掉反复起 git 的 CPU（2026-11-25）。
+        let mut key = String::with_capacity(64 + items.iter().map(|f| f.path.len() + 24).sum::<usize>());
+        key.push_str(&base);
+        for f in &items {
+            key.push('\u{1f}');
+            key.push_str(&f.path);
+            match std::fs::metadata(ws.join(&f.path)) {
+                Ok(m) => {
+                    let mt = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    key.push_str(&format!("|{}|{}", m.len(), mt));
+                }
+                Err(_) => key.push_str("|missing"),
             }
         }
+        let cached = CUM_DIFF
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        let stats: Vec<(String, String, String)> = match cached {
+            Some(v) => v,
+            None => {
+                let mut ns: Vec<&str> =
+                    vec!["-c", "core.quotepath=false", "diff", "--no-renames", "--numstat", &base, "--"];
+                ns.extend(paths.iter().copied());
+                let Ok(numstat) = git_ok(&bin, Some(&gitdir), ws, &ns) else {
+                    // 算不了真实增删：退回整文件新增，别让文件从清单里消失
+                    out.extend(items);
+                    continue;
+                };
+                let parsed: Vec<(String, String, String)> = numstat
+                    .lines()
+                    .filter_map(|line| {
+                        let mut it = line.splitn(3, '\t');
+                        let (a, d, p) = (it.next()?, it.next()?, it.next()?);
+                        Some((p.trim().to_string(), a.to_string(), d.to_string()))
+                    })
+                    .collect();
+                let mut guard = CUM_DIFF
+                    .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if guard.len() >= 64 {
+                    guard.clear(); // 简单上限：刷新期的命中率就够，不做精细淘汰
+                }
+                guard.insert(key, parsed.clone());
+                parsed
+            }
+        };
         let mut pending: std::collections::HashMap<String, ChangedFile> =
             items.into_iter().map(|f| (f.path.clone(), f)).collect();
-        for line in numstat.lines() {
-            let mut it = line.splitn(3, '\t');
-            let (Some(a), Some(d), Some(p)) = (it.next(), it.next(), it.next()) else { continue };
-            let path = p.trim().to_string();
+        for (path, a, d) in stats {
             let Some(mut f) = pending.remove(&path) else { continue };
-            f.status = status_of.get(&path).copied().unwrap_or('M');
+            f.status = if ws.join(&path).exists() { 'M' } else { 'D' };
             f.adds = a.parse().unwrap_or(0); // 二进制为 "-"，按 0
             f.dels = d.parse().unwrap_or(0);
             f.base = Some(base.clone());
@@ -1015,8 +1168,7 @@ pub fn cumulative_files(ws: &Path) -> anyhow::Result<(String, Vec<ChangedFile>)>
     if !missing.is_empty() {
         let mut oldest: Option<(i64, String)> = None;
         for b in &group_bases {
-            if let Ok(ts) = git_ok(&bin, Some(&gitdir), ws, &["show", "-s", "--format=%ct", b])
-                && let Ok(t) = ts.trim().parse::<i64>()
+            if let Some(t) = commit_time_cached(&bin, &gitdir, ws, b)
                 && oldest.as_ref().map(|(o, _)| t < *o).unwrap_or(true)
             {
                 oldest = Some((t, b.clone()));
@@ -1024,13 +1176,7 @@ pub fn cumulative_files(ws: &Path) -> anyhow::Result<(String, Vec<ChangedFile>)>
         }
         let base_tree: std::collections::HashSet<String> = oldest
             .as_ref()
-            .and_then(|(_, b)| git_ok(&bin, Some(&gitdir), ws, &["ls-tree", "-r", "--name-only", "-z", b]).ok())
-            .map(|s| {
-                s.split('\0')
-                    .filter(|p| !p.is_empty())
-                    .map(|p| p.replace('\\', "/"))
-                    .collect()
-            })
+            .map(|(_, b)| commit_tree_cached(&bin, &gitdir, ws, b))
             .unwrap_or_default();
         for f in missing {
             if !base_tree.contains(&f.path) {

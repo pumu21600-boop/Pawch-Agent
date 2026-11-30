@@ -284,6 +284,8 @@ impl RunJob {
                 let rp = crate::gateway::ChatParams {
                     max_tokens: Some(max_tokens),
                     thinking: None,
+                    // 整卷摘要是一次性请求：不写缓存（省 cache write 溢价）
+                    cache_retention: crate::gateway::compat::CacheRetention::None,
                     ..role.params.clone()
                 };
                 let ch = crate::gateway::Channel { params: rp, ..role.clone() };
@@ -298,6 +300,7 @@ impl RunJob {
                 let params = crate::gateway::ChatParams {
                     max_tokens: Some(max_tokens),
                     thinking: None,
+                    cache_retention: crate::gateway::compat::CacheRetention::None,
                     ..self.primary.params.clone()
                 };
                 let ch = crate::gateway::Channel { params, ..self.primary.clone() };

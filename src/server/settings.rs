@@ -461,6 +461,8 @@ pub(super) async fn test_model(
     };
     params.max_tokens = Some(16);
     params.thinking = None;
+    // 连接测试是一次性最小请求：不写缓存（省 cache write 溢价）
+    params.cache_retention = gateway::compat::CacheRetention::None;
     params.base_url = Some(base_url.clone());
     params.tools_enabled = false;
     params.vision = false;

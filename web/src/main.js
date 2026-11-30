@@ -58,36 +58,37 @@ window.addEventListener('unhandledrejection', (e) => {
   });
 });
 
-// 主线程卡顿哨兵（2026-11-23）：200ms 一跳，两跳间隔超过 600ms = 主线程被某个长
-// 任务占住——「任务跑着的时候点了没反应」类问题从此有硬数据可查（卡多久、什么档位）。
-// 后台标签页的定时器被浏览器节流成 ≥1s，不算卡顿：hidden 时只重置锚点不报警。
-let lastBeat = performance.now();
-let wasHidden = false; // 恢复可见的第一拍不计（后台节流留下的间隔不是卡顿）
-setInterval(() => {
-  const now = performance.now();
-  const gap = now - lastBeat;
-  lastBeat = now;
-  if (document.hidden) {
-    wasHidden = true;
-    return;
+// 主线程卡顿哨兵（2026-11-25 改版）：用 Long Tasks API 直接监听 ≥300ms 的长任务。
+// 旧实现是 200ms 一跳的计时器，靠「两跳间隔」判断——但 WebView2 在窗口被遮挡/不活跃时
+// 会把计时器节流到 1s 一跳，于是每次都误报「卡顿 ~1000ms」（2026-11-25 实测一次页面
+// 加载刷了 30 条，还白发了 30 个 POST）。真卡顿的本质就是一条长任务，浏览器给的
+// longtask 条目不受计时器节流影响，判据更准，也不用常驻计时器。
+let stallReported = 0;
+if (typeof PerformanceObserver !== 'undefined') {
+  try {
+    const po = new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (e.duration < 300) continue;
+        if (stallReported >= 30) break;
+        stallReported += 1;
+        const bucket = e.duration < 1200 ? '0.3-1.2s' : e.duration < 3000 ? '1.2-3s' : e.duration < 8000 ? '3-8s' : '>8s';
+        reportClientError({
+          kind: 'main-stall',
+          level: 'warn',
+          message: `主线程卡顿 ~${Math.round(e.duration)}ms（${bucket}）`,
+          stack: '',
+          file: 'main.js 主线程哨兵',
+          line: 0,
+          col: 0,
+          url: location.href,
+        });
+      }
+    });
+    po.observe({ entryTypes: ['longtask'] });
+  } catch (e) {
+    /* 浏览器不支持 longtask：放弃这一层诊断，不影响应用 */
   }
-  if (wasHidden) {
-    wasHidden = false;
-    return;
-  }
-  if (gap < 600) return;
-  const bucket = gap < 1200 ? '0.6-1.2s' : gap < 3000 ? '1.2-3s' : gap < 8000 ? '3-8s' : '>8s';
-  reportClientError({
-    kind: 'main-stall',
-    level: 'warn',
-    message: `主线程卡顿 ~${Math.round(gap)}ms（${bucket}）`,
-    stack: '',
-    file: 'main.js 主线程哨兵',
-    line: 0,
-    col: 0,
-    url: location.href,
-  });
-}, 200);
+}
 
 // Svelte 5 入口：mount() 取代 Svelte 4 的 new App()（034 迁移轮）。
 // 组件仍按 legacy 语法编译（无 runes），行为不变。
