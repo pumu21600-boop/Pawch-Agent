@@ -6,6 +6,8 @@
 //! 与 anthropic.rs 同一条边界纪律。思考档位按官方形状下发 `reasoning:{effort,summary}`；
 //! 不认该字段的兼容端点由网关的 400 剥参重试兜底。
 
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
 use super::compat::ThinkingFormat;
@@ -137,8 +139,10 @@ pub fn build_body(
     for m in &msgs {
         let role = m.get("role").and_then(Value::as_str).unwrap_or("");
         match role {
-            // system → instructions（Responses 的顶层系统字段；多条按序拼接）
-            "system" => {
+            // system/developer → instructions（Responses 的顶层系统字段；多条按序拼接）。
+            // GPT-5/o 系 replay 会把 system 改写成 developer，漏掉这一臂 = 系统提示词
+            // 整段静默丢失（C06）。
+            "system" | "developer" => {
                 let t = content_text(m.get("content"));
                 if !t.is_empty() {
                     if !instructions.is_empty() {
@@ -386,6 +390,10 @@ pub enum Translated {
 pub struct SseTranslator {
     /// 已开始的 function_call 条数（= 下一个 OpenAI tool_call index）
     call_count: usize,
+    /// Responses 的 item id / call_id → OpenAI tool_call index。并行工具调用时
+    /// 参数 delta 会交错到达，必须按事件里的 item_id 路由；按「最后一个开始调用」
+    /// 追加会把 A 的参数拼进 B（2026-12-01 审计 A10）。
+    call_index_by_item: HashMap<String, usize>,
     /// 思考条目的 encrypted_content（回放用；output_item.done 或收尾响应里带）
     reasoning_encrypted: Option<String>,
     /// 本条回答的全部 reasoning 条目（按到达顺序；一条回答可能有多个）
@@ -469,6 +477,15 @@ impl SseTranslator {
                 if item.get("type").and_then(Value::as_str) == Some("function_call") {
                     let idx = self.call_count;
                     self.call_count += 1;
+                    // 参数 delta 事件带 item_id（= item.id）；把 call_id 也登记一遍，
+                    // 不同兼容端点用哪个字段不统一（审计 A10）。
+                    for key in ["id", "call_id"] {
+                        if let Some(k) = item.get(key).and_then(Value::as_str)
+                            && !k.is_empty()
+                        {
+                            self.call_index_by_item.insert(k.to_string(), idx);
+                        }
+                    }
                     let id = item
                         .get("call_id")
                         .or_else(|| item.get("id"))
@@ -494,9 +511,15 @@ impl SseTranslator {
                 if args.is_empty() {
                     return Ok(Translated::Ignore);
                 }
+                // 按 item_id 路由到各自的调用；老端点不带 item_id 时退回上一个
+                let idx = data
+                    .get("item_id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| self.call_index_by_item.get(id).copied())
+                    .unwrap_or(self.call_count - 1);
                 Ok(Translated::Chunk(json!({
                     "choices": [{ "delta": { "tool_calls": [{
-                        "index": self.call_count - 1,
+                        "index": idx,
                         "function": { "arguments": args },
                     }] }, "finish_reason": null }]
                 })))
@@ -597,6 +620,19 @@ mod tests {
         // 严格端点（StepFun）只认字符串形态：数组 output_text 会 400
         assert_eq!(body["input"][3]["content"], json!("北京今天晴。"));
         assert!(body.get("max_output_tokens").is_none(), "无上限时不发字段");
+    }
+
+    #[test]
+    fn build_body_keeps_developer_system_prompt() {
+        // GPT-5/o 系 replay 会把 system 改写成 developer；漏认这一臂 = 系统提示词整段丢
+        let msgs = json!([
+            { "role": "developer", "content": "你是 Pawch" },
+            { "role": "user", "content": "在吗" }
+        ]);
+        let params = super::super::ChatParams::default();
+        let body = build_body("gpt-5", &msgs, false, &params, None, &openai_compat(), "");
+        assert_eq!(body["instructions"], json!("你是 Pawch"));
+        assert_eq!(body["input"].as_array().unwrap().len(), 1, "developer 不进 input");
     }
 
     #[test]
@@ -753,6 +789,44 @@ mod tests {
         assert_eq!(c["usage"]["prompt_tokens"], json!(7));
         assert_eq!(c["usage"]["completion_tokens"], json!(9));
         assert_eq!(c["usage"]["prompt_tokens_details"]["cached_tokens"], json!(5));
+    }
+
+    /// 审计 A10：并行 function_call 的参数 delta 交错到达时，按 item_id 回到各自
+    /// 调用；不能一律追加到「最后一个开始的调用」（会把参数拼错工具）。
+    #[test]
+    fn sse_parallel_tool_args_route_by_item_id() {
+        let mut tr = SseTranslator::default();
+        let _ = chunk_of(
+            &mut tr,
+            json!({"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"tool_a"}}),
+        );
+        let _ = chunk_of(
+            &mut tr,
+            json!({"type":"response.output_item.added","item":{"type":"function_call","id":"fc_2","call_id":"call_2","name":"tool_b"}}),
+        );
+        let c = chunk_of(
+            &mut tr,
+            json!({"type":"response.function_call_arguments.delta","item_id":"fc_2","delta":"{\"b\":"}),
+        );
+        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["index"], json!(1));
+        let c = chunk_of(
+            &mut tr,
+            json!({"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"a\":"}),
+        );
+        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["index"], json!(0), "参数必须回到 fc_1");
+        let c = chunk_of(
+            &mut tr,
+            json!({"type":"response.function_call_arguments.delta","item_id":"fc_2","delta":"1}"}),
+        );
+        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["index"], json!(1));
+        let c = chunk_of(
+            &mut tr,
+            json!({"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"2}"}),
+        );
+        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["index"], json!(0));
+        // 不带 item_id 的老端点：退回最后一个开始的调用（保持原行为）
+        let c = chunk_of(&mut tr, json!({"type":"response.function_call_arguments.delta","delta":"x"}));
+        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["index"], json!(1));
     }
 
     #[test]

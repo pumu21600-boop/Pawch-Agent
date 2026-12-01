@@ -178,6 +178,15 @@ pub(crate) async fn run_headless_inner(
     if message.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "消息为空".to_string()));
     }
+    // 任务指定工作区校验必须在 try_begin **之前**：登记「会话在跑」后再因目录不存在
+    // 提前 return，会漏掉 CancelRun 守卫，该会话从此永远 409（2026-12-01 审计）。
+    let ws_override = req.workspace.trim().to_string();
+    if !ws_override.is_empty() && !std::path::Path::new(&ws_override).is_dir() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("任务工作区目录不存在: {ws_override}"),
+        ));
+    }
     // 会话 id：带合法 id 就复用（UI 里正聊着的会话也能被程序化唤醒），否则新建
     let session_id = {
         let sid = req.session_id.trim().to_string();
@@ -268,14 +277,7 @@ pub(crate) async fn run_headless_inner(
     // 任务指定工作区：显式钉住本轮的工作目录——提示词、项目 brief、文件工具与
     // 会话归属全用它，**不再改进程全局工作区根**（旧实现跑任务期间会把同时在聊
     // 的前台会话也拽进任务目录；两个任务同 tick 还会把全局根恢复乱，2026-11-10
-    // 审查 P1）。目录不存在直接拒绝，不带着死路径跑整轮。
-    let ws_override = req.workspace.trim().to_string();
-    if !ws_override.is_empty() && !std::path::Path::new(&ws_override).is_dir() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            format!("任务工作区目录不存在: {ws_override}"),
-        ));
-    }
+    // 审查 P1）。目录存在性已在 try_begin 之前校验过。
     let pinned_ws = if ws_override.is_empty() {
         crate::tools::workspace_root()
     } else {

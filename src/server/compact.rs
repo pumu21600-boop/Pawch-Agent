@@ -24,8 +24,21 @@ fn inflight_slot() -> &'static std::sync::Mutex<HashSet<String>> {
     INFLIGHT.get_or_init(|| std::sync::Mutex::new(HashSet::new()))
 }
 
-/// 在飞登记守卫：Drop 摘除（含 panic 路径），随 RunJob 进任务、随任务结束释放。
+/// 在飞登记守卫：构造时**原子**登记（`HashSet::insert` 的返回值即是否抢到），Drop 摘除
+/// （含 panic 路径），随 RunJob 进任务、随任务结束释放。登记必须在构造里做——
+/// 2026-12-01 审计发现只有 Drop 的 remove，`contains` 永远 false，闸形同虚设
+///（同会话可并发送两个压缩 job）。只做 check-then-insert 仍有 TOCTOU，用 try_new。
 struct InflightGuard(String);
+impl InflightGuard {
+    /// 抢到返回 Some；该会话已有 job 在飞返回 None。
+    fn try_new(id: String) -> Option<Self> {
+        let inserted = inflight_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone());
+        inserted.then_some(Self(id))
+    }
+}
 impl Drop for InflightGuard {
     fn drop(&mut self) {
         inflight_slot()
@@ -116,9 +129,11 @@ pub(super) fn maybe_start(state: &AppState, t: CompactTrigger) -> bool {
         );
         return false;
     }
-    if inflight_slot().lock().unwrap_or_else(|e| e.into_inner()).contains(session_id) {
+    // 在飞闸：原子抢登记（check-then-insert 的 TOCTOU 也堵掉），抢不到=上一轮还在跑。
+    // 从这里到任务结束（含 panic 展开走 Drop）同会话不会起第二个 job。
+    let Some(inflight) = InflightGuard::try_new(session_id.to_string()) else {
         not_triggered!("上一轮压缩还在跑");
-    }
+    };
     let Some(f) = state.session.get(session_id) else { not_triggered!("会话文件读取失败") };
     // 停压条件（唯一）：上一次压缩的结果仍在线的 80% 以上（记录里的 post_tokens
     // 就是当时压完的估价，也是标记行/圆环上的数）——压完还在高位说明腾不出空间，
@@ -180,8 +195,7 @@ pub(super) fn maybe_start(state: &AppState, t: CompactTrigger) -> bool {
         json!({ "kind": "compact.started", "session": session_id, "job": job_id, "pre_tokens": pre_tokens, "threshold": threshold, "summarized_msgs": split }),
     );
 
-    // 占在飞登记：从这里到任务结束（含 panic 展开走 Drop）同会话不再起第二个 job
-    let inflight = InflightGuard(session_id.to_string());
+    // 占在飞登记：从判定处一直持有到任务结束
     let job = RunJob {
         session: state.session.clone(),
         fail_streaks: state.compact_fail_streak.clone(),
@@ -343,15 +357,15 @@ impl RunJob {
         crate::server::ui_events::emit(json!({
             "kind": "compact_failed", "session": self.session_id, "id": self.job_id, "text": text, "reason": short
         }));
-        // 失败标记落盘：刷新页面后仍能看到原因与重试入口
-        if let Some(mut f) = self.session.get(&self.session_id) {
-            f.messages.push(compact::marker_message(&text));
-            if let Err(e) = self
-                .session
-                .save_with_workspace(&self.session_id, &f.messages, None, None)
-            {
-                observability::debug(&format!("压缩失败标记落盘失败: {e}"));
-            }
+        // 失败标记落盘：刷新页面后仍能看到原因与重试入口。
+        // 走锁内追加——不能 get + 整份 save（读-改-写窗口会盖掉并发新消息，审计 A7）。
+        match self
+            .session
+            .append_message(&self.session_id, compact::marker_message(&text))
+        {
+            Ok(true) => {}
+            Ok(false) => observability::debug("压缩失败标记落盘跳过：会话不存在"),
+            Err(e) => observability::debug(&format!("压缩失败标记落盘失败: {e}")),
         }
         observability::event(
             EventType::Error,
@@ -593,5 +607,17 @@ mod tests {
         // 锚点被回滚删掉 → 记录作废，视图=全量
         let broken = CompactRecord { tail_start_id: "gone".into(), ..rec.clone() };
         assert_eq!(build_view(&msgs, Some(&broken)), msgs);
+    }
+
+    #[test]
+    fn inflight_guard_registers_and_unregisters() {
+        let sid = format!("audit-a7-{}", uuid::Uuid::new_v4());
+        let g = InflightGuard::try_new(sid.clone()).expect("首次必须抢到");
+        assert!(inflight_slot().lock().unwrap().contains(&sid), "构造即登记，闸才真的生效");
+        assert!(InflightGuard::try_new(sid.clone()).is_none(), "同会话第二个 job 必须抢不到");
+        drop(g);
+        assert!(!inflight_slot().lock().unwrap().contains(&sid), "Drop 必须摘除");
+        let again = InflightGuard::try_new(sid.clone()).expect("释放后可再抢");
+        drop(again);
     }
 }

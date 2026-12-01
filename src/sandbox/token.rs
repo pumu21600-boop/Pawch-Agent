@@ -131,8 +131,10 @@ fn current_user_sid(token: HANDLE) -> anyhow::Result<Vec<u8>> {
         if len == 0 {
             bail!("GetTokenInformation(TokenUser) 取长度失败: {}", GetLastError());
         }
-        let buf = vec![0u8; len as usize];
-        if GetTokenInformation(token, TokenUser, buf.as_ptr() as *mut c_void, len, &mut len) == 0 {
+        // 对齐缓冲区：TOKEN_USER 内含指针，要求 8 字节对齐；Vec<u8> 只保证 1 字节
+        // （2026-11-30 审计 H26）。按 u64 分配，写入用 as_mut_ptr（不再从 &Vec 强转可变）。
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        if GetTokenInformation(token, TokenUser, buf.as_mut_ptr() as *mut c_void, len, &mut len) == 0 {
             bail!("GetTokenInformation(TokenUser) 失败: {}", GetLastError());
         }
         let user = &*(buf.as_ptr() as *const TOKEN_USER);
@@ -156,8 +158,8 @@ fn logon_sid(token: HANDLE) -> anyhow::Result<Option<Vec<u8>>> {
         if len == 0 {
             bail!("GetTokenInformation(TokenGroups) 取长度失败: {}", GetLastError());
         }
-        let buf = vec![0u8; len as usize];
-        if GetTokenInformation(token, TokenGroups, buf.as_ptr() as *mut c_void, len, &mut len) == 0 {
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        if GetTokenInformation(token, TokenGroups, buf.as_mut_ptr() as *mut c_void, len, &mut len) == 0 {
             bail!("GetTokenInformation(TokenGroups) 失败: {}", GetLastError());
         }
         let groups = &*(buf.as_ptr() as *const TOKEN_GROUPS);
@@ -213,8 +215,10 @@ pub(crate) fn enabled_privilege_names(token: HANDLE) -> anyhow::Result<Vec<Strin
         if len == 0 {
             bail!("GetTokenInformation(TokenPrivileges) 取长度失败: {}", GetLastError());
         }
-        let buf = vec![0u8; len as usize];
-        if GetTokenInformation(token, TokenPrivileges, buf.as_ptr() as *mut c_void, len, &mut len) == 0 {
+        // 与上面两处同规（B7 收尾）：TOKEN_PRIVILEGES 内含 LUID 与指针，按 u64
+        // 分配对齐缓冲，写入用 as_mut_ptr（不能再从 &Vec 强转可写指针）。
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        if GetTokenInformation(token, TokenPrivileges, buf.as_mut_ptr() as *mut c_void, len, &mut len) == 0 {
             bail!("GetTokenInformation(TokenPrivileges) 失败: {}", GetLastError());
         }
         let privs = &*(buf.as_ptr() as *const TOKEN_PRIVILEGES);

@@ -359,6 +359,11 @@ fn resolve_byte_range(v: Option<&str>, total: u64) -> ByteRange {
                 Err(_) => return ByteRange::Absent,
             }
         };
+        // bytes=10-5：末字节小于起点属不满足（RFC 9110；上限可越界，但不能反向）。
+        // 不拦的话 read_file_slice 的 end-start 会下溢成超大分配（2026-12-01 审计）。
+        if end < start {
+            return ByteRange::Unsatisfiable;
+        }
         ByteRange::Valid(start, end)
     }
 }
@@ -366,9 +371,14 @@ fn resolve_byte_range(v: Option<&str>, total: u64) -> ByteRange {
 /// 从文件第 start 字节起读到 end（含）——只把请求窗读进内存。
 fn read_file_slice(full: &std::path::Path, start: u64, end: u64) -> Result<Vec<u8>, String> {
     use std::io::{Read, Seek, SeekFrom};
+    // 解析侧已拒绝 end < start，这里再兜一层：区间算术不许下溢成超大分配
+    let len = end
+        .checked_sub(start)
+        .and_then(|d| d.checked_add(1))
+        .ok_or_else(|| format!("非法字节区间: {start}-{end}"))?;
+    let len = usize::try_from(len).map_err(|_| format!("区间过大: {start}-{end}"))?;
     let mut f = std::fs::File::open(full).map_err(|e| format!("读取失败: {e}"))?;
     f.seek(SeekFrom::Start(start)).map_err(|e| format!("读取失败: {e}"))?;
-    let len = (end - start + 1) as usize;
     let mut buf = vec![0u8; len];
     f.read_exact(&mut buf).map_err(|e| format!("读取失败: {e}"))?;
     Ok(buf)
@@ -994,5 +1004,21 @@ mod tests {
         assert_eq!(r.status(), StatusCode::OK);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 2026-12-01 审计：bytes=10-5 不能回绕成超大分配（旧实现 end-start 下溢）。
+    #[test]
+    fn byte_range_rejects_reversed_bounds() {
+        assert!(matches!(
+            resolve_byte_range(Some("bytes=10-5"), 100),
+            ByteRange::Unsatisfiable
+        ));
+        assert!(matches!(resolve_byte_range(Some("bytes=0-0"), 100), ByteRange::Valid(0, 0)));
+        assert!(matches!(resolve_byte_range(Some("bytes=0-9"), 100), ByteRange::Valid(0, 9)));
+        assert!(matches!(resolve_byte_range(Some("bytes=-10"), 100), ByteRange::Valid(90, 99)));
+        assert!(matches!(
+            resolve_byte_range(Some("bytes=200-300"), 100),
+            ByteRange::Unsatisfiable
+        ));
     }
 }

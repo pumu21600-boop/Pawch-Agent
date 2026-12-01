@@ -83,6 +83,15 @@ pub(super) async fn dismiss_schedule_notice(
     }
 }
 
+/// 已保存（编辑）的单次任务重新启用时，把排期基准归零。
+/// 调度器按 `once_ts > 0 && last_run_ts.is_none()` 判「没跑过」；只清 last_status
+/// 不清 last_run_ts 的话，跑过一次的任务改期再启用后永远不会再触发（2026-12-01 审计）。
+fn reset_reactivated_once(t: &mut ScheduleTask) {
+    if t.once_ts > 0 && t.enabled {
+        t.last_run_ts = None;
+    }
+}
+
 /// POST /api/schedules —— 新建（id 空）或修改（带 id）。校验不过返回人话错误。
 pub(super) async fn save_schedule(
     State(state): State<AppState>,
@@ -133,6 +142,7 @@ pub(super) async fn save_schedule(
                 t.last_error = last_error;
             }
             t.last_session_id = last_session;
+            reset_reactivated_once(t);
         } else {
             return (
                 StatusCode::NOT_FOUND,
@@ -202,5 +212,39 @@ pub(super) async fn cron_text(Query(q): Query<CronQuery>) -> Json<Value> {
     match schedule::parse_cron(q.cron.trim()) {
         Ok(c) => Json(json!({ "ok": true, "text": c.describe() })),
         Err(e) => Json(json!({ "ok": false, "error": e })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(once_ts: i64, enabled: bool, last_run_ts: Option<i64>) -> ScheduleTask {
+        serde_json::from_value(serde_json::json!({
+            "once_ts": once_ts,
+            "enabled": enabled,
+            "last_run_ts": last_run_ts,
+        }))
+        .expect("ScheduleTask 反序列化")
+    }
+
+    /// 2026-12-01 审计：单次任务跑过 → 自动停用；编辑改期并重新启用时 last_run_ts
+    /// 必须归零，否则 is_due 永远认为「已跑过」。
+    #[test]
+    fn reactivated_once_resets_schedule_basis() {
+        let mut t = task(1_800_000_000, true, Some(1_700_000_000));
+        reset_reactivated_once(&mut t);
+        assert!(t.last_run_ts.is_none(), "重新启用的一次性任务必须清掉排期基准");
+    }
+
+    #[test]
+    fn cron_or_disabled_task_keeps_schedule_basis() {
+        let mut cron = task(0, true, Some(1));
+        reset_reactivated_once(&mut cron);
+        assert_eq!(cron.last_run_ts, Some(1), "周期任务的排期基准不能被编辑动");
+
+        let mut disabled = task(1_800_000_000, false, Some(1));
+        reset_reactivated_once(&mut disabled);
+        assert_eq!(disabled.last_run_ts, Some(1), "没重新启用就不能重置");
     }
 }

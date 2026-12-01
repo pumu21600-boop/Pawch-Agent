@@ -217,23 +217,41 @@ fn http_get(handle: &Option<tokio::runtime::Handle>, url: &str) -> String {
         .await
         .map_err(|_| "请求超时（10s）".to_string())??;
         let status = resp.status();
-        // 流式读体（带上限，超限即断——不整段拉进内存）
-        let mut body: Vec<u8> = Vec::new();
+        // 流式读体（带上限，超限即断——不整段拉进内存）。整个读体循环也必须
+        // 在超时内：只有连接阶段有 10s 闸时，慢速吐字节的服务器能无限拖住
+        // （2026-12-01 审计 B9）。
         let mut resp = resp;
-        while body.len() < HOST_HTTP_MAX_BYTES {
-            match resp.chunk().await {
-                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
-                Ok(None) => break,
-                Err(e) => return Err(format!("读响应体失败: {e}")),
+        let body = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut body: Vec<u8> = Vec::new();
+            while body.len() < HOST_HTTP_MAX_BYTES {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                    Ok(None) => break,
+                    Err(e) => return Err(format!("读响应体失败: {e}")),
+                }
             }
-        }
+            Ok::<Vec<u8>, String>(body)
+        })
+        .await
+        .map_err(|_| "读响应体超时（10s）".to_string())??;
         let mut text = String::from_utf8_lossy(&body).to_string();
-        if text.len() > HOST_HTTP_MAX_BYTES {
-            text.truncate(HOST_HTTP_MAX_BYTES);
-        }
+        // 不能直接 String::truncate：切在多字节字符中间会 panic（审计 B9）
+        truncate_utf8(&mut text, HOST_HTTP_MAX_BYTES);
         Ok(format!("HTTP {status}\n{text}"))
     })
     .unwrap_or_else(|e: String| err_json(&e))
+}
+
+/// 按 UTF-8 字符边界截断（`String::truncate` 切在多字节字符中间会 panic）。
+fn truncate_utf8(s: &mut String, max: usize) {
+    if s.len() <= max {
+        return;
+    }
+    let mut cut = max;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.truncate(cut);
 }
 
 // —— 编组辅助 ——
@@ -285,6 +303,22 @@ mod tests {
         assert!(full.storage && full.fs_read && full.http, "盘上插件=全量");
         let none = HostPerms::default();
         assert!(!none.storage && !none.fs_read && !none.http, "draft=纯沙箱");
+    }
+
+    /// 审计 B9：截断必须落在 UTF-8 字符边界上（切半个汉字会 panic）。
+    #[test]
+    fn truncate_utf8_stops_on_char_boundary() {
+        let mut s = "a".repeat(10) + "汉"; // 10 + 3 = 13 字节
+        truncate_utf8(&mut s, 12);
+        assert_eq!(s.len(), 10, "12 落在汉字中间，应退到 10");
+        assert_eq!(s, "a".repeat(10));
+
+        let mut s = "汉汉".to_string(); // 6 字节
+        truncate_utf8(&mut s, 4);
+        assert_eq!(s.len(), 3);
+        let mut s = "abc".to_string();
+        truncate_utf8(&mut s, 10);
+        assert_eq!(s, "abc", "未超限原样返回");
     }
 
     #[test]

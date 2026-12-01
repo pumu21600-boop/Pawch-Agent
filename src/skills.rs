@@ -130,7 +130,14 @@ fn is_symlink(p: &Path) -> bool {
 
 /// references/ 下的参考文件名（一层、仅文件、按名排序；链接一律跳过）。
 fn list_refs(dir: &Path) -> Vec<String> {
-    let Ok(rd) = fs::read_dir(dir.join("references")) else {
+    let refs_dir = dir.join("references");
+    // 2026-12-01 审计 H16：目录本身是链接/junction 时整批不列。里面的文件看起来
+    // 不是链接（链接在父目录），实际读到的却是链接指向的外部文件——只查单个文件
+    // 的 is_symlink 会漏掉这一层。
+    if is_symlink(&refs_dir) {
+        return Vec::new();
+    }
+    let Ok(rd) = fs::read_dir(&refs_dir) else {
         return Vec::new();
     };
     let mut out: Vec<String> = rd
@@ -312,7 +319,13 @@ pub fn read_ref(name: &str, ref_name: &str) -> Result<String, String> {
         ));
     }
     let dir = find_dir(name).ok_or_else(|| format!("未找到技能「{name}」"))?;
-    let path = dir.join("references").join(ref_name);
+    let refs_dir = dir.join("references");
+    // 同 list_refs（2026-12-01 审计 H16）：父目录是链接时，ref 文件本身不是链接，
+    // 只查 path 会读穿到目录外。
+    if is_symlink(&refs_dir) {
+        return Err("技能的 references 目录是符号链接/junction，已拒绝读取（防逃逸）".into());
+    }
+    let path = refs_dir.join(ref_name);
     if is_symlink(&path) {
         return Err("参考资料是符号链接，已拒绝读取（防逃逸）".into());
     }
@@ -804,6 +817,52 @@ mod tests {
         let idx = index_prompt();
         assert!(idx.contains("含 1 篇参考资料"), "索引应报篇数: {idx}");
         delete(name).expect("清理失败");
+    }
+
+    /// 2026-12-01 审计 H16：技能根与 SKILL.md 已拦链接，但 references **目录本身**
+    /// 是 junction/symlink 时，里面的文件看起来不是链接——必须整目录拒列拒读。
+    #[test]
+    fn linked_references_dir_rejected() {
+        let name = "zz-test-skill-ref-link";
+        let dir = std::path::PathBuf::from(save(name, "链接参考资料测试", "步骤一").expect("save 失败"));
+        let outside =
+            std::env::temp_dir().join(format!("agent-skill-ref-out-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.md"), "不该被读到").unwrap();
+        let refs = dir.join("references");
+        let _ = fs::remove_dir(&refs);
+        // junction：普通用户权限可建（symlink_dir 在这台机器上要特权）
+        let made = {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &refs.to_string_lossy(),
+                    &outside.to_string_lossy(),
+                ])
+                .creation_flags(0x0800_0000)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        if made {
+            let listed = list().into_iter().find(|s| s.name == name).expect("技能本身仍应列出");
+            assert!(
+                listed.refs.is_empty(),
+                "references 目录是链接时不许列出内容: {:?}",
+                listed.refs
+            );
+            let err = read_ref(name, "secret.md").unwrap_err();
+            assert!(err.contains("链接"), "读单篇必须拒: {err}");
+            let _ = fs::remove_dir(&refs); // 只删 junction，不伤目标
+        } else {
+            eprintln!("跳过 references 目录链接测试（mklink /J 失败）");
+        }
+        delete(name).expect("清理失败");
+        let _ = fs::remove_dir_all(&outside);
     }
 
     /// 链接类入口逃逸防护——用 junction（普通权限可建）指向外部带 SKILL.md 的目录，

@@ -29,7 +29,16 @@
   export let currentSessionId = null;
   export let galaxy = true; // features.galaxy：记忆库入口开合
 
-  let sidebarW = Number(localStorage.getItem('sidebarW')) || 280; // 初始宽度刚好放下品牌名（右缘拖拽可调，240–720）
+  // 侧栏宽度边界：2026-12-01 真机量得 16px/650 的「Pawch Agent」宽 100.4px，
+  // 240 时品牌名只剩 92px（logo 30 + 两个 28px 图标 + 间距占完），会被截成
+  // "Pawch Ag..."。最窄提到 256（名字可用 108px），logo 与全名完整显示。
+  const SIDEBAR_MIN = 256;
+  const SIDEBAR_MAX = 720;
+  // 初始宽度刚好放下品牌名（右缘拖拽可调，256–720）；旧 localStorage 里的窄值也要夹回
+  let sidebarW = Math.min(
+    SIDEBAR_MAX,
+    Math.max(SIDEBAR_MIN, Number(localStorage.getItem('sidebarW')) || 280),
+  );
   let searchOpen = false;
 
   function toggleSearch() {
@@ -37,7 +46,7 @@
     if (!searchOpen) searchQuery = '';
   }
 
-  // 侧栏右缘拖拽调宽：按住手柄移动鼠标，松手持久化（240–720）。
+  // 侧栏右缘拖拽调宽：按住手柄移动鼠标，松手持久化（256–720）。
   // 指针事件 + setPointerCapture：捕获后所有 pointermove/pointerup/pointercancel
   // 都路由到手柄元素——光标挪到 iframe 上、窗口外、别的元素上都不会丢事件。
   // 早两版用 window 级 mousemove/mouseup 监听，真机（Tauri WebView2）实测两类
@@ -58,7 +67,7 @@
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
     const move = (ev) => {
-      sidebarW = Math.min(720, Math.max(240, Math.round(ev.clientX)));
+      sidebarW = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(ev.clientX)));
     };
     const up = () => {
       resizing = false;

@@ -355,8 +355,11 @@ pub(super) async fn update_progress() -> Json<Value> {
     Json(json!(get_dl()))
 }
 
+/// 不可信文本 → PowerShell 表达式（Base64 运行时解码）：弯引号不会截断字面量。
 fn ps_quote(p: &Path) -> String {
-    format!("'{}'", p.display().to_string().replace('\'', "''"))
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(p.display().to_string().as_bytes());
+    format!("([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))")
 }
 
 /// POST /api/update/install —— 停服务 → 静默覆盖安装 → 重启壳。

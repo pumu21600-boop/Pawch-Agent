@@ -364,12 +364,16 @@ fn parse_dirs_output(text: &str) -> Option<(PathBuf, PathBuf)> {
     Some((PathBuf::from(install), PathBuf::from(data)))
 }
 
+/// 不可信文本 → PowerShell 表达式（Base64 运行时解码）：安装路径里带弯引号
+/// （U+2018/2019）不会截断单引号字面量造成命令注入（2026-11-30 审计 H01）。
 fn ps_quote(p: &Path) -> String {
-    format!("'{}'", p.display().to_string().replace('\'', "''"))
+    ps_str(&p.display().to_string())
 }
 
 fn ps_str(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(s.as_bytes());
+    format!("([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))")
 }
 
 fn run_ps(script: &str) -> Result<(), String> {
@@ -857,9 +861,15 @@ mod tests {
     }
 
     #[test]
-    fn powershell_quotes_escape_single_quotes() {
-        assert_eq!(ps_quote(Path::new("C:/a'b")), "'C:/a''b'");
-        assert_eq!(ps_str("it's"), "'it''s'");
+    fn powershell_quotes_encode_untrusted_text() {
+        // 弯引号是 PS 5.1 的字面量终止符，必须经 Base64 表达式注入，不能原样拼
+        let q = ps_quote(Path::new("C:/a'b’c"));
+        assert!(q.starts_with("([Text.Encoding]::UTF8.GetString"), "{q}");
+        assert!(!q.contains("a'b"));
+        assert!(!q.contains('\u{2019}'));
+        let v = ps_str("it's");
+        assert!(v.starts_with("([Text.Encoding]::UTF8.GetString"), "{v}");
+        assert!(!v.contains("it's"));
     }
 
     #[test]

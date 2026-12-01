@@ -4,6 +4,20 @@
 use super::*;
 use base64::Engine;
 
+/// 允许交给系统默认程序打开的扩展名（composer 同款白名单）。
+const ALLOWED_OPEN_EXTS: [&str; 28] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "mp4", "webm", "mov", "mp3", "wav", "m4a",
+    "ogg", "pdf", "docx", "xlsx", "pptx", "doc", "xls", "ppt", "csv", "rtf", "odt", "ods", "odp",
+    "txt", "md",
+];
+
+fn ext_allowed(p: &std::path::Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .is_some_and(|e| ALLOWED_OPEN_EXTS.contains(&e.as_str()))
+}
+
 /// POST /api/attachments/open —— body: { name, mime, data } 或 { name, mime, path }
 /// `data` 接受 data URL 或裸 base64（composer 里刚选的附件）；`path` 是工作区相对路径
 /// （历史消息的附件只落了元数据，2026-11-11 视频解码兜底要用系统播放器打开它）。
@@ -38,12 +52,7 @@ pub(super) async fn open_attachment(Json(req): Json<Value>) -> (StatusCode, Json
         return err("文件名为空".into());
     }
     let ext = safe.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    const ALLOWED: [&str; 28] = [
-        "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "mp4", "webm", "mov", "mp3", "wav",
-        "m4a", "ogg", "pdf", "docx", "xlsx", "pptx", "doc", "xls", "ppt", "csv", "rtf", "odt",
-        "ods", "odp", "txt", "md",
-    ];
-    if !ALLOWED.contains(&ext.as_str()) {
+    if !ext_allowed(std::path::Path::new(&safe)) {
         return err(format!("暂不支持打开 .{ext} 类型"));
     }
     // 工作区文件直开：不收 base64（历史附件落过盘），同一套扩展名白名单 + 工作区边界
@@ -55,6 +64,17 @@ pub(super) async fn open_attachment(Json(req): Json<Value>) -> (StatusCode, Json
             Ok(p) => p,
             Err(e) => return err(format!("路径不可用: {e}")),
         };
+        // 白名单必须校验**实际要打开的文件**，不是请求里的 name——否则带
+        // {name:"a.txt", path:"evil.exe"} 就能让 explorer 执行工作区任意文件
+        // （2026-11-30 审计 C02）。
+        if !ext_allowed(&full) {
+            let e = full
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            return err(format!("暂不支持打开 .{e} 类型"));
+        }
         if !full.is_file() {
             return err("工作区里找不到这个附件文件".into());
         }
@@ -126,5 +146,21 @@ fn prune_old(dir: &std::path::Path) {
         {
             let _ = std::fs::remove_file(e.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn open_ext_whitelist_checks_actual_path() {
+        // 路径分支必须按真正要打开的文件校验，不能只看请求里的 name
+        assert!(ext_allowed(Path::new("report.xlsx")));
+        assert!(ext_allowed(Path::new("a/图片.PNG")), "大小写不敏感");
+        assert!(!ext_allowed(Path::new("evil.exe")));
+        assert!(!ext_allowed(Path::new("payload.bat")));
+        assert!(!ext_allowed(Path::new("noext")));
     }
 }

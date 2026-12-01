@@ -242,13 +242,35 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// 取消时给还没执行的 tool_call 回填结果。
+/// 取消时给还没执行的 tool_call 回填结果；已经执行完但还没走到统一回填的
+/// （并行组完成后暂停在串行段取消）把真实结果补进 msgs——否则这些 tool_call
+/// 同样悬空，下一轮严格端点 400（2026-11-30 审计 C05）。
 ///
 /// 协议要求 assistant(tool_calls) 之后必须逐条跟 tool 消息；取消点在结果回填之前时
 /// 直接落盘会留下悬空 tool_calls，下一轮请求被严格端点 400（2026-11-02 审计实测）。
-fn backfill_cancelled_tools(msgs: &mut Vec<Value>, calls: &[ToolCall], executed: &[bool]) {
+fn backfill_cancelled_tools(
+    msgs: &mut Vec<Value>,
+    calls: &[ToolCall],
+    executed: &[bool],
+    results: &[(String, bool)],
+) {
+    let have: Vec<String> = msgs
+        .iter()
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+        .filter_map(|m| m.get("tool_call_id").and_then(Value::as_str).map(str::to_string))
+        .collect();
     for (i, call) in calls.iter().enumerate() {
+        if have.iter().any(|id| id == &call.id) {
+            continue; // 已经有回执（重复调用/幂等），不再补
+        }
         if executed.get(i).copied().unwrap_or(false) {
+            if let Some((content, _ok)) = results.get(i) {
+                msgs.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": content,
+                }));
+            }
             continue;
         }
         msgs.push(json!({
@@ -1177,7 +1199,7 @@ pub async fn run_task(
                 observability::event(EventType::State, json!({ "kind": "cancel", "phase": "tool", "step": step }));
                 // 协议完整性：已经落盘的 assistant(tool_calls) 必须逐条有 tool 结果，
                 // 否则这条会话下一轮会被严格校验的端点 400 掉（2026-11-02 审计实测）。
-                backfill_cancelled_tools(&mut msgs, &turn.tool_calls, &executed);
+                backfill_cancelled_tools(&mut msgs, &turn.tool_calls, &executed, &results);
                 on_event(AgentEvent::Snapshot { messages: snapshot_msgs(&msgs) });
                 emit_checkpoint_bar(baseline, gate.session_id(), &ws, task_started_wall, &on_event).await;
                 mem.record("task.finish", json!({ "reason": "cancelled", "step": step }));
@@ -1321,7 +1343,7 @@ pub async fn run_task(
             }
             if cancel.is_set() {
                 observability::event(EventType::State, json!({ "kind": "cancel", "phase": "tool", "step": step }));
-                backfill_cancelled_tools(&mut msgs, &turn.tool_calls, &executed);
+                backfill_cancelled_tools(&mut msgs, &turn.tool_calls, &executed, &results);
                 on_event(AgentEvent::Snapshot { messages: snapshot_msgs(&msgs) });
                 emit_checkpoint_bar(baseline, gate.session_id(), &ws, task_started_wall, &on_event).await;
                 mem.record("task.finish", json!({ "reason": "cancelled", "step": step }));
@@ -2447,6 +2469,8 @@ mod cancel_backfill_tests {
 
     /// 2026-11-02 审计：取消时给所有没执行的 tool_call 补「已取消」结果，
     /// 否则落盘的 assistant(tool_calls) 悬空，下一轮严格端点 400。
+    /// 2026-11-30 审计 C05：并行组已经执行完、还没走到统一回填时取消——已执行的那条
+    /// 也要补上真实结果，不能只补未执行的。
     #[test]
     fn cancelled_tools_get_results_for_every_call() {
         let calls = vec![
@@ -2454,10 +2478,17 @@ mod cancel_backfill_tests {
             ToolCall { id: "b".into(), name: "write_file".into(), arguments: String::new() },
         ];
         let mut msgs = vec![json!({ "role": "assistant", "content": "", "tool_calls": [] })];
-        // 第一条执行过（有结果），第二条没有
-        backfill_cancelled_tools(&mut msgs, &calls, &[true, false]);
-        assert_eq!(msgs.len(), 2, "只给没执行的补结果");
-        assert_eq!(msgs[1]["role"], "tool");
-        assert_eq!(msgs[1]["tool_call_id"], "b");
+        let results = vec![("a 的真实结果".to_string(), true), (String::new(), false)];
+        backfill_cancelled_tools(&mut msgs, &calls, &[true, false], &results);
+        assert_eq!(msgs.len(), 3, "已执行的补真实结果、未执行的补取消占位");
+        assert_eq!(msgs[1]["tool_call_id"], "a");
+        assert_eq!(msgs[1]["content"], "a 的真实结果");
+        assert_eq!(msgs[2]["tool_call_id"], "b");
+        assert!(msgs[2]["content"].as_str().unwrap().contains("已取消"));
+
+        // 已经有回执的不重复补（幂等）
+        let mut again = msgs.clone();
+        backfill_cancelled_tools(&mut again, &calls, &[true, false], &results);
+        assert_eq!(again.len(), 3);
     }
 }

@@ -214,10 +214,14 @@ pub fn apply_outgoing_transforms(messages: &mut Value, model_id: &str, compat: &
             if !matches!(role, Some("user") | Some("assistant")) {
                 return true;
             }
-            let empty_content = msg
-                .get("content")
-                .map(|c| c.as_str().map(str::trim).unwrap_or("").is_empty() || c.is_null())
-                .unwrap_or(true);
+            let empty_content = match msg.get("content") {
+                Some(Value::String(s)) => s.trim().is_empty(),
+                // 内容块数组是多模态消息（图片/音频）：数组非空就不算空，不能因为
+                // as_str() 为 None 当空串删掉（2026-11-30 审计 H17）
+                Some(Value::Array(a)) => a.is_empty(),
+                Some(Value::Null) | None => true,
+                Some(_) => false,
+            };
             let has_tool_calls = msg
                 .get("tool_calls")
                 .and_then(Value::as_array)
@@ -289,6 +293,22 @@ mod tests {
         let a = msgs.as_array().unwrap();
         assert!(a[1].get("reasoning_content").is_none(), "非契约端点应剥离 reasoning_content");
         assert_eq!(a[1]["content"], json!("hello"));
+    }
+
+    #[test]
+    fn qwen_keeps_multimodal_content_arrays() {
+        // Qwen/ModelStudio 空消息过滤：数组 content 是图片/音频，不能当空串删（H17）
+        let mut c = openai_compat();
+        c.thinking_format = ThinkingFormat::Qwen;
+        let mut msgs = json!([
+            {"role":"user","content":[{"type":"text","text":"看图"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAA"}}]},
+            {"role":"assistant","content":[]},
+            {"role":"user","content":"   "}
+        ]);
+        apply_outgoing_transforms(&mut msgs, "qwen-vl", &c);
+        let a = msgs.as_array().unwrap();
+        assert_eq!(a.len(), 1, "多模态数组保留；空数组/空白文本被删");
+        assert!(a[0]["content"].is_array());
     }
 
     #[test]

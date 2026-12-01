@@ -64,6 +64,22 @@ fn token_cache() -> &'static Mutex<HashMap<String, McpTokens>> {
     C.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 落盘基线 = 磁盘全量 + 内存里尚未落盘的条目（内存优先）。
+/// 缓存是懒加载的：只有被 `token_for` 查过的 server 才在内存里。因此**不能**拿内存表
+/// 整表覆盖磁盘——冷启动/部分缓存时，对 B 授权或撤销会把磁盘上 A 的令牌清掉
+/// （2026-12-01 审计 H31）。2026-11-10 的锁内保存只防两个 server 并发互覆盖，
+/// 防不了「缓存里根本没有 A」。调用方再叠加本次 store/revoke 的增删。
+fn persist_baseline(
+    disk: HashMap<String, McpTokens>,
+    mem: &HashMap<String, McpTokens>,
+) -> HashMap<String, McpTokens> {
+    let mut out = disk;
+    for (k, v) in mem {
+        out.insert(k.clone(), v.clone());
+    }
+    out
+}
+
 /// 从文件加载全部 token（密文 DPAPI 解密；坏条目跳过，不阻塞）。
 fn load_all() -> HashMap<String, McpTokens> {
     let path = tokens_path();
@@ -109,30 +125,38 @@ pub fn token_for(name: &str) -> Option<McpTokens> {
 /// 存/更新 token（内存 + 落盘）。
 pub fn store_tokens(name: &str, tokens: McpTokens) {
     let mut c = token_cache().lock().unwrap_or_else(|e| e.into_inner());
-    c.insert(name.to_string(), tokens);
+    // 2026-12-01 审计 H31：落盘基线用磁盘全量，不能拿懒加载的内存表直接整表覆盖——
+    // 冷启动/部分缓存时，对 B 写入会把磁盘上 A 的令牌一起抹掉。
+    let mut next = persist_baseline(load_all(), &c);
+    next.insert(name.to_string(), tokens);
     // 2026-11-10：落盘也在同一把锁内——旧实现锁外 save 快照，两个 server 并发
     // 授权/刷新时慢的那次会用旧快照盖掉新条目（重启后「授权凭空消失」）。
     // 文件很小，持锁 IO 可接受。
     // N4：落盘失败不许静默吞——token 只在内存里，重启后「已授权」凭空消失且无迹可查
-    if let Err(e) = save_all(&c) {
+    if let Err(e) = save_all(&next) {
         observability::event(
             observability::EventType::Error,
             json!({ "kind": "mcp.token_persist_failed", "server": name, "error": format!("{e:#}") }),
         );
     }
+    // 内存同步成落盘基线：后续 store/revoke 与读都拿到磁盘上原有条目，不再有「半张表」
+    *c = next;
 }
 
 /// 撤销授权（删 token；下次调用回到「未授权」人话错误）。
 pub fn revoke(name: &str) {
     let mut c = token_cache().lock().unwrap_or_else(|e| e.into_inner());
-    c.remove(name);
+    // 同上（H31）：撤销只删目标条目，磁盘上其他 server 的令牌必须原样保留
+    let mut next = persist_baseline(load_all(), &c);
+    next.remove(name);
     // N4：落盘失败不许静默吞——token 只在内存里，重启后「已授权」凭空消失且无迹可查
-    if let Err(e) = save_all(&c) {
+    if let Err(e) = save_all(&next) {
         observability::event(
             observability::EventType::Error,
             json!({ "kind": "mcp.token_persist_failed", "server": name, "error": format!("{e:#}") }),
         );
     }
+    *c = next;
 }
 
 /// 授权状态（GET /api/mcp 展示 + 前端徽章）。
@@ -410,9 +434,32 @@ fn spawn_callback_server(path: &str, state: &str) -> Result<(u16, Receiver<Resul
     Ok((port, rx))
 }
 
+/// 系统浏览器只允许 http(s)：远端元数据里的 authorization_endpoint 是外部可控
+/// 字符串，file:///UNC/自定义协议交给 explorer 会触发本地执行或 SMB 外联
+/// （2026-11-30 审计 C08）。http 只放行本地回环（开发/自建授权服务器）。
+fn browser_url_allowed(url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    match u.scheme() {
+        "https" => true,
+        "http" => u.host_str().is_some_and(|h| {
+            h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1"
+        }),
+        _ => false,
+    }
+}
+
 /// 打开系统浏览器（默认浏览器；与「网页面板 → 在默认浏览器中打开」同款 explorer 转发）。
 fn open_system_browser(url: &str) {
     if crate::config::env_pawch("MCP_OAUTH_NO_BROWSER").is_some() {
+        return;
+    }
+    if !browser_url_allowed(url) {
+        observability::event(
+            observability::EventType::Error,
+            json!({ "kind": "mcp.oauth.bad_browser_url", "url": url }),
+        );
         return;
     }
     let _ = std::process::Command::new("explorer")
@@ -663,6 +710,51 @@ mod tests {
         assert!(!t.near_expiry(), "渠道没说过期时间就不刷");
     }
 
+    fn tok(access: &str) -> McpTokens {
+        McpTokens { access_token: access.to_string(), ..Default::default() }
+    }
+
+    /// 2026-12-01 审计 H31：缓存是懒加载的（可能只有刚查过的 server），
+    /// 落盘必须以磁盘全量为基线——否则对 B 授权/撤销会把 A 的令牌抹掉。
+    #[test]
+    fn h31_persist_baseline_keeps_disk_entries_outside_cache() {
+        let disk = std::collections::HashMap::from([
+            ("A".to_string(), tok("a")),
+            ("B".to_string(), tok("b-old")),
+        ]);
+        // 冷缓存（或只加载过 B）：A 不在内存里
+        let mem = std::collections::HashMap::from([("B".to_string(), tok("b-old"))]);
+        let mut next = persist_baseline(disk, &mem);
+        next.insert("B".to_string(), tok("b-new"));
+        assert_eq!(next["A"].access_token, "a", "磁盘上的 A 不能因缓存里没有而被清掉");
+        assert_eq!(next["B"].access_token, "b-new");
+        assert_eq!(next.len(), 2);
+    }
+
+    /// 撤销只删目标：冷缓存下 revoke(B) 不能把 A 写没。
+    #[test]
+    fn h31_revoke_keeps_other_servers() {
+        let disk = std::collections::HashMap::from([
+            ("A".to_string(), tok("a")),
+            ("B".to_string(), tok("b")),
+        ]);
+        let mem = std::collections::HashMap::new();
+        let mut next = persist_baseline(disk, &mem);
+        next.remove("B");
+        assert!(next.contains_key("A"), "撤销 B 不能带走 A");
+        assert!(!next.contains_key("B"));
+    }
+
+    /// 内存里尚未落盘的条目（上次落盘失败）不能被磁盘基线盖掉。
+    #[test]
+    fn h31_persist_baseline_memory_wins() {
+        let disk = std::collections::HashMap::from([("A".to_string(), tok("a"))]);
+        let mem = std::collections::HashMap::from([("C".to_string(), tok("c"))]);
+        let next = persist_baseline(disk, &mem);
+        assert!(next.contains_key("A"));
+        assert!(next.contains_key("C"));
+    }
+
     #[tokio::test]
     async fn callback_server_receives_code() {
         let state = "st_abc123";
@@ -714,5 +806,16 @@ mod tests {
             .unwrap();
         assert!(good.contains("授权成功"), "真正的回调应成功");
         assert_eq!(rx.recv().unwrap().unwrap(), "the_code");
+    }
+
+    #[test]
+    fn browser_url_only_http_s() {
+        assert!(browser_url_allowed("https://auth.example.com/authorize?x=1"));
+        assert!(browser_url_allowed("http://127.0.0.1:8080/auth"));
+        assert!(browser_url_allowed("http://localhost/auth"));
+        assert!(!browser_url_allowed("file:///C:/Windows/System32/calc.exe"));
+        assert!(!browser_url_allowed("\\\\evil\\share\\a"));
+        assert!(!browser_url_allowed("http://evil.example.com/auth"));
+        assert!(!browser_url_allowed("ms-settings:privacy"));
     }
 }

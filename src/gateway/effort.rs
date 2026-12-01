@@ -91,28 +91,37 @@ fn is_gpt_5_1_family(id: &str) -> bool {
 }
 /// /^gpt-5\.[2-9](?:\.\d+)?(?:-|$)/
 fn is_gpt_5_2_plus(id: &str) -> bool {
-    versioned_head(id, |head| head.split('.').next().unwrap_or(""))
+    versioned_head(id, |rest| rest.split(['.', '-']).next().unwrap_or(""))
 }
 /// /^gpt-5\.[2-9](?:\.\d+)?-pro(?:-|$)/
 fn is_gpt_5_2_plus_pro(id: &str) -> bool {
-    versioned_head(id, |head| match head.split_once('-') {
-        Some((minor, tail)) if tail == "pro" || tail.starts_with("pro-") => minor,
+    // 注意：不能先按 '-' 截断再找 pro——那样 -pro 永远看不到（2026-12-01 审计，
+    // 旧实现因此恒返回 false，pro 模型拿到普通 5.2 档位表）。
+    versioned_head(id, |rest| match rest.split_once('-') {
+        Some((version, tail)) if tail == "pro" || tail.starts_with("pro-") => {
+            version.split('.').next().unwrap_or("")
+        }
         _ => "",
     })
 }
 
 /// gpt-5.<minor>[.<patch>][-...] 的 minor 段校验：2-9 开头，其余段全数字。
+/// `pick` 拿到的是 `gpt-5.` 之后的**完整 rest**（含 `-pro` 这类后缀），
+/// 由闭包自己决定取哪一段（2026-12-01 审计修复 pro 判定）。
 fn versioned_head(id: &str, pick: impl Fn(&str) -> &str) -> bool {
     let rest = match id.strip_prefix("gpt-5.") {
         Some(r) => r,
         None => return false,
     };
-    let head = rest.split('-').next().unwrap_or("");
-    let minor = pick(head);
+    let minor = pick(rest);
     if !matches!(minor, "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") {
         return false;
     }
-    head.split('.')
+    // 版本段 = 第一个 '-' 之前；minor 之后的每个点段都必须是数字
+    rest.split('-')
+        .next()
+        .unwrap_or("")
+        .split('.')
         .skip(1)
         .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
@@ -307,5 +316,16 @@ mod tests {
         assert!(!supports_temperature("gpt-5.6-2026-01-01"));
         assert!(supports_temperature("gpt-5.5"));
         assert!(supports_temperature("claude-sonnet-4-5"));
+    }
+
+    /// 2026-12-01 审计：pro 家族判定不能再被 '-' 截断成恒 false。
+    #[test]
+    fn pro_family_uses_pro_efforts() {
+        assert_eq!(supported_efforts("gpt-5.2-pro"), &GPT_PRO_EFFORTS[..]);
+        assert_eq!(supported_efforts("gpt-5.2.1-pro"), &GPT_PRO_EFFORTS[..]);
+        assert_eq!(supported_efforts("gpt-5.2-pro-2026-01-01"), &GPT_PRO_EFFORTS[..]);
+        // 普通 5.2 与 gpt-5-pro 不回归
+        assert_eq!(supported_efforts("gpt-5.2"), &GPT_52_EFFORTS[..]);
+        assert_eq!(supported_efforts("gpt-5-pro"), &GPT_5_PRO_EFFORTS[..]);
     }
 }

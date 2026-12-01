@@ -7,7 +7,7 @@
 
 use std::{
     ffi::c_void,
-    mem::{self, size_of},
+    mem::{self, size_of, size_of_val},
     path::{Path, PathBuf},
     ptr,
     thread::{self, JoinHandle},
@@ -21,9 +21,12 @@ use windows_sys::Win32::{
         Pipes::CreatePipe,
         SystemInformation::GetSystemDirectoryW,
         Threading::{
-            CreateProcessAsUserW, CreateProcessW, GetExitCodeProcess, ResumeThread, TerminateProcess,
-            WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-            PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
+            CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+            InitializeProcThreadAttributeList, ResumeThread, TerminateProcess,
+            UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+            CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+            PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
     },
 };
@@ -62,6 +65,66 @@ impl Drop for HandleGuard {
             // 非无效句柄才关闭；成功路径用 release 交出所有权，本 Drop 只执行一次。
             unsafe { CloseHandle(self.0) };
         }
+    }
+}
+
+/// 进程启动属性列表（RAII；DeleteProcThreadAttributeList 在 Drop 里）。
+/// 缓冲按 usize 分配，满足 PROC_THREAD_ATTRIBUTE_LIST 的对齐要求。
+struct AttrList {
+    // 直接持有缓冲：属性列表只在 CreateProcess 返回前有效，Drop 顺序保证先删列表再放缓冲
+    _buf: Vec<usize>,
+    ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
+}
+
+impl AttrList {
+    fn new(entries: u32) -> anyhow::Result<Self> {
+        let mut size = 0usize;
+        // SAFETY: 第一次调用只探测所需大小（NULL 列表是文档允许的探测方式）；
+        // size 是本帧有效 usize。
+        unsafe {
+            let _ = InitializeProcThreadAttributeList(ptr::null_mut(), entries, 0, &mut size);
+        }
+        if size == 0 {
+            bail!("InitializeProcThreadAttributeList 探测大小失败");
+        }
+        let mut buf = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let ptr = buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+        // SAFETY: ptr 指向 buf 起始、容量 ≥ size（按 usize 向上取整）；entries 与分配一致。
+        if unsafe { InitializeProcThreadAttributeList(ptr, entries, 0, &mut size) } == 0 {
+            bail!("InitializeProcThreadAttributeList 失败");
+        }
+        Ok(Self { _buf: buf, ptr })
+    }
+
+    /// 只允许子进程继承 handles 里的句柄。默认语义（bInheritHandles=1 且不带本属性）
+    /// 是继承父进程**全部**可继承句柄：并发 spawn 时 A 子进程会拿到 B 子进程的管道
+    /// 写端，B 退出后 A 还攥着写端 → 读端永远等不到 EOF，命令表现为卡死/假超时
+    /// （2026-12-01 审计 C2）。
+    fn only_inherit(&self, handles: &[HANDLE]) -> anyhow::Result<()> {
+        // SAFETY: self.ptr 是已初始化且存活到 CreateProcess 的属性列表；handles 是本帧
+        // 有效切片，API 按 cbSize 读取句柄数组（值会被复制进属性列表）。
+        if unsafe {
+            UpdateProcThreadAttribute(
+                self.ptr,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                handles.as_ptr() as *const c_void,
+                size_of_val(handles),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        } == 0
+        {
+            bail!("UpdateProcThreadAttribute(HANDLE_LIST) 失败");
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AttrList {
+    fn drop(&mut self) {
+        // SAFETY: ptr 由 InitializeProcThreadAttributeList 初始化成功且只删这一次。
+        unsafe { DeleteProcThreadAttributeList(self.ptr) };
     }
 }
 
@@ -158,12 +221,17 @@ pub(crate) fn spawn(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
         if nul.get() == 0 || nul.get() == -1 {
             return Err(anyhow!("打开 NUL 失败: {}", GetLastError()));
         }
-        let mut si: STARTUPINFOW = mem::zeroed();
-        si.cb = size_of::<STARTUPINFOW>() as u32;
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = nul.get();
-        si.hStdOutput = out_w.get();
-        si.hStdError = err_w.get();
+        // 只继承 stdin/stdout/stderr 三个句柄（审计 C2：默认会继承全部可继承句柄）
+        let handles = [nul.get(), out_w.get(), err_w.get()];
+        let attrs = AttrList::new(1)?;
+        attrs.only_inherit(&handles)?;
+        let mut six: STARTUPINFOEXW = mem::zeroed();
+        six.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        six.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        six.StartupInfo.hStdInput = nul.get();
+        six.StartupInfo.hStdOutput = out_w.get();
+        six.StartupInfo.hStdError = err_w.get();
+        six.lpAttributeList = attrs.ptr;
 
         let app = wide(spec.application.to_str().ok_or_else(|| anyhow!("application 路径非 UTF-8"))?);
         // CreateProcess 可能临时改写命令行缓冲，故给 mut
@@ -179,11 +247,11 @@ pub(crate) fn spawn(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
             cmd_line.as_mut_ptr(),
             ptr::null(),
             ptr::null(),
-            1, // bInheritHandles：只继承我们标了 inherit 的三个句柄
-            CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            1, // bInheritHandles=1 但配合 HANDLE_LIST，只继承上面列出的三个句柄
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
             if spec.restricted { env.as_ptr() as *const c_void } else { ptr::null() },
             cwd.as_ptr(),
-            &si,
+            &six.StartupInfo,
             &mut pi,
         ) == 0
         {
@@ -232,22 +300,19 @@ pub(crate) fn spawn(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
 /// 白名单环境照用（AppContainer 不继承父环境）；默认断网（能力 SID 白名单空）。
 fn spawn_appcontainer_impl(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
     use super::appcontainer;
-    use windows_sys::Win32::System::Threading::{
-        InitializeProcThreadAttributeList, UpdateProcThreadAttribute, DeleteProcThreadAttributeList,
-        EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, STARTUPINFOEXW,
-        PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    };
-    use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
+    use windows_sys::Win32::Security::{SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES};
 
     unsafe {
-        // SAFETY: 属性列表先以 NULL 探测 attr_size 再按该大小分配 attr_buf，调用期间不释放；
-        // InitializeProcThreadAttributeList/UpdateProcThreadAttribute 的 size 参数与各自结构
-        // 匹配；sec_caps 与 sid_guard 内的 SID 在本帧存活到 CreateProcessW 返回（属性列表只在
-        // 其间被读取）；其余指针（wide() 缓冲、STARTUPINFOEXW、PROCESS_INFORMATION）同样为
-        // 本帧 POD/未释放内存，句柄由 HandleGuard 回收。
-        // 1) profile + 派生 SID（allow_network 决定是否带 INTERNET_CLIENT 能力）
-        let sid_guard = appcontainer::ensure_sid(spec.allow_network)
-            .map_err(|e| anyhow!("AppContainer profile 失败: {e}"))?;
+        // SAFETY: 属性列表由 AttrList RAII 管理（探测大小→分配→初始化→Drop 删除）；
+        // SECURITY_CAPABILITIES 与 sid_guard 内的 SID 在本帧存活到 CreateProcessW 返回；
+        // HANDLE_LIST 指向本帧 handles 数组；其余指针（wide() 缓冲、STARTUPINFOEXW、
+        // PROCESS_INFORMATION）同样为本帧 POD/未释放内存，句柄由 HandleGuard 回收。
+        // 1) profile + 派生 SID（按工作区独立 profile；allow_network 决定是否带能力）
+        // 锁守卫要活到本函数返回（= CreateProcessW 之后）：并发重建的 delete→create
+        // 窗口不能撞上另一条 spawn 的 CreateProcess（2026-12-01 审计 C4）。
+        let (sid_guard, _profile_guard) =
+            appcontainer::ensure_sid(&spec.working_dir, spec.allow_network)
+                .map_err(|e| anyhow!("AppContainer profile 失败: {e}"))?;
         // 2) 工作区目录 ACE（AppContainer 默认对任意目录无权限；失败仅告警不阻断）
         if let Some(sid_str) = appcontainer::sid_to_string(sid_guard.sid)
             && let Err(e) = appcontainer::grant_dir_access(&spec.working_dir, &sid_str) {
@@ -256,30 +321,8 @@ fn spawn_appcontainer_impl(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
                     json!({ "kind": "sandbox.appcontainer.warn", "message": e }),
                 );
             }
-        // 3) 属性列表 + SECURITY_CAPABILITIES（指向 sid_guard 内的 SID，须保活到 CreateProcess 后）
-        let mut attr_size = 0usize;
-        let _ = InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut attr_size);
-        let attr_buf = vec![0u8; attr_size];
-        let attr_list = attr_buf.as_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
-        if InitializeProcThreadAttributeList(attr_list, 1, 0, &mut attr_size) == 0 {
-            bail!("InitializeProcThreadAttributeList 失败");
-        }
-        let mut sec_caps: SECURITY_CAPABILITIES = mem::zeroed();
-        sec_caps.AppContainerSid = sid_guard.sid;
-        if UpdateProcThreadAttribute(
-            attr_list,
-            0,
-            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
-            &mut sec_caps as *mut SECURITY_CAPABILITIES as *mut c_void,
-            size_of::<SECURITY_CAPABILITIES>(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-        ) == 0
-        {
-            bail!("UpdateProcThreadAttribute(SECURITY_CAPABILITIES) 失败");
-        }
 
-        // 4) 管道骨架（与 restricted 模式一致）
+        // 3) 管道骨架（与 restricted 模式一致）
         let job = JobGuard::new(&spec.limits, true)?;
         if !spec.working_dir.exists() {
             bail!("工作目录不存在: {}", spec.working_dir.display());
@@ -308,6 +351,39 @@ fn spawn_appcontainer_impl(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
             return Err(anyhow!("打开 NUL 失败: {}", GetLastError()));
         }
 
+        // 4) 属性列表：SECURITY_CAPABILITIES（+ 可选联网能力）+ 只继承三个标准句柄
+        //    （审计 C2：默认会继承父进程全部可继承句柄，并发 spawn 互拿管道写端）
+        let mut sec_caps: SECURITY_CAPABILITIES = mem::zeroed();
+        sec_caps.AppContainerSid = sid_guard.sid;
+        // 网络能力必须挂进进程 token 的 SECURITY_CAPABILITIES：profile 上声明了
+        // 也不等于进程拿到（Capabilities 为空 = 断网，2026-12-01 审计 C1）。
+        // guard 活到 CreateProcess 之后，SID 内存才不会被提前释放。
+        let cap_guard = appcontainer::process_capability(spec.allow_network);
+        let mut cap_attr: SID_AND_ATTRIBUTES = mem::zeroed();
+        if let Some(g) = &cap_guard {
+            cap_attr.Sid = g.0;
+            // 能力必须带 SE_GROUP_ENABLED 才算「启用」：属性 0 时 SID 虽在 token 里，
+            // 但网络能力不生效（2026-12-01 审计 C1）。
+            cap_attr.Attributes = appcontainer::SE_GROUP_ENABLED;
+            sec_caps.Capabilities = &mut cap_attr;
+            sec_caps.CapabilityCount = 1;
+        }
+        let handles = [nul.get(), out_w.get(), err_w.get()];
+        let attrs = AttrList::new(2)?;
+        if UpdateProcThreadAttribute(
+            attrs.ptr,
+            0,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+            &mut sec_caps as *mut SECURITY_CAPABILITIES as *const c_void,
+            size_of::<SECURITY_CAPABILITIES>(),
+            ptr::null_mut(),
+            ptr::null(),
+        ) == 0
+        {
+            bail!("UpdateProcThreadAttribute(SECURITY_CAPABILITIES) 失败");
+        }
+        attrs.only_inherit(&handles)?;
+
         // 5) STARTUPINFOEXW + CreateProcessW（AppContainer 走 W 版 + 扩展属性）
         let mut six: STARTUPINFOEXW = mem::zeroed();
         six.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -315,7 +391,7 @@ fn spawn_appcontainer_impl(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
         six.StartupInfo.hStdInput = nul.get();
         six.StartupInfo.hStdOutput = out_w.get();
         six.StartupInfo.hStdError = err_w.get();
-        six.lpAttributeList = attr_list;
+        six.lpAttributeList = attrs.ptr;
 
         let app = wide(spec.application.to_str().ok_or_else(|| anyhow!("application 路径非 UTF-8"))?);
         let mut cmd_line = wide(&spec.command_line);
@@ -336,15 +412,12 @@ fn spawn_appcontainer_impl(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
             &mut pi,
         ) == 0
         {
-            DeleteProcThreadAttributeList(attr_list);
             // 句柄由 HandleGuard 就地回收（审计 08：原实现漏关 out_w/err_w）
             let e = GetLastError();
             return Err(anyhow!(
                 "AppContainer CreateProcessW 失败: {e}（LowBox 下进程可能初始化失败，可切回 mode=restricted）"
             ));
         }
-        DeleteProcThreadAttributeList(attr_list);
-        drop(attr_buf);
         // 父端这几份用完即关：子进程持有自己的继承副本，管道才能正常 EOF
         drop(out_w);
         drop(err_w);
@@ -596,4 +669,18 @@ fn build_env_block() -> Vec<u16> {
     }
     block.push(0);
     block
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 审计 C2 的基础管线冒烟：属性列表能建、能加句柄继承清单、Drop 不崩。
+    /// （真正的并发继承行为要起两个子进程才能验，见交付说明里的手工探针。）
+    #[test]
+    fn attr_list_accepts_handle_list() {
+        let handles = [1isize as HANDLE, 2isize as HANDLE, 3isize as HANDLE];
+        let attrs = AttrList::new(1).expect("属性列表应能初始化");
+        attrs.only_inherit(&handles).expect("HANDLE_LIST 属性应能写入");
+    }
 }

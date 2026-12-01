@@ -580,7 +580,7 @@
       {#if tailCompactMarker}
         <!-- 压缩标记作为最后一条：移出分块单独渲染，零高度浮在底部留白区（见样式注释） -->
         <div class="compact-divider tail" data-mid={tailCompactMarker.id} class:running={tailCompactMarker.state === 'running'} class:failed={compactFailed(tailCompactMarker)}>
-          {tailCompactMarker.content}{#if compactFailed(tailCompactMarker)}<button class="compact-retry" on:click|stopPropagation={() => retryCompact(tailCompactMarker)}>重试</button>{/if}
+          {tailCompactMarker.content}{#if compactFailed(tailCompactMarker)}<button class="compact-retry" on:click|stopPropagation={() => dispatch('retrycompact', tailCompactMarker)}>重试</button>{/if}
         </div>
       {/if}
       {#if scrollSpacerPx > 0}

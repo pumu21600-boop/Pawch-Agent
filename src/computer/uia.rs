@@ -105,17 +105,21 @@ pub fn parse_dump(text: &str) -> UiaReport {
 }
 
 /// 生成 PowerShell 脚本。纯 ASCII（中文只会出现在注入的 `$needle` 里，走 base64
-/// 编码传参不受代码页影响）；单引号转义用 PS 的 '' 写法。
+/// 编码传参不受代码页影响）。不可信文本一律经 base64 表达式注入，不再拼进单引号
+/// 字面量——PS 5.1 会把 U+2018/2019 弯引号当引号终止符，只转义 ASCII `'` 挡不住
+/// 命令注入（2026-11-30 审计 C10，已实测复现）。
 fn build_script(needle: &str, out: &Path, hwnd: isize) -> String {
-    let quoted = needle.replace('\'', "''");
-    let out_path = out.display().to_string().replace('\'', "''");
+    use base64::Engine;
+    let enc = |s: &str| base64::engine::general_purpose::STANDARD.encode(s.as_bytes());
+    let needle_b64 = enc(needle);
+    let out_b64 = enc(&out.display().to_string());
     // 注意：全程不用中文、不用 here-string、不引第三方模块（PS 5.1 兼容）
     format!(
         r#"$ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-$needle='{quoted}'
-$out='{out_path}'
+$needle=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{needle_b64}'))
+$out=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{out_b64}'))
 $hwnd={hwnd}
 $sw=[System.Diagnostics.Stopwatch]::StartNew()
 try {{
@@ -179,8 +183,8 @@ try {{
   Set-Content -Path $out -Value ('ERR ' + $_.Exception.Message) -Encoding UTF8
 }}
 "#,
-        quoted = quoted,
-        out_path = out_path,
+        needle_b64 = needle_b64,
+        out_b64 = out_b64,
         hwnd = hwnd
     )
 }
@@ -238,15 +242,21 @@ mod tests {
     }
 
     #[test]
-    fn script_escapes_quotes_and_keeps_ascii() {
+    fn script_injects_untrusted_text_as_base64() {
+        // 弯引号（U+2019）在 PS 5.1 里是字面量终止符：只转义 ASCII ' 会被注入。
+        // 现在 needle/输出路径都走 Base64 表达式，脚本里不出现原文。
+        use base64::Engine;
         let p = std::path::Path::new(r"C:\tmp\x.txt");
-        let s = build_script("it's 系统代理", p, 1234);
-        assert!(s.contains("$needle='it''s 系统代理'"), "单引号要双写，中文原样：{s}");
+        let s = build_script("it's 系统代理’", p, 1234);
+        assert!(s.contains("$needle=[Text.Encoding]::UTF8.GetString"), "{s}");
+        assert!(!s.contains("it's"), "原文不能进脚本");
+        assert!(!s.contains("系统代理"), "中文不能直接进脚本");
+        assert!(!s.contains('\u{2019}'), "弯引号不能进脚本");
+        // 脚本走 -EncodedCommand（UTF-16LE base64），正文允许中文注释；
+        // 关键是不可信文本不出现在脚本源码里（上面三条已经覆盖）。
         assert!(s.contains("$hwnd=1234"));
-        // 脚本骨架必须 ASCII（PS 5.1 按 OEM 读无 BOM 文件）
-        let ascii_only: String = s.chars().filter(|c| c.is_ascii()).collect();
-        assert!(ascii_only.len() >= s.chars().filter(|c| c.is_ascii()).count());
-        assert!(!s.contains("here-string"), "别用 here-string");
+        let b64 = base64::engine::general_purpose::STANDARD.encode("it's 系统代理’".as_bytes());
+        assert!(s.contains(&b64), "Base64 载荷要在脚本里");
     }
 
     #[test]

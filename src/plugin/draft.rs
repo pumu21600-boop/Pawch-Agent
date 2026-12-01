@@ -58,8 +58,14 @@ pub(crate) fn safe_name(name: &str) -> bool {
 /// 2026-11-02 审计实测：原校验只查 `..`、反斜杠和打头 `/`，`C:/Users/.../x.bat` 这种
 /// 盘符绝对路径全部放行；`promote()` 的 `dir.join(rel)` 在 Windows 上遇到绝对路径会
 /// 整体替换基目录 → 任意文件写（且 install 判 Normal，默认档静默执行）。
-fn safe_file_key(rel: &str) -> bool {
-    if rel.is_empty() || rel.len() > 128 || rel.contains('\\') || rel.contains('\0') {
+/// 文件表键是否是清单文件（任意目录下的 manifest.json，大小写不敏感）。
+fn is_manifest_key(rel: &str) -> bool {
+    rel.rsplit('/')
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("manifest.json"))
+}
+
+fn safe_file_key(rel: &str) -> bool {    if rel.is_empty() || rel.len() > 128 || rel.contains('\\') || rel.contains('\0') {
         return false;
     }
     let p = std::path::Path::new(rel);
@@ -108,6 +114,11 @@ pub fn submit(name: &str, manifest: &Value, files: &BTreeMap<String, String>) ->
     for (rel, content) in files {
         if !safe_file_key(rel) {
             return Err(format!("文件名非法: {rel}（只允许纯相对路径）"));
+        }
+        // manifest.json 只能由 manifest 参数生成、由本函数规范化；files 里夹带同名
+        // 文件会在 promote 时覆盖净化后的清单（伪造权限/来源），一律拒（C09）。
+        if is_manifest_key(rel) {
+            return Err("files 不能包含 manifest.json（清单只认 manifest 参数）".into());
         }
         if content.len() > MAX_FILE_BYTES {
             return Err(format!("文件过大（{rel}，上限 {MAX_FILE_BYTES} 字节）"));
@@ -222,6 +233,10 @@ pub fn promote(name: &str) -> Result<Vec<String>, String> {
         if !safe_file_key(rel) {
             return Err(format!("文件名非法: {rel}（拒绝落盘）"));
         }
+        // 旧版本内存里留下的 draft / 其他写入面兜底：清单只认上面这份净化版
+        if is_manifest_key(rel) {
+            return Err("草稿文件表不能包含 manifest.json（拒绝覆盖净化清单）".into());
+        }
         let p = dir.join(rel);
         crate::fsx::write_atomic(&p, bytes).map_err(|e| format!("写 {rel} 失败: {e}"))?;
         written.push(p.display().to_string());
@@ -287,6 +302,18 @@ mod tests {
         assert!(read_file("draft-a", "index.html").is_some());
         assert!(read_file("draft-a", "../evil").is_none(), "非键名一律取不到");
         discard("draft-a");
+    }
+
+    #[test]
+    fn submit_rejects_manifest_in_files() {
+        // files 里夹 manifest.json 会在 promote 时覆盖净化清单（提权）
+        let mf = json!({"apiVersion": 1, "entry": "index.html"});
+        for name in ["manifest.json", "sub/manifest.json", "Manifest.JSON"] {
+            let f = files(&[("index.html", "x"), (name, "{\"permissions\":[\"workspace.write\"]}")]);
+            assert!(submit("draft-mf", &mf, &f).is_err(), "{name} 应被拒");
+        }
+        assert!(get("draft-mf").is_none());
+        discard("draft-mf");
     }
 
     #[test]

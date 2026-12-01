@@ -187,11 +187,17 @@ fn git_stdin(
 ) -> anyhow::Result<std::process::Output> {
     use std::io::Write;
     let mut child = git_spawn(bin, gitdir, ws, args, Stdio::piped())?;
-    {
-        let mut sin = child.stdin.take().context("git stdin 打不开")?;
-        sin.write_all(input)?;
-    }
-    child.wait_with_output().context("等待 git 失败")
+    let mut sin = child.stdin.take().context("git stdin 打不开")?;
+    // 写 stdin 与读 stdout 必须并发：先把整段清单一口气写完再读输出时，路径多到
+    // stdout 管道被填满，git 停在写输出、父进程停在写输入，两边互等（审计 B5）。
+    let data = input.to_vec();
+    let writer = std::thread::spawn(move || {
+        // git 提前退出（broken pipe）不算错，状态码/输出才是判据
+        let _ = sin.write_all(&data);
+    });
+    let out = child.wait_with_output().context("等待 git 失败")?;
+    let _ = writer.join();
+    Ok(out)
 }
 
 fn git_spawn(
@@ -1409,14 +1415,20 @@ pub fn restore(ws: &Path, id: &str) -> anyhow::Result<Vec<String>> {
             let full = ws.join(&path);
             let _ = std::fs::remove_file(&full);
             let _ = git_ok(&bin, Some(&gitdir), ws, &["reset", "--quiet", id, "--", &path]);
-        } else {
-            // M / D：把该文件恢复回检查点时的内容
-            git_ok(&bin, Some(&gitdir), ws, &["checkout", id, "--", &path])?;
-            // rename 的旧路径也要还原（新路径上面的 A 分支已删）
+        } else if matches!(status0, 'R' | 'C') {
+            // 检查点之后改名/复制：新路径在检查点里**不存在**，不能对它 checkout
+            // （原来会报 pathspec 不匹配并中断，工作区停在半恢复态，审计 A6）。
+            // 按「删新路径 + 还原旧路径」处理，与 A 分支同款。
+            let full = ws.join(&path);
+            let _ = std::fs::remove_file(&full);
+            let _ = git_ok(&bin, Some(&gitdir), ws, &["reset", "--quiet", id, "--", &path]);
             if let Some(from) = renamed_from {
                 git_ok(&bin, Some(&gitdir), ws, &["checkout", id, "--", &from])?;
                 note(&from, &mut restored, &mut restored_seen);
             }
+        } else {
+            // M / D：把该文件恢复回检查点时的内容
+            git_ok(&bin, Some(&gitdir), ws, &["checkout", id, "--", &path])?;
         }
         note(&path, &mut restored, &mut restored_seen);
         touched += 1;
@@ -2036,6 +2048,59 @@ mod tests {
         let files = shadow_files(w);
         assert!(files.contains(&"a.txt".to_string()));
         assert!(!files.iter().any(|f| f == "new.txt"), "untracked 不进影子仓库: {files:?}");
+    }
+
+    /// 审计 B5：stdin 写整段清单 + stdout 读输出必须并发，否则大清单会两边互等。
+    /// 5000 条匹配路径的输出约 70KB，超过管道缓冲，老实现必死锁。
+    #[test]
+    fn git_stdin_large_input_does_not_deadlock() {
+        if !git_have() {
+            return;
+        }
+        let ws = temp_ws("git-stdin-deadlock");
+        let w = ws.path();
+        ws.git(&["init", "--quiet"]);
+        std::fs::write(w.join(".gitignore"), "ignored/\n").unwrap();
+        let mut input = String::new();
+        for i in 0..5000 {
+            input.push_str(&format!("ignored/f{i}\n"));
+        }
+        let bin = crate::tools::git_exe().unwrap();
+        let out = git_stdin(&bin, None, w, &["check-ignore", "--stdin"], input.as_bytes())
+            .expect("大清单不应死锁");
+        assert!(out.status.success(), "check-ignore 失败: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 5000);
+    }
+
+    /// 审计 A6：检查点之后改名的文件，回滚要「删新名 + 还原旧名」，
+    /// 不能因为检查点里没有新名而报错中断、把工作区停在半恢复态。
+    #[test]
+    fn restore_handles_renamed_file_without_half_state() {
+        if !git_have() {
+            return;
+        }
+        let ws = temp_ws("restore-rename");
+        let w = ws.path();
+        ws.git(&["init", "--quiet"]);
+        std::fs::write(w.join("a.txt"), "v1\n").unwrap();
+        std::fs::write(w.join("keep.txt"), "k1\n").unwrap();
+        ws.git(&["add", "a.txt", "keep.txt"]);
+        let cp1 = checkpoint(w, "任务起点", "sess-test").unwrap().expect("有 tracked 文件");
+        let cp1_id = cp1.id.clone();
+
+        // 改名 + 另一个文件也改：确保回滚列表里同时有 R 和 M。
+        // 终点用「任务结束快照」（全量重装树）——真实流程里删除/改名就是这样进影子的。
+        std::fs::rename(w.join("a.txt"), w.join("b.txt")).unwrap();
+        std::fs::write(w.join("keep.txt"), "k2\n").unwrap();
+        ws.git(&["add", "-A"]);
+        let cp2 = checkpoint(w, "任务结束快照", "sess-test").unwrap().expect("改名是变更");
+        assert_ne!(cp1_id, cp2.id);
+
+        let restored = restore(w, &cp1_id).expect("改名回滚不应中断");
+        assert_eq!(std::fs::read_to_string(w.join("a.txt")).unwrap(), "v1\n", "旧名与内容都要回来");
+        assert!(!w.join("b.txt").exists(), "新名应消失");
+        assert_eq!(std::fs::read_to_string(w.join("keep.txt")).unwrap(), "k1\n", "普通修改也要回滚");
+        assert!(restored.iter().any(|p| p == "a.txt"), "回滚日志要记旧路径: {restored:?}");
     }
 
     /// 检查点归属：会话 id 写进提交正文，list() 能解析回来；旧检查点（无 trailer）为空串。

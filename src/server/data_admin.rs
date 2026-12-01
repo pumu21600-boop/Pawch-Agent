@@ -56,6 +56,13 @@ fn load_old_dirs() -> Option<OldDirs> {
     serde_json::from_slice(&text).ok()
 }
 
+/// 接管/导入的数据目录可能夹带别人写好的 `.migration-old.json`：清理线程只认
+/// delete=true，会按里面的绝对路径递归删目录。凡是「目录来源不是本服务自己写的」
+/// 入口（接管、导入）一律先移除该文件（2026-12-01 审计 A5）。
+fn drop_inherited_migration_record(data: &Path) {
+    let _ = std::fs::remove_file(old_dirs_file(data));
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct MigrateReq {
     #[serde(default)]
@@ -463,8 +470,17 @@ fn copy_tree(src: &Path, dst: &Path, skip: &[&str], st: &mut CopyStats) -> Resul
     Ok(())
 }
 
+/// 把不可信文本变成 PowerShell 表达式：UTF-8 → Base64 → 运行时解码。
+/// 不再拼进单引号字面量——PS 5.1 把 U+2018/2019 等弯引号当引号终止符，只转义
+/// ASCII `'` 挡不住命令注入（2026-11-30 审计 H01，已实测复现）。
 fn ps_quote(p: &Path) -> String {
-    format!("'{}'", p.display().to_string().replace('\'', "''"))
+    ps_literal(&p.display().to_string())
+}
+
+fn ps_literal(s: &str) -> String {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(s.as_bytes());
+    format!("([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}')))")
 }
 
 fn run_powershell(script: &str) -> Result<(), String> {
@@ -572,6 +588,8 @@ pub(super) async fn data_adopt(
             target.display()
         )));
     }
+    // 接管前清掉外来迁移记录（清理线程会按它删目录，审计 A5）
+    drop_inherited_migration_record(&target);
     write_pointer(&target).map_err(err_json)?;
     let exe = std::env::current_exe().map_err(|e| err_json(format!("取服务路径失败: {e}")))?;
     let restarting = spawn_service_restart(&exe, &exe, &target).is_ok();
@@ -1203,6 +1221,9 @@ pub(super) async fn data_import(Json(req): Json<ImportReq>) -> Result<Json<Value
         move || -> Result<(), String> {
             let _guard = DATA_OP.lock().unwrap_or_else(|e| e.into_inner());
             unzip_to(&zip, &target)?;
+            // zip 里可能夹带外来的 .migration-old.json（清理线程会按它删目录，审计 A5）。
+            // 替换模式下 swap helper 之后会覆写这份记录，这里先清一道更稳。
+            drop_inherited_migration_record(&target);
             if !replace {
                 write_pointer(&target)?;
             }
@@ -1517,8 +1538,34 @@ mod tests {
     }
 
     #[test]
-    fn ps_quote_doubles_single_quotes() {
-        assert_eq!(ps_quote(Path::new("C:/a'b")), "'C:/a''b'");
+    fn ps_quote_never_embeds_raw_text() {
+        // 弯引号（PS 5.1 会当引号终止符）与 ASCII 单引号都不许原样进脚本
+        let q = ps_quote(Path::new("C:/a'b’c"));
+        assert!(q.starts_with("([Text.Encoding]::UTF8.GetString"), "{q}");
+        assert!(!q.contains("a'b"), "原文不进脚本: {q}");
+        assert!(!q.contains('\u{2019}'), "弯引号不进脚本: {q}");
+        // 解码回来还是原文
+        use base64::Engine;
+        let b64 = q
+            .split("FromBase64String('")
+            .nth(1)
+            .and_then(|s| s.split('\'').next())
+            .unwrap();
+        let decoded = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
+        assert_eq!(decoded, "C:/a'b’c");
+    }
+
+    #[test]
+    fn inherited_migration_record_is_removed_before_adopt() {
+        // 审计 A5：外来数据目录里的 .migration-old.json 不能被清理线程读到
+        let d = std::env::temp_dir().join(format!("agent-adopt-mf-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let rec = old_dirs_file(&d);
+        std::fs::write(&rec, br#"{"install":null,"data":"C:\\victim","delete":true}"#).unwrap();
+        assert!(rec.is_file());
+        drop_inherited_migration_record(&d);
+        assert!(!rec.exists(), "接管前必须移除外来迁移记录");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

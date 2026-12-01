@@ -83,7 +83,12 @@ fn field(spec: &str, min: u32, max: u32, label: &str) -> Result<Vec<u32>, String
         let mut v = lo;
         while v <= hi {
             out.push(v);
-            v += step;
+            // 步长只校验了非 0，最大可到 u32::MAX：直接 v += step 会溢出
+            // （debug panic / release 回绕出非法取值，2026-12-01 审计）。
+            match v.checked_add(step) {
+                Some(next) => v = next,
+                None => break,
+            }
         }
     }
     if out.is_empty() {
@@ -254,6 +259,8 @@ mod tests {
         assert!(parse("30 8,12,18 * * *").is_ok());
         assert!(parse("0 0 1 */3 *").is_ok());
         assert!(parse("0 0 * * 7").is_ok(), "7 = 周日应接受");
+        // 超大 step：只校验了非 0，旧实现 v += step 在 debug 下溢出 panic
+        assert!(parse("*/4294967295 * * * *").is_ok(), "u32::MAX 步长不许 panic");
         // 错误形态
         assert!(parse("0 9 * *").is_err(), "少一段");
         assert!(parse("60 9 * * *").is_err(), "分越界");

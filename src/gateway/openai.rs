@@ -137,14 +137,17 @@ pub fn effective_max_tokens(params: &ChatParams) -> Option<u64> {
 /// 带 compat 的组装（供网关在发送前先做历史净化时复用同一次探测）。
 /// `session_id`：本次调用归属的会话 id——OpenAI 官方的 prompt_cache_key 用它做
 /// 剥掉首个 user 消息之前的 assistant/tool 悬空消息（多选精确删除 user 后的配套，
-/// Anthropic 协议首条必须 user；OpenAI 侧统一处理更稳）。system 消息在句首合法，
-/// 与 user 一起当锚点。非数组/无锚点原样返回。
+/// Anthropic 协议首条必须 user；OpenAI 侧统一处理更稳）。system/developer 消息在句首
+/// 合法（GPT-5/o 系 replay 会把 system 改写成 developer），与 user 一起当锚点。
+/// 非数组/无锚点原样返回。
 pub(crate) fn drop_leading_non_user(messages: &Value) -> Value {
     let Some(arr) = messages.as_array() else { return messages.clone() };
-    let Some(fu) = arr
-        .iter()
-        .position(|m| matches!(m.get("role").and_then(Value::as_str), Some("user") | Some("system")))
-    else {
+    let Some(fu) = arr.iter().position(|m| {
+        matches!(
+            m.get("role").and_then(Value::as_str),
+            Some("user") | Some("system") | Some("developer")
+        )
+    }) else {
         return messages.clone(); // 没有 user/system：不动（异常历史，别越改越坏）
     };
     if fu == 0 {
@@ -188,18 +191,20 @@ pub fn build_body_with_compat(    model: &str,
     if compat.protocol == Protocol::AnthropicMessages {
         return anthropic::build_body(model, messages, stream, params, tools, compat);
     }
+    // tool 结果里的截图投递（2026-11-02 统一；2026-12-01 审计 A9 扩到 Responses）：
+    // 模型能看图（勾了「图片解析」）就把图挪进紧随其后的 user 消息——OpenAI 两种
+    // 协议都只允许图活在 user 消息里。Responses 的 build_body 会把 image_url 转成
+    // input_image；原先这里提前 return，Responses 只取 tool 文本，截图整段丢失。
+    // Anthropic 适配器原生支持 tool_result 里的 image 块，保持原样不挪。
+    let delivered = deliver_tool_images(messages, params.vision);
     if compat.protocol == Protocol::OpenAiResponses {
-        return responses::build_body(model, messages, stream, params, tools, compat, session_id);
+        return responses::build_body(model, &delivered, stream, params, tools, compat, session_id);
     }
-    // tool 结果里的截图投递（2026-11-02 统一）：模型能看图（勾了「图片解析」）就把图
-    // 挪进紧随其后的 user 消息——和用户发附件同形，OpenAI 协议只允许图活在 user 消息里；
-    // 看不了图才压平成落盘指路。判据是模型能力，不是渠道/协议。
-    let messages = deliver_tool_images(messages, params.vision);
     // 消息级字段白名单（2026-10-26）：会话文件里的消息带内部字段（ts 时间戳、
     // steered/interrupted 引导标记、stats 信息卡数据），续跑轮次（last_snapshot）
     // 会把它们原样带进这里——OpenAI 形状是整对象透传，不洗就发给端点（多数兼容
     // 端点忽略未知字段，官方 OpenAI 直接 400）。只留协议认的字段，content 整体不动。
-    let messages = sanitize_messages(&messages);
+    let messages = sanitize_messages(&delivered);
     // 句首孤儿剥除（2026-10-27 多选精确删除配套）：user 消息被精确删掉后，消息列可能
     // 以 assistant/tool 开头（悬空回复）。OpenAI 侧多数端点容忍，但统一剥掉更稳。
     let messages = drop_leading_non_user(&messages);
@@ -622,6 +627,31 @@ mod tests {
     }
 
     #[test]
+    fn responses_protocol_keeps_tool_screenshots() {
+        // 审计 A9：Responses 协议下 tool 结果里的截图要挪到下一条 user 消息，
+        // 由 responses::build_body 转成 input_image，不能随 tool 文本一起丢。
+        init_logger();
+        let mut compat = super::compat::resolve(None, Some("https://x.example.com"), "m", None);
+        compat.protocol = Protocol::OpenAiResponses;
+        let params = ChatParams { vision: true, ..Default::default() };
+        let msgs = json!([
+            {"role":"assistant","content":"","tool_calls":[{"id":"t1","type":"function","function":{"name":"computer","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"t1","content":[
+                {"type":"text","text":"截图完成"},
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,AAA"}}
+            ]}
+        ]);
+        let body = build_body_with_compat("m", &msgs, false, &params, None, &compat, "");
+        let input = body["input"].as_array().unwrap();
+        assert!(
+            input.iter().any(|m| m["content"].as_array().is_some_and(|c| c
+                .iter()
+                .any(|p| p["type"] == json!("input_image")))),
+            "Responses 请求里应有 input_image: {input:?}"
+        );
+    }
+
+    #[test]
     fn drop_leading_non_user_trims_orphan_head() {
         // 多选精确删除 user 后：句首悬空 assistant/tool 剥掉，user 及其后原样
         let mut msgs = json!([
@@ -648,6 +678,16 @@ mod tests {
         ]);
         let out = drop_leading_non_user(&msgs);
         assert_eq!(out, msgs, "system+user 开头一个不该动");
+    }
+
+    #[test]
+    fn drop_leading_non_user_keeps_developer_head() {
+        // GPT-5/o 系 replay 把 system 改写成 developer：句首 developer 不能被当孤儿剥掉
+        let msgs = json!([
+            {"role":"developer","content":"系统"},
+            {"role":"user","content":"问"}
+        ]);
+        assert_eq!(drop_leading_non_user(&msgs), msgs, "developer+user 开头一个不该动");
     }
 
     #[test]

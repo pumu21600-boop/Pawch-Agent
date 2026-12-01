@@ -274,7 +274,9 @@ impl MediaAttachment {
         let b = self.raw_base64();
         let n = b.as_bytes();
         let pad = n.iter().rev().take_while(|&&c| c == b'=').count();
-        (n.len() / 4) * 3 - pad.min(2)
+        // 短填充串（如 "="）len/4 = 0，直接减 pad 会 usize 下溢：debug panic、
+        // release 显示成天文数字（2026-12-01 审计）。saturating_sub 兜底。
+        ((n.len() / 4) * 3).saturating_sub(pad.min(2))
     }
 
     pub fn effective_mime(&self) -> String {
@@ -581,5 +583,18 @@ mod tests {
         let b = converted_target(&dir, "合同", "docx");
         assert_eq!(b.file_name().unwrap().to_str().unwrap(), "合同_converted_2.docx");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 2026-12-01 审计：短填充 base64 的 size 换算是 saturating 的，不许下溢。
+    #[test]
+    fn decoded_len_short_base64_does_not_underflow() {
+        for (data, want) in [
+            ("data:application/octet-stream;base64,=", 0),
+            ("data:application/octet-stream;base64,==", 0),
+            ("data:application/octet-stream;base64,AAAA", 3),
+        ] {
+            let a = MediaAttachment { name: "x".into(), mime: String::new(), data: data.into() };
+            assert_eq!(a.decoded_len(), want, "{data}");
+        }
     }
 }

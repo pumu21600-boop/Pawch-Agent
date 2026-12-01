@@ -64,13 +64,17 @@ pub const SEP: &str = "__";
 /// wasmtime 24.0.13 在本机（Windows）上，`consume_fuel` 耗尽与 `epoch_interruption`
 /// 触发都走 libcall 陷阱路径，会以 "panic in a function that cannot unwind" 直接
 /// 炸掉整个进程（debug/release 均复现；内联陷阱如 unreachable 正常）。开燃料
-/// =死循环插件从「空转 30s」升级为「炸宿主」，比不加更糟，故弃用。死循环的兜底
-/// 是 30s 墙钟超时 + 信号量封顶（最坏 4 条 blocking 线程被占，每条 30s 自终）。
+/// =死循环插件从「空转 30s」升级为「炸宿主」，比不加更糟，故弃用。
+/// 死循环的兜底是 30s 墙钟超时 + 信号量封顶；**许可由执行线程持有**（2026-12-01
+/// 审计 B8）：超时只是不再等结果，线程本身停不下来（Rust 不能强杀线程），所以
+/// 名额必须等线程真正结束才还——否则每次超时都新开一条永不结束的线程，反复
+/// 调用能把整个 blocking 池拖满。最坏情况：4 条死循环线程永久占住 4 个名额，
+/// WASM 工具全部排队到服务重启（宁可插件不可用，也不能拖垮宿主）。
 pub(crate) const WASM_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 /// 0 终止返回值最多扫 1MB（len==0 的老路径；v1 ABI 都带显式长度）。
 const WASM_CSTR_SCAN_MAX: usize = 1024 * 1024;
 /// 同时执行的 WASM 调用上限（纯计算沙箱，4 并发对合法插件绰绰有余；
-/// 封顶则恶意插件最坏也只能占住 4 条 blocking 线程，每条 30s 自终）。
+/// 封顶则恶意插件最坏也只能占住 4 条 blocking 线程，且许可随线程释放）。
 const WASM_MAX_CONCURRENT: usize = 4;
 
 pub(crate) fn engine() -> &'static Engine {
@@ -478,14 +482,16 @@ pub async fn call_tool(full_name: &str, args_json: &str, ws_root: &Path) -> Resu
     };
     let payload = json!({ "tool": tool, "args": args }).to_string();
 
-    // 并发闸：最多 WASM_MAX_CONCURRENT 个调用同时占 blocking 池（恶意插件写死
-    // 循环时最坏也只拖住 4 条线程，每条 30s 自终）。许可在 async 侧等，不占线程。
-    let _permit = wasm_semaphore()
+    // 并发闸：最多 WASM_MAX_CONCURRENT 个调用同时占 blocking 池。许可在 async 侧等，
+    // 不占线程；拿到后 **move 进闭包** 由执行线程持有——超时后线程还在死转，
+    // 名额不能提前还（审计 B8）。
+    let permit = wasm_semaphore()
         .acquire()
         .await
         .map_err(|e| format!("WASM 并发闸已关闭: {e}"))?;
     // 阻塞执行（WASM 纯计算）丢 blocking 池 + 超时 30s
     let fut = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         with_instance(&module, &perms, &ctx, |store, inst| {
             let mem = inst
                 .get_export(&mut *store, "memory")

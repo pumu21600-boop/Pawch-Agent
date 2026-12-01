@@ -201,6 +201,9 @@
   })();
   let sessionMsgs = {}; // key（会话 id 或 '@new'）→ 消息数组
   let streams = {}; // key → { asstId, controller } 正在跑的那条流
+  // 打开会话的请求序号（2026-12-01 审计 A16）：快速点 A、B 时，A 的慢响应晚到
+  // 不能把当前会话覆盖回 A。每次 loadSession 取号，await 后过期就丢弃。
+  let loadSessionSeq = 0;
   // 每会话最后收到的事件 seq：刷新后 /api/chat/attach 从这里接着补发+直播。
   // 一轮开始（后端 begin 重置 seq）时清掉旧值。
   let chatSeq = {};
@@ -673,9 +676,11 @@
       adoptWinApi();
       if (winApi) clearInterval(t);
     }, 500);
-    // 最大化态跟随：系统级 Win+↑ / 双击标题栏 / 壳外还原都会 resize，节流 300ms 查一次
+    // 最大化态跟随：系统级 Win+↑ / 双击标题栏 / 壳外还原都会 resize，节流 300ms 查一次。
+    // 顺带重算输入框高亮浮层宽度：窗口缩放不一定触发 ResizeObserver（真机踩过浮层
+    // 停在旧宽度，选中时露出两层字），这里兜一道。
     let rzT = null;
-    const onRz = () => { clearTimeout(rzT); rzT = setTimeout(refreshWinMax, 300); };
+    const onRz = () => { clearTimeout(rzT); rzT = setTimeout(() => { refreshWinMax(); syncComposerHl(); }, 300); };
     window.addEventListener('resize', onRz);
     // 点工具栏菜单外部 → 全部收起（问题1）。监听与清理都必须在**同步** onMount 里：
     // async onMount 的 await 续体跑在 mount 完成之后，那里调 onDestroy 会抛
@@ -1768,10 +1773,10 @@
   $: composerHl = highlightComposer(input, refTokens);
   function syncComposerHl() {
     if (!composerHlEl || !composerInputEl) return;
-    // 浮层宽度必须跟输入框的**内容区**走：草稿超过 max-height 后 textarea 出竖向滚动条，
-    // 滚动条吃掉十几像素，而浮层（inset:0）仍按整个盒宽折行 → 两层换行点不同，
-    // 字和光标看着互相错位、像叠了一层旧文字（实测 663 字草稿：clientWidth 839 vs 浮层 855）
-    composerHlEl.style.width = composerInputEl.clientWidth + 'px';
+    // 宽度不再由 JS 同步：ComposerField 里 textarea 开了 scrollbar-gutter:stable，
+    // 浮层按实测的 --sbw 预留同宽内边距，两层换行几何由 CSS 保证（2026-12-01 光标
+    // 错位根治：窗口/面板变宽后浮层曾停在旧 clientWidth，字和光标错开一截）。
+    // 这里只跟滚动位置。
     composerHlEl.scrollTop = composerInputEl.scrollTop;
   }
   // 面板宽度变化（拖侧栏、开合右面板、窗口缩放）不会触发 input，单靠 input 同步会漏
@@ -5408,15 +5413,20 @@
         // 这条流结束（本会话可再次发送）；只清本会话的流登记，别的会话在跑不受影响。
         // 引导请求（ownsTurn=false）绝不能走这段：它的流条目根本没登记，误删会把
         // 还在跑的那一轮登记清掉（本页从此以为会话空闲，出队/重发全部乱套）。
-        const nextStreams = { ...streams };
-        delete nextStreams[skey];
-        streams = nextStreams;
-        localSteers = [];
-        // 本轮结束：「已引导」标记完成使命（指令都已并入并被处理）
-        const nextGuided = { ...guided };
-        delete nextGuided[skey];
-        guided = nextGuided;
-        syncCur();
+        // 停止后立刻再发：旧请求的 finally 可能晚于新一轮的登记落地，无脑 delete
+        // 会把新一轮的流/停止按钮摘掉（2026-11-30 审计 H39）——按控制器归属校验。
+        const reg = streams[skey];
+        if (!reg || reg.controller === ac) {
+          const nextStreams = { ...streams };
+          delete nextStreams[skey];
+          streams = nextStreams;
+          localSteers = [];
+          // 本轮结束：「已引导」标记完成使命（指令都已并入并被处理）
+          const nextGuided = { ...guided };
+          delete nextGuided[skey];
+          guided = nextGuided;
+          syncCur();
+        }
         // 流死了没产出任何内容（网络断/服务重启等）：撤掉空回答气泡，别留一个空壳。
         // 思考不算「空」（截断在思考里=正文空但思考要留着，2026-11-07）。
         // 缓冲已被清掉的会话（切工作区 abort）不复活条目——否则空数组是 truthy，
@@ -6235,6 +6245,7 @@
   // 打开会话：后端会在其所属项目与当前项目不同时先切过去（切会话 = 回到那个项目），
   // 所以走 /api/sessions/open 而不是只读的 /api/session。
   async function loadSession(id) {
+    const seq = ++loadSessionSeq;
     // 027：切会话不再被别的会话的运行挡住（不同对话互不影响）；
     // 该会话自己有在跑的流 → 直接用本地缓冲（服务端文件此刻还没有最新内容）
     if (streams[id]) {
@@ -6252,6 +6263,8 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id }),
       }).then((r) => r.json());
+      // 审计 A16：响应回来时用户已经点了别的会话 → 整个丢弃
+      if (seq !== loadSessionSeq) return;
       if (r.error) {
         // 侧栏点会话打不开：settingsMsg 只在设置弹窗里渲染，这里必须可见反馈
         await confirmAsk(`打开会话失败：${r.error}`, true);
@@ -6332,11 +6345,13 @@
       }
       dockCp = null;
       if (r.warning) await confirmAsk(r.warning, true);
+      if (seq !== loadSessionSeq) return;
       if (r.switched) {
         // 项目换了：配置（工作区路径/AGENTS.md）与会话分组都要跟着刷新
         await loadSettings();
         await loadSessions();
       }
+      if (seq !== loadSessionSeq) return;
       refreshDock();
       // git/产物面板开着时跟着换会话/换工作区重拉（否则还显示上一个范围的清单）
       resetScopedPanels();
@@ -6348,6 +6363,9 @@
   // 新建会话：立即在后端落一条空会话（侧栏当前项目下马上可见），首条消息写进同一条。
   // 同一项目已有一条空会话时后端会复用，连点不会堆出一排。
   async function startNewSession() {
+    // 新建也是一次视图切换：丢掉还在飞的旧会话加载，别让慢响应把界面切回去
+    // （2026-12-01 审计 A16）。
+    ++loadSessionSeq;
     if (streams['@new']) return; // 还没落 id 的新会话正在跑：等它拿到 id 再说
     setCurSession(null);
     currentTitle = '';

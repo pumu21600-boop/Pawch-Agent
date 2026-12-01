@@ -369,6 +369,21 @@ impl SessionManager {
         Ok(true)
     }
 
+    /// 追加一条消息（锁内读-改-写）。后台任务往会话尾部补标记行必须走这里：
+    /// 先 get 再整份 save 会把读之后并发落盘的新消息盖掉（2026-12-01 审计 A7）。
+    pub fn append_message(&self, id: &str, msg: Value) -> anyhow::Result<bool> {
+        if !safe_id(id) {
+            anyhow::bail!("非法 session id");
+        }
+        let lock = self.session_lock(id);
+        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut f) = self.get(id) else { return Ok(false) };
+        f.messages.push(msg);
+        f.updated_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        self.write(&f)?;
+        Ok(true)
+    }
+
     /// 新建对话 id（不落盘；首条消息时 save 才建文件）。
     pub fn new_id(&self) -> String {
         uuid::Uuid::new_v4().to_string()
@@ -730,10 +745,21 @@ impl SessionManager {
             start + 1
         } else {
             let mut e = start + 1;
-            while e < f.messages.len()
-                && matches!(f.messages[e].get("role").and_then(serde_json::Value::as_str), Some("assistant") | Some("tool"))
-            {
-                e += 1;
+            while e < f.messages.len() {
+                let role = f.messages[e].get("role").and_then(serde_json::Value::as_str);
+                if matches!(role, Some("assistant") | Some("tool")) {
+                    e += 1;
+                    continue;
+                }
+                // display_only 通知/压缩标记行夹在轮内：跳过继续删，不能在这里停下
+                // ——否则后面的 tool 结果成孤儿（下一轮请求带悬空 tool_result，审计 B4）
+                let notice = role == Some("system")
+                    && f.messages[e].get("display_only").and_then(serde_json::Value::as_bool) == Some(true);
+                if notice {
+                    e += 1;
+                    continue;
+                }
+                break;
             }
             e
         };
@@ -991,6 +1017,69 @@ mod tests {
         let d = tempdir::TempDir::new(tag);
         let m = SessionManager::new(d.path());
         (d, m)
+    }
+
+    /// 审计 B4：delete_turn 遇到轮内通知/压缩标记行不能提前停，
+    /// 否则后面的 tool 结果留下孤儿。
+    #[test]
+    fn delete_turn_skips_notice_and_removes_tool_result() {
+        let (_d, m) = mgr("delete-turn-notice");
+        let a = m.new_id();
+        m.save(
+            &a,
+            &[
+                json!({"id":"u1","role":"user","content":"问"}),
+                json!({"id":"a1","role":"assistant","content":"答","tool_calls":[{"id":"t1","type":"function","function":{"name":"x","arguments":"{}"}}]}),
+                json!({"id":"n1","role":"system","content":"————压缩后上下文 1k————","display_only":true}),
+                json!({"id":"t1","role":"tool","tool_call_id":"t1","content":"回执"}),
+                json!({"id":"u2","role":"user","content":"下一问"}),
+            ],
+            None,
+        )
+        .unwrap();
+        let n = m.truncate(&a, 0, "delete_turn").unwrap();
+        assert_eq!(n, 1, "整轮（user+assistant+notice+tool）都应删除");
+        let f = m.get(&a).unwrap();
+        assert_eq!(f.messages.len(), 1);
+        assert_eq!(f.messages[0]["id"], json!("u2"));
+        assert!(
+            !f.messages.iter().any(|x| x.get("role").and_then(serde_json::Value::as_str) == Some("tool")),
+            "tool 结果不能留下孤儿"
+        );
+    }
+
+    #[test]
+    fn append_message_keeps_existing_messages_and_appends() {
+        // 审计 A7：失败标记必须锁内追加，不能拿旧快照整份回写盖掉并发消息。
+        let (_d, m) = mgr("append-message");
+        let a = m.new_id();
+        m.save(
+            &a,
+            &[
+                json!({"id":"u1","role":"user","content":"问"}),
+                json!({"id":"a1","role":"assistant","content":"答"}),
+            ],
+            None,
+        )
+        .unwrap();
+        // 另一路并发落盘的新消息（模拟 agent 主循环保存）
+        m.save(
+            &a,
+            &[
+                json!({"id":"u1","role":"user","content":"问"}),
+                json!({"id":"a1","role":"assistant","content":"答"}),
+                json!({"id":"u2","role":"user","content":"新消息"}),
+            ],
+            None,
+        )
+        .unwrap();
+        assert!(m
+            .append_message(&a, json!({"id":"m1","kind":"compact_marker","content":"失败"}))
+            .unwrap());
+        let f = m.get(&a).unwrap();
+        assert_eq!(f.messages.len(), 4, "并发新消息不能被失败标记覆盖");
+        assert_eq!(f.messages[2]["id"], json!("u2"));
+        assert_eq!(f.messages[3]["id"], json!("m1"));
     }
 
     #[test]

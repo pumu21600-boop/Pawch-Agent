@@ -505,9 +505,10 @@ pub(crate) async fn launch() -> Result<Arc<BrowserSession>, String> {
                 "--hide-scrollbars",
                 "--window-size=1280,900",
                 &format!("--remote-debugging-port={port}"),
-                // iframe 内嵌 DevTools 时前端会带 Origin 头连 ws，Chromium 默认拒——
-                // 本实例只听环回，放行任意 Origin
-                "--remote-allow-origins=*",
+                // iframe 内嵌 DevTools 时前端会带 Origin 头连 ws，Chromium 默认拒。
+                // 只放行应用自己的 origin——`*` 等于任何网页都能扫本机端口连 CDP
+                // 控制浏览器（2026-11-30 审计 H36）。
+                "--remote-allow-origins=http://127.0.0.1:5173,http://localhost:5173",
                 &format!("--user-data-dir={}", profile.display()),
                 "about:blank",
             ])
@@ -713,10 +714,9 @@ pub(crate) fn ensure_reaper() {
                 let session = {
                     let guard = SESSION.lock().await;
                     match guard.as_ref() {
-                        Some(s) => {
-                            s.touch();
-                            s.clone()
-                        }
+                        // 这里不能 touch：先刷新活跃时间再判 idle，idle 会永远≈0，
+                        // 空闲回收永不触发（2026-12-01 审计）。真实交互在 command.rs 各自 touch。
+                        Some(s) => s.clone(),
                         None => continue,
                     }
                 };

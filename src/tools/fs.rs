@@ -179,6 +179,9 @@ fn line_change_stats(old: &str, new: &str) -> (usize, usize) {
 
 /// 工具结果前缀：`[pawch-diff +A -D] `。前端靠它画行尾 `+A -D`，
 /// 模型也看得懂（就是本次改动的增删行数）；拿不到旧内容时不加前缀。
+/// 读旧文件只受 `MAX_STATS_BYTES` 约束，与 512KB 的**写入内容**上限无关——
+/// 大文件被小内容整文件覆盖时同样要给增删（2026-12-01 真机：678KB 的
+/// index.html 被 7.9KB 覆盖，旧逻辑静默不出 +/−）。
 fn with_stats_prefix(old: Option<&str>, new: &str, msg: String) -> String {
     match old {
         Some(o) => {
@@ -189,6 +192,9 @@ fn with_stats_prefix(old: Option<&str>, new: &str, msg: String) -> String {
     }
 }
 
+/// 行数统计读旧文件的上限（16MB）：再大就整文件读入算 diff 不划算，宁可不给数字。
+const MAX_STATS_BYTES: u64 = 16 * 1024 * 1024;
+
 pub(crate) fn write_file(ws: &Path, args: &str, unconfined: bool) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
     let rel = v.get("path").and_then(Value::as_str).ok_or("缺少 path 参数")?;
@@ -197,9 +203,9 @@ pub(crate) fn write_file(ws: &Path, args: &str, unconfined: bool) -> Result<Stri
         return Err(format!("内容过大（{} 字节，上限 512KB）", content.len()));
     }
     let full = resolve_in_workspace(ws, rel, false, unconfined)?;
-    // 旧内容用于结果前缀的增删统计；文件过大/非文本/读不了就不给数字
+    // 旧内容用于结果前缀的增删统计；非文本/读不了/超大才不给数字（与写入上限分开）
     let old = match std::fs::metadata(&full) {
-        Ok(m) if m.is_file() && m.len() <= MAX_FILE_BYTES as u64 => std::fs::read_to_string(&full).ok(),
+        Ok(m) if m.is_file() && m.len() <= MAX_STATS_BYTES => std::fs::read_to_string(&full).ok(),
         Ok(m) if m.is_file() => None,
         Ok(_) => None,                 // 目录：让原子写去报错
         Err(_) => Some(String::new()), // 新文件
@@ -347,6 +353,19 @@ mod tests {
         )
         .unwrap();
         assert!(out2.starts_with("[pawch-diff +1 -1] "), "替换一行要带真实增删: {out2}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 2026-12-01 真机：678KB 的旧文件被小内容整文件覆盖，旧逻辑因 512KB 写入上限
+    /// 连带跳过旧内容读取，结果没有 +/−。统计读取上限应与写入上限分离。
+    #[test]
+    fn write_file_over_large_old_file_still_reports_stats() {
+        let dir = std::env::temp_dir().join(format!("pawch-fs-big-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("big.html"), "x".repeat(600 * 1024) + "\n").unwrap();
+        let out = write_file(&dir, r#"{"path":"big.html","content":"y\n"}"#, false).unwrap();
+        assert!(out.starts_with("[pawch-diff +1 -1] "), "大文件覆盖也要有增删统计: {out}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

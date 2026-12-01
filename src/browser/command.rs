@@ -539,10 +539,12 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
             if let Some(r) = reference.as_deref()
                 && !r.is_empty()
             {
-                // ref 滚动：把元素滚到视口中央
+                // ref 滚动：把元素滚到视口中央。ref 用 JSON 字符串字面量传参 +
+                // 属性相等比较——页面自己可以带任意 data-agent-ref，拼进选择器
+                // 会逃逸出 JS 字符串（2026-11-30 审计 H34）。
+                let ref_lit = serde_json::to_string(r).unwrap_or_else(|_| "\"\"".into());
                 let expr = format!(
-                    "(() => {{ const el = document.querySelector('[data-agent-ref=\"{}\"]'); if (!el) return false; el.scrollIntoView({{block:'center'}}); return true; }})()",
-                    r.replace('\\', "\\\\").replace('"', "\\\"")
+                    "(() => {{ const ref = {ref_lit}; const el = [...document.querySelectorAll('[data-agent-ref]')].find((e) => e.getAttribute('data-agent-ref') === ref); if (!el) return false; el.scrollIntoView({{block:'center'}}); return true; }})()"
                 );
                 let ok = tab
                     .cdp
@@ -688,13 +690,14 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
                 && let Some(r) = reference.as_deref()
                 && !r.is_empty()
             {
+                // ref 同样按 JSON 字面量传参 + 属性比较，别拼进选择器（H34）
+                let ref_lit = serde_json::to_string(r).unwrap_or_else(|_| "\"\"".into());
                 let rect = tab
                     .cdp
                     .evaluate_in_isolated_world(
                         ISOLATED_WORLD,
                         &format!(
-                            "(() => {{ const el = document.querySelector('[data-agent-ref=\"{}\"]'); if (!el) return null; const r = el.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; }})()",
-                            r.replace('\\', "\\\\").replace('"', "\\\"")
+                            "(() => {{ const ref = {ref_lit}; const el = [...document.querySelectorAll('[data-agent-ref]')].find((e) => e.getAttribute('data-agent-ref') === ref); if (!el) return null; const r = el.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; }})()"
                         ),
                     )
                     .await

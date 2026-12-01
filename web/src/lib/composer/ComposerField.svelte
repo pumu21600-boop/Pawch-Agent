@@ -3,7 +3,7 @@
   // 高亮同步簇（composerHl 派生/RO 观察/宽度滚动同步）与 handleKey/insertAtCursor 等根级
   // 逻辑全部留根——inputEl/hlEl 经 bind 上行供根上的 DOM 操作（插引用/整块删除/回收高度），
   // input 与 IME 拼写态走 bind 双向。键入/滚动/粘贴事件原样上行（根上 preventDefault）。
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onMount, tick } from 'svelte';
   const dispatch = createEventDispatcher();
 
   export let input = ''; // bind 双向到根
@@ -12,13 +12,42 @@
   export let composing = false; // bind 双向到根（handleKey 删引用块要看）
   export let inputEl = null; // bind 上行（根上 insertAtCursor/removeComposerSpan 用）
   export let hlEl = null; // bind 上行（根上 syncComposerHl 用）
+
+  // 选中文字时让浮层让位（2026-12-01 用户截图）：Chromium 会给 textarea 的选中
+  // 文本套系统选中前景色（即使 color:transparent），与高亮浮层叠成两层字。
+  // 有选区就学 IME 拼写态：浮层隐藏、交给输入框自己显示（选区一定贴着文字）。
+  let selecting = false;
+  // 浮层与输入框的换行几何必须由 CSS 保证（2026-12-01 光标错位）：输入框开
+  // scrollbar-gutter:stable 常驻滚动条槽，实测槽宽 sbw 写进 --sbw，浮层右侧
+  // 预留同样宽度。这样两层内容宽永远相等，不再依赖 ResizeObserver 及时同步
+  // （真机踩过：窗口/面板变宽后浮层停在旧 clientWidth，光标和字错开一截）。
+  let fieldEl = null;
+  onMount(() => {
+    const syncSel = () => {
+      const el = inputEl;
+      selecting = !!el && document.activeElement === el && el.selectionStart !== el.selectionEnd;
+    };
+    document.addEventListener('selectionchange', syncSel);
+    const measureGutter = () => {
+      const el = inputEl;
+      if (!el || !fieldEl) return;
+      const sbw = Math.max(0, el.offsetWidth - el.clientWidth);
+      fieldEl.style.setProperty('--sbw', sbw + 'px');
+    };
+    tick().then(measureGutter);
+    window.addEventListener('resize', measureGutter);
+    return () => {
+      document.removeEventListener('selectionchange', syncSel);
+      window.removeEventListener('resize', measureGutter);
+    };
+  });
 </script>
 
         <!-- 引用高亮：textarea 没法给部分文字上色，叠一层
              同字号同排版的浮层，只把 /能力、@文件 这些引用画成强调色；其余字符透明，
              纯为对齐换行。textarea 的文字照旧显示（浮层在上，视觉上正好盖住同款字形），
              这样浮层即使有亚像素偏差也只是轻微描边，不会出现"字没了"。 -->
-        <div class="composer-field" class:composing={composing}>
+        <div class="composer-field" class:composing={composing} class:selecting={selecting} bind:this={fieldEl}>
           <div class="composer-hl" aria-hidden="true" bind:this={hlEl}>{@html hl}</div>
           <textarea
             class="composer-input"
@@ -50,6 +79,9 @@
     padding: 8px 6px 6px;
     max-height: 200px;
     font-family: inherit;
+    /* 滚动条槽常驻：内容宽不再随"有没有滚动条"跳变，浮层按 --sbw 预留等宽，
+       两层换行位置永远一致（2026-12-01 光标错位根治，见脚本处注释） */
+    scrollbar-gutter: stable;
   }
   .composer-input::placeholder {
     color: var(--g5);
@@ -70,12 +102,26 @@
   .composer-field.composing .composer-hl {
     visibility: hidden;
   }
+  /* 选中文字：与 IME 拼写态同理让位——输入框自己显示带选区的文字，浮层隐藏，
+     否则系统选中前景色会让 textarea 那层透明字显形，和浮层叠成"重影" */
+  .composer-field.selecting .composer-input {
+    color: var(--g7);
+  }
+  .composer-field.selecting .composer-hl {
+    visibility: hidden;
+  }
   .composer-hl {
     position: absolute;
     inset: 0;
     z-index: 1;
     box-sizing: border-box;
     padding: 8px 6px 6px;
+    /* 右侧 = 6px 内边距 + 输入框常驻滚动条槽（--sbw）+ 1px。
+       那 1px 不是拍的：真机实测（56 个全宽汉字）textarea 的内部排版比它的
+       CSS 内容宽恒定少 1px——同宽下输入框折行、div 浮层不折，换行点一错，
+       光标就和字差一行（2026-12-01 用户截图）。把浮层再收窄 1px 后两层
+       每一行的断点完全一致。 */
+    padding-right: calc(7px + var(--sbw, 0px));
     font-family: inherit;
     font-size: 14px;
     line-height: 1.5;

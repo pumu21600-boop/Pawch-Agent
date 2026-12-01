@@ -271,13 +271,29 @@ pub fn build_body(
 
     // 句首孤儿剥除（2026-10-27 多选精确删除的配套）：删了 user 消息留下 assistant 时，
     // 消息列会以 assistant/tool 开头——Anthropic Messages 要求首条必须是 user，直接 400。
-    // 跳过首个 user（或 system，system 走顶层不提在这里）之前的 assistant/tool。
+    // 2026-12-01 审计 A8：锚点只认第一条 **user**。system/developer 单独提顶层、不能参与
+    // 锚点（原实现锚到索引 0 的 system 时 drain 为空，后面的 assistant 全留着 → 400）。
+    // 首个 user 之前的非 system 孤儿一律剥掉；整列没有 user 时只留 system（提顶层后为空）。
     let mut arr = arr;
-    let anchor = arr
-        .iter()
-        .position(|m| matches!(m.get("role").and_then(Value::as_str), Some("user") | Some("system") | Some("developer")));
-    if let Some(a) = anchor {
-        arr.drain(..a);
+    let first_user = arr.iter().position(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+    match first_user {
+        Some(u) if u > 0 => {
+            let mut kept = Vec::with_capacity(arr.len());
+            for (i, m) in arr.into_iter().enumerate() {
+                let role = m.get("role").and_then(Value::as_str).unwrap_or("");
+                if i < u && !matches!(role, "system" | "developer") {
+                    continue; // 句首 assistant/tool 孤儿
+                }
+                kept.push(m);
+            }
+            arr = kept;
+        }
+        Some(_) => {}
+        None => {
+            arr.retain(|m| {
+                matches!(m.get("role").and_then(Value::as_str), Some("system") | Some("developer"))
+            });
+        }
     }
 
     // system / developer 消息提为顶层 system 参数（按序拼接）
@@ -819,6 +835,32 @@ mod tests {
         assert!(is_anthropic_endpoint(Some("custom"), Some("https://api.anthropic.com/v1")));
         assert!(!is_anthropic_endpoint(Some("zhipu"), Some("https://open.bigmodel.cn/api/paas/v4")));
         assert!(!is_anthropic_endpoint(None, None));
+    }
+
+    /// 审计 A8：删掉首条提问后句首是 assistant/tool，必须先剥孤儿再发，
+    /// 且 system 不能被锚点连坐丢掉。
+    #[test]
+    fn leading_orphans_stripped_after_first_user_anchor() {
+        let msgs = json!([
+            {"role":"system","content":"你是助手"},
+            {"role":"assistant","content":"旧回答"},
+            {"role":"tool","tool_call_id":"t1","content":"旧回执"},
+            {"role":"user","content":"新问题"}
+        ]);
+        let b = build_body("claude-sonnet", &msgs, false, &params(), None, &compat());
+        assert_eq!(b["system"][0]["text"], json!("你是助手"), "system 不能丢");
+        let m = b["messages"].as_array().unwrap();
+        assert_eq!(m.len(), 1, "句首孤儿必须剥掉: {m:?}");
+        assert_eq!(m[0]["role"], json!("user"));
+
+        // 整列没有 user：只留 system（提顶层后 messages 为空），不 panic
+        let msgs = json!([
+            {"role":"system","content":"只有系统"},
+            {"role":"assistant","content":"孤儿"}
+        ]);
+        let b = build_body("claude-sonnet", &msgs, false, &params(), None, &compat());
+        assert_eq!(b["system"][0]["text"], json!("只有系统"));
+        assert!(b["messages"].as_array().unwrap().is_empty());
     }
 
     #[test]

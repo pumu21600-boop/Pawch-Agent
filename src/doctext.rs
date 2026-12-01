@@ -15,6 +15,28 @@ const HEAD: usize = 100_000;
 const TAIL: usize = 60_000;
 const OMITTED: &str = "\n……[中间省略]……\n";
 
+/// 入口文件大小上限：读文件前先看 metadata，避免任意大文件（或改名成 docx 的
+/// 大文件）直接读进内存。2026-12-01 审计 B13 把原先只盖 pptx 预览的这道闸
+/// 提到 extract 也走。
+const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// 整份文档的解压总量预算（只累计**实际读取的条目**，图片等不读的条目不占）。
+/// 单条目已有 32MB 上限，但没有跨条目总量时，构造很多接近 32MB 的条目（pptx
+/// 每页一个 slideN.xml）仍能持续吃内存。2026-12-01 审计 B13。
+const MAX_TOTAL_UNZIP: u64 = 64 * 1024 * 1024;
+
+fn read_container(path: &Path) -> anyhow::Result<Vec<u8>> {
+    read_container_capped(path, MAX_FILE_BYTES)
+}
+
+fn read_container_capped(path: &Path, max: u64) -> anyhow::Result<Vec<u8>> {
+    let meta = std::fs::metadata(path)?;
+    if meta.len() > max {
+        anyhow::bail!("文件过大（{} 字节，上限 {}MB）", meta.len(), max / (1024 * 1024));
+    }
+    Ok(std::fs::read(path)?)
+}
+
 /// 按扩展名抽取文本。不认识的类型返回 Err（调用方给人话错误）。
 pub fn extract(path: &Path) -> anyhow::Result<String> {
     let ext = path
@@ -22,7 +44,7 @@ pub fn extract(path: &Path) -> anyhow::Result<String> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let bytes = std::fs::read(path)?;
+    let bytes = read_container(path)?;
     match ext.as_str() {
         "docx" => xml_text_from(&bytes, &["word/document.xml"]),
         "xlsx" => xml_text_from(&bytes, &["xl/sharedStrings.xml"]),
@@ -34,14 +56,10 @@ pub fn extract(path: &Path) -> anyhow::Result<String> {
 
 /// pptx 结构化（预览面板分页渲染用）：[{n, text}]，n=幻灯片页码。
 pub fn pptx_slides_json(path: &Path) -> anyhow::Result<String> {
-    // 2026-10-08 修：与 doc 预览端点对齐的大小上限——原先 std::fs::read 无上限，
+    // 与 doc 预览端点对齐的大小上限（2026-10-08 修）：原先 std::fs::read 无上限，
     // 一个数 GB 的 .pptx（或任意大文件改名 .pptx）直接把进程撑爆。
-    const MAX_BYTES: u64 = 50 * 1024 * 1024;
-    let meta = std::fs::metadata(path)?;
-    if meta.len() > MAX_BYTES {
-        anyhow::bail!("文件过大（{} 字节，上限 50MB）", meta.len());
-    }
-    let bytes = std::fs::read(path)?;
+    let bytes = read_container(path)?;
+    let mut budget = MAX_TOTAL_UNZIP;
     let mut names = zip_list(&bytes)?
         .into_iter()
         .filter(|n| {
@@ -56,7 +74,7 @@ pub fn pptx_slides_json(path: &Path) -> anyhow::Result<String> {
     });
     let mut out = Vec::new();
     for name in &names {
-        if let Some(data) = zip_read(&bytes, name)? {
+        if let Some(data) = zip_read(&bytes, name, &mut budget)? {
             let n = name
                 .trim_start_matches("ppt/slides/slide")
                 .trim_end_matches(".xml")
@@ -74,8 +92,9 @@ pub fn pptx_slides_json(path: &Path) -> anyhow::Result<String> {
 /// 依次抽取容器内列出的 XML 条目并转文本（条目缺失跳过，全缺报错）。
 fn xml_text_from(bytes: &[u8], names: &[&str]) -> anyhow::Result<String> {
     let mut out = String::new();
+    let mut budget = MAX_TOTAL_UNZIP;
     for name in names {
-        if let Some(data) = zip_read(bytes, name)? {
+        if let Some(data) = zip_read(bytes, name, &mut budget)? {
             if !out.is_empty() {
                 out.push('\n');
             }
@@ -107,8 +126,9 @@ fn pptx_slides(bytes: &[u8]) -> anyhow::Result<String> {
             .unwrap_or(u32::MAX)
     });
     let mut out = String::new();
+    let mut budget = MAX_TOTAL_UNZIP;
     for (i, name) in sorted.iter().enumerate() {
-        let Ok(Some(data)) = zip_read(bytes, name) else { continue };
+        let Some(data) = zip_read(bytes, name, &mut budget)? else { continue };
         let idx = name
             .trim_start_matches("ppt/slides/slide")
             .trim_end_matches(".xml")
@@ -188,7 +208,9 @@ fn zip_list(bytes: &[u8]) -> anyhow::Result<Vec<String>> {
 }
 
 /// 按名字取一个条目并解压（method 0 原样 / 8 deflate；其余不支持）。
-fn zip_read(bytes: &[u8], want: &str) -> anyhow::Result<Option<Vec<u8>>> {
+/// `budget` 是整份文档剩余的解压总量额度：每读出一个条目扣减，扣不动就报错
+/// （2026-12-01 审计 B13，单条目 32MB 上限之外再加跨条目总量闸）。
+fn zip_read(bytes: &[u8], want: &str, budget: &mut u64) -> anyhow::Result<Option<Vec<u8>>> {
     for (name, method, at, csize) in zip_entries(bytes)? {
         if name != want {
             continue;
@@ -214,6 +236,13 @@ fn zip_read(bytes: &[u8], want: &str) -> anyhow::Result<Option<Vec<u8>>> {
             }
             m => anyhow::bail!("不支持的压缩方法 {m}: {name}"),
         };
+        let n = data.len() as u64;
+        if n > *budget {
+            anyhow::bail!(
+                "整份文档解压总量超过 64MB 上限（疑似压缩比炸弹）: {name}"
+            );
+        }
+        *budget -= n;
         return Ok(Some(data));
     }
     Ok(None)
@@ -457,9 +486,42 @@ mod tests {
         let packed = enc.finish().unwrap();
         assert!(packed.len() < 1024 * 1024, "零串应压得很小: {}", packed.len());
         let zip = make_zip_m(8, &[("word/document.xml", &packed)]);
-        let r = zip_read(&zip, "word/document.xml");
+        let mut budget = MAX_TOTAL_UNZIP;
+        let r = zip_read(&zip, "word/document.xml", &mut budget);
         let e = r.expect_err("炸弹必须被拒").to_string();
         assert!(e.contains("32MB"), "应提到上限: {e}");
+    }
+
+    /// 2026-12-01 审计 B13：extract 入口也要有文件大小上限（原先只有 pptx 预览有）。
+    #[test]
+    fn container_read_respects_size_cap() {
+        let p = std::env::temp_dir().join(format!(
+            "agent-doctext-cap-{}-{}.docx",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&p, b"hello").unwrap();
+        let e = read_container_capped(&p, 4).unwrap_err().to_string();
+        assert!(e.contains("文件过大"), "超限必须报错: {e}");
+        assert_eq!(read_container_capped(&p, 5).unwrap(), b"hello".to_vec());
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// 2026-12-01 审计 B13：单条目有 32MB 上限，但跨条目没有总量——多条目
+    /// 各接近上限时仍能持续吃内存。预算跨条目累计，超了报错且不扣额度。
+    #[test]
+    fn total_unzip_budget_is_enforced_across_entries() {
+        let zip = make_zip_m(0, &[("a.xml", &[1u8; 600]), ("b.xml", &[2u8; 600])]);
+        let mut budget = 1000u64;
+        let a = zip_read(&zip, "a.xml", &mut budget).unwrap().unwrap();
+        assert_eq!(a.len(), 600);
+        assert_eq!(budget, 400);
+        let e = zip_read(&zip, "b.xml", &mut budget).unwrap_err().to_string();
+        assert!(e.contains("总量"), "应提到总量上限: {e}");
+        assert_eq!(budget, 400, "被拒的条目不能扣额度");
+        // 不存在的条目不算空读，也不扣额度
+        assert!(zip_read(&zip, "missing.xml", &mut budget).unwrap().is_none());
+        assert_eq!(budget, 400);
     }
 
     /// 2026-10-08 修：CDATA / 注释里的 `>` 不是标签结束——`<![CDATA[a > b]]>`

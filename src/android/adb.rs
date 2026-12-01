@@ -96,8 +96,29 @@ pub(crate) fn install(adb: &PathBuf, serial: &str, apk: &std::path::Path) -> Res
     }
 }
 
+/// 组件名片段白名单：Android 包名/Activity 只可能是字母数字 . _ $。
+/// 不能以 '-' 开头（会被当命令行选项），也不接受分号/空格等 shell 元字符——
+/// `adb shell` 会把参数拼成交给设备 shell 的命令字符串（审计 C5）。
+fn valid_component(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$'))
+}
+
 /// 启动应用（package 可带 /activity；不带则解析 launcher activity）。
 pub(crate) fn launch(adb: &PathBuf, serial: &str, package: &str, activity: Option<&str>) -> Result<String, String> {
+    if !valid_component(package) {
+        return Err(format!(
+            "非法包名: {package}（只允许字母数字 . _ $，且不能以 - 开头）"
+        ));
+    }
+    if let Some(a) = activity
+        && !valid_component(a)
+    {
+        return Err(format!(
+            "非法 Activity: {a}（只允许字母数字 . _ $，且不能以 - 开头）"
+        ));
+    }
     let target = match activity {
         Some(a) => format!("{package}/{a}"),
         None => package.to_string(),
@@ -228,5 +249,19 @@ mod tests {
     #[test]
     fn unescape_xml_entities() {
         assert_eq!(unescape("a&amp;b&lt;c&gt;d&quot;e&quot;"), "a&b<c>d\"e\"");
+    }
+
+    /// 审计 C5：包名/Activity 拼进 `adb shell am start` 前必须过白名单，
+    /// 分号/空格/斜杠/前导 - 一律拒。
+    #[test]
+    fn component_validation_blocks_shell_metachars() {
+        assert!(valid_component("com.example.app"));
+        assert!(valid_component(".MainActivity"));
+        assert!(valid_component("com.example.app.Main$Inner"));
+        assert!(!valid_component(""));
+        assert!(!valid_component("-n"));
+        assert!(!valid_component("com.x; rm -rf /sdcard"));
+        assert!(!valid_component("com.x y"));
+        assert!(!valid_component("com.x/act"));
     }
 }

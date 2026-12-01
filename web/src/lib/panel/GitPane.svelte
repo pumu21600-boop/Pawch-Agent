@@ -186,7 +186,7 @@
         {#if overview && overview.upstream}
           <span class="gs-v gs-mono" title={cumBase ? `${cumBase}…HEAD（上游分叉点）` : '上游分叉点…HEAD'}>{overview.cumulative?.short || '—'}…HEAD</span>
         {:else}
-          <span class="gs-v" title="未设置上游分支：已跟踪文件按最后一次提交对比">无上游</span>
+          <span class="gs-v" title="未设置上游分支：基线为仓库根提交（第一次提交），只算改过的文件">无上游</span>
         {/if}
       </div>
       <div class="gs-row gs-counts">

@@ -272,9 +272,15 @@ pub async fn panel_viewport(id: &str, x: i64, y: i64, w: i64, h: i64, native: bo
 }
 
 /// 用系统默认浏览器打开一个地址（explorer.exe 转发，URL 里的 & 不会被 cmd 吃掉）。
+/// 只放行 http(s)：页面可以把 location 改成 file:///自定义协议，交给 explorer 会
+/// 触发本地程序执行（2026-11-30 审计 H35）。
 pub(crate) fn open_url_in_system(url: &str) -> Result<Value, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("地址不合法: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!("只允许在系统浏览器打开 http(s) 地址（当前 {}）", parsed.scheme()));
+    }
     Command::new("explorer")
-        .arg(url)
+        .arg(parsed.as_str())
         .creation_flags(0x0800_0000)
         .spawn()
         .map_err(|e| format!("打开系统浏览器失败: {e}"))?;

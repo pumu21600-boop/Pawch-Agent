@@ -601,14 +601,34 @@ fn split_git_tokens(s: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// git 全局参数解析结果。
+struct GitSub {
+    /// 真正的子命令（小写；空串 = 裸 git）。
+    sub: String,
+    /// 子命令之后的参数。
+    rest: Vec<String>,
+    /// 全局选项里命中「能执行任意命令/替换执行文件」的形态（`-c` / `--exec-path`）。
+    danger: Option<&'static str>,
+}
+
 /// 剥掉 git 全局参数，取出真正的子命令与其后的参数。
 /// `git -C repo push` / `git -c core.pager=cat log` 不能被误判成子命令 `-C` / `-c`。
 /// None = 引号不配对无法可靠解析（调用方按高危处理）。
-fn git_subcommand(cmd_args: &str) -> Option<(String, Vec<String>)> {
+fn git_subcommand(cmd_args: &str) -> Option<GitSub> {
     let toks = split_git_tokens(cmd_args)?;
     let mut i = 0usize;
+    let mut danger: Option<&'static str> = None;
     while i < toks.len() {
         let t = &toks[i];
+        // 2026-12-01 审计：-c / --exec-path 不能像普通全局参数那样剥掉就算了——
+        // -c 能写 alias.*（!命令）与 core.pager / core.fsmonitor / diff.external（git 会照着执行），
+        // --exec-path 能换掉 git 自己的执行文件；只读子命令也挡不住，命中即高危。
+        if t == "-c" || (t.starts_with("-c") && t.len() > 2) {
+            danger.get_or_insert("Git -c 可写入可执行配置（alias/pager/fsmonitor 等）");
+        }
+        if t == "--exec-path" || t.starts_with("--exec-path=") {
+            danger.get_or_insert("Git --exec-path 可替换 git 执行文件");
+        }
         if matches!(t.as_str(), "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path") {
             i += 2; // 选项 + 值
             continue;
@@ -633,7 +653,7 @@ fn git_subcommand(cmd_args: &str) -> Option<(String, Vec<String>)> {
     }
     let sub = toks.get(i).map(|s| s.to_lowercase()).unwrap_or_default();
     let rest = toks.iter().skip(i + 1).cloned().collect();
-    Some((sub, rest))
+    Some(GitSub { sub, rest, danger })
 }
 
 /// 参数里是否出现某个精确 token（`--force` 不会命中 `--force-with-lease` 这类前缀）。
@@ -658,10 +678,14 @@ const GIT_FORCE_TOKENS: &[&str] = &[
 /// （`git tag -d` 不再因为子命令是 tag 就放行），未知子命令一律常规档，不静默放行。
 fn risk_git(cmd_args: &str, ws: &Path) -> (RiskLevel, String) {
     let say = |r: RiskLevel, why: &str| (r, format!("{why}: git {}", cmd_args.trim()));
-    let Some((sub, rest)) = git_subcommand(cmd_args.trim()) else {
+    let Some(g) = git_subcommand(cmd_args.trim()) else {
         // 引号不配对：git 与 cmd 的解析都不确定，判级侧不许猜——按高危处理
         return say(RiskLevel::Dangerous, "Git 参数引号不配对，无法可靠判级");
     };
+    if let Some(why) = g.danger {
+        return say(RiskLevel::Dangerous, why);
+    }
+    let (sub, rest) = (g.sub, g.rest);
     if sub.is_empty() {
         return say(RiskLevel::Safe, "Git 只读查询"); // 裸 git 打印帮助
     }
@@ -684,9 +708,30 @@ fn risk_git(cmd_args: &str, ws: &Path) -> (RiskLevel, String) {
         // —— 纯只读 ——
         "status" | "diff" | "log" | "show" | "describe" | "rev-parse" | "ls-files" | "ls-tree"
         | "cat-file" | "blame" | "shortlog" | "grep" | "whatchanged" | "merge-base" | "name-rev"
-        | "count-objects" | "verify-pack" | "var" | "help" | "version" | "archive" | "bisect" => {
+        | "count-objects" | "verify-pack" | "var" | "help" | "version" => {
             read("Git 只读状态查询")
         }
+
+        // archive 默认写 stdout（只读）；-o/--output 能写工作区外的任意路径
+        "archive" => {
+            let writes_file = rest.iter().any(|t| {
+                t == "-o"
+                    || t == "--output"
+                    || t.starts_with("--output=")
+                    || (t.starts_with("-o") && t.len() > 2)
+            });
+            if writes_file {
+                say(RiskLevel::Dangerous, "Git archive 写输出文件")
+            } else {
+                read("Git 只读状态查询")
+            }
+        }
+
+        // bisect run <cmd> 会执行任意命令；其余 bisect 动作只改本地状态
+        "bisect" => match sub2 {
+            "run" => say(RiskLevel::Dangerous, "Git bisect run 执行任意命令"),
+            _ => read("Git 只读状态查询"),
+        },
 
         "reflog" => match sub2 {
             "delete" | "expire" => say(RiskLevel::Dangerous, "Git 破坏性/删除 reflog"),
@@ -840,7 +885,7 @@ fn risk_shell(command: &str, ws: &Path) -> (RiskLevel, String) {
     // 重定向写它们本就是 Normal）——写它们 = 动 key/花费上限/审批默认档，判 Dangerous
     // 按档位弹卡（read-only/auto 问、full-access 放行）
     if worst != RiskLevel::Safe {
-        let lower_all = command.to_lowercase();
+        let lower_all = command.to_lowercase().replace('\\', "/");
         // 审批档位的持久形态：config.toml 的 default_approval（2026-10-04 放开轮保留的
         // 红线之一）——shell 碰 config.toml 本身已放开，但带着 default_approval 写必问
         if lower_all.contains("config.toml") && lower_all.contains("default_approval") {
@@ -871,12 +916,23 @@ fn risk_simple_command(cmd: &str, ws: &Path) -> (RiskLevel, String) {
     let (argv0, rest_str) = split_argv0(trimmed);
     let prog = program_name(argv0);
     let rest: Vec<&str> = rest_str.split_whitespace().collect();
-    let second = rest.first().copied().unwrap_or("").to_lowercase();
+    // 原始大小写（-V 版本 / -v 冗长在 Python 里语义完全不同，不能先转小写）
+    let second_raw = rest.first().copied().unwrap_or("");
+    let second = second_raw.to_lowercase();
     let third_token = rest.get(1).copied().unwrap_or("").to_lowercase();
+    // 重定向/管道写文件：即便程序只读也算常规改动（可能覆盖文件）。必须放在 git /
+    // 解释器分支之前——否则 `git status > config.toml` / `python -v x.py > y` 会提前
+    // return Safe，跳过这里和后面的敏感路径升级（2026-11-30 审计 C04）。
+    let writes = lower.contains('>') || lower.contains("| out-file") || lower.contains("tee ");
 
-    // 1) shell 里跑 git：复用 git 子命令语义（git push 不能算常规）
+    // 1) shell 里跑 git：复用 git 子命令语义（git push 不能算常规）。
+    // 只读子命令带输出重定向时至少升到 Normal，让敏感文件检查生效。
     if prog == "git" {
-        return risk_git(&rest.join(" "), ws);
+        let (risk, reason) = risk_git(&rest.join(" "), ws);
+        if writes && risk == RiskLevel::Safe {
+            return (RiskLevel::Normal, format!("{reason}（带输出重定向）"));
+        }
+        return (risk, reason);
     }
 
     // 2) 高危程序（精确 token 匹配，避免正文/参数里的同名子串误伤）
@@ -931,9 +987,12 @@ fn risk_simple_command(cmd: &str, ws: &Path) -> (RiskLevel, String) {
         );
     }
 
-    // 3.6) 解释器（python/pytest/npx）：可执行任意代码，除版本/帮助查询外一律高危
+    // 3.6) 解释器（python/pytest/npx）：可执行任意代码，除版本/帮助查询外一律高危。
+    // 只放行「单个参数、且是真实的版本/帮助旗标」：-v/-vv 是冗长日志（`python -v 脚本.py`
+    // 照跑脚本、`pytest -v` 整轮测试都执行），-V 才是版本，必须按原始大小写比对；
+    // 带输出重定向也一律不放过（2026-11-30 审计 C03）。
     if INTERPRETER_PROGRAMS.contains(&prog.as_str()) {
-        if matches!(second.as_str(), "-v" | "--version" | "-h" | "--help" | "-vv") {
+        if !writes && rest.len() == 1 && matches!(second_raw, "-V" | "--version" | "-h" | "--help") {
             return (RiskLevel::Safe, "解释器版本/帮助查询".into());
         }
         return (
@@ -942,10 +1001,7 @@ fn risk_simple_command(cmd: &str, ws: &Path) -> (RiskLevel, String) {
         );
     }
 
-    // 4) 重定向/管道写文件：即便程序只读也算常规改动（可能覆盖文件）
-    let writes = lower.contains('>') || lower.contains("| out-file") || lower.contains("tee ");
-
-    // 5) 安全程序（精确匹配，且无写文件副作用）
+    // 4) 安全程序（精确匹配，且无写文件副作用；writes 已在函数开头算好）
     let safe = SAFE_PROGRAMS.contains(&prog.as_str())
         || SAFE_SUBCOMMANDS.contains(&(prog.as_str(), second.as_str()))
         || SAFE_TRIPLES
@@ -1018,17 +1074,44 @@ fn split_argv0(cmd: &str) -> (&str, &str) {
     }
 }
 
+/// 已知可执行扩展名：program_name 的路径判定与扩展名剥离共用。
+const EXEC_EXTS: [&str; 5] = [".exe", ".cmd", ".bat", ".ps1", ".com"];
+
 fn program_name(cmd: &str) -> String {
     // 调用方传进来的已经是 argv0（split_argv0 切好）——这里只去首尾引号，不能再按
     // 空白切：`C:\Program Files\Git\cmd\git.exe` 本身含空格（2026-11-02 审计绕过）。
     let tok = cmd.trim().trim_matches('"').trim_matches('\'');
-    // 剥离目录路径
-    let file = tok.rsplit(['\\', '/']).next().unwrap_or(tok);
-    // 剥离 `程序/参数` 紧邻写法（如 del/f）
-    let file = file.split('/').next().unwrap_or(file);
+    // 路径 vs `程序/参数` 紧邻写法（如 del/f）：先判断是不是路径（含目录分隔符/盘符/
+    // 以 / 或 ./ ../ 开头），是路径取程序段；否则 `del/f` 取 / 之前的程序名。
+    // 原实现先 rsplit 再 split，`del/f` 会得到 "f" 绕过高危程序表（2026-11-30 审计 H06）。
+    let looks_path = tok.contains('\\')
+        || tok.contains(':')
+        || tok.starts_with('/')
+        || tok.starts_with("./")
+        || tok.starts_with("../");
+    let file = if looks_path {
+        // 2026-12-01 审计 B1 收尾：带路径前缀且紧贴斜杠参数（C:\...\del.exe/f、
+        // C:/.../del.exe/f）时，两个分隔符都会把程序名切开。先找带可执行扩展名的
+        // 那一段（从右往左，跳过参数/目录），找不到再退回原来的 basename 规则。
+        match tok.rsplit(['\\', '/']).find(|seg| {
+            let l = seg.to_lowercase();
+            EXEC_EXTS.iter().any(|ext| l.ends_with(ext))
+        }) {
+            Some(seg) => seg,
+            None => {
+                // 没有可执行扩展名：反斜杠路径取最后一段（该段若还带紧贴的 /参数
+                // 再取 / 前）；正斜杠路径取最后一段 basename。
+                let seg = tok.rsplit('\\').next().unwrap_or(tok);
+                let seg = if tok.contains('\\') { seg.split('/').next().unwrap_or(seg) } else { seg };
+                seg.rsplit('/').next().unwrap_or(seg)
+            }
+        }
+    } else {
+        tok.split('/').next().unwrap_or(tok)
+    };
     let lower = file.to_lowercase();
     // 剥离可执行文件扩展名
-    for ext in [".exe", ".cmd", ".bat", ".ps1", ".com"] {
+    for ext in EXEC_EXTS {
         if let Some(stripped) = lower.strip_suffix(ext) {
             return stripped.to_string();
         }
@@ -1273,7 +1356,8 @@ mod tests {
     #[test]
     fn test_git_global_flags_do_not_mask_subcommand() {
         assert_eq!(evaluate_risk("git", &json!({"args": "-C . push origin main"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": "-c core.pager=cat log --oneline"}), &ws()).0, RiskLevel::Safe);
+        // 2026-12-01 审计：-c 是可执行配置注入面，子命令只读也按高危
+        assert_eq!(evaluate_risk("git", &json!({"args": "-c core.pager=cat log --oneline"}), &ws()).0, RiskLevel::Dangerous);
         assert_eq!(evaluate_risk("git", &json!({"args": "--no-pager status"}), &ws()).0, RiskLevel::Safe);
         assert_eq!(evaluate_risk("git", &json!({"args": "--git-dir=.git push"}), &ws()).0, RiskLevel::Dangerous);
         // shell 里跑的同样要剥
@@ -1290,16 +1374,50 @@ mod tests {
         assert_eq!(evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b" clean -fd"#}), &ws()).0, RiskLevel::Dangerous);
         assert_eq!(evaluate_risk("git", &json!({"args": r#"-C "my repo" reset --hard HEAD"#}), &ws()).0, RiskLevel::Dangerous);
         assert_eq!(evaluate_risk("git", &json!({"args": r#"--git-dir="a b" rebase -i"#}), &ws()).0, RiskLevel::Dangerous);
-        // 带引号值的只读子命令照旧 Safe（不许为修洞把只读全打成高危）
-        assert_eq!(evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b" status"#}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b" log --oneline"#}), &ws()).0, RiskLevel::Safe);
+        // 2026-12-01 审计：-c 能写 alias/pager/fsmonitor 等可执行配置，
+        // 只读子命令也挡不住——不再按 Safe 放行。
+        assert_eq!(evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b" status"#}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b" log --oneline"#}), &ws()).0, RiskLevel::Dangerous);
         // shell 路径同源
         assert_eq!(evaluate_risk("shell", &json!({"command": r#"git -c foo.bar="a b" push"#}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": r#"git -c foo.bar="a b" status"#}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(evaluate_risk("shell", &json!({"command": r#"git -c foo.bar="a b" status"#}), &ws()).0, RiskLevel::Dangerous);
         // 引号不配对：解析不可靠 → 高危（不静默放行）
         assert_eq!(evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b push"#}), &ws()).0, RiskLevel::Dangerous);
         // 提交信息带引号+空格：子命令仍是 commit（Normal），不能误判
         assert_eq!(evaluate_risk("git", &json!({"args": r#"commit -m "fix: a b""#}), &ws()).0, RiskLevel::Normal);
+    }
+
+    // 2026-12-01 审计：-c / --exec-path 不是普通全局参数——能写可执行配置/换执行文件，
+    // 只读子命令也不能放 Safe；archive -o 写文件、bisect run 执行命令同理。
+    #[test]
+    fn test_git_exec_holes_are_dangerous() {
+        for args in [
+            r#"-c alias.pwn="!calc" pwn"#,
+            r#"-c core.pager=cmd log --oneline"#,
+            r#"-ccore.fsmonitor=cmd status"#,
+            r#"--exec-path=C:\evil log"#,
+            r#"--exec-path C:\evil log"#,
+            r#"archive -o ..\out.tar HEAD"#,
+            r#"archive --output=out.tar HEAD"#,
+            r#"bisect run calc"#,
+        ] {
+            assert_eq!(
+                evaluate_risk("git", &json!({"args": args}), &ws()).0,
+                RiskLevel::Dangerous,
+                "{args} 必须按高危"
+            );
+        }
+        // shell 路径同源
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": r#"git -c alias.pwn="!calc" pwn"#}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        // 子命令之后的 -c 是子命令自己的选项（git show -c / git commit -c），不能误伤
+        assert_eq!(evaluate_risk("git", &json!({"args": "show -c"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(evaluate_risk("git", &json!({"args": "commit -c HEAD -m x"}), &ws()).0, RiskLevel::Normal);
+        // 不写文件的 archive、非 run 的 bisect 仍是只读
+        assert_eq!(evaluate_risk("git", &json!({"args": "archive HEAD"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(evaluate_risk("git", &json!({"args": "bisect log"}), &ws()).0, RiskLevel::Safe);
     }
 
     // —— v2：push 从 shell 与 git 工具走，语义必须一致（都需审批，不能一边硬禁一边放行）——
@@ -1352,6 +1470,26 @@ mod tests {
         assert_eq!(evaluate_risk("shell", &json!({"command": "cargo build"}), &ws()).0, RiskLevel::Normal);
         assert_eq!(evaluate_risk("shell", &json!({"command": "del /f main.rs"}), &ws()).0, RiskLevel::Dangerous);
         assert_eq!(evaluate_risk("shell", &json!({"command": "rmdir /s /q src"}), &ws()).0, RiskLevel::Dangerous);
+    }
+
+    // 2026-12-01 审计 B1 收尾：带路径前缀 + 紧贴 /参数 的写法不能再把程序名截成参数。
+    #[test]
+    fn test_program_name_with_path_and_glued_slash_arg() {
+        assert_eq!(program_name(r"C:\Windows\System32\del.exe/f"), "del");
+        assert_eq!(program_name("C:/Windows/System32/del.exe/f"), "del");
+        assert_eq!(program_name(r"C:\Tools\Del.EXE"), "del");
+        assert_eq!(program_name("del/f"), "del");
+        assert_eq!(program_name("/usr/bin/rm"), "rm");
+        for cmd in [
+            r"C:\Windows\System32\del.exe/f x",
+            r"C:/Windows/System32/del.exe/f x",
+        ] {
+            assert_eq!(
+                evaluate_risk("shell", &json!({"command": cmd}), &ws()).0,
+                RiskLevel::Dangerous,
+                "{cmd} 必须按高危"
+            );
+        }
     }
 
     // —— v1 修复 1：串联命令不得绕过（v0 下 `cargo test && del /f x` 被判 Safe）——
@@ -1529,6 +1667,51 @@ mod tests {
         // node 不在解释器名单（本机日常工具链），除版本 Safe 外维持 Normal 原口径
         assert_eq!(evaluate_risk("shell", &json!({"command": "node -v"}), &ws()).0, RiskLevel::Safe);
         assert_eq!(evaluate_risk("shell", &json!({"command": "node script.js"}), &ws()).0, RiskLevel::Normal);
+    }
+
+    #[test]
+    fn test_shell_interpreter_flags_and_git_redirects() {
+        // C03：-v/-vv 是冗长日志不是版本；带脚本/带重定向一律高危，-V 才是版本
+        for cmd in [
+            "python -v script.py",
+            "python -vv script.py",
+            "pytest -v",
+            "python -V extra",
+            "python -V > out.txt",
+        ] {
+            assert_eq!(
+                evaluate_risk("shell", &json!({"command": cmd}), &ws()).0,
+                RiskLevel::Dangerous,
+                "{cmd} 应判高危"
+            );
+        }
+        assert_eq!(evaluate_risk("shell", &json!({"command": "python -V"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(evaluate_risk("shell", &json!({"command": "pytest --version"}), &ws()).0, RiskLevel::Safe);
+
+        // C04：git 只读子命令带重定向不再直接 Safe——普通文件升 Normal，敏感路径升 Dangerous
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "git status > out.txt"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "git status > .git/config"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+
+        // H06：`del/f`、路径形态的高危程序都能认出程序名
+        for cmd in ["del/f x", "C:\\Tools\\Del.EXE /f x", "./del x", "/usr/bin/del x"] {
+            assert_eq!(
+                evaluate_risk("shell", &json!({"command": cmd}), &ws()).0,
+                RiskLevel::Dangerous,
+                "{cmd} 应判高危"
+            );
+        }
+
+        // H07：反斜杠路径也要命中敏感清单
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "echo x > .git\\config"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
     }
 
     #[test]

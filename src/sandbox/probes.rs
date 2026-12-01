@@ -668,6 +668,8 @@ mod tests {
             "ac-probe".into(),
         );
         let ws = crate::tools::workspace_root();
+        // 跑完删掉本探针建的 profile（临时工作区的目录本身由调用方清理）
+        let profile = crate::sandbox::appcontainer::profile_name_for(&ws);
         let spec = SandboxSpec {
             application: crate::sandbox::system_cmd(),
             command_line: format!(r#""{}" /c echo hi-from-appcontainer"#, crate::sandbox::system_cmd().display()),
@@ -679,9 +681,41 @@ mod tests {
             allow_network: false, // 默认断网（NULL capabilities 分支）
         };
         let out = crate::sandbox::run(&spec).expect("AppContainer spawn 失败");
+        crate::sandbox::appcontainer::delete_profile(&profile);
         println!("[appcontainer] exit={:?} timed_out={} stdout={:?}", out.exit_code, out.timed_out, out.stdout.trim());
         assert!(!out.timed_out);
         assert!(out.stdout.contains("hi-from-appcontainer"), "输出应包含回显");
+    }
+
+    /// 审计 C1：allow_network=true 时把 internetClient 能力挂进进程 token。
+    /// 只验证带能力属性仍能正常起进程（真联网取决于宿主网络）；ignored 手工跑。
+    #[test]
+    #[ignore]
+    fn appcontainer_network_capability_spawn() {
+        let _ = crate::observability::init(
+            &std::env::temp_dir().join("agent_ac_probe_logs"),
+            "ac-net-probe.jsonl",
+            "ac-net-probe".into(),
+        );
+        let ws = crate::tools::workspace_root();
+        let profile = crate::sandbox::appcontainer::profile_name_for(&ws);
+        let spec = SandboxSpec {
+            application: crate::sandbox::system_cmd(),
+            command_line: format!(
+                r#""{}" /c echo hi-with-network-cap"#,
+                crate::sandbox::system_cmd().display()
+            ),
+            working_dir: ws,
+            limits: SandboxLimits { timeout_ms: 15_000, memory_mb: 1024, active_processes: 32, cpu_percent: 0 },
+            restricted: true,
+            cancel: None,
+            appcontainer: true,
+            allow_network: true,
+        };
+        let out = crate::sandbox::run(&spec).expect("带联网能力的 AppContainer spawn 失败");
+        crate::sandbox::appcontainer::delete_profile(&profile);
+        assert!(!out.timed_out);
+        assert!(out.stdout.contains("hi-with-network-cap"), "输出应包含回显: {:?}", out.stdout);
     }
 
     fn cfg() -> SandboxConfig {
