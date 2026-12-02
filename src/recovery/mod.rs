@@ -152,6 +152,41 @@ const TOOLCHAIN_EXCLUDE_GLOBS: &[&str] = &[
 fn is_excluded_dir(name: &str) -> bool {
     EXCLUDED_DIRS.contains(&name) || is_toolchain_dir(name)
 }
+
+/// Agent/git 统计排除的文件（2026-12-02 用户清单）：二进制与媒体、文档、编译产物、
+/// 压缩包、依赖锁文件、压缩后的前端资源、Xcode 工程数据。这些不是手写代码，行数
+/// 要么恒为 0（numstat 对二进制输出 `-`）、要么极长（lock/min.js），留着会把
+/// 「这次任务改了多少」的统计污染掉。
+///
+/// **只用于 git 面板清单与行数统计**（diff_stat / overview / /api/changes），
+/// 不用于产物账本和影子快照——截图、APK 这类产物仍要出现在产物面板里、也要能回滚。
+pub(crate) fn stats_excluded(path: &str) -> bool {
+    let p = path.replace('\\', "/");
+    let lower = p.to_ascii_lowercase();
+    // 目录段：dist/build/node_modules/target/logs/工具链…（与检查点同一套排除）
+    if lower.split('/').any(is_excluded_dir) {
+        return true;
+    }
+    let name = lower.rsplit('/').next().unwrap_or("");
+    if matches!(name, "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml")
+        || name.ends_with(".lock")
+        || name.ends_with(".min.js")
+        || name.ends_with(".min.css")
+        || name.ends_with(".pbxproj")
+    {
+        return true;
+    }
+    match name.rsplit_once('.') {
+        Some((_, ext)) => matches!(
+            ext,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "svg"
+                | "pdf" | "docx" | "xlsx" | "pptx"
+                | "exe" | "dll" | "so" | "dylib" | "a" | "o" | "class" | "pyc"
+                | "zip" | "tar" | "gz" | "7z" | "tgz"
+        ),
+        None => false,
+    }
+}
 /// 单文件体积上限，超过直接跳过（大二进制不走影子仓库）。
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -723,14 +758,11 @@ pub fn status(ws: &Path) -> GitStatus {
                 .trim()
                 .trim_matches('"')
                 .to_string();
-            // 本应用自己的状态目录（.agent 影子仓库）、工具链、构建产物不进面板账目——
-            // 否则「未提交 N」会把 .agent/ 这样的目录算成一个文件（2026-11-23 实测）。
+            // 本应用自己的状态目录（.agent 影子仓库）、工具链、构建产物、二进制/
+            // 生成物不进面板账目——否则「未提交 N」会把 .agent/ 目录或一堆 PNG/
+            // lock 文件算进来（2026-11-23 / 2026-12-02 实测）。
             let rel = path.trim_end_matches(['/', '\\']);
-            if rel.is_empty()
-                || Path::new(rel)
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::Normal(_)) && is_excluded_dir(&c.as_os_str().to_string_lossy()))
-            {
+            if rel.is_empty() || stats_excluded(rel) {
                 continue;
             }
             st.dirty += 1;
@@ -823,6 +855,9 @@ pub struct GitOverview {
     pub stash: usize,
     pub task: ChangeSummary,
     pub cumulative: ChangeSummary,
+    /// 工作区相对 HEAD 的未提交改动（暂存 + 未暂存 + 未跟踪）——「未提交改动」卡。
+    /// 与任务档不同：不按任务起点筛，当前工作区里所有没提交的都在；行数按当前文件算。
+    pub uncommitted: ChangeSummary,
     /// 当前工作区里未提交（暂存/未暂存/未跟踪）的路径——逐行「未提交」标签用
     pub dirty: Vec<String>,
     /// 真仓库里未跟踪的路径（默认不勾提交，防误把日志/产物带进 commit）
@@ -1079,6 +1114,8 @@ pub fn cumulative_files(ws: &Path) -> anyhow::Result<(String, Vec<ChangedFile>)>
     };
     // 候选 = 相对稳定基线改过的全部文件（含已提交改动），不只是工作区脏文件。
     let mut files = changed_files(ws, RepoOrigin::Workspace, &cum_base)?;
+    // 二进制/生成物不进累计统计（2026-12-02 用户清单；产物账本走 raw changed_files）
+    files.retain(|f| !stats_excluded(&f.path));
     let gitdir = shadow_gitdir(ws);
     let shadow_ok = gitdir.exists();
     let mut out: Vec<ChangedFile> = Vec::new();
@@ -1258,7 +1295,13 @@ pub fn overview(ws: &Path, task_baseline: &str) -> anyhow::Result<GitOverview> {
     // status 的未跟踪是「目录折叠」形态（`?? android/`），面板要逐文件归属与计数：
     // 用 list_untracked 展开成文件清单（同一套排除/上限规则）。
     let untracked_paths: Vec<String> = if st.is_repo {
-        git_bin().ok().and_then(|bin| list_untracked(&bin, None, ws).ok()).unwrap_or_default()
+        git_bin()
+            .ok()
+            .and_then(|bin| list_untracked(&bin, None, ws).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| !stats_excluded(p))
+            .collect()
     } else {
         vec![]
     };
@@ -1301,16 +1344,16 @@ pub fn overview(ws: &Path, task_baseline: &str) -> anyhow::Result<GitOverview> {
         }
     };
 
-    // 本任务改动：影子仓库相对任务起点检查点，但**只留仍未提交的文件**
-    // （提交之后该项从任务清单消失；改动的历史留在累计档里标已提交）。
+    // 本任务改动：影子仓库相对任务起点检查点。**已提交的也留下**——提交只是
+    // 状态变化（徽标从「未提交」变「已提交」），任务做过什么不该从清单里消失
+    // （2026-12-02 用户确认；此前按 dirty 过滤，Agent 提交完任务卡变 0，看着像
+    // 改动丢了）。删除态暂不列，与前端既有口径一致。
     if !task_baseline.trim().is_empty() {
         match changed_files(ws, RepoOrigin::Shadow, task_baseline) {
             Ok(files) => {
-                let pending: std::collections::HashSet<&str> =
-                    ov.dirty.iter().map(String::as_str).collect();
                 let mut files: Vec<ChangedFile> = files
                     .into_iter()
-                    .filter(|f| f.status != 'D' && pending.contains(f.path.as_str()))
+                    .filter(|f| f.status != 'D' && !stats_excluded(&f.path))
                     .collect();
                 fill_untracked_adds(ws, &mut files, 2000);
                 ov.task = summary_of(task_baseline, &files);
@@ -1326,6 +1369,16 @@ pub fn overview(ws: &Path, task_baseline: &str) -> anyhow::Result<GitOverview> {
             ov.cumulative = summary_of(&base, &files);
         }
         Err(e) => warnings.push(format!("累计改动读取失败：{e}")),
+    }
+
+    // 未提交改动：工作区相对 HEAD（暂存 + 未暂存 + 未跟踪）。这是「现在还没提交的
+    // 东西」本身，行数按当前文件算——任务档只含本任务碰过的文件，用户自己/上一轮
+    // 留下的未提交改动会被挡在外面（2026-12-02 实锤：Agent 说还有 3 个文件没提交，
+    // 任务卡却是 0 files）。读取失败（空仓库没有 HEAD）就留空，不打扰。
+    if let Ok(mut files) = changed_files(ws, RepoOrigin::Workspace, "HEAD") {
+        files.retain(|f| !stats_excluded(&f.path));
+        fill_untracked_adds(ws, &mut files, 2000);
+        ov.uncommitted = summary_of("HEAD", &files);
     }
 
     let (renames, binaries) = diff_kinds(ws, &cum_base);
@@ -1575,6 +1628,12 @@ pub fn diff_stat(ws: &Path, baseline: &str) -> anyhow::Result<(usize, u64, u64)>
             (Some(a), Some(d)) => (a, d),
             _ => continue,
         };
+        // 二进制/生成物不计入文件数与行数（2026-12-02 用户清单）：
+        // numstat 对二进制本来就是 `-`，但文件计数和 lock/min.js 的行数仍会污染统计。
+        let Some(p) = it.next() else { continue };
+        if stats_excluded(&numstat_path(p)) {
+            continue;
+        }
         files += 1;
         adds += a.parse::<u64>().unwrap_or(0); // 二进制文件为 "-"，按 0 计
         dels += d.parse::<u64>().unwrap_or(0);
@@ -2711,11 +2770,99 @@ mod tests {
         assert_eq!(ov.task.adds, 4, "1(修改)+2(未跟踪)+1(暂存新增): {ov:?}");
         assert_eq!(ov.cumulative.files, 3, "无上游时累计=相对 HEAD 的全部改动: {ov:?}");
         assert_eq!(ov.cumulative.adds, 4, "{ov:?}");
+        assert_eq!(ov.uncommitted.files, 3, "未提交卡 = 工作区相对 HEAD 的全部改动: {ov:?}");
+        assert_eq!(ov.uncommitted.adds, 4, "未提交卡行数按当前文件算: {ov:?}");
+        assert_eq!(ov.uncommitted.dels, 0, "{ov:?}");
         assert!(ov.dirty.iter().any(|p| p == "tracked.txt"), "未提交集合要有脏文件: {ov:?}");
         assert!(
             ov.untracked_paths.iter().any(|p| p == "new-untracked.txt"),
             "真仓库未跟踪集合要有新文件（默认不勾提交）: {ov:?}"
         );
+    }
+
+    /// git 统计排除清单（2026-12-02 用户提供）：二进制/媒体、文档、编译产物、
+    /// 压缩包、锁文件、压缩后的前端资源、Xcode 工程数据；手写代码不能误伤。
+    #[test]
+    fn stats_excluded_covers_user_list_but_not_code() {
+        for p in [
+            "res/icon.png",
+            "a/b/photo.JPG",
+            "x/anim.gif",
+            "x/ic.svg",
+            "doc/report.pdf",
+            "doc/report.docx",
+            "doc/data.xlsx",
+            "slides.pptx",
+            "app.exe",
+            "lib.dll",
+            "lib.so",
+            "lib.dylib",
+            "lib.a",
+            "obj.o",
+            "A.class",
+            "m.pyc",
+            "pkg.zip",
+            "pkg.tar",
+            "pkg.gz",
+            "pkg.7z",
+            "pkg.tgz",
+            "Cargo.lock",
+            "package-lock.json",
+            "yarn.lock",
+            "pnpm-lock.yaml",
+            "web/dist/app.js",
+            "node_modules/x/y.js",
+            "src/app.min.js",
+            "src/app.min.css",
+            "proj/App.xcodeproj/project.pbxproj",
+        ] {
+            assert!(stats_excluded(p), "应排除: {p}");
+        }
+        for p in [
+            "src/main.rs",
+            "android/app/src/main/java/com/sgu/timetable/MainActivity.java",
+            "AGENTS.md",
+            "README.md",
+            "src/app.js",
+            "src/styles.css",
+            "docs/report.md",
+            "src/a.tsx",
+        ] {
+            assert!(!stats_excluded(p), "不能误伤代码: {p}");
+        }
+    }
+
+    /// 统计排除后的面板/改动条：lock 与 png 不计入任务卡、未提交卡与 checkpoint
+    /// 统计条；产物账本用的 raw changed_files 仍然保留 png（不能连产物一起藏）。
+    #[test]
+    fn overview_and_diff_stat_exclude_generated_files() {
+        if !git_have() {
+            return;
+        }
+        let ws = temp_ws("stats-excluded");
+        let w = ws.path();
+        ws.git(&["init", "--quiet"]);
+        std::fs::write(w.join("main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(w.join("Cargo.lock"), "lock\n").unwrap();
+        ws.git(&["add", "main.rs", "Cargo.lock"]);
+        ws.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init"]);
+        let cp = checkpoint(w, "任务起点", "s-stats").unwrap().expect("任务起点");
+
+        std::fs::write(w.join("main.rs"), "fn main() {\n    println!(\"hi\");\n}\n").unwrap();
+        std::fs::write(w.join("Cargo.lock"), "lock\nmore\n").unwrap();
+        std::fs::write(w.join("logo.png"), [0u8, 1, 2]).unwrap();
+
+        let ov = overview(w, &cp.id).unwrap();
+        assert_eq!(ov.task.files, 1, "lock/png 不进任务卡: {ov:?}");
+        assert_eq!(ov.uncommitted.files, 1, "未提交卡也不含 lock/png: {ov:?}");
+        assert_eq!(ov.untracked, 0, "未跟踪计数不含 png: {ov:?}");
+        assert!(ov.dirty.iter().all(|p| p == "main.rs"), "脏路径集合也不含生成物: {ov:?}");
+        let (files, _, _) = diff_stat(w, &cp.id).unwrap();
+        assert_eq!(files, 1, "checkpoint 统计条只算代码: {files}");
+
+        // 产物账本走 raw changed_files：PNG 仍是产物
+        let raw = changed_files(w, RepoOrigin::Shadow, &cp.id).unwrap();
+        assert!(raw.iter().any(|f| f.path == "logo.png"), "产物账本要保留图片: {raw:?}");
     }
 
     /// 「累计改动」：真仓库没提交过的文件，要相对它第一次被影子仓库记录的快照算，
@@ -2750,7 +2897,7 @@ mod tests {
         assert_eq!(n.status, '?', "{n:?}");
     }
 
-    /// 提交之后：累计档保留（标已提交），本任务档靠 pending 过滤清空。
+    /// 提交之后：累计档保留（标已提交），本任务档也保留（徽标变已提交，不清空）。
     #[test]
     fn cumulative_keeps_committed_changes_after_commit() {
         if !git_have() {
@@ -2777,9 +2924,13 @@ mod tests {
         assert_eq!(f.base.as_deref(), Some(cp.id.as_str()), "仍用首见快照当基点: {f:?}");
         assert_eq!((f.adds, f.dels), (1, 0), "首见后的修改仍要显示: {f:?}");
         assert!(f.tracked, "提交后应能标成已提交: {f:?}");
-        // 任务档的原始影子 diff 还在（由 server 的 pending=1 过滤掉）
+        // 任务档的原始影子 diff 还在；overview 不再按 dirty 过滤——提交后任务卡
+        // 仍显示这批改动（徽标已提交），不清零（2026-12-02 用户确认）。
         let task = changed_files(w, RepoOrigin::Shadow, &cp.id).unwrap();
         assert!(task.iter().any(|f| f.path == "src/a.txt"), "任务档过滤前仍有该文件: {task:?}");
+        let ov = overview(w, &cp.id).unwrap();
+        assert_eq!(ov.task.files, 1, "提交后任务卡不能清空: {ov:?}");
+        assert_eq!((ov.task.adds, ov.task.dels), (1, 0), "任务卡保留真实增删: {ov:?}");
     }
 
     /// restore 要返回并记录回滚过的路径（git 面板逐行「回滚」归属标签的数据源）。

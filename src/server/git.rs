@@ -95,7 +95,8 @@ pub(super) async fn list_changes(
         }
     }
     let mut baseline = params.get("baseline").map(|s| s.trim()).unwrap_or("").to_string();
-    // 任务档专用：只返回仍未提交的改动（提交后从「本任务改动」消失）
+    // 可选过滤：只返回仍未提交的改动（git 面板现在提交/未提交都列，不再传它；
+    // 保留给需要「待提交清单」的调用方）
     let pending = params.get("pending").map(|s| s.trim()) == Some("1");
     let mut noupstream_fallback = false;
     if origin == crate::recovery::RepoOrigin::Branch {
@@ -123,6 +124,9 @@ pub(super) async fn list_changes(
             origin
         };
         let mut files = crate::recovery::changed_files(&ws, eff_origin, &baseline)?;
+        // 二进制/生成物不进 git 面板清单与行数统计（2026-12-02 用户清单）。
+        // 产物账本走 raw changed_files，截图/APK 仍会出现在产物面板。
+        files.retain(|f| !crate::recovery::stats_excluded(&f.path));
         // 未跟踪文件按当前行数补「+N」（del 恒 0；上限防大目录拖垮面板）。
         // 任务档/未提交档同一把尺子；不再按 write_file/edit_file 过滤——本机自动化
         // 任务的主力写法是 shell（powershell/sed 直改），曾因此整轮改动被筛成空面板。

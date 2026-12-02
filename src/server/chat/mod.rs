@@ -1375,6 +1375,11 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                             ),
                         }
                     }
+                    // 任务起点基线：开跑即回传，前端 git 面板立刻换到本轮基线
+                    // （等收尾统计条太晚，任务中会拿上一轮检查点算差）
+                    AgentEvent::TaskBaseline { id } => {
+                        send(json!({ "task_baseline": { "id": id } }))
+                    }
                     // 改动统计条：撤销按钮恢复到任务起点基线
                     AgentEvent::Checkpoint { id, files_changed, additions, deletions } => {
                         send(json!({ "checkpoint": { "id": id, "files": files_changed, "additions": additions, "deletions": deletions } }))

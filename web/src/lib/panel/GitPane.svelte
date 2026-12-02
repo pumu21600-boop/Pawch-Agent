@@ -109,8 +109,9 @@
     return c;
   })();
   $: uncommittedN = ((overview && overview.unstaged) || 0) + ((overview && overview.untracked) || 0);
-  // 有未提交（含已暂存）改动才铺提交盒；overview 还没回来时按清单兜底
-  $: canCommit = overview ? uncommittedN + (overview.staged || 0) > 0 : files.length > 0;
+  // 提交盒只在**当前清单里**有未提交文件时铺：任务档现在也列已提交文件，不能因为
+  // 别处还有未提交就显示「提交 0 个文件」（提交动作只提交当前清单里勾中的文件）。
+  $: canCommit = overview ? files.some((f) => ownSets.dirty.has(f.path)) : files.length > 0;
   function pickSource(v) {
     if (v === source) return;
     source = v;
@@ -195,12 +196,17 @@
         <span title="本地领先上游的提交数">已提交 <b>{overview?.ahead || 0}</b></span>
       </div>
     </div>
-    <!-- 两张汇总卡：点哪张，下面的文件树就切到哪档 -->
+    <!-- 三张汇总卡：点哪张，下面的文件树就切到哪档 -->
     <div class="rv-cards">
-      <button class="rv-card" class:active={source === 'task'} title="相对本次任务起点检查点" on:click={() => pickSource('task')}>
+      <button class="rv-card" class:active={source === 'task'} title="相对本次任务起点检查点；已提交和未提交的都列，徽标区分" on:click={() => pickSource('task')}>
         <span class="rv-card-t">本任务改动</span>
         <span class="rv-card-n"><span class="review-add">+{overview?.task?.adds || 0}</span><span class="review-del">-{overview?.task?.dels || 0}</span></span>
         <span class="rv-card-f">{overview?.task?.files || 0} files</span>
+      </button>
+      <button class="rv-card" class:active={source === 'work'} title="工作区当前所有未提交的改动（暂存/未暂存/未跟踪），相对最后一次提交" on:click={() => pickSource('work')}>
+        <span class="rv-card-t">未提交改动</span>
+        <span class="rv-card-n"><span class="review-add">+{overview?.uncommitted?.adds || 0}</span><span class="review-del">-{overview?.uncommitted?.dels || 0}</span></span>
+        <span class="rv-card-f">{overview?.uncommitted?.files || 0} files</span>
       </button>
       <button class="rv-card" class:active={source === 'cum'} title="已跟踪文件对上游分叉点（无上游时为最后一次提交）；未提交文件对各自首次被记录的快照" on:click={() => pickSource('cum')}>
         <span class="rv-card-t">累计改动</span>
@@ -260,8 +266,23 @@
   {:else if !files.length}
     <div class="rv-empty">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M8.5 12h7" /></svg>
-      <div class="rv-empty-t">{source === 'cum' ? '相对基线没有改动' : '本任务还没有改动'}</div>
-      <div class="rv-empty-d">{source === 'cum' ? '已跟踪文件对上游分叉点，未提交文件对各自首次被记录的快照。' : 'agent 修改/创建文件后，这里会列出改动清单（相对本次任务起点）。'}</div>
+      <div class="rv-empty-t">{source === 'cum' ? '相对基线没有改动' : source === 'work' ? '工作区没有未提交的改动' : '本任务还没有改动'}</div>
+      <div class="rv-empty-d">
+        {#if source === 'cum'}
+          已跟踪文件对上游分叉点，未提交文件对各自首次被记录的快照。
+        {:else if source === 'work'}
+          暂存、未暂存和未跟踪的文件都会列在这里（相对最后一次提交）。
+        {:else}
+          agent 修改/创建文件后，这里会列出改动清单（相对本次任务起点）。
+        {/if}
+      </div>
+      {#if source === 'task' && (overview?.uncommitted?.files || 0) > 0}
+        <!-- 任务档只算本任务碰过的文件；用户自己/上一轮留下的未提交改动在这里看不见，
+             给一条明确入口，别让人以为改动丢了（2026-12-02 用户实锤） -->
+        <button class="rv-empty-link" on:click={() => pickSource('work')}>
+          工作区还有 {overview.uncommitted.files} 个未提交改动，查看
+        </button>
+      {/if}
     </div>
   {:else}
     <div class="rv-list">
@@ -544,7 +565,7 @@
   .rv-cards {
     flex: none;
     display: flex;
-    gap: 10px;
+    gap: 8px;
     padding: 10px 12px;
     border-bottom: 1px solid var(--g2);
   }
@@ -555,7 +576,7 @@
     flex-direction: column;
     gap: 3px;
     align-items: flex-start;
-    padding: 9px 11px;
+    padding: 8px 9px;
     background: transparent;
     border: 1px solid var(--g3);
     border-radius: 8px;
@@ -576,7 +597,7 @@
     border-color: transparent;
   }
   .rv-card-t {
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 650;
     color: var(--g7);
   }
@@ -586,7 +607,7 @@
   .rv-card-n {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     font-variant-numeric: tabular-nums;
   }
   .rv-card-f {
@@ -778,6 +799,21 @@
     font-size: 12.5px;
     line-height: 1.8;
     margin-top: 4px;
+  }
+  .rv-empty-link {
+    margin-top: 10px;
+    padding: 4px 10px;
+    background: transparent;
+    border: 1px solid var(--g3);
+    border-radius: 6px;
+    color: var(--g6);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .rv-empty-link:hover {
+    border-color: var(--g4);
+    color: var(--g7);
   }
   /* 行：紧凑行——文件名粗体 + 目录暗色，右侧增删 + 展开箭头。
      未提交档行首多一个提交勾选框：行改 flex，勾选框不参与伸缩、文件按钮吃掉余量、

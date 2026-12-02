@@ -112,9 +112,9 @@
   --glass-float: color-mix(in srgb, var(--g2) 92%, transparent);
 }
 
-/* —— 选中态统一（2026-11-12 用户拍板）：全局两种口径，组件一律引用变量别写死 ——
-   默认 hl = 文字高亮：选中只把文字/图标点橙，不铺底、不描边；
-   根元素带 [data-sel='bg'] = 背景高亮：选中铺 g3 浅底，文字回到普通亮色。
+/* —— 选中态统一（2026-11-12 用户拍板，2026-12-02 明确两态）：组件一律引用变量别写死 ——
+   默认 hl = 文字高亮：选中 = 橙字 + 浅橙描边，不铺底；
+   根元素带 [data-sel='bg'] = 背景高亮：选中铺 g3 浅底，文字回到普通亮色，不描边。
    切换入口在设置→主题外观（App.svelte applySelStyle 写 data-sel 并通知插件 iframe）。 */
 :root {
   --sel-fg: var(--brand-text);
@@ -127,6 +127,10 @@
 :root[data-sel='bg'] {
   --sel-fg: var(--g7);
   --sel-bg: var(--g3);
+  /* 背景高亮口径：选中不应该再有边框（2026-12-02 用户口径「无边框文字不高亮有背景色」）。
+     把描边变量置空，所有 border/box-shadow 引用 --sel-line* 的选中态自动去掉边框。 */
+  --sel-line: transparent;
+  --sel-line-soft: transparent;
 }
 
 /* 画布兜底（2026-11-04 浅色走查实测）：壁纸模式下 body 会被置透明，html 没有底色时
@@ -213,10 +217,10 @@ body.has-wallpaper::before {
   background: transparent;
 }
 /* 选中态（分段开关：用量报表的分组/范围选择等）：统一走选中口径变量
-   （文字高亮=橙字无底；底色模式=铺 --sel-bg），不再用描边区分 */
+   （文字高亮=橙字+浅橙描边无底；底色模式=铺 --sel-bg、无描边） */
 .btn.active {
   background: var(--sel-bg);
-  border-color: transparent;
+  border-color: var(--sel-line);
   color: var(--sel-fg);
   font-weight: 650;
 }

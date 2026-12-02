@@ -11,6 +11,9 @@
   import AttachmentPreview from './lib/AttachmentPreview.svelte';
   // 助手消息 markdown 渲染（「星号太多」：escape-first 安全渲染）
   import { md, highlightText } from './lib/md.js';
+  // 当前任务基线的解析（2026-12-02）：只认本轮用户消息之后的 cp，防止拿上一轮
+  // 检查点当基线；纯函数单测见 web/test/baseline.test.mjs。
+  import { currentBaselineFrom } from './lib/baseline.js';
   // 聊天展示层纯逻辑（2026-10-30 UI 轮）：分段/合并/工具人话化。
   // 不碰 DOM，Node 单测见 web/test/chat.test.mjs（npm test / CI 门禁）。
   import {
@@ -357,6 +360,21 @@
   }
   function pushMsg(key, msg) {
     updMsgs(key, (a) => [...a, msg]);
+  }
+  // 检查点 id 挂到本轮用户消息上（回滚锚点 + 当前任务基线）。已有 cp 的旧消息不覆盖：
+  // 任务起点事件和收尾统计条都会走到这里，先到先得。
+  function attachCpToLastUser(key, id) {
+    if (!id) return;
+    updMsgs(key, (a) => {
+      for (let i = a.length - 1; i >= 0; i--) {
+        if (a[i].role === 'user' && !a[i].queued && !a[i].cp) {
+          const next = [...a];
+          next[i] = { ...next[i], cp: id };
+          return next;
+        }
+      }
+      return a;
+    });
   }
   function patchAsst(key, asstId, fn) {
     updMsgs(key, (a) => a.map((m) => (m.id === asstId ? fn({ ...m }) : m)));
@@ -2054,10 +2072,13 @@
     rvLoading = true;
     rvError = '';
     rvWarn = '';
-    if (rvSource === 'cum') {
+    if (rvSource === 'cum' || rvSource === 'work') {
       // 累计档：已跟踪文件对上游分叉点；未提交文件对各自首见快照（后端逐行带 base）
+      // 未提交档：工作区相对 HEAD 的全部未提交改动（暂存 + 未暂存 + 未跟踪），
+      // 行数按当前文件算——「Agent 说还没提交」的那批文件必须能在这里看见。
       try {
-        const r = await fetch('/api/changes?origin=cumulative').then((x) => x.json());
+        const url = rvSource === 'cum' ? '/api/changes?origin=cumulative' : '/api/changes?origin=workspace';
+        const r = await fetch(url).then((x) => x.json());
         if (r.error) {
           rvFiles = [];
           rvError = r.error;
@@ -2088,8 +2109,9 @@
     }
     try {
       const sidQ = currentSessionId ? `&session=${encodeURIComponent(currentSessionId)}` : '';
-      // pending=1：只留仍未提交的改动——提交后从「本任务改动」消失（历史归累计档）
-      const r = await fetch(`/api/changes?baseline=${encodeURIComponent(rvBaseline)}${sidQ}&pending=1`).then((x) => x.json());
+      // 已提交/未提交都列：提交只是状态变化（徽标不同），任务做过什么不从清单消失
+      //（2026-12-02 用户确认；此前 pending=1 只留未提交，Agent 提交完任务卡变 0）。
+      const r = await fetch(`/api/changes?baseline=${encodeURIComponent(rvBaseline)}${sidQ}`).then((x) => x.json());
       if (r.error) {
         rvFiles = [];
         rvError = r.error;
@@ -2191,7 +2213,9 @@
         ? f.base
           ? `/api/review/diff?baseline=${encodeURIComponent(f.base)}&path=${encodeURIComponent(f.path)}`
           : `/api/review/diff?origin=workspace&baseline=${encodeURIComponent(rvCumBase || 'HEAD')}&path=${encodeURIComponent(f.path)}`
-        : `/api/review/diff?baseline=${encodeURIComponent(rvBaseline)}&path=${encodeURIComponent(f.path)}`;
+        : rvSource === 'work'
+          ? `/api/review/diff?origin=workspace&baseline=HEAD&path=${encodeURIComponent(f.path)}`
+          : `/api/review/diff?baseline=${encodeURIComponent(rvBaseline)}&path=${encodeURIComponent(f.path)}`;
     try {
       const r = await fetch(url).then((x) => x.json());
       rvDiff = { ...rvDiff, [f.path]: r.ok ? { loading: false, text: r.diff || '', error: '' } : { loading: false, text: '', error: r.error || '读取失败' } };
@@ -3195,20 +3219,9 @@
     termRunning = false;
   }
 
-  // 当前任务基线 = 消息流里最近一次 checkpoint
-  // 检查点 id 的两种形态都要认：实时流的 cp 消息是对象 {id,...}，落盘再读回来的
-  // 用户消息 cp 是字符串（核心 json!(cp_id)）。只认对象的话，刷新会话后「本任务
-  // 改动」拿不到基线 → 面板假空（2026-11-21 实锤）。
-  function cpIdOf(v) {
-    if (typeof v === 'string') return v;
-    return v && typeof v === 'object' && typeof v.id === 'string' ? v.id : '';
-  }
+  // 当前任务基线 = 消息流里**当前这一轮**的检查点（口径与单测见 lib/baseline.js）。
   function currentBaseline() {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const id = cpIdOf(messages[i].cp);
-      if (id) return id;
-    }
-    return '';
+    return currentBaselineFrom(messages);
   }
 
   /// 产物基线：本会话消息流里的检查点 → 本会话自己的检查点（mine）。
@@ -3653,15 +3666,14 @@
   }
   async function refreshDock() {
     refreshGit(); // git 面板状态行（分支/脏数）一并刷新
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const id = cpIdOf(messages[i].cp);
-      if (id) {
-        dockCp = { id };
-        return;
-      }
+    const inStream = currentBaseline();
+    if (inStream) {
+      dockCp = { id: inStream };
+      return;
     }
-    // 消息流里没有检查点（cp 不落盘，刷新后就没有）→ 走 resolveBaseline 同一套兜底，
-    // 与「产物」标签共用（分叉过一次：产物列空而改动条有数，真机实测）
+    // 消息流里没有当前这一轮的检查点（cp 不落盘，或任务刚开跑还没收到 summary）
+    // → 走 resolveBaseline 同一套兜底，与「产物」标签共用（分叉过一次：产物列空
+    // 而改动条有数，真机实测）
     const { id: baseline } = await resolveBaseline();
     if (!baseline) {
       dockCp = null;
@@ -5237,6 +5249,14 @@
                 // 与审批共用输入框上方的 dock 槽位派生；回答经 /api/ask 回传给挂起中的工具。
                 // 2026-11-25 起一次可带 1~4 题（ask_request.questions），作答草稿在 askUi。
                 patch((m) => ({ ...m, question: { ...d.ask_request, answered: null } }));
+              else if (d.task_baseline) {
+                // 任务起点基线：开跑即挂到本轮用户消息上，git 面板立刻换到本轮检查点。
+                // 不能等收尾统计条——任务跑动中会退回上一轮旧基线算差（2026-12-02 实锤：
+                // 面板显示几千行历史改动，收尾 summary 一到又归零）。
+                attachCpToLastUser(skey, d.task_baseline.id);
+                refreshDock();
+                refreshGitPane(true);
+              }
               else if (d.checkpoint) {
                 pushMsg(skey, { id: nextId(), role: 'cp', cp: d.checkpoint });
                 refreshDock(); // git 面板数据（基线/分支/脏数）更新
@@ -5246,16 +5266,7 @@
                 if (rpTab === 'artifacts') loadArtifacts();
                 // 回滚锚点（2026-10-27）：任务起点基线记到触发的那条用户消息上，
                 // 之后「回滚」按它恢复工作区文件
-                updMsgs(skey, (a) => {
-                  for (let i = a.length - 1; i >= 0; i--) {
-                    if (a[i].role === 'user' && !a[i].queued && !a[i].cp) {
-                      const next = [...a];
-                      next[i] = { ...next[i], cp: d.checkpoint.id };
-                      return next;
-                    }
-                  }
-                  return a;
-                });
+                attachCpToLastUser(skey, d.checkpoint.id);
               }
               else if (d.notice)
                 pushMsg(skey, { id: nextId(), role: 'system', content: '[通知] ' + d.notice });
@@ -10934,9 +10945,9 @@
     cursor: default;
   }
   .scope-opt.active {
-    /* 选中口径统一（2026-11-12）：橙字高亮无底色；底色模式铺 --sel-bg */
+    /* 选中口径（2026-12-02）：文字高亮=橙字+浅橙描边无底色；底色模式描边置空铺 --sel-bg */
     background: var(--sel-bg);
-    border-color: transparent;
+    border-color: var(--sel-line);
     color: var(--sel-fg);
     font-weight: 650;
   }
@@ -12635,11 +12646,10 @@
     cursor: pointer;
   }
   .ctx-tab.active {
-    /* 选中口径（2026-11-30 用户：选中态也要有边框）：橙字 + 同色系描边；
-       底色模式（--sel-bg 非透明）照旧铺底 */
+    /* 选中口径（2026-12-02 两态）：文字高亮=橙字+浅橙描边；底色模式描边置空铺 --sel-bg */
     background: var(--sel-bg);
     color: var(--sel-fg);
-    border-color: color-mix(in srgb, var(--sel-fg) 50%, transparent);
+    border-color: var(--sel-line);
     font-weight: 600;
   }
   /* 对话行：块级上下两行——标题一行（超长省略），
@@ -12800,9 +12810,9 @@
     background: transparent;
   }
   .settings-modal :global(.btn.active) {
-    /* 选中口径统一（2026-11-12）：文字高亮=橙字；底色模式铺 --sel-bg。
+    /* 选中口径（2026-12-02 两态）：文字高亮=橙字+浅橙描边；底色模式描边置空铺 --sel-bg。
        这条特异性高于组件内同规则，口径变量本身全局一致 */
-    border-color: transparent;
+    border-color: var(--sel-line);
     background: var(--sel-bg);
     color: var(--sel-fg);
     font-weight: 650;

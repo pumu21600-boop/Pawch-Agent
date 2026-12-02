@@ -588,8 +588,8 @@ async fn git_overview_reports_counts_and_summaries() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 提交后「本任务改动」要消失：pending=1 只返回仍未提交的文件；
-/// 不带 pending 的原始任务 diff 仍在（累计档的历史底子）。
+/// pending=1 可选过滤：只返回仍未提交的文件（git 面板现在已提交/未提交都列，
+/// 不传这个参数了；接口语义保留给需要「待提交清单」的调用方）。
 #[tokio::test]
 async fn changes_pending_drops_committed_task_files() {
     let _serial = WORKSPACE_SWAP_LOCK.lock().await;

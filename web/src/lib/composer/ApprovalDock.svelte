@@ -192,7 +192,9 @@
     border-color: var(--g5);
   }
   .ask-tab.active {
-    border-color: transparent;
+    /* 选中：文字高亮口径 = 橙字 + 浅橙描边、无底色；背景高亮口径由 --sel-line
+       变成 transparent，只剩 --sel-bg 浅底（2026-12-02 用户两态口径） */
+    border-color: var(--sel-line);
     background: var(--sel-bg);
     color: var(--sel-fg);
     font-weight: 650;
@@ -259,11 +261,21 @@
     border-color: var(--g5);
   }
   .ask-opt.sel {
-    /* 提问卡选中项：统一选中口径（橙字无底色描边；底色模式铺 --sel-bg） */
-    border-color: transparent;
+    /* 选中：文字高亮口径 = 橙字 + 浅橙描边、无底色；背景高亮口径由 --sel-line
+       变成 transparent，只剩 --sel-bg 浅底（2026-12-02 用户两态口径） */
+    border-color: var(--sel-line);
     background: var(--sel-bg);
     color: var(--sel-fg);
     font-weight: 650;
+  }
+  /* 选中项的标题/说明要跟着高亮——它们原来各自写死了 g7/g6，会把父级 --sel-fg
+     压掉，看起来「选中了也没有任何变化」（2026-12-02 用户实锤）。
+     背景高亮口径保持普通文字色，只靠底色区分。 */
+  :root:not([data-sel='bg']) .ask-opt.sel .ask-opt-label {
+    color: var(--sel-fg);
+  }
+  :root:not([data-sel='bg']) .ask-opt.sel .ask-opt-desc {
+    color: color-mix(in srgb, var(--sel-fg) 80%, var(--g6));
   }
   .ask-opt-label {
     font-weight: 600;

@@ -277,8 +277,9 @@
     flex: none;
   }
   .web-tab.active {
-    /* 网页页签激活：统一选中口径（橙字无底色；底色模式铺 --sel-bg） */
+    /* 网页页签激活（2026-12-02 两态）：文字高亮=橙字+浅橙描边；底色模式描边置空铺 --sel-bg */
     background: var(--sel-bg);
+    border-color: var(--sel-line);
     color: var(--sel-fg);
   }
   .web-tab-title {

@@ -87,6 +87,11 @@ pub enum AgentEvent {
     StepReset { content: usize, reasoning: usize },
     /// 任务改动统计条：相对任务起点基线的文件数/增删行；「撤销」恢复到 id
     Checkpoint { id: String, files_changed: usize, additions: u64, deletions: u64 },
+    /// 本任务起点基线（影子仓库检查点 id）：任务开跑就随流告诉前端。
+    /// 只靠收尾的 Checkpoint 统计条回传太晚——任务跑动中前端会拿上一轮的旧
+    /// 检查点当基线，把上一轮起点以来的历史改动全算进本任务（2026-12-02 实锤：
+    /// 面板显示几千行，收尾一到又归零）。
+    TaskBaseline { id: String },
     /// B3：Plan 档产出的结构化计划（模型最终回答中的 ```plan 块），前端渲染计划卡
     PlanProposal { goal: String, steps: Vec<String>, files: Vec<String> },
     /// N1/025 运行中追加消息（steering）：这些用户消息已并入本轮对话（模型下一步可见），
@@ -729,6 +734,11 @@ pub async fn run_task(
     } else {
         None
     };
+    // 任务起点基线尽早随流发给前端：git 面板要立刻用它，不能等收尾的
+    // Checkpoint 统计条（列表里的 checkpoint.created 只写日志/时间线，不走对话流）。
+    if let Some(id) = &baseline {
+        on_event(AgentEvent::TaskBaseline { id: id.clone() });
+    }
     // 回滚锚点（「回滚=文件+对话一起」）：任务起点基线记到触发的
     // 那条 user 消息上——之后「回滚到这条消息」就能把工作区恢复到它发出前的状态。
     // cp 随 Snapshot 落进会话文件；适配器出网关前的消息白名单会剥掉它，模型看不见。

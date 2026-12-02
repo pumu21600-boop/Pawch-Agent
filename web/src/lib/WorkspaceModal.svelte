@@ -90,9 +90,9 @@
     color: var(--g7);
   }
   .ws-chip.active {
-    /* 选中口径统一（2026-11-12）：橙字高亮无底色描边；底色模式铺 --sel-bg */
+    /* 选中口径（2026-12-02 两态）：文字高亮=橙字+浅橙描边无底色；底色模式描边置空铺 --sel-bg */
     background: var(--sel-bg);
-    border-color: transparent;
+    border-color: var(--sel-line);
     color: var(--sel-fg);
   }
 </style>
