@@ -52,6 +52,8 @@ const ALLOW = [
   [/await fetch\('\/', \{ cache: 'no-store' \}\)/, '重启后探活补发 cookie：不读响应体'],
   // 前端错误上报：发了就忘（keepalive 保证页面关闭也送出），无响应体要读
   [/fetch\('\/api\/client-log'/, '前端错误上报：发了就忘，不读响应体'],
+  // 设置保存的 pagehide 补发：keepalive 保证页面卸载后送达，页面已走，读不到响应体
+  [/^\s*fetch\('\/api\/settings', \{/, 'pagehide 补发保存：keepalive 发了就忘，页面已卸载无法读响应'],
 ];
 
 function walk(dir, out = []) {
