@@ -6,7 +6,7 @@
 
 **一个运行在 Windows 本机的桌面级 AI Agent —— 自定义模型接入，数据本地留存，任务闭环执行**
 
-[![Release](https://img.shields.io/github/v/release/pumu21600-boop/Pawch-Agent?style=flat-square&label=Release&color=e8833a)](https://github.com/pumu21600-boop/Pawch-Agent/releases)
+[![Release](https://img.shields.io/github/v/release/pumu21600-boop/Pawch-Agent?style=flat-square&label=Release&color=4f8be6)](https://github.com/pumu21600-boop/Pawch-Agent/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/pumu21600-boop/Pawch-Agent/ci.yml?style=flat-square&label=CI)](https://github.com/pumu21600-boop/Pawch-Agent/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/pumu21600-boop/Pawch-Agent?style=flat-square&label=License&color=9c6ade)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078d6?style=flat-square&logo=windows11)](https://github.com/pumu21600-boop/Pawch-Agent/releases)
