@@ -246,10 +246,14 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/mcp", get(get_mcp).post(post_mcp))
         .route("/api/version", get(get_version))
         .route("/api/plugins", get(list_plugins))
-        .route("/api/plugins/create", post(create_plugin))
+        // 插件制作器提示词模板（运行时可改：prompts/plugin-maker.md + .wat）
+        .route("/api/plugin-maker/prompt", get(maker_prompt))
         // 2026-10-06 插件重整：删除插件（与 create 对偶；只删 user 来源，内置拒删）
         .route("/api/plugins/remove", post(remove_plugin))
         .route("/api/plugins/toggle", post(toggle_plugin))
+        // 插件桥 tool.run 的服务端：插件调宿主工具，审批/沙箱/审计与 agent 同一套
+        .route("/api/plugins/tool", post(plugin_tool))
+        // 用户插件能力授权：首次使用受控能力前展示能力清单并确认
         // 2026-10-03：服务端→前端 UI 事件流（ui 工具开/关侧栏面板、settings 变更即时刷新）
         .route("/api/ui/events", get(crate::server::ui_events::ui_events_stream))
         // 子代理（2026-10-20 免打扰模式第 2 轮）：派发历史（UI 面板数据源）+ 手动取消
@@ -274,7 +278,9 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         )
         // 版本更新（2026-11-12）：检查 / 下载 / 进度 / 静默安装
         .route("/api/update/check", get(update::update_check))
+        .route("/api/update/probe", get(update::update_probe))
         .route("/api/update/download", post(update::update_download))
+        .route("/api/update/cancel", post(update::update_cancel))
         .route("/api/update/progress", get(update::update_progress))
         .route("/api/update/install", post(update::update_install))
         .route("/api/data/open", post(data_admin::data_open))
@@ -336,6 +342,7 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/browser/tab", delete(browser_close_tab))
         // 安卓面板（2026-11-22）：与 agent android 工具共享同一台模拟器与帧源
         .route("/api/android/state", get(crate::server::android::android_state))
+        .route("/api/android/probe", get(crate::server::android::android_probe))
         .route("/api/android/start", post(crate::server::android::android_start))
         .route("/api/android/stop", post(crate::server::android::android_stop))
         .route("/api/android/frames", get(crate::server::android::android_frames))

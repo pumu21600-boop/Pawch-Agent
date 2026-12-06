@@ -4,22 +4,29 @@
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
-  scrollbar-color: var(--g4) transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  /* 滚动条拇指：深色用 g4；浅色模式必须换中灰——g4(#d9d9d9) 在浅色下近白，
+     实际表现就是「一根白色滑杆」（2026-12-06 用户实锤）。 */
+  --scrollbar-thumb: #454545;
   /* P10.5 主题系统：变量由聚类脚本生成；dark=原视觉，light=翻转 */
   /* P13 主题系统：中性色阶。2026-10-31 UI 改版（「柔和 AI 风+浅暖橙」）：
      灰阶换暖黑，层级仍靠明度微差区分 */
-  --g0: #151412;
-  --g1: #1c1a18;
-  --g2: #262320;
-  --g3: #332f2a;
-  --g4: #454039;
-  --g5: #8a8478;
-  --g6: #b8b3a9;
-  --g7: #f3f1ec;
+  --g0: #1d1d1d;
+  --g1: #1b1b1b;
+  --g2: #262626;
+  --g3: #333333;
+  --g4: #454545;
+  --g5: #8a8a8a;
+  --g6: #b8b8b8;
+  --g7: #f3f3f3;
   --overlay: rgba(0, 0, 0, 0.55);
   --veil: rgba(255, 255, 255, 0.07);
   --tint-blue-bg: #1f2c44;
   --tint-blue-fg: #cdd2dd;
+  /* 思考「进行中」：与工作呼吸点同一只蓝，去底色后的纯文字色 */
+  --think-live-fg: #7aa6ff;
+  /* diff 区块头（@@ … @@）：纯文字蓝，无底色 */
+  --diff-hunk-fg: #7aa6ff;
   --tint-cyan-bg: #12303a;
   --tint-cyan-fg: #22d3ee;
   --tint-green-bg: #1d3a28;
@@ -32,40 +39,51 @@
      下 var() 无值 → 声明 invalid at computed-value time：color 退化继承值、
      background 退化 transparent、border-color 退化 currentColor——所有「警告」橙色态
      （cron 提示等）在深色下掉成灰色透明底，切到浅色才正常。 */
-  --tint-orange-bg: #3d2a12;
-  --tint-orange-fg: #f0a35e;
+  /* 2026-12-03 去橙：警告色并入黄色系（原 --tint-orange 是主题橙的残留） */
+  --tint-orange-bg: #241f14;
+  --tint-orange-fg: #facc15;
   --tint-purple-bg: #2c2244;
   --tint-purple-fg: #c4a7f0;
   --tint-pink-bg: #3d1c2c;
   --tint-pink-fg: #f0a0c0;
-  --tint-gray-bg: #2a2723;
-  --tint-gray-fg: #b8b3a9;
+  --tint-gray-bg: #2a2a2a;
+  --tint-gray-fg: #b8b8b8;
   /* 成熟化品牌强调色。2026-10-31 改版：浅暖橙。
      --brand=填充面（按钮渐变亮端/激活底/呼吸点），--brand-text=文字场景（深底上更清晰），
      --brand-deep=渐变按钮暗端，--brand-ink=品牌底上的文字 */
-  --brand: #ba8a78;
-  --brand-hover: #c49c8d;
+  --brand: #f2f2f2;
+  --brand-hover: #ffffff;
   /* 深端只比亮端深半档（按钮橙「不要那么艳」——深端太重会把整颗按钮拖深） */
-  --brand-deep: #b3836b;
-  --brand-text: #c49c8d;
-  --brand-ink: #3a1c0e;
+  --brand-deep: #d8d8d8;
+  --brand-text: #ffffff;
+  --brand-ink: #141414;
+  /* 2026-12-06 橙转蓝：思考档位文字改用与「思考进行中」同一只蓝（原为 12-03 保留的暖橙） */
+  --think-accent: #7aa6ff;
+  /* 输入框/气泡里的 /能力、@上下文 引用强调色（独立变量，不跟品牌文字色走）
+     2026-12-06 橙转蓝：原暖橙改为同一只蓝 */
+  --ref-fg: #7aa6ff;
+  /* 当前/已选模型的高亮色（模型下拉、模型列表、输入栏快选）——原金色，2026-12-06 改蓝 */
+  --model-cur: #8fc3ff;
+  /* 设置左侧导航选中块的描边（2026-12-05：深 #454545 / 浅 #b8b8b8，1.5px 不变） */
+  --settings-nav-line: #454545;
 }
 
 [data-theme='light'] {
   color-scheme: light;
-  scrollbar-color: var(--g4) transparent;
-  /* 2026-10-31 改版：中性色轻暖化，与深色暖黑同一气质 */
-  --g0: #f7f5f2;
-  --g1: #fffefc;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  --scrollbar-thumb: #878787;
+  /* 2026-12-03 去橙：中性灰阶（无暖色相），与深色中性黑同一气质 */
+  --g0: #f7f7f7;
+  --g1: #ffffff;
   /* g2 在深色里是「凸起面/次级描边」，浅色必须给淡灰而不是纯白，否则气泡描边、
      header 底边、模型 chip、按钮底色会全部隐形 */
-  --g2: #f3f0eb;
-  --g3: #e7e2da;
-  --g4: #d9d3c9;
-  --g5: #87827a;
-  --g6: #56524b;
-  --g7: #1f1d1a;
-  --overlay: rgba(15, 23, 42, 0.32);
+  --g2: #f2f2f2;
+  --g3: #e6e6e6;
+  --g4: #d9d9d9;
+  --g5: #878787;
+  --g6: #565656;
+  --g7: #1a1a1a;
+  --overlay: rgba(0, 0, 0, 0.55);
   --veil: rgba(13, 18, 28, 0.05);
   --tint-red-bg: #fdeaea;
   --tint-red-fg: #b3261e;
@@ -77,20 +95,27 @@
   --tint-cyan-fg: #0e7490;
   --tint-blue-bg: #e7edfb;
   --tint-blue-fg: #2f5fd0;
+  --think-live-fg: #2f5fd0;
+  --diff-hunk-fg: #2f5fd0;
   --tint-purple-bg: #efe8fb;
   --tint-purple-fg: #6d3fc0;
-  --tint-orange-bg: #fbf0e1;
-  --tint-orange-fg: #a05a1a;
+  --tint-orange-bg: #f7f1dd;
+  --tint-orange-fg: #8a6d1a;
   --tint-pink-bg: #fbe9f1;
   --tint-pink-fg: #b0326c;
-  --tint-gray-bg: #f0ede8;
-  --tint-gray-fg: #56524b;
+  --tint-gray-bg: #f0f0f0;
+  --tint-gray-fg: #565656;
   /* 成熟化品牌强调色：浅色下文字场景用深一档保对比，按钮字用深棕（浅橙上白字对比不足） */
-  --brand: #ba8a78;
-  --brand-hover: #c49c8d;
-  --brand-deep: #bd947f;
-  --brand-text: #a46851;
-  --brand-ink: #47220e;
+  --brand: #1a1a1a;
+  --brand-hover: #000000;
+  --brand-deep: #000000;
+  --brand-text: #000000;
+  --brand-ink: #ffffff;
+  --think-accent: #2f5fd0;
+  --ref-fg: #2f5fd0;
+  --model-cur: #1d4ed8;
+  /* 设置左侧导航选中块的描边（2026-12-05：深 #454545 / 浅 #b8b8b8，1.5px 不变） */
+  --settings-nav-line: #b8b8b8;
 }
 
 /* 点击瞬间的灰蓝高亮是 WebView2 的 tap-highlight（默认 rgba(0,0,0,.18)），
@@ -104,12 +129,15 @@
    侧栏/顶栏/右面板/菜单走半透明玻璃：壁纸能透出来，但文字仍有可读的底。
    浮层（菜单/弹窗）比面板更实，避免背后的正文透上来压字。 */
 :root {
-  --glass-panel: color-mix(in srgb, var(--g0) 78%, transparent);
-  --glass-chrome: color-mix(in srgb, var(--g1) 78%, transparent);
+  /* 2026-12-06 用户：面板与浮层全部 80% 不透明；遮罩 55% */
+  --glass-panel: color-mix(in srgb, var(--g0) 80%, transparent);
+  --glass-chrome: color-mix(in srgb, var(--g1) 80%, transparent);
   /* 浮层底子用 g2（凸起面）不用 g1：浅色下 g1 近纯白，开在玻璃弹窗/壁纸上
      就是「旁边微橙、菜单白」的割裂感（2026-11-11 用户圈出）；g2 与弹窗同调。
-     透明度 92% 不动：盖住正文可读性靠的是这一层。 */
-  --glass-float: color-mix(in srgb, var(--g2) 92%, transparent);
+     2026-12-03 随全站统一到 80%。
+     2026-12-05：弹出菜单保持 80% 玻璃，不额外加滤层；同一份 80% 在不同容器后
+     观感不同是透明度叠加的物理结果（见菜单对齐记录）。 */
+  --glass-float: color-mix(in srgb, var(--g2) 80%, transparent);
 }
 
 /* —— 选中态统一（2026-11-12 用户拍板，2026-12-02 明确两态）：组件一律引用变量别写死 ——
@@ -147,18 +175,10 @@ body {
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
-/* 2026-10-31 UI 改版：聊天区背后的品牌色极淡光晕（两层径向渐变，静态不动）。
-   侧栏/顶栏/右面板是实色面会自然盖住它，只在透明的聊天流上下缘透出；
-   壁纸模式下让位给壁纸；浅色主题减淡。 */
+/* 2026-12-03 去橙：原「品牌色极淡光晕」随品牌色黑白化后变成一层白雾，
+   和「深色只有黑白、界面干净」的口径冲突，整层去掉。 */
 body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(680px 440px at 50% -12%, color-mix(in srgb, var(--brand) 9%, transparent), transparent 62%),
-    radial-gradient(760px 520px at 50% 112%, color-mix(in srgb, var(--brand) 6%, transparent), transparent 64%);
+  content: none;
 }
 body.has-wallpaper::before {
   content: none;
@@ -263,9 +283,83 @@ body.has-wallpaper::before {
   cursor: default;
   background: transparent;
 }
-.icon-act.danger:hover {
-  background: var(--tint-red-bg);
+.icon-act.danger {
+  /* 删除类图标常态就是红的（2026-12-06 用户：设置里所有垃圾桶都变红） */
   color: var(--tint-red-fg);
+}
+.icon-act.danger:hover {
+  background: transparent;
+  color: var(--tint-red-fg);
+}
+/* 刷新按钮总口径：不铺底色、不出描边高亮；点一下由 App 的全局监听给图标加
+   .refresh-spin 转一圈。覆盖设置页 + 右侧栏所有「刷新/重新加载/重新读取/重新检测」按钮。 */
+button:is(
+  [title^='刷新'], [aria-label^='刷新'],
+  [title^='重新加载'], [aria-label^='重新加载'],
+  [title^='重新读取'], [aria-label^='重新读取'],
+  [title^='重新检测'], [aria-label^='重新检测']
+) {
+  /* 组件自带的 scoped 样式（.xxx.svelte-hash）比本规则特指度高，必须 !important 才压得住 */
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+button:is(
+  [title^='刷新'], [aria-label^='刷新'],
+  [title^='重新加载'], [aria-label^='重新加载'],
+  [title^='重新读取'], [aria-label^='重新读取'],
+  [title^='重新检测'], [aria-label^='重新检测']
+):hover,
+button:is(
+  [title^='刷新'], [aria-label^='刷新'],
+  [title^='重新加载'], [aria-label^='重新加载'],
+  [title^='重新读取'], [aria-label^='重新读取'],
+  [title^='重新检测'], [aria-label^='重新检测']
+):active {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  color: var(--g5);
+}
+button:is(
+  [title^='刷新'], [aria-label^='刷新'],
+  [title^='重新加载'], [aria-label^='重新加载'],
+  [title^='重新读取'], [aria-label^='重新读取'],
+  [title^='重新检测'], [aria-label^='重新检测']
+):focus,
+button:is(
+  [title^='刷新'], [aria-label^='刷新'],
+  [title^='重新加载'], [aria-label^='重新加载'],
+  [title^='重新读取'], [aria-label^='重新读取'],
+  [title^='重新检测'], [aria-label^='重新检测']
+):focus-visible {
+  outline: none !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+@keyframes icon-refresh-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.refresh-glyph {
+  display: inline-block;
+  line-height: 1;
+  transform-origin: 50% 50%;
+}
+button:is(
+  [title^='刷新'], [aria-label^='刷新'],
+  [title^='重新加载'], [aria-label^='重新加载'],
+  [title^='重新读取'], [aria-label^='重新读取'],
+  [title^='重新检测'], [aria-label^='重新检测']
+) svg.refresh-spin,
+button:is(
+  [title^='刷新'], [aria-label^='刷新'],
+  [title^='重新加载'], [aria-label^='重新加载'],
+  [title^='重新读取'], [aria-label^='重新读取'],
+  [title^='重新检测'], [aria-label^='重新检测']
+) .refresh-glyph.refresh-spin {
+  animation: icon-refresh-spin 0.55s ease;
+  transform-origin: 50% 50%;
 }
 
 /* —— 基元：弹窗骨架 —— */
@@ -279,8 +373,8 @@ body.has-wallpaper::before {
   z-index: 20;
 }
 .modal {
-  /* 浮层盖住正文：玻璃也要比面板更实（92%），否则背后的字会透出来 */
-  background: color-mix(in srgb, var(--g2) 92%, transparent);
+  /* 2026-12-03 统一 80% 不透明 */
+  background: color-mix(in srgb, var(--g2) 80%, transparent);
   border: 1px solid var(--g3);
   border-radius: 10px;
   width: 560px;
@@ -311,9 +405,8 @@ body.has-wallpaper::before {
    （agent:resize 协议）——下边缘贴内容，不在确定按钮下方留空白 */
 .ext-popup {
   box-sizing: border-box;
-  /* 弹窗型插件（插件制作器等）：玻璃 97%——制作器直接压在聊天正文上，透太多会把
-     背后的字透成「阴影」（用户 2026-11-11 圈出来），收窄到只剩一点透感 */
-  background: color-mix(in srgb, var(--g2) 97%, transparent);
+  /* 弹窗型插件（插件制作器等）：2026-12-03 统一 80% 不透明 */
+  background: color-mix(in srgb, var(--g2) 80%, transparent);
   border: 1px solid var(--g3);
   border-radius: 10px;
   width: min(560px, calc(100vw - 48px));
@@ -422,10 +515,49 @@ select option:checked {
 
 /* —— 插件页紧凑行 + 开关：从 App.svelte 作用域下沉为全局，
    技能页 / MCP 页（与插件页同形式）跨组件共用 —— */
+/* 统一口径（2026-12-06 用户拍板，设置页/弹窗/右侧面板通用）：
+   小标题 13px/600/--g6 + 0.02em；内容框左文字与名称 13px/400/--g7。 */
 .group-label {
-  margin: 16px 2px 8px;
-  font-size: 12px;
-  color: var(--g5);
+  margin: 16px 2px 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--g6);
+}
+/* 分组标题和下面的列表块挨紧（父级 settings-content 有 20px flex gap） */
+.group-label + .list-box {
+  margin-top: -12px;
+}
+/* 设置页统一列表块：一个大外框，条目之间用分隔线（2026-12-05 用户口径） */
+.list-box {
+  /* 不能跟着 settings-content 这个 flex 列一起被压扁，否则条目会被 overflow 裁掉 */
+  flex: none;
+  border: 1.5px solid var(--g3);
+  border-radius: 10px;
+  overflow: hidden;
+  background: transparent;
+}
+/* 条目分隔线：和通用页一样左右各留 12px，不顶到区块边框 */
+.list-box > * + * {
+  position: relative;
+}
+.list-box > * + *::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  background: var(--settings-nav-line);
+  pointer-events: none;
+}
+/* 条目本身不再各带一圈卡片边框，只保留块内分隔线 */
+.settings-modal .list-box .plug-row,
+.settings-modal .list-box .sched-card {
+  border: 0 !important;
+  border-radius: 0 !important;
+  margin: 0 !important;
+  background: transparent;
 }
 .plug-row {
   display: flex;
@@ -459,8 +591,8 @@ select option:checked {
   min-width: 0;
 }
 .plug-title {
-  font-weight: 650;
-  font-size: 13.5px;
+  font-weight: 400;
+  font-size: 13px;
 }
 .plug-desc {
   font-size: 12px;
@@ -510,11 +642,17 @@ select option:checked {
   width: 36px;
   height: 20px;
   border-radius: 999px;
-  border: none;
-  background: var(--g4);
+  /* 2026-12-05 用户：关闭态只剩一个白点，胶囊看不见。关态改成透明底+灰描边+灰圆点，
+     开态仍是实底+白点；描边用 border-box 不改变外形尺寸。 */
+  border: 1px solid transparent;
+  box-sizing: border-box;
+  background: transparent;
   cursor: pointer;
   padding: 0;
-  transition: background 0.15s;
+  transition: background 0.15s, border-color 0.15s;
+}
+.switch:not(.on) {
+  border-color: var(--g5);
 }
 .switch .knob {
   position: absolute;
@@ -523,40 +661,165 @@ select option:checked {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #fff;
-  transition: left 0.15s;
+  background: var(--g5);
+  transition: left 0.15s, background 0.15s;
 }
 .switch.on {
   background: var(--brand);
 }
 .switch.on .knob {
   left: 18px;
+  background: #fff;
 }
 
 /* —— 代码块语法高亮 token（md.js highlightCode 生成；2026-10-31 UI 改版）—— */
 .tk-kw { color: #c792ea; }
 .tk-fn { color: #82aaff; }
 .tk-str { color: inherit; }        /* 字符串不上绿色，跟正文同色 */
-.tk-num { color: #f78c6c; }
-.tk-cm { color: #7a756c; font-style: italic; }
-.tk-type { color: #ffcb6b; }
+.tk-num { color: #8fe3ae; }
+.tk-cm { color: #7a7a7a; font-style: italic; }
+.tk-type { color: #e6c84a; }
 [data-theme='light'] .tk-kw { color: #9333ea; }
 [data-theme='light'] .tk-fn { color: #1d4ed8; }
 [data-theme='light'] .tk-str { color: inherit; }
-[data-theme='light'] .tk-num { color: #c2410c; }
-[data-theme='light'] .tk-cm { color: #8a8478; }
-[data-theme='light'] .tk-type { color: #b45309; }
+[data-theme='light'] .tk-num { color: #1e7a3f; }
+[data-theme='light'] .tk-cm { color: #8a8a8a; }
+[data-theme='light'] .tk-type { color: #8a6d1a; }
 
 /* 工具详情块专用 token（只有一色不够，键值/标点/路径/报错要分色） */
 .tk-key { color: #82aaff; }        /* JSON 键名、key= 形式的 key */
-.tk-punc { color: #6e695f; }       /* 括号/逗号/冒号，压暗让结构退后 */
+.tk-punc { color: #6e6e6e; }       /* 括号/逗号/冒号，压暗让结构退后 */
 .tk-path { color: #89ddff; }       /* 路径与文件名 */
 .tk-val { color: inherit; }        /* key=value 的 value：同样不上绿，跟正文同色 */
-.tk-warn { color: #ffcb6b; }       /* ?? 未跟踪、warning */
+.tk-warn { color: #e6c84a; }       /* ?? 未跟踪、warning */
 .tk-err-hl { color: #ff9b9b; }     /* fatal:/error: 整行 */
 [data-theme='light'] .tk-key { color: #1d4ed8; }
-[data-theme='light'] .tk-punc { color: #9a958c; }
+[data-theme='light'] .tk-punc { color: #9a9a9a; }
 [data-theme='light'] .tk-path { color: #0e7490; }
 [data-theme='light'] .tk-val { color: inherit; }
-[data-theme='light'] .tk-warn { color: #b45309; }
+[data-theme='light'] .tk-warn { color: #8a6d1a; }
 [data-theme='light'] .tk-err-hl { color: #b3261e; }
+
+/* 2026-12-04 用户：发送/中断键改浅（轻填充+描边），撤销 12-03 的「实底跟 --brand」强制 */
+[data-theme='dark'] .switch.on .knob { background: #1a1a1a; }
+
+/* 2026-12-03 用户：浅色下控件/菜单/卡片的描边要黑色、细一档；分隔线不在此列 */
+[data-theme='light'] :is(
+  .btn, .field input, .field select, .field textarea, .chip,
+  .csel, .csel-menu, .pk-menu, .bar-dropdown, .side-menu, .rp-add-menu, .web-menu, .rv-menu,
+  .g-threshold input, .g-box,
+  .model-card, .rename-input, .mf-input, .foot-btn, .folders-row,
+  .ws-current, .ws-chip, .theme-opt,
+  .cfg-del, .plug-row, .path-input, .url-row, .exp-badge, .list-box
+) {
+  border-color: #b8b8b8 !important;
+  border-width: 1px !important;
+}
+/* 2026-12-03 深色下同口径：控件/菜单/卡片描边也收成 1px（不再 1.5px 显粗） */
+[data-theme='dark'] :is(
+  .btn, .field input, .field select, .field textarea, .chip,
+  .csel, .csel-menu, .pk-menu, .bar-dropdown, .side-menu, .rp-add-menu, .web-menu, .rv-menu,
+  .g-threshold input, .g-box,
+  .model-card, .rename-input, .mf-input, .foot-btn, .folders-row,
+  .ws-current, .ws-chip, .theme-opt,
+  .cfg-del, .plug-row, .path-input, .url-row, .exp-badge, .list-box
+) {
+  border-color: #454545 !important;
+  border-width: 1px !important;
+}
+
+/* 插件列表的只读徽章（内置/待审等）：默认描边也统一；warn/ok 保留语义色 */
+[data-theme='light'] .settings-modal :is(.plug-chip:not(.warn):not(.ok)) {
+  border-color: #b8b8b8 !important;
+  border-width: 1px !important;
+}
+[data-theme='dark'] .settings-modal :is(.plug-chip:not(.warn):not(.ok)) {
+  border-color: #454545 !important;
+  border-width: 1px !important;
+}
+
+/* 2026-12-04 用户微调生成后发来应用的规则：产物面板与「打开」行背景透明 */
+#app .rp-open-row { background-color: rgba(242, 242, 242, 0); }
+#app .right-panel { background-color: rgba(247, 247, 247, 0); }
+
+/* 2026-12-04：主题切换的圆形扩散（View Transitions）——关掉默认交叉淡入，
+   只留新快照上的 clip-path 扩散，避免两层动画叠加发灰 */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-old(root) {
+  z-index: 1;
+}
+::view-transition-new(root) {
+  z-index: 2;
+}
+
+/* —— host 插件入口（2026-12-05 去 iframe；install.js 通过 ctx.add* 插入） —— */
+.plugin-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--g3);
+  background: transparent;
+  color: var(--g7);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.plugin-entry:hover { border-color: var(--g5); }
+.plugin-side-rows { display: flex; flex-direction: column; gap: 3px; padding: 4px 8px 2px; }
+.plugin-side-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--g7);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.plugin-side-row:hover { background: transparent; }
+.plugin-settings-nav { display: flex; flex-direction: column; gap: 2px; }
+.plugin-float {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  min-width: 160px;
+  min-height: 90px;
+  border: 1px solid var(--g3);
+  border-radius: 10px;
+  background: var(--glass-float);
+  box-shadow: 0 12px 40px var(--overlay);
+  overflow: hidden;
+}
+.plugin-float-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border-bottom: 1px solid var(--g3);
+  color: var(--g6);
+  font-size: 12px;
+  cursor: move;
+  user-select: none;
+}
+.plugin-float-x {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--g5);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.plugin-float-body { flex: 1; min-height: 0; overflow: auto; }

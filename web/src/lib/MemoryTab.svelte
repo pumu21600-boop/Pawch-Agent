@@ -1,4 +1,6 @@
 <script>
+  import Select from '../Select.svelte';
+
   export let tab = '';
 
   // —— 记忆分区（约定文件编辑 + 自动记忆）——
@@ -20,6 +22,7 @@
     project: { text: 'agents_project', path: 'project_agents_path', label: '项目约定' },
     profile: { text: 'agents_profile', path: 'profile_path', label: '自动记忆' },
   };
+  const MEM_OPTIONS = Object.entries(MEM_SCOPES).map(([value, v]) => ({ value, label: v.label }));
   function memTextOf(r, tab) {
     const k = (MEM_SCOPES[tab] || MEM_SCOPES.project).text;
     return (r && r[k]) || '';
@@ -78,34 +81,42 @@
           {#if memData.agents_conflict}
             <div class="mem-conflict">{memData.agents_conflict}</div>
           {/if}
-          <div class="field">
-            <label>记忆存储（自动记录）</label>
-            <div class="mem-stats">
-              <div>· 全局记忆（所有项目共用）：<code>{memData.user_global_dir}</code></div>
-              <div>· 项目记忆（跟着当前项目走）：<code>{memData.project_dir}</code></div>
-              <div>· 已覆盖 {memData.projects_registered} 个项目，agent 会自动积累，无需手动整理</div>
+          <div class="group-label">记忆存储</div>
+          <div class="list-box">
+            <div class="mem-row">
+              <span class="mem-k">全局记忆</span>
+              <code title={memData.user_global_dir}>{memData.user_global_dir}</code>
+            </div>
+            <div class="mem-row">
+              <span class="mem-k">项目记忆</span>
+              <code title={memData.project_dir}>{memData.project_dir}</code>
             </div>
           </div>
-          <div class="field">
-            <label>约定文件</label>
-            <div class="chips">
-              <button class="chip" class:active={memTab === 'system'} on:click={() => pickMemTab('system')}>系统约定</button>
-              <button class="chip" class:active={memTab === 'global'} on:click={() => pickMemTab('global')}>全局约定</button>
-              <button class="chip" class:active={memTab === 'project'} on:click={() => pickMemTab('project')}>项目约定</button>
-              <button class="chip" class:active={memTab === 'profile'} on:click={() => pickMemTab('profile')}>自动记忆</button>
+          <div class="group-label">约定文件</div>
+          <div class="list-box">
+            <div class="mem-row pick">
+              <span class="mem-k">范围</span>
+              <div class="mem-ctl">
+                <Select value={memTab} options={MEM_OPTIONS} title="约定文件范围" on:change={(e) => pickMemTab(e.detail)} />
+              </div>
             </div>
             {#if memTab === 'profile'}
-              <div class="mem-cap" class:warn={memData.profile_chars > (memData.profile_max_chars || 2500) * 4 / 5}>
-                自动记忆 {memData.profile_chars}/{memData.profile_max_chars || 2500} 字符（理想 ≤{memData.profile_ideal_chars || 1200} · 预警线 {((memData.profile_max_chars || 2500) * 4 / 5)}）
+              <div class="mem-row pick">
+                <span class="mem-k">字符数</span>
+                <span class="mem-cap-val" class:warn={memData.profile_chars > (memData.profile_max_chars || 2500) * 4 / 5}>
+                  {memData.profile_chars}/{memData.profile_max_chars || 2500} 字符（理想 ≤{memData.profile_ideal_chars || 1200} · 预警线 {((memData.profile_max_chars || 2500) * 4 / 5)}）
+                </span>
               </div>
             {/if}
-            <textarea class="agents-editor" rows="12" spellcheck="false" bind:value={memText} on:input={() => (memDirty = true)}></textarea>
-            <div class="sub-row">
-              <button class="btn" on:click={saveAgents} disabled={memSaving}>{memSaving ? '保存中…' : '保存'}</button>
-              <span class="hint">{memMsg}</span>
+            <div class="mem-editor">
+              <textarea class="mem-code" rows="12" spellcheck="false" bind:value={memText} on:input={() => (memDirty = true)}></textarea>
             </div>
-            <div class="param-hint">文件：<code>{memPath}</code></div>
+            <div class="mem-row save-row">
+              <span class="save-msg">{memMsg}</span>
+              <button class="btn" on:click={saveAgents} disabled={memSaving}>{memSaving ? '保存中…' : '保存'}</button>
+            </div>
           </div>
+          <div class="param-hint">目录：<code>{memPath}</code></div>
         {:else}
           <div class="trace-empty">{memMsg || '加载中…'}</div>
         {/if}
@@ -123,60 +134,85 @@
     margin-bottom: 14px;
     word-break: break-all;
   }
-  .mem-cap {
-    font-size: 11.5px;
-    color: var(--g5);
-    margin: 2px 0 10px;
-  }
-  .mem-cap.warn {
-    color: var(--tint-orange-fg);
-  }
-  .mem-stats {
-    font-size: 12px;
-    color: var(--g6);
+  .mem-row {
     display: flex;
-    flex-direction: column;
-    gap: 7px;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 10px 12px;
+    font-size: 13px;
   }
-  .mem-stats code {
+  .mem-row.pick {
+    align-items: center;
+    justify-content: space-between;
+  }
+  .mem-k {
+    flex: none;
+    color: var(--g7);
+  }
+  .mem-row code {
+    flex: 1;
+    min-width: 0;
     font-size: 11px;
     color: var(--g5);
+    word-break: break-all;
+    text-align: right;
   }
-  .agents-editor {
+  .mem-ctl {
+    flex: none;
+    width: 120px;
+  }
+  .mem-ctl :global(.csel-label) {
+    flex: 1;
+    text-align: center;
+  }
+  .mem-cap-val {
+    flex: 1;
+    min-width: 0;
+    text-align: right;
+    color: var(--g5);
+    font-size: 11.5px;
+  }
+  .mem-cap-val.warn {
+    color: var(--tint-orange-fg);
+  }
+  .mem-editor {
+    padding: 10px 12px;
+  }
+  .mem-code {
+    display: block;
     width: 100%;
-    box-sizing: border-box;
+    height: 200px;
+    resize: vertical;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--g7);
     font-family: Consolas, 'Courier New', monospace;
     font-size: 12.5px;
     line-height: 1.7;
-    background: transparent; /* 描边无底色（2026-11-11 设置统一样式） */
-    color: var(--g7);
-    border: 1px solid var(--g3);
-    border-radius: 8px;
-    padding: 12px 14px;
-    resize: vertical;
-  }
-  .agents-editor:focus {
     outline: none;
-    border-color: var(--g4);
   }
-  .chips {
-    display: flex;
-    gap: 9px;
-    flex-wrap: wrap;
+  .mem-code:focus {
+    outline: 1px solid var(--g4);
+    outline-offset: 4px;
+    border-radius: 4px;
   }
-  .chip {
-    padding: 7px 13px;
-    border-radius: 14px;
-    border: 1px solid var(--g3);
-    background: var(--g1);
-    color: var(--g6);
-    font-size: 12px;
-    cursor: pointer;
+  .save-row {
+    align-items: center;
+    justify-content: space-between;
   }
-  .chip.active {
-    /* 选中：橙字 + 浅橙描边（2026-11-12 用户拍板：记忆约定的选中态要有描边） */
-    background: var(--sel-bg);
-    border-color: var(--sel-line);
-    color: var(--sel-fg);
+  .save-msg {
+    flex: 1;
+    min-width: 0;
+    color: var(--g5);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+  }
+  .param-hint code {
+    font-family: Consolas, 'Courier New', monospace;
+    font-size: 11px;
+    color: var(--g5);
   }
 </style>

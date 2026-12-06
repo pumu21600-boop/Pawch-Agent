@@ -44,8 +44,8 @@
   }
   .image-modal-close {
     position: absolute;
-    top: -12px;
-    right: -12px;
+    top: -18px;
+    right: -18px;
     width: 28px;
     height: 28px;
     background: var(--g2);

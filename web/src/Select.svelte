@@ -8,6 +8,10 @@
   export let placeholder = '请选择';
   export let title = '';
   export let disabled = false;
+  // 模型类下拉：当前选中项用模型高亮色（原金色，2026-12-06 改蓝）
+  export let accentSelected = false;
+  // 2026-12-05：工作区这类靠近弹窗底部的下拉，优先往上弹（上方空间更大时）
+  export let preferUp = false;
 
   const dispatch = createEventDispatcher();
   let open = false;
@@ -55,11 +59,13 @@
     const r = btnEl.getBoundingClientRect();
     const below = window.innerHeight - r.bottom - 12;
     const above = r.top - 12;
-    const useUp = below < 140 && above > below;
+    const useUp = preferUp ? above > below : below < 240 && above > below;
     const maxH = Math.max(120, Math.min(300, useUp ? above : below));
+    // 2026-12-05：菜单宽度跟触发输入框一致（渠道/配置选择不被压窄）
+    const w = Math.round(r.width);
     menuStyle = useUp
-      ? `left:${Math.round(r.left)}px; bottom:${Math.round(window.innerHeight - r.top + 4)}px; width:${Math.round(r.width)}px; max-height:${Math.round(maxH)}px;`
-      : `left:${Math.round(r.left)}px; top:${Math.round(r.bottom + 4)}px; width:${Math.round(r.width)}px; max-height:${Math.round(maxH)}px;`;
+      ? `left:${Math.round(r.left)}px; bottom:${Math.round(window.innerHeight - r.top + 4)}px; width:${w}px; max-height:${Math.round(maxH)}px;`
+      : `left:${Math.round(r.left)}px; top:${Math.round(r.bottom + 4)}px; width:${w}px; max-height:${Math.round(maxH)}px;`;
   }
 
   async function toggle() {
@@ -191,6 +197,7 @@
           class="csel-item"
           class:nested={r.nested}
           class:active={same(r.item.value, value)}
+          class:accent={accentSelected && same(r.item.value, value)}
           class:hl={i === hlIndex}
           on:click={() => pick(r.item)}
         >
@@ -274,18 +281,22 @@
   }
   /* 弹出菜单：fixed 定位（由脚本写入 left/top/width/max-height），不受弹窗滚动容器裁剪 */
   .csel-menu {
+    box-sizing: border-box;
     position: fixed;
     z-index: 120;
     overflow-y: auto;
     padding: 4px;
-    /* 浮层要盖住正文：比面板更实的玻璃 */
+    /* 2026-12-05 用户：所有选择菜单对齐「使用统计→价格表」的渠道/模型菜单 */
     background: var(--glass-float);
-    border: 1px solid var(--g3);
-    border-radius: 10px;
-    box-shadow: 0 10px 30px var(--overlay);
+    border: 1px solid var(--g4);
+    border-radius: 9px;
+    box-shadow: 0 10px 26px rgb(0 0 0 / 45%);
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 0;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
   .csel-item {
     display: flex;
@@ -293,19 +304,18 @@
     gap: 8px;
     width: 100%;
     box-sizing: border-box;
-    padding: 7px 10px;
+    padding: 6px 8px;
     border: none;
-    border-radius: 7px;
+    border-radius: 6px;
     background: transparent;
     color: var(--g6);
-    font-size: 13px;
+    font-size: 12px;
     font-family: inherit;
     text-align: left;
     cursor: pointer;
   }
   .csel-item.hl {
-    /* 菜单底子已是 g2 系玻璃：高亮行要比底子深/浅一档（g3），否则 hover 糊进底色 */
-    background: var(--g3);
+    background: var(--g2);
     color: var(--g7);
   }
   .csel-item.active {
@@ -313,6 +323,11 @@
     background: var(--sel-bg);
     color: var(--sel-fg);
     font-weight: 600;
+  }
+  /* 模型类下拉：选中项用模型高亮色 */
+  .csel-item.active.accent {
+    color: var(--model-cur);
+    font-weight: 650;
   }
   .csel-item-label {
     flex: 1;
@@ -340,12 +355,12 @@
     gap: 6px;
     width: 100%;
     box-sizing: border-box;
-    padding: 7px 10px;
+    padding: 6px 8px;
     border: none;
-    border-radius: 7px;
+    border-radius: 6px;
     background: transparent;
-    color: var(--g6);
-    font-size: 13px;
+    color: var(--g5);
+    font-size: 12px;
     font-weight: 650;
     font-family: inherit;
     text-align: left;
@@ -353,7 +368,7 @@
   }
   .csel-group.hl,
   .csel-group:hover {
-    background: var(--g3);
+    background: transparent;
     color: var(--g7);
   }
   .csel-group.cur {

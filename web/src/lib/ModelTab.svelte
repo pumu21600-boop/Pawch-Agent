@@ -178,10 +178,6 @@
     if (openModel === oldId) openModel = id;
     autoSave({ models: nextList, model: model === oldId ? id : model, model_params: nextParams }, 0);
   }
-  function pickModel(m) {
-    if (m === model) return;
-    autoSave({ model: m }, 0);
-  }
 </script>
 
 {#if tab === 'model'}
@@ -309,17 +305,19 @@
   </div>
 
   <div class="field">
-    <label>模型</label>
-    <div class="list-head">
-      <!-- 与「+ 新建配置」同款 chip 样式（2026-11-11：去掉主按钮配色，消掉割裂感） -->
-      <button class="chip add" on:click={fetchModels} title="从端点拉取模型清单">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-        获取模型
-      </button>
-      <button class="chip add" on:click={openAdd} title="添加模型">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        添加模型
-      </button>
+    <div class="models-head">
+      <label>模型</label>
+      <div class="models-actions">
+        <!-- 与「+ 新建配置」同款 chip 样式（2026-11-11：去掉主按钮配色，消掉割裂感） -->
+        <button class="chip add" on:click={fetchModels} title="从端点拉取模型清单">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+          获取模型
+        </button>
+        <button class="chip add" on:click={openAdd} title="添加模型">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          添加模型
+        </button>
+      </div>
     </div>
 
     {#if addOpen}
@@ -346,6 +344,8 @@
       {#if addErr}<div class="add-err">{addErr}</div>{/if}
     {/if}
 
+    {#if savedModels.length}
+    <div class="list-box model-list">
     {#each savedModels as m}
       <div class="model-card" class:cur={m === model}>
         <div class="model-row">
@@ -408,9 +408,7 @@
         {/if}
         {#if openModel === m}
           <div class="model-params">
-            {#if m !== model}
-              <button class="use-current" on:click={() => pickModel(m)}>设为当前模型</button>
-            {/if}
+            <div class="list-box param-box">
             <div class="mp-row">
               <div class="mp-label">模型 id</div>
               <input
@@ -453,10 +451,13 @@
                 {/each}
               </div>
             </div>
+            </div>
           </div>
         {/if}
       </div>
     {/each}
+    </div>
+    {/if}
   </div>
 {/if}
 
@@ -482,7 +483,7 @@
     border-radius: 8px;
     border: 1.5px solid var(--g3);
     background: transparent; /* 描边无底色（2026-11-11 设置统一样式） */
-    color: var(--g6);
+    color: var(--tint-red-fg);
     cursor: pointer;
   }
   .cfg-del svg {
@@ -490,8 +491,9 @@
     height: 15px;
   }
   .cfg-del:hover {
-    color: var(--g7);
-    border-color: var(--g5);
+    color: var(--tint-red-fg);
+    border-color: color-mix(in srgb, var(--tint-red-fg) 35%, var(--g3));
+    background: transparent;
   }
   .cfg-del:disabled {
     opacity: 0.4;
@@ -526,6 +528,21 @@
 
   /* 模型区只有一行按钮：左获取模型，右 + 添加模型——两个都是 chip.add 样式，
      与上方「+ 新建配置」同款（标题在上面一行） */
+  /* 模型标题和两个动作同一行：获取模型/添加模型右侧排，列表紧接在下面 */
+  .models-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .models-head label {
+    margin: 0;
+  }
+  .models-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   .list-head {
     display: flex;
     align-items: center;
@@ -547,19 +564,13 @@
     color: var(--tint-red-fg);
   }
 
+  .model-list {
+    margin-top: 8px;
+  }
   .model-card {
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--g3);
-    border-radius: 10px;
-    background: var(--g1);
-    transition: border-color 0.15s ease;
-  }
-  .model-card:hover {
-    border-color: var(--g4);
-  }
-  .model-card.cur {
-    border-color: color-mix(in srgb, var(--brand) 45%, var(--g3));
+    background: transparent;
   }
   .model-row {
     display: flex;
@@ -576,7 +587,7 @@
     background: transparent;
   }
   .cur-dot.on {
-    background: var(--brand);
+    background: var(--model-cur);
   }
   .model-name {
     flex: 1;
@@ -588,7 +599,8 @@
     color: var(--g7);
   }
   .model-card.cur .model-name {
-    color: var(--brand-text);
+    /* 当前模型名用模型高亮色（原金色，2026-12-06 改蓝） */
+    color: var(--model-cur);
   }
   .row-actions {
     flex: none;
@@ -613,7 +625,7 @@
     height: 15px;
   }
   .act:hover {
-    background: var(--g2);
+    background: transparent;
     color: var(--g7);
   }
   .act.on {
@@ -626,8 +638,11 @@
     cursor: default;
     background: transparent;
   }
+  .act.del {
+    color: var(--tint-red-fg);
+  }
   .act.del:hover {
-    background: var(--tint-red-bg);
+    background: transparent;
     color: var(--tint-red-fg);
   }
   .row-test {
@@ -662,38 +677,28 @@
   }
 
   .model-params {
-    padding: 14px 16px 18px 26px;
-    border-top: 1px solid var(--g3);
+    padding: 0 16px 16px 22px;
   }
-  .use-current {
-    margin-bottom: 8px;
-    padding: 3px 10px;
-    border: 1px solid color-mix(in srgb, var(--brand) 40%, var(--g3));
-    border-radius: 6px;
-    background: transparent;
-    color: var(--brand-text);
-    font-size: 11.5px;
-    cursor: pointer;
-  }
-  .use-current:hover {
-    background: color-mix(in srgb, var(--brand) 12%, transparent);
+  .param-box {
+    margin-top: 8px;
   }
   .mp-row {
     display: flex;
     align-items: center;
     gap: 12px;
-    margin-bottom: 12px;
+    padding: 9px 12px;
   }
   .mp-row.caps {
-    display: block;
-    margin-bottom: 0;
+    display: flex;
+    align-items: center;
+    padding: 9px 12px;
   }
   .mp-label {
     flex: none;
     width: 150px;
-    font-size: 12px;
+    font-size: 13px;
     line-height: 1.6;
-    color: var(--g6);
+    color: var(--g7);
   }
   .mp-row .num-input {
     flex: 1;
@@ -703,7 +708,9 @@
     display: flex;
     gap: 12px 22px;
     flex-wrap: wrap;
-    padding: 6px 0 0;
+    flex: 1;
+    min-width: 0;
+    padding: 0;
   }
   .cap-check {
     display: inline-flex;
@@ -712,5 +719,30 @@
     font-size: 12px;
     color: var(--g6);
     cursor: pointer;
+  }
+  /* 能力勾选框：去掉系统填充底色，只留描边和勾（2026-12-06 用户） */
+  .cap-check input[type='checkbox'] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    flex: none;
+    border: 1px solid var(--g4);
+    border-radius: 3px;
+    background: transparent;
+    cursor: pointer;
+  }
+  .cap-check input[type='checkbox']:checked {
+    border-color: var(--g5);
+    background-color: transparent;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6' fill='none' stroke='%238a8a8a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 10px 10px;
+  }
+  .cap-check input[type='checkbox']:focus-visible {
+    outline: 1px solid var(--g5);
+    outline-offset: 1px;
   }
 </style>

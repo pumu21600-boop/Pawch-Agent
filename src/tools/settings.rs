@@ -336,7 +336,7 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             let s = handle.read().unwrap_or_else(|e| e.into_inner()).clone();
             Ok(crate::context::compress(&snapshot_json(&s), 8000))
         }
-        // —— 以下全部受「中枢」插件闸（闸在分发层；助手函数保持纯净供测试直达） ——
+        // —— 以下全部受「允许Pawch调整自身界面和设置」开关闸（闸在分发层；助手函数保持纯净供测试直达） ——
         "set" => {
             super::selfmod_gate()?;
             let raw = v.get("patch").cloned().unwrap_or(Value::Null);
@@ -837,10 +837,10 @@ mod tests {
             .first()
             .map(|k| k.name.clone())
             .unwrap_or_else(|| "any".into());
-        let p = patch(json!({"disabled_skills": [skill], "disabled_plugins": [" css-ui "]}));
+        let p = patch(json!({"disabled_skills": [skill], "disabled_plugins": [" android "]}));
         apply_patch(&mut s, &p).unwrap();
         assert_eq!(s.disabled_skills, vec![skill]);
-        assert_eq!(s.disabled_plugins, vec!["css-ui".to_string()], "名单条目去首尾空白");
+        assert_eq!(s.disabled_plugins, vec!["android".to_string()], "名单条目去首尾空白");
         // 未知技能名直接报错（宁可报错不静默落废名单）
         if !crate::skills::list().is_empty() {
             let p = patch(json!({"disabled_skills": ["不存在的技能xyz"]}));

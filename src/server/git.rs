@@ -95,6 +95,7 @@ pub(super) async fn list_changes(
         }
     }
     let mut baseline = params.get("baseline").map(|s| s.trim()).unwrap_or("").to_string();
+    let end = params.get("end").map(|s| s.trim().to_string()).unwrap_or_default();
     // 可选过滤：只返回仍未提交的改动（git 面板现在提交/未提交都列，不再传它；
     // 保留给需要「待提交清单」的调用方）
     let pending = params.get("pending").map(|s| s.trim()) == Some("1");
@@ -123,14 +124,21 @@ pub(super) async fn list_changes(
         } else {
             origin
         };
-        let mut files = crate::recovery::changed_files(&ws, eff_origin, &baseline)?;
+        let range = eff_origin == crate::recovery::RepoOrigin::Shadow && !end.is_empty();
+        let mut files = if range {
+            crate::recovery::changed_files_between(&ws, &baseline, &end)?
+        } else {
+            crate::recovery::changed_files(&ws, eff_origin, &baseline)?
+        };
         // 二进制/生成物不进 git 面板清单与行数统计（2026-12-02 用户清单）。
         // 产物账本走 raw changed_files，截图/APK 仍会出现在产物面板。
         files.retain(|f| !crate::recovery::stats_excluded(&f.path));
         // 未跟踪文件按当前行数补「+N」（del 恒 0；上限防大目录拖垮面板）。
         // 任务档/未提交档同一把尺子；不再按 write_file/edit_file 过滤——本机自动化
         // 任务的主力写法是 shell（powershell/sed 直改），曾因此整轮改动被筛成空面板。
-        crate::recovery::fill_untracked_adds(&ws, &mut files, 2000);
+        if !range {
+            crate::recovery::fill_untracked_adds(&ws, &mut files, 2000);
+        }
         if pending {
             // 只留仍未提交的文件（已提交的改动归累计档；任务清单不再显示）
             let dirty = crate::recovery::dirty_paths(&ws);
@@ -252,6 +260,7 @@ pub(super) async fn review_diff(
     let err = |e: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
     let origin = crate::recovery::RepoOrigin::from_query(params.get("origin").map(|s| s.as_str()));
     let mut baseline = params.get("baseline").map(|s| s.trim()).unwrap_or("").to_string();
+    let end = params.get("end").map(|s| s.trim().to_string()).unwrap_or_default();
     let ws = crate::tools::workspace_root().to_path_buf();
     let mut noupstream_fallback = false;
     if origin == crate::recovery::RepoOrigin::Branch {
@@ -277,7 +286,11 @@ pub(super) async fn review_diff(
         } else {
             origin
         };
-        crate::recovery::diff_text(&ws, eff_origin, &baseline, path.as_deref())
+        if eff_origin == crate::recovery::RepoOrigin::Shadow && !end.is_empty() {
+            crate::recovery::diff_text_between(&ws, &baseline, &end, path.as_deref())
+        } else {
+            crate::recovery::diff_text(&ws, eff_origin, &baseline, path.as_deref())
+        }
     })
     .await
     {
@@ -305,8 +318,9 @@ pub(super) async fn git_overview(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
     let baseline = params.get("baseline").map(|s| s.trim().to_string()).unwrap_or_default();
+    let end = params.get("end").map(|s| s.trim().to_string()).unwrap_or_default();
     let ws = crate::tools::workspace_root().to_path_buf();
-    match tokio::task::spawn_blocking(move || crate::recovery::overview(&ws, &baseline)).await {
+    match tokio::task::spawn_blocking(move || crate::recovery::overview(&ws, &baseline, &end)).await {
         Ok(Ok(ov)) => (
             StatusCode::OK,
             Json(serde_json::to_value(ov).unwrap_or_else(|e| json!({ "error": e.to_string() }))),
@@ -400,6 +414,7 @@ pub(super) async fn list_checkpoints(
 ) -> (StatusCode, Json<Value>) {
     let _ = &state;
     let want = q.get("session").map(|s| s.trim().to_string()).unwrap_or_default();
+    let start = q.get("start").map(|s| s.trim().to_string()).unwrap_or_default();
     let ws = crate::tools::workspace_root().to_path_buf();
     match tokio::task::spawn_blocking(move || crate::recovery::list(&ws, 500)).await {
         Ok(Ok(list)) => {
@@ -409,6 +424,20 @@ pub(super) async fn list_checkpoints(
             // 中途快照（reason=shell/edit…）会挤在 mine 前面，不能拿它当任务起点
             // （2026-11-23 面板改版：任务跑动中要实时显示整轮改动）。
             let task = mine_all.iter().find(|c| c.reason == "任务起点").cloned();
+            // 任务结束快照：任务收尾时拍的全量快照，和起点组成「本任务」的闭区间。
+            // 传 start 时按该基线的 ts 找它后面最早的一条结束快照；没传就按最新任务起点算。
+            let start_ts = if start.is_empty() {
+                task.as_ref().map(|t| t.ts.clone())
+            } else {
+                list.iter().find(|c| c.id == start).map(|c| c.ts.clone())
+            };
+            let task_end = start_ts.and_then(|t| {
+                mine_all
+                    .iter()
+                    .filter(|c| c.reason == "任务结束快照" && c.ts > t)
+                    .max_by(|a, b| a.ts.cmp(&b.ts))
+                    .cloned()
+            });
             let mine_top: Vec<_> = mine_all.iter().take(20).cloned().collect();
             (
                 StatusCode::OK,
@@ -417,6 +446,7 @@ pub(super) async fn list_checkpoints(
                     "mine": mine_top,
                     "first": first,
                     "task": task,
+                    "task_end": task_end,
                 })),
             )
         }

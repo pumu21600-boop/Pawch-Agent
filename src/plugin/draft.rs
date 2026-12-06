@@ -22,7 +22,7 @@ use crate::observability::{try_event, EventType};
 #[derive(Debug, Clone)]
 pub struct Draft {
     pub name: String,
-    /// 已规范化：apiVersion=1、source=model_generated、permissions=[]
+    /// 已规范化：apiVersion=1、source=model_generated
     pub manifest: Value,
     pub files: BTreeMap<String, Vec<u8>>,
     /// 已编译进 WASM 引擎的工具文件名（None = 纯面板草稿）
@@ -105,7 +105,7 @@ pub fn submit(name: &str, manifest: &Value, files: &BTreeMap<String, String>) ->
         return Err(format!("已存在同名工具插件（{name}），换一个名字"));
     }
     if files.is_empty() {
-        return Err("files 为空：至少要有入口页或工具文件".into());
+        return Err("files 为空：至少要有 UI 文件或工具文件".into());
     }
     if files.len() > MAX_FILES {
         return Err(format!("文件数超上限（{MAX_FILES}）"));
@@ -125,17 +125,19 @@ pub fn submit(name: &str, manifest: &Value, files: &BTreeMap<String, String>) ->
         }
         bin.insert(rel.clone(), content.as_bytes().to_vec());
     }
-    // 规范化：来源强制 model_generated，权限一律清空（最低权限，定稿 3/隔离边界）
+    // 规范化：来源强制 model_generated
     let mut mf = manifest.clone();
     mf["source"] = json!(crate::plugin::contract::ORIGIN_MODEL);
-    mf["permissions"] = json!([]);
 
-    // 面板完整性：声明了 ui 插槽或 entry 时，入口页必须真实存在
-    let entry = mf.get("entry").and_then(Value::as_str).unwrap_or("index.html").to_string();
-    let declares_panel = mf.get("ui").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
-        || mf.get("entry").is_some();
-    if declares_panel && !bin.contains_key(&entry) {
-        return Err(format!("入口页 {entry} 不在 files 里"));
+    // host UI 完整性：ui.mount / ui.install 指向的文件必须真实存在
+    let ui = mf.get("ui").and_then(Value::as_object);
+    let mount = ui.and_then(|o| o.get("mount")).and_then(Value::as_str).unwrap_or("").to_string();
+    let install = ui.and_then(|o| o.get("install")).and_then(Value::as_str).unwrap_or("").to_string();
+    if !mount.is_empty() && !bin.contains_key(&mount) {
+        return Err(format!("ui.mount {mount} 不在 files 里"));
+    }
+    if !install.is_empty() && !bin.contains_key(&install) {
+        return Err(format!("ui.install {install} 不在 files 里"));
     }
 
     // 工具：tool_file 指向 files 里的 .wat/.wasm，现场编译（失败整体拒绝）
@@ -183,27 +185,34 @@ pub fn get(name: &str) -> Option<Draft> {
         .cloned()
 }
 
-/// draft 内文件读取（serve_ext 的内存 overlay；rel 为空 = 入口页）。
+/// draft 内文件读取（serve_ext 的内存 overlay；rel 为空 = 默认 UI 文件）。
 /// 键必须与 files 里的键完全一致（不做路径拼接 ⇒ 构造上无穿越）。
 pub fn read_file(name: &str, rel: &str) -> Option<Vec<u8>> {
     let d = get(name)?;
     let rel = rel.trim().replace('\\', "/");
     let rel = if rel.is_empty() {
-        d.manifest.get("entry").and_then(Value::as_str).unwrap_or("index.html").to_string()
+        d.manifest
+            .get("ui")
+            .and_then(Value::as_object)
+            .and_then(|o| o.get("mount").or_else(|| o.get("install")))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
     } else {
         rel
     };
-    d.files.get(&rel).cloned()
+    if rel.is_empty() { None } else { d.files.get(&rel).cloned() }
 }
 
-/// draft 的入口页文件名（serve_ext 的空 rel 用）。
-pub fn entry_file(name: &str) -> Option<String> {
-    get(name).map(|d| {
+/// draft 的默认 UI 文件名（serve_ext 的空 rel 用；优先 mount，其次 install）。
+pub fn default_ui_file(name: &str) -> Option<String> {
+    get(name).and_then(|d| {
         d.manifest
-            .get("entry")
+            .get("ui")
+            .and_then(Value::as_object)
+            .and_then(|o| o.get("mount").or_else(|| o.get("install")))
             .and_then(Value::as_str)
-            .unwrap_or("index.html")
-            .to_string()
+            .map(str::to_string)
     })
 }
 
@@ -284,22 +293,20 @@ mod tests {
     }
 
     #[test]
-    fn submit_normalizes_and_strips_permissions() {
+    fn submit_normalizes_source_and_validates_ui() {
         let mf = json!({
             "apiVersion": 1,
             "source": "user", // 提交者自称 user 也会被强制改成 model_generated
             "title": "草稿面板",
-            "entry": "index.html",
-            "permissions": ["workspace.write", "notify"],
+            "ui": { "mount": "ui.js" },
         });
-        let f = files(&[("index.html", "<html></html>")]);
+        let f = files(&[("ui.js", "export function mount(){}")]);
         submit("draft-a", &mf, &f).unwrap();
         let d = get("draft-a").unwrap();
         assert_eq!(d.manifest["source"], "model_generated", "来源强制 model_generated");
-        assert_eq!(d.manifest["permissions"], json!([]), "权限一律清空（最低权限）");
         assert!(d.tool_file.is_none());
-        assert!(read_file("draft-a", "").is_some(), "rel 空 = 入口页");
-        assert!(read_file("draft-a", "index.html").is_some());
+        assert!(read_file("draft-a", "").is_some(), "rel 空 = 默认 UI");
+        assert!(read_file("draft-a", "ui.js").is_some());
         assert!(read_file("draft-a", "../evil").is_none(), "非键名一律取不到");
         discard("draft-a");
     }
@@ -307,9 +314,9 @@ mod tests {
     #[test]
     fn submit_rejects_manifest_in_files() {
         // files 里夹 manifest.json 会在 promote 时覆盖净化清单（提权）
-        let mf = json!({"apiVersion": 1, "entry": "index.html"});
+        let mf = json!({"apiVersion": 1, "ui": {"mount": "ui.js"}});
         for name in ["manifest.json", "sub/manifest.json", "Manifest.JSON"] {
-            let f = files(&[("index.html", "x"), (name, "{\"permissions\":[\"workspace.write\"]}")]);
+            let f = files(&[("ui.js", "x"), (name, "{\"x\":1}")]);
             assert!(submit("draft-mf", &mf, &f).is_err(), "{name} 应被拒");
         }
         assert!(get("draft-mf").is_none());
@@ -318,12 +325,12 @@ mod tests {
 
     #[test]
     fn submit_rejects_bad_contract_and_conflicts() {
-        let f = files(&[("index.html", "x")]);
+        let f = files(&[("ui.js", "x")]);
         // apiVersion 不匹配 → 拒（与磁盘插件同一把尺子）
-        let mf = json!({"apiVersion": 9, "entry": "index.html"});
+        let mf = json!({"apiVersion": 9, "ui": {"mount": "ui.js"}});
         assert!(submit("draft-bad", &mf, &f).is_err());
-        // 入口页缺失 → 拒
-        let mf = json!({"apiVersion": 1, "entry": "index.html"});
+        // UI 文件缺失 → 拒
+        let mf = json!({"apiVersion": 1, "ui": {"mount": "ui.js"}});
         assert!(submit("draft-bad", &mf, &files(&[])).is_err());
         // 非法名字 → 拒
         assert!(submit("../evil", &json!({"apiVersion": 1}), &f).is_err());

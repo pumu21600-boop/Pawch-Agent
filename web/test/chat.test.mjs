@@ -658,10 +658,9 @@ test('fileUserIndexOf：排队排除、引导行/引导 part 计入（回滚序�
   const withQueued = [u('u1'), u('q1', { queued: true }), u('u2')];
   assert.equal(fileUserIndexOf(withQueued, 'u2'), 1, '排队气泡不计入');
 
-  // 目标不存在 = 0（调用方按原语义处理）
-  assert.equal(fileUserIndexOf(rebuilt, '不存在'), 0);
-  // 空数组兜底
-  assert.equal(fileUserIndexOf([], 'x'), 0);
+  // 目标不存在 = -1：调用方必须刷新，不能默认拿第 0 条去截断
+  assert.equal(fileUserIndexOf(rebuilt, '不存在'), -1);
+  assert.equal(fileUserIndexOf([], 'x'), -1);
 });
 
 test('fileUserIndexOf 与 mergeAssistantRun 闭环：合并产物直接喂序数不丢引导', () => {

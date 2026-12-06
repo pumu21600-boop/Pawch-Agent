@@ -10,6 +10,16 @@
   export let roles = {};
   export let autoSave = () => {};
 
+  // 功能桥接每行左侧的小图标（24 画布 stroke 路径）
+  const ROLE_ICONS = {
+    summary: '<path d="M5 6h14M5 12h9M5 18h12"/>',
+    embedding: '<circle cx="6" cy="12" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="18" cy="18" r="2"/><path d="M8 11l8-4M8 13l8 4"/>',
+    vision: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m5 17 5-5 3 3 2-2 4 4"/>',
+    video: '<rect x="3.5" y="6" width="12" height="12" rx="2"/><path d="m15.5 10 5-3v10l-5-3z"/>',
+    audio: '<path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>',
+    subagent: '<circle cx="9" cy="8" r="3"/><path d="M4 19c.6-3.4 2.8-5 5-5s4.4 1.6 5 5"/><circle cx="17" cy="9" r="2.4"/><path d="M16 15c2.4.2 3.9 1.6 4.4 4"/>',
+  };
+
   // 功能桥接按「渠道」分组，点渠道才展开它名下的模型；
   // 每个渠道的可选模型 = 设置-模型配置里那串逗号清单（models）。值编码成
   // "配置id::模型"，后端 find_channel 认这个后缀（老值纯配置 id 仍然能跑）。
@@ -75,11 +85,15 @@
 </script>
 
 {#if tab === 'roles' && rolesShown}
-  <div class="field roles-section">
-    <label>功能桥接</label>
-    <div class="roles-grid">
-      <div class="role-item">
-        <span class="role-name">会话摘要</span>
+  <!-- 按用途分组：小标题 + 一个内容框，行间分隔线（2026-12-06 用户确认） -->
+  <div class="roles-groups">
+    <section class="roles-sec">
+      <div class="roles-title">文本</div>
+      <div class="roles-box list-box">
+    <div class="role-row">
+      <span class="role-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html ROLE_ICONS.summary}</svg></span>
+      <span class="role-name">会话摘要</span>
+      <div class="role-ctl">
         <Select
           value={roleValue('summary')}
           title="会话摘要角色"
@@ -93,8 +107,11 @@
           }}
         />
       </div>
-      <div class="role-item">
-        <span class="role-name">向量嵌入</span>
+    </div>
+    <div class="role-row">
+      <span class="role-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html ROLE_ICONS.embedding}</svg></span>
+      <span class="role-name">向量嵌入</span>
+      <div class="role-ctl">
         <Select
           value={roleValue('embedding')}
           title="向量嵌入角色（记忆库语义检索用）"
@@ -108,8 +125,16 @@
           }}
         />
       </div>
-      <div class="role-item">
-        <span class="role-name">图片理解</span>
+    </div>
+      </div>
+    </section>
+    <section class="roles-sec">
+      <div class="roles-title">多模态</div>
+      <div class="roles-box list-box">
+    <div class="role-row">
+      <span class="role-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html ROLE_ICONS.vision}</svg></span>
+      <span class="role-name">图片理解</span>
+      <div class="role-ctl">
         <Select
           value={roleValue('vision')}
           title="图片理解专家"
@@ -126,8 +151,11 @@
           }}
         />
       </div>
-      <div class="role-item">
-        <span class="role-name">视频理解</span>
+    </div>
+    <div class="role-row">
+      <span class="role-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html ROLE_ICONS.video}</svg></span>
+      <span class="role-name">视频理解</span>
+      <div class="role-ctl">
         <Select
           value={roleValue('video')}
           title="视频理解专家"
@@ -144,8 +172,11 @@
           }}
         />
       </div>
-      <div class="role-item">
-        <span class="role-name">音频理解</span>
+    </div>
+    <div class="role-row">
+      <span class="role-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html ROLE_ICONS.audio}</svg></span>
+      <span class="role-name">音频理解</span>
+      <div class="role-ctl">
         <Select
           value={roleValue('audio')}
           title="音频理解专家"
@@ -162,8 +193,16 @@
           }}
         />
       </div>
-      <div class="role-item">
-        <span class="role-name">子代理</span>
+    </div>
+      </div>
+    </section>
+    <section class="roles-sec">
+      <div class="roles-title">子代理</div>
+      <div class="roles-box list-box">
+    <div class="role-row">
+      <span class="role-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html ROLE_ICONS.subagent}</svg></span>
+      <span class="role-name">子代理</span>
+      <div class="role-ctl">
         <Select
           value={subagentValue(roles)}
           title="子代理派发模型：跟随主渠道 / 指定模型"
@@ -181,32 +220,64 @@
         />
       </div>
     </div>
+      </div>
+    </section>
   </div>
 {/if}
 
 <style>
-  .roles-section {
-    border-top: 1px solid var(--g2);
-    padding-top: 12px;
-    margin-top: 4px;
-  }
-  .roles-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 16px 18px;
-    margin-top: 8px;
-  }
-  .role-item {
+  .roles-groups {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 22px;
   }
-  .role-name {
-    font-size: 11px;
+  .roles-sec {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .roles-title {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
     color: var(--g6);
   }
+  .roles-box {
+    margin-top: 0;
+  }
+  .role-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 10px 12px;
+  }
+  .role-ico {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    color: var(--g5);
+  }
+  .role-ico svg {
+    width: 18px;
+    height: 18px;
+  }
+  .role-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--g7);
+  }
+  .role-ctl {
+    flex: none;
+    width: 300px;
+    max-width: 55%;
+    min-width: 0;
+  }
   /* 自绘下拉（Select 组件）在各容器里的尺寸：组件内部样式管外观，这里只调整体布局 */
-  .role-item :global(.csel) {
+  .role-ctl :global(.csel) {
     font-size: 12px;
     padding: 6px 8px;
   }

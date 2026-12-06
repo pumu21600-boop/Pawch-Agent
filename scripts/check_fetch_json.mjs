@@ -54,6 +54,8 @@ const ALLOW = [
   [/fetch\('\/api\/client-log'/, '前端错误上报：发了就忘，不读响应体'],
   // 设置保存的 pagehide 补发：keepalive 保证页面卸载后送达，页面已走，读不到响应体
   [/^\s*fetch\('\/api\/settings', \{/, 'pagehide 补发保存：keepalive 发了就忘，页面已卸载无法读响应'],
+  // host 模式插件 SDK 的 ctx.api：宿主自己不读响应体，原生 Response 原样交给插件的 mount 代码
+  [/api: \(url, opts\) => fetch\(url, opts\),/, 'host 插件 SDK 的 ctx.api：宿主不读响应体，Response 交给插件代码自己处理'],
 ];
 
 function walk(dir, out = []) {

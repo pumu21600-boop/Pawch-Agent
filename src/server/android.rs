@@ -27,6 +27,15 @@ pub(super) async fn android_state() -> Json<Value> {
     Json(crate::android::status_json())
 }
 
+/// GET /api/android/probe —— 探测模拟器本体（SDK 来源/emulator 版本/AVD 清单）。
+/// 会起两个短命子进程，放 blocking 池，别卡住 async runtime。
+pub(super) async fn android_probe() -> Json<Value> {
+    let v = tokio::task::spawn_blocking(crate::android::probe_json)
+        .await
+        .unwrap_or_else(|e| json!({ "ok": false, "error": format!("探测失败：{e}") }));
+    Json(v)
+}
+
 /// POST /api/android/start —— 启动模拟器（body 可带 avd 名；等 boot 完成）。
 pub(super) async fn android_start(Json(req): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let avd = req.get("avd").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());

@@ -1,14 +1,11 @@
 <script>
   import { onMount, afterUpdate, onDestroy, tick } from 'svelte';
   import Galaxy from './Galaxy.svelte';
-  // docx 排版预览（2026-10-02 真机实测「要能看排版，完全体」）：mammoth 把 docx
-  // 容器转成 HTML 再沙箱 iframe 渲染（表格/列表/图片/标题层级全保留）
-  // docx/xlsx 预览的大依赖（mammoth 304KB / SheetJS 688KB）2026-10-08 起改**动态
-  // 导入**：静态 import 时它们进首包，每次开应用都要多下 1MB，而大多数会话压根
-  // 不打开文档预览。调用点都在 async 函数里，await import 零行为变化。
+  // Office 预览（2026-12-05 对齐 ZCode）：docx-preview / pptx-renderer / SheetJS canvas，
+  // 全部在 PreviewPane 里按文件类型动态 import；首包不带这些大依赖。
   import ImagePreview from './lib/ImagePreview.svelte';
   // 输入框附件预览（2026-11-10）：图片/音视频浮层直看，文档给系统程序打开
-  import AttachmentPreview from './lib/AttachmentPreview.svelte';
+  import AttachmentPane from './lib/panel/AttachmentPane.svelte';
   // 助手消息 markdown 渲染（「星号太多」：escape-first 安全渲染）
   import { md, highlightText } from './lib/md.js';
   // 当前任务基线的解析（2026-12-02）：只认本轮用户消息之后的 cp，防止拿上一轮
@@ -59,11 +56,17 @@
   } from './lib/chat.js';
   import RenameModal from './lib/RenameModal.svelte';
   import ConfirmModal from './lib/ConfirmModal.svelte';
+  import PluginMakerModal from './lib/PluginMakerModal.svelte';
   import ArtifactsPane from './lib/panel/ArtifactsPane.svelte';
+  import TracePane from './lib/panel/TracePane.svelte';
+  import BoardPane from './lib/panel/BoardPane.svelte';
+  import UsagePane from './lib/panel/UsagePane.svelte';
+  import AndroidPane from './lib/panel/AndroidPane.svelte';
+  import GeneralTab from './lib/GeneralTab.svelte';
   import PreviewPane from './lib/panel/PreviewPane.svelte';
   import GitPane from './lib/panel/GitPane.svelte';
   import WebPane from './lib/panel/WebPane.svelte';
-  import ExtPane from './lib/panel/ExtPane.svelte';
+  import PluginHostPane from './lib/panel/PluginHostPane.svelte';
   import TodoDock from './lib/composer/TodoDock.svelte';
   import ApprovalDock from './lib/composer/ApprovalDock.svelte';
   import ComposerChips from './lib/composer/ComposerChips.svelte';
@@ -72,8 +75,8 @@
   import ChatMessages from './lib/chatview/ChatMessages.svelte';
   import Sidebar from './lib/session/Sidebar.svelte';
   import { connectUiEvents } from './lib/events.js';
+  import { setI18nLang } from './lib/i18n.js';
   import { previewKind, previewTruncated } from './lib/panel/preview.js';
-  import WorkspaceModal from './lib/WorkspaceModal.svelte';
   import ModelPicker from './lib/ModelPicker.svelte';
   import MemoryTab from './lib/MemoryTab.svelte';
   import SkillsTab from './lib/SkillsTab.svelte';
@@ -129,7 +132,10 @@
   // 圆环分母的唯一事实源。不能跟着某一轮的 context_usage 走——跑着的时候改设置，
   // 那一轮手里还是旧窗口，每个 step 的 context_usage 会把圆环打回旧值（真机 2026-11-07）。
   let ctxWindow = 0;
-  let compactPercent = 85; // 上下文压缩线（% 窗口，40–85；settings.compact_percent 缺省=85）
+  let compactPercent = 85; // 上下文压缩线（% 窗口，0–100；settings.compact_percent 缺省=85）
+  let compactEnabled = true; // 自动压缩总开关（settings.compact_enabled，缺省开）
+  let askWaitForever = true; // ask 提问是否一直等待（settings.ask_wait_forever，缺省 true）
+  let askTimeoutSecs = 300; // ask 提问超时秒数（settings.ask_timeout_secs，仅否时生效）
   let thinking = ''; // 思考开关：''=渠道默认 / on / off
   let thinkingStyle = 'auto'; // 生效的思考参数形态（thinkingFormat 词表）
   let capabilities = { tools: true, vision: false, video: false, audio: false }; //  模型能力标记（配置级：未覆盖模型的继承值）
@@ -140,8 +146,6 @@
   // —— 工作区 ——
   let workspace = '';
   let recentWorkspaces = [];
-  let wsModalOpen = false;
-  let wsMsg = '';
   // 多文件夹项目（2026-11-04，对齐 ZCode）：当前项目的额外根文件夹（绝对路径）。
   // 与主目录同权限参与文件面板/@ 引用/文件读写；git/产物/记忆仍只在主目录。
   let workspaceFolders = [];
@@ -451,8 +455,8 @@
   // —— 多模态媒体附件与大图预览 ——
   let pendingAttachments = []; // 待发送附件列表 [{ name, mime, data, size }]
   let previewImageModal = null; // 放大预览的图片 dataUrl
-  // 输入框附件预览浮层（2026-11-10）：点 chip 打开；文档类走 /api/attachments/open
-  let attPreview = null;
+  // 输入栏附件预览（2026-12-06）：点 chip 在右侧栏打开；文档类走 /api/attachments/open
+  let rpAttachment = null;
   let attPreviewErr = '';
 
   function onFileSelect(e) {
@@ -547,9 +551,17 @@
 
   // 输入框附件预览（2026-11-10）：图片/视频/音频浮层直接看；文档类在浮层里给
   // 「用系统程序打开」（后端写临时文件 + 默认关联程序）。
-  function openAttPreview(att) {
+  function openAttachmentTab(att) {
     attPreviewErr = '';
-    attPreview = att;
+    rpAttachment = att;
+    if (rpTabs.some((t) => t.key === 'att')) {
+      rpTabs = rpTabs.map((t) => (t.key === 'att' ? { ...t, kind: 'attachment', title: att.name } : t));
+    } else {
+      rpTabs = [...rpTabs, { key: 'att', kind: 'attachment', title: att.name }];
+    }
+    rightPanelOpen = true;
+    terminalOpen = false;
+    activateRpTab('att');
   }
   async function openAttachmentExternal(att) {
     attPreviewErr = '';
@@ -677,6 +689,8 @@
   }
   onMount(() => {
     adoptWinApi();
+    // 英文界面：等 DOM 挂载后补一次语言层启动（初始化可能早于 body 建好）
+    setI18nLang(uiLanguage);
     // 第一件事：刷新回来就认领在跑的一轮（断线取消宽限 30 秒，越早越好——
     // 后面 loadProviders/loadSettings 重会话恢复要几秒）
     reviveAfterReload();
@@ -688,7 +702,6 @@
     // loadProviders→loadSettings→loadSessions（重会话恢复要几秒）。监听挂晚了，
     // 这期间到的消息全部丢失，面板卡「桥调用超时」且不重试（headless 全新 profile +
     // 7778 条消息会话必现；用户机器上偶发）。监听体不依赖这些数据，只管先接住。
-    window.addEventListener('message', onExtMessage);
     // 兜底轮询：注入事件若在监听注册前已发过（首屏加载竞态），靠它接住
     const t = setInterval(() => {
       adoptWinApi();
@@ -706,6 +719,25 @@
     // 位置——放在 async 续体里照抛，且抛出会打断后面的启动续体）。清理函数随同步
     // onMount 的返回值注册，HMR 下不累积。
     document.addEventListener('click', closeMenusOnOutside);
+    // 所有刷新类按钮（设置页 + 右侧栏）：点一下图标转一圈，不铺底色、不做描边高亮
+    const REFRESH_BTN_SEL =
+      'button[title^="刷新"], button[aria-label^="刷新"], ' +
+      'button[title^="重新加载"], button[aria-label^="重新加载"], ' +
+      'button[title^="重新读取"], button[aria-label^="重新读取"], ' +
+      'button[title^="重新检测"], button[aria-label^="重新检测"]';
+    const onRefreshSpin = (e) => {
+      const t = e.target;
+      const btn = t instanceof Element ? t.closest(REFRESH_BTN_SEL) : null;
+      if (!btn) return;
+      const target = btn.querySelector('svg') || btn.querySelector('.refresh-glyph');
+      if (!target) return;
+      target.classList.remove('refresh-spin');
+      void target.getBoundingClientRect(); // 重排，连点也能重新起转
+      target.classList.add('refresh-spin');
+      clearTimeout(target._refreshSpinTimer);
+      target._refreshSpinTimer = setTimeout(() => target.classList.remove('refresh-spin'), 650);
+    };
+    document.addEventListener('click', onRefreshSpin, true);
     // Ctrl+T 思考三态轮换（ZCode 同款）；同样必须配对清理（HMR 不累积）
     document.addEventListener('keydown', thinkHotkey);
     // 刷新/关页前把正在跑的会话快照进 sessionStorage（重载后由 loadSession 兜回来）
@@ -739,8 +771,8 @@
       dockRo?.disconnect();
       window.removeEventListener('resize', onRz);
       window.removeEventListener('agentwinready', adoptWinApi);
-      window.removeEventListener('message', onExtMessage);
       document.removeEventListener('click', closeMenusOnOutside);
+      document.removeEventListener('click', onRefreshSpin, true);
       document.removeEventListener('keydown', thinkHotkey);
       window.removeEventListener('beforeunload', stashLiveState);
       window.removeEventListener('pagehide', flushPendingSaveOnHide);
@@ -774,6 +806,8 @@
     // → closeBarMenus 把刚开的 ability 菜单又关掉——表现就是「点了没反应」。
     // 合成 .click() 不触发（整次 dispatch 在同一脚本内，flush 排在后面），所以此前探针漏网。
     if (!t.isConnected) return;
+    // 能力弹窗是输入栏的内层浮层：点它内部（页签/搜索框/列表）不许被当成「点外面」。
+    if (t.closest('.ability-modal')) return;
     if (t.closest('.bar-menu') || t.closest('.side-menu') || t.closest('.row-btn') || t.closest('.conv-more')) return;
     closeBarMenus();
     sideMenuOpen = false;
@@ -813,12 +847,31 @@
     closeBarMenus(open ? 'think' : '');
     thinkMenuOpen = open;
   }
-  // 压缩阈值输入框 change：夹取 40–85 再落盘（原内联在 ctx 卡片里）
-  function compactThresholdSaved() {
-    let v = Math.round(Number(compactPercent) || 85);
-    if (v < 40 || v > 85) v = Math.min(85, Math.max(40, v));
-    compactPercent = v;
-    autoSave({ compact_percent: v }, 0);
+  // 自动压缩（2026-12-05 迁到 设置→通用）：开关 + 阈值
+  function compactEnabledToggle() {
+    compactEnabled = !compactEnabled;
+    autoSave({ compact_enabled: compactEnabled }, 0);
+  }
+  function compactPercentSaved(v) {
+    const raw = String(v ?? '').trim();
+    let n = raw === '' ? 85 : Math.round(Number(raw));
+    if (!Number.isFinite(n)) n = 85;
+    n = Math.min(100, Math.max(0, n));
+    compactPercent = n;
+    autoSave({ compact_percent: n }, 0);
+  }
+  // ask 提问等待策略（设置→通用）：一直等 / 到时自动继续
+  function askWaitForeverSaved(v) {
+    askWaitForever = v === true;
+    autoSave({ ask_wait_forever: askWaitForever }, 0);
+  }
+  function askTimeoutSaved(v) {
+    const raw = String(v ?? '').trim();
+    let n = raw === '' ? 300 : Math.round(Number(raw));
+    if (!Number.isFinite(n)) n = 300;
+    n = Math.min(86400, Math.max(10, n));
+    askTimeoutSecs = n;
+    autoSave({ ask_timeout_secs: n }, 0);
   }
 
 
@@ -832,7 +885,6 @@
       });
       const d = await r.json();
       if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
-      wsModalOpen = false;
       setCurSession(null);
       // 工作区变了：会话/消息/圆环重置，重新拉列表。
       // **例外：还在跑的会话原样留着**（流 + 缓冲 + 排队 + 账本）——切工作区只是换视图，
@@ -877,6 +929,7 @@
       // 面板还挂着上一个工作区的清单，而 git 状态横幅已跟着新工作区更新——
       // 2026-10-13 真机实测「智云的改动串到另一个工作区」就是这个症状
       rvBaseline = '';
+      rvTaskEnd = '';
       rvOverview = null;
       rvCumBase = '';
       rvFiles = [];
@@ -898,8 +951,7 @@
       if (rpTab === 'git') refreshGitPane(true);
       else if (rpTab === 'artifacts') loadArtifacts();
     } catch (e) {
-      // wsMsg 只渲染在 WorkspaceModal 里，而那个弹窗没有任何置 true 的入口（死代码）——
-      // 切换失败一直是静默的。改应用内提示弹窗，壳内外都可见。
+      // 切换失败用应用内提示弹窗，壳内外都可见。
       await confirmAsk(`切换项目失败：${e.message}`, true);
     }
   }
@@ -1241,6 +1293,7 @@
     // 菜单再开能力菜单）：事件仍在冒泡，但 closest 已够不着 .bar-menu——
     // 当成「点在外面」会把刚开的菜单立刻关掉，看起来就是「点了没反应」（2026-11-07 实锤）。
     if (!t.isConnected) return;
+    if (t.closest('.ability-modal')) return;
     if (t.closest('.bar-menu')) return;
     plusMenuOpen = false;
     abilityMenuOpen = false;
@@ -1464,7 +1517,11 @@
     if (!editingField('baseUrl')) baseUrl = s.base_url || '';
     model = s.model || '';
     if (!editingField('configName')) configName = s.name || '';
-    if (!editingField('compactPercent')) compactPercent = s.compact_percent || 85;
+    if (!editingField('compactPercent')) compactPercent = s.compact_percent ?? 85;
+    compactEnabled = s.compact_enabled !== false;
+    askWaitForever = s.ask_wait_forever !== false;
+    const at = Number(s.ask_timeout_secs);
+    askTimeoutSecs = Number.isFinite(at) && at > 0 ? Math.min(86400, Math.round(at)) : 300;
     // 圆环分母 = 当前生效的上下文窗口（服务端算好：渠道 context_length > 全局预算）。
     // 之前只看 s.context_length：跑着的时候改设置，那一轮每个 step 的 context_usage
     // 又带着旧窗口把它打回去；清空长度（0）更是永远停在旧值（真机 2026-11-07
@@ -1492,13 +1549,6 @@
     workspaceAliases = s.workspace_aliases || {};
     workspace = s.workspace || '';
     workspaceFolders = (s.workspace_folders && s.workspace_folders[workspace]) || [];
-    // 工作区换了：面板插件（插件制作器的工作区下拉、项目文件树）只在 init 时读一次
-    // workspace.info，不通知就一直显示旧项目的路径和文件（2026-10-27 E2E 实测：
-    // 切回原工作区后制作器下拉仍标旧项目为「当前」）。切会话有 session 事件，工作区同理。
-    if (
-      prevWorkspace &&
-      normPath(prevWorkspace).toLowerCase() !== normPath(workspace).toLowerCase()
-    ) notifyExtsWorkspace(workspace);
     recentWorkspaces = s.recent_workspaces || [];
     // 圆环常驻：会话未开始时也用配置预算初始化（context_window 或全局默认 96000）
     if (!ctxUsage.window) {
@@ -1967,12 +2017,11 @@
     { key: 'artifacts', kind: 'artifacts', title: '产物' },
     { key: 'git', kind: 'git', title: 'git' },
     { key: 'web', kind: 'web', title: '网页' },
+    { key: 'trace', kind: 'trace', title: '时间线' },
+    { key: 'board', kind: 'board', title: '项目文件' },
+    { key: 'usage', kind: 'usage', title: '使用统计' },
+    { key: 'android', kind: 'android', title: '安卓模拟器' },
   ];
-  // 侧栏只收编这三个宿主面板插件（时间线/项目文件/用量）——其余插件哪怕 manifest 声明
-  // dock 也不进侧栏，+ 菜单与选择页都不出（装的插件别全列出来，六个够了）
-  // 2026-11-22：安卓模拟器进 dock 白名单——它和另外三个一样是宿主内置渲染
-  // （画面走桥），只是面板本体做成了插件页
-  const RP_EXT_PANELS = new Set(['trace', 'board', 'usage', 'android']);
   function rpDefaultTabs() {
     return [];
   }
@@ -1991,7 +2040,7 @@
       if (Array.isArray(raw) && raw.length) {
         return raw
           .map((t) => (t && t.key === 'review' ? { ...t, key: 'git', kind: 'git', title: 'git' } : t))
-          .filter((t) => t && t.key && t.kind && (t.kind !== 'ext' || RP_EXT_PANELS.has(t.name)));
+          .filter((t) => t && t.key && t.kind && t.kind !== 'ext' && t.kind !== 'attachment');
       }
     } catch {}
     return rpDefaultTabs();
@@ -2003,7 +2052,14 @@
     return rpTabs.some((t) => t.key === want) ? want : (rpTabs[0] || {}).key || '';
   })();
   let rpAddOpen = false; // 标签栏 + 号的添加菜单
+  // 附件 chip 被移除/发送/编辑清空后，右栏的附件标签跟着关掉，别留一张“已移除”的空页
+  $: if (rpAttachment && !pendingAttachments.some((a) => a === rpAttachment)) {
+    const had = rpTabs.some((t) => t.key === 'att');
+    rpAttachment = null;
+    if (had) closeRpTab('att');
+  }
   let rpFiles = [];
+  let traceReload = 0; // 时间线重拉令牌：任务收尾时递增（组件监听它重拉）
   // 「产物」空态/失败的原因（resolveBaseline 没基线、读取出错）——空也要说人话
   let rpArtifactsNote = '';
   // 旧会话历史由检查点回溯而来：可能不全，列表上方给一句说明
@@ -2014,6 +2070,9 @@
   // cum=累计改动（真仓库相对上游分叉点/HEAD，含已提交+工作区+未跟踪）
   let rvSource = 'task';
   let rvBaseline = ''; // source='task' 时的基线；点「审查」进面板会带上它自己的
+  // 任务结束快照：和 rvBaseline 组成任务闭区间；已完成任务用两个快照之间的
+  // diff，避免后来别的会话改工作区后把历史改动算进本任务（2026-12-04）。
+  let rvTaskEnd = '';
   let rvOverview = null; // /api/git/overview：摘要/状态计数/两张卡/归属集合/时间线
   let rvCumBase = ''; // 累计卡基线（merge-base 或 HEAD，后端算）
   let rvFiles = [];
@@ -2041,10 +2100,10 @@
   let manualBaseline = '';
   // 打开 git 面板并把某个文件展开（产物行「审查」按钮用；变更条撤了，入口只剩产物行）。
   // 审查不是另开的 diff 标签，就是面板里那一行展开。
-  function openReviewDiff(path, baseline) {
+  async function openReviewDiff(path, baseline) {
     if (!path) return;
     if (!rpTabs.some((t) => t.kind === 'git')) {
-      rpTabs = [...rpTabs, { key: 'git', kind: 'git', title: 'git' }];
+      rpTabs = [...rpTabs, { kind: 'git', key: 'git', title: 'git' }];
     }
     rightPanelOpen = true;
     terminalOpen = false;
@@ -2054,10 +2113,12 @@
       // 带来的基线与面板当前用的不是同一个 → 换基线重拉，别拿旧的冒充
       rvSource = 'task';
       rvBaseline = baseline;
+      rvTaskEnd = await resolveTaskEnd(baseline);
       rvFiles = [];
       rvOpen = { [path]: true };
       loadReview(true); // 显式带来的基线（产物审查入口）不许被重解析顶掉
-      loadGitOverview(rvBaseline); // 总览的任务卡也要跟上这条显式基线
+      const reqEnd = taskRunning() ? '' : (rvTaskEnd || baseline);
+      loadGitOverview(rvBaseline, reqEnd); // 总览的任务卡也要跟上这条显式基线
     } else {
       rvOpen = { ...rvOpen, [path]: true };
       const f = rvFiles.find((x) => x.path === path);
@@ -2068,75 +2129,121 @@
   // git 面板文件清单（两张卡：task=本任务改动 / cum=累计改动）：
   // 卡片切换时重拉；cum 档的基线由 /api/git/overview 算好（上游分叉点/HEAD）。
   // keepBaseline=true：调用方刚显式写了 rvBaseline（产物审查入口），本次不许重解析顶掉
+  let rvLoadSeq = 0; // 清单请求序号：切换卡片/自动刷新穿插时，旧响应不许覆盖新状态
+  // git 面板的读取统一带超时：后端被 git 命令卡住或连接半死时，前端不能永远停在
+  // 「加载中…」（真机反馈「未提交改动死活刷不出来」）。超时后给可操作的错误文案。
+  async function gitFetchJson(url, timeoutMs = 15000) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const r = await fetch(url, { signal: ac.signal });
+      return await r.json();
+    } catch (e) {
+      if (ac.signal.aborted) throw new Error(`读取超时（${Math.round(timeoutMs / 1000)} 秒），点右上角刷新重试`);
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   async function loadReview(keepBaseline = false, presolvedBase = '') {
+    const seq = ++rvLoadSeq;
+    const stale = () => seq !== rvLoadSeq;
     rvLoading = true;
     rvError = '';
     rvWarn = '';
-    if (rvSource === 'cum' || rvSource === 'work') {
-      // 累计档：已跟踪文件对上游分叉点；未提交文件对各自首见快照（后端逐行带 base）
-      // 未提交档：工作区相对 HEAD 的全部未提交改动（暂存 + 未暂存 + 未跟踪），
-      // 行数按当前文件算——「Agent 说还没提交」的那批文件必须能在这里看见。
+    try {
+      if (rvSource === 'cum' || rvSource === 'work') {
+        // 累计档：已跟踪文件对上游分叉点；未提交文件对各自首见快照（后端逐行带 base）
+        // 未提交档：工作区相对 HEAD 的全部未提交改动（暂存 + 未暂存 + 未跟踪），
+        // 行数按当前文件算——「Agent 说还没提交」的那批文件必须能在这里看见。
+        try {
+          const url = rvSource === 'cum' ? '/api/changes?origin=cumulative' : '/api/changes?origin=workspace';
+          const r = await gitFetchJson(url);
+          if (stale()) return;
+          if (r.error) {
+            rvFiles = [];
+            rvError = r.error;
+          } else {
+            rvFiles = r.files || [];
+            rvWarn = r.warning || '';
+            initCommitSel(rvFiles, rvOverview); // 清单换了，勾选态跟着重建（未提交文件默认勾）
+          }
+        } catch (e) {
+          if (stale()) return;
+          rvFiles = [];
+          rvError = e.message || String(e);
+        }
+        return;
+      }
+      // 本任务改动的基线每次加载都重解析（任务起点每轮都拍，基线跟着走）：
+      // 一次解析后钉死会让面板停在上一个任务——新任务跑完还在 diff 旧基线，
+      // 整项目变 +N（2026-11-23 实锤）。keepBaseline=true = 调用方刚显式写了基线，跳过。
       try {
-        const url = rvSource === 'cum' ? '/api/changes?origin=cumulative' : '/api/changes?origin=workspace';
-        const r = await fetch(url).then((x) => x.json());
+        if (!keepBaseline) {
+          if (presolvedBase) {
+            rvBaseline = presolvedBase;
+            rvTaskEnd = await resolveTaskEnd(presolvedBase);
+          } else {
+            const rb = await resolveBaseline();
+            if (stale()) return;
+            if (rb.id) rvBaseline = rb.id;
+            rvTaskEnd = rb.end || '';
+          }
+        }
+      } catch (e) {
+        if (stale()) return;
+        rvFiles = [];
+        rvError = e.message || String(e);
+        return;
+      }
+      if (stale()) return;
+      if (!rvBaseline) {
+        rvFiles = [];
+        return;
+      }
+      // 已完成任务：两个快照之间；没有结束快照 = 这一轮没改文件，用同一个快照得到 0。
+      // 跑动中：起点→工作区（结束时再切到闭区间）。
+      const reqEnd = taskRunning() ? '' : (rvTaskEnd || rvBaseline);
+      try {
+        const sidQ = currentSessionId ? `&session=${encodeURIComponent(currentSessionId)}` : '';
+        const endQ = reqEnd ? `&end=${encodeURIComponent(reqEnd)}` : '';
+        // 已提交/未提交都列：提交只是状态变化（徽标不同），任务做过什么不从清单消失
+        //（2026-12-02 用户确认；此前 pending=1 只留未提交，Agent 提交完任务卡变 0）。
+        const r = await gitFetchJson(`/api/changes?baseline=${encodeURIComponent(rvBaseline)}${sidQ}${endQ}`);
+        if (stale()) return;
         if (r.error) {
           rvFiles = [];
           rvError = r.error;
         } else {
           rvFiles = r.files || [];
-          rvWarn = r.warning || '';
-          initCommitSel(rvFiles, rvOverview); // 清单换了，勾选态跟着重建（未提交文件默认勾）
+          // 基线过期气泡已撤（「点了没用/一直留着」）：
+          // 删除类条目对「这个任务改了什么」没意义，静默过滤，不再打扰用户确认。
+          rvFiles = rvFiles.filter((f) => f.status !== 'D');
+          initCommitSel(rvFiles, rvOverview);
+          rvWarn = '';
+          rvStale = false;
         }
       } catch (e) {
+        if (stale()) return;
         rvFiles = [];
         rvError = e.message || String(e);
       }
-      rvLoading = false;
-      rvLoadOpenDiffs();
-      return;
-    }
-    // 本任务改动的基线每次加载都重解析（任务起点每轮都拍，基线跟着走）：
-    // 一次解析后钉死会让面板停在上一个任务——新任务跑完还在 diff 旧基线，
-    // 整项目变 +N（2026-11-23 实锤）。keepBaseline=true = 调用方刚显式写了基线，跳过。
-    if (!keepBaseline) {
-      const id = presolvedBase || (await resolveBaseline()).id;
-      if (id) rvBaseline = id;
-    }
-    if (!rvBaseline) {
-      rvFiles = [];
-      rvLoading = false;
-      return;
-    }
-    try {
-      const sidQ = currentSessionId ? `&session=${encodeURIComponent(currentSessionId)}` : '';
-      // 已提交/未提交都列：提交只是状态变化（徽标不同），任务做过什么不从清单消失
-      //（2026-12-02 用户确认；此前 pending=1 只留未提交，Agent 提交完任务卡变 0）。
-      const r = await fetch(`/api/changes?baseline=${encodeURIComponent(rvBaseline)}${sidQ}`).then((x) => x.json());
-      if (r.error) {
-        rvFiles = [];
-        rvError = r.error;
-      } else {
-        rvFiles = r.files || [];
-        // 基线过期气泡已撤（「点了没用/一直留着」）：
-        // 删除类条目对「这个任务改了什么」没意义，静默过滤，不再打扰用户确认。
-        rvFiles = rvFiles.filter((f) => f.status !== 'D');
-        initCommitSel(rvFiles, rvOverview);
-        rvWarn = '';
-        rvStale = false;
+    } finally {
+      // 并发请求只让最后一次收尾：旧请求回来时 loading 已经是新请求的了
+      if (!stale()) {
+        rvLoading = false;
+        rvLoadOpenDiffs();
       }
-    } catch (e) {
-      rvFiles = [];
-      rvError = e.message || String(e);
     }
-    rvLoading = false;
-    rvLoadOpenDiffs();
   }
   // git 面板总览：摘要/状态计数/两张卡/归属集合/时间线。任务起点由调用方解析好传入，
   // 与文件清单共用同一个基线，避免两处各查一次 /api/checkpoints。
-  async function loadGitOverview(taskBase = '') {
+  async function loadGitOverview(taskBase = '', taskEnd = '') {
     try {
-      const q = taskBase ? `?baseline=${encodeURIComponent(taskBase)}` : '';
-      const r = await fetch(`/api/git/overview${q}`).then((x) => x.json());
+      const q = taskBase
+        ? `?baseline=${encodeURIComponent(taskBase)}${taskEnd ? `&end=${encodeURIComponent(taskEnd)}` : ''}`
+        : '';
+      const r = await gitFetchJson(`/api/git/overview${q}`);
       if (r.error) {
         rvOverview = null;
         return;
@@ -2164,10 +2271,15 @@
     const run = async () => {
       gitPaneLastAt = Date.now();
       gitPaneBusy = true;
+      const src = rvSource;
       try {
-        const { id } = await resolveBaseline();
+        const { id, end } = await resolveBaseline();
         if (id) rvBaseline = id;
-        await loadGitOverview(id);
+        rvTaskEnd = end || '';
+        const reqEnd = taskRunning() ? '' : (rvTaskEnd || id);
+        await loadGitOverview(id, reqEnd);
+        // 总览期间用户切了卡片：清单由 rangechanged 直拉，别用旧档再覆盖一次
+        if (rvSource !== src) return;
         await loadReview(false, id);
         refreshGit();
       } finally {
@@ -2215,9 +2327,9 @@
           : `/api/review/diff?origin=workspace&baseline=${encodeURIComponent(rvCumBase || 'HEAD')}&path=${encodeURIComponent(f.path)}`
         : rvSource === 'work'
           ? `/api/review/diff?origin=workspace&baseline=HEAD&path=${encodeURIComponent(f.path)}`
-          : `/api/review/diff?baseline=${encodeURIComponent(rvBaseline)}&path=${encodeURIComponent(f.path)}`;
+          : `/api/review/diff?baseline=${encodeURIComponent(rvBaseline)}${taskRunning() ? '' : `&end=${encodeURIComponent(rvTaskEnd || rvBaseline)}`}&path=${encodeURIComponent(f.path)}`;
     try {
-      const r = await fetch(url).then((x) => x.json());
+      const r = await gitFetchJson(url, 30000);
       rvDiff = { ...rvDiff, [f.path]: r.ok ? { loading: false, text: r.diff || '', error: '' } : { loading: false, text: '', error: r.error || '读取失败' } };
     } catch (e) {
       rvDiff = { ...rvDiff, [f.path]: { loading: false, text: '', error: e.message || String(e) } };
@@ -2324,7 +2436,6 @@
         : '已恢复刷新前未保存的修改',
     });
   }
-  let dockPaneFrames = {}; // 插件标签的 iframe（bind:this），按插件名
 
   // —— 网页（右侧面板「网页」页签）——
   // 截图轮询改 screencast 帧端点（内存直出）；面板可见时 600ms 自动刷帧
@@ -3229,33 +3340,58 @@
   /// 早于该起点的改动（如上一轮会话造的 test.pdf）全被算成「基线里已有的」——
   /// 产物面板假空。会话确实没有检查点（早于 2026-10-02 非 git 工作区修复前跑的）
   /// 就明说没有基线，别拿别人的起点充数。
+  /// 任务是否还在跑（决定「本任务改动」用起点→工作区，还是起点→结束快照）
+  function sessionRunning() {
+    const key = currentSessionId || '@new';
+    return !!streams[key];
+  }
+  /// 任务是否可能仍在跑：本地有流，或最后一条不是助手收尾（断线重连后没有本地流
+  /// 但服务端还在跑的场景）。用于决定用闭区间还是起点→工作区。
+  function taskRunning() {
+    if (sessionRunning()) return true;
+    const last = messages && messages.length ? messages[messages.length - 1] : null;
+    return !!last && last.role !== 'assistant';
+  }
+  /// 给定任务起点，找它之后最早的一条「任务结束快照」（后端按 Agent-Session 归属算）。
+  async function resolveTaskEnd(startId) {
+    if (!startId) return '';
+    try {
+      const q = currentSessionId
+        ? `?session=${encodeURIComponent(currentSessionId)}&start=${encodeURIComponent(startId)}`
+        : `?start=${encodeURIComponent(startId)}`;
+      const r = await gitFetchJson(`/api/checkpoints${q}`);
+      return (r.task_end && r.task_end.id) || '';
+    } catch {
+      return '';
+    }
+  }
   async function resolveBaseline(opts = {}) {
     // 用户手动重拍的基线最优先（基线过期后点「重新以当前状态为起点」就是它）
-    if (manualBaseline) return { id: manualBaseline, note: '' };
+    if (manualBaseline) return { id: manualBaseline, end: '', note: '' };
     if (!opts.sessionFirst) {
       const inStream = currentBaseline();
-      if (inStream) return { id: inStream, note: '' };
+      if (inStream) return { id: inStream, end: await resolveTaskEnd(inStream), note: '' };
     }
     try {
       const q = currentSessionId ? `?session=${encodeURIComponent(currentSessionId)}` : '';
-      const r = await fetch(`/api/checkpoints${q}`).then((r) => r.json());
+      const r = await gitFetchJson(`/api/checkpoints${q}`);
       // 产物面板（sessionFirst）取会话**最早**的检查点=会话起点：「这个会话产出过什么」
       // 按整条会话算。危险工具的执行前快照会把 mine 刷爆（2026-10-31 实测：16 个全是
       // shell/edit 快照），最新一条只是最后一个任务的切片——用它当基线，会话早先的
       // 产物全部隐身（真机实测「切回产生 index.html 的会话看不到产物」）。
       if (opts.sessionFirst) {
-        if (r.first && r.first.id) return { id: r.first.id, note: '' };
+        if (r.first && r.first.id) return { id: r.first.id, end: '', note: '' };
         const mineAll = r.mine || [];
-        if (mineAll.length) return { id: mineAll[mineAll.length - 1].id, note: '' };
-        return { id: '', note: currentSessionId ? '该会话运行时还没有检查点（产物归因需要任务起点快照）' : '新对话还没有任务记录' };
+        if (mineAll.length) return { id: mineAll[mineAll.length - 1].id, end: '', note: '' };
+        return { id: '', end: '', note: currentSessionId ? '该会话运行时还没有检查点（产物归因需要任务起点快照）' : '新对话还没有任务记录' };
       }
       // 任务档基线取「最新一条任务起点」：中途危险工具快照（shell/edit…）会挤在
       // mine 前面，拿它当基线会把整轮改动切碎（任务跑动中尤其明显）。
       const task = r.task || (r.mine || [])[0];
-      if (task) return { id: task.id, note: '' };
-      return { id: '', note: currentSessionId ? '该会话运行时还没有检查点（产物归因需要任务起点快照）' : '新对话还没有任务记录' };
+      if (task) return { id: task.id, end: (r.task_end && r.task_end.id) || '', note: '' };
+      return { id: '', end: '', note: currentSessionId ? '该会话运行时还没有检查点（产物归因需要任务起点快照）' : '新对话还没有任务记录' };
     } catch (e) {
-      return { id: '', note: `读取检查点失败: ${e.message || e}` };
+      return { id: '', end: '', note: `读取检查点失败: ${e.message || e}` };
     }
   }
 
@@ -3308,6 +3444,7 @@
   // 还是上一个会话的 campusnet」：startNewSession 漏了这套，切换会话有、新建没有
   function resetScopedPanels() {
     rvBaseline = '';
+    rvTaskEnd = '';
     rvOverview = null;
     rvCumBase = '';
     rvFiles = [];
@@ -3369,6 +3506,16 @@
   function activateRpTab(key, reload = true) {
     rpTab = key;
     rpAddOpen = false;
+    // 标签多了会横向溢出：激活的标签要自己滚进可视区，别停在看不到的右侧
+    tick().then(() => {
+      const strip = rpStripEl;
+      const el = strip && strip.querySelector('.rp-tab.active');
+      if (!strip || !el) return;
+      const left = el.offsetLeft;
+      const right = left + el.offsetWidth;
+      if (left < strip.scrollLeft) strip.scrollLeft = Math.max(0, left - 8);
+      else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth + 8;
+    });
     const t = rpTabs.find((x) => x.key === key);
     if (!t) return;
     if (t.kind === 'artifacts') loadArtifacts();
@@ -3401,13 +3548,6 @@
       if (next) activateRpTab(next.key);
     }
   }
-  // 插件面板（时间线/项目速览/用量）开成标签：点「+」菜单或空态选择页进来的
-  function rpExtTitle(name) {
-    const e = enabledExts.find((x) => x.name === name);
-    if (!e) return name;
-    const u = (e.ui || []).find((x) => x.slot === 'dock' || x.slot === 'toolbar');
-    return (u && u.title) || e.title || name;
-  }
   function openPreviewTab(path) {
     const key = 'file:' + path;
     if (!rpTabs.some((t) => t.key === key)) {
@@ -3418,70 +3558,16 @@
     terminalOpen = false;
     activateRpTab(key);
   }
-  // —— 文件预览标签：文本可编辑保存；文档类（docx/xlsx/pptx/pdf）只能预览不能编辑，
-  // xlsx/pptx/pdf 连预览组件也不留、内容直出——
+  // —— 文件预览标签：文本可编辑保存；文档类（docx/xlsx/pptx/pdf）只做排版预览 ——
   // 预览形态判定（extOf/previewKind/previewTruncated）已迁 lib/panel/preview.js（2026-11-14 阶段 A-2）
   function rpSet(path, patch) {
     rpPreviewCache = { ...rpPreviewCache, [path]: { ...(rpPreviewCache[path] || {}), ...patch } };
-  }
-  // docx → HTML：mammoth 转出完整排版（标题层级/表格/列表/加粗/图片 data URI）
-  async function loadDocxHtml(path) {
-    rpSet(path, { loading: true, error: '' });
-    try {
-      const buf = await fetch(`/api/workspace/raw?path=${encodeURIComponent(path)}`).then((r) => {
-        if (!r.ok) throw new Error(`读取失败: HTTP ${r.status}`);
-        return r.arrayBuffer();
-      });
-      const mammoth = (await import('mammoth/mammoth.browser.js')).default;
-      const res = await mammoth.convertToHtml(
-        { arrayBuffer: buf },
-        {
-          convertImage: mammoth.images.imgElement((image) => image.read('base64').then((b64) => ({ src: `data:${image.contentType};base64,${b64}` }))),
-        }
-      );
-      rpSet(path, { loading: false, content: res.value, error: '' });
-    } catch (e) {
-      rpSet(path, { loading: false, content: '', error: `docx 渲染失败: ${e.message || e}` });
-    }
-  }
-  // xlsx → 二维文本网格（SheetJS；每 sheet 一个 { name, rows[][] }，渲染侧全走文本插值）。
-  // 2026-10-04 审计：原先 sheet_to_html 直出 {@html}——SheetJS 的 cell.h 存在时绕过
-  // 转义、超链接 Target 原样拼进 href，模型往工作区写一个恶意 xlsx，打开预览就在
-  // 宿主 origin 执行任意脚本（等同放任）。现在只取显示文本（raw:false），不含任何标签。
-  async function loadXlsxHtml(path) {
-    rpSet(path, { loading: true, error: '' });
-    try {
-      const buf = await fetch(`/api/workspace/raw?path=${encodeURIComponent(path)}`).then((r) => {
-        if (!r.ok) throw new Error(`读取失败: HTTP ${r.status}`);
-        return r.arrayBuffer();
-      });
-      const XLSX = await import('xlsx/dist/xlsx.full.min.js');
-      const wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
-      const sheets = wb.SheetNames.map((name) => {
-        const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, blankrows: true, defval: '' });
-        return { name, rows: rows.map((row) => (Array.isArray(row) ? row : []).map((c) => String(c ?? ''))) };
-      });
-      rpSet(path, { loading: false, content: JSON.stringify(sheets), error: '' });
-    } catch (e) {
-      rpSet(path, { loading: false, content: '', error: `xlsx 渲染失败: ${e.message || e}` });
-    }
-  }
-  // pptx → 分页 HTML（后端抽 slide 结构，slides:[{n,text}]）
-  async function loadPptxHtml(path) {
-    rpSet(path, { loading: true, error: '' });
-    try {
-      const r = await fetch(`/api/workspace/doc-slides?path=${encodeURIComponent(path)}`).then((r) => r.json());
-      if (!r.ok) throw new Error(r.error || '读取失败');
-      rpSet(path, { loading: false, content: JSON.stringify(r.slides || []), error: '' });
-    } catch (e) {
-      rpSet(path, { loading: false, content: '', error: `pptx 渲染失败: ${e.message || e}` });
-    }
   }
   async function loadPreview(path, force) {
     const kind = previewKind(path);
     const hit = rpPreviewCache[path];
     if (hit && !hit.loading && !hit.error && hit.content !== undefined && !force) return;
-    rpSet(path, { loading: true, error: '', editing: false, draft: '', base: '', editNote: '', savedAt: '' });
+    rpSet(path, { loading: true, error: '', editing: false, draft: '', base: '', editNote: '', savedAt: '', rev: Date.now() });
     // 图片/PDF 走 /api/workspace/raw 直出渲染，不去拉文本（拉了必 400，白留一条控制台报错）
     if (kind === 'image' || kind === 'pdf') {
       rpSet(path, { loading: false, content: '', error: '' });
@@ -3511,20 +3597,9 @@
       return;
     }
     try {
-      if (kind === 'docx') {
-        // docx 拉原始字节走 mammoth（不走 doc 抽取端点）
-        rpSet(path, { loading: false, content: undefined, error: '' });
-        await loadDocxHtml(path);
-        return;
-      }
-      if (kind === 'xlsx') {
-        rpSet(path, { loading: false, content: undefined, error: '' });
-        await loadXlsxHtml(path);
-        return;
-      }
-      if (kind === 'pptx') {
-        rpSet(path, { loading: false, content: undefined, error: '' });
-        await loadPptxHtml(path);
+      // Office 预览由 PreviewPane 自己拉原始文件 + 动态加载渲染器（docx-preview / pptx-renderer / SheetJS canvas）
+      if (kind === 'docx' || kind === 'xlsx' || kind === 'pptx') {
+        rpSet(path, { loading: false, content: '', error: '' });
         return;
       }
       // 文档容器走文本抽取端点，其余按文本读
@@ -3674,15 +3749,17 @@
     // 消息流里没有当前这一轮的检查点（cp 不落盘，或任务刚开跑还没收到 summary）
     // → 走 resolveBaseline 同一套兜底，与「产物」标签共用（分叉过一次：产物列空
     // 而改动条有数，真机实测）
-    const { id: baseline } = await resolveBaseline();
+    const { id: baseline, end } = await resolveBaseline();
     if (!baseline) {
       dockCp = null;
       return;
     }
     try {
       const sidQ = currentSessionId ? `&session=${encodeURIComponent(currentSessionId)}` : '';
-      const c = await fetch(`/api/changes?baseline=${encodeURIComponent(baseline)}${sidQ}`).then((x) => x.json());
-      dockCp = { id: baseline, files: (c.files || []).length, additions: null, deletions: null };
+      const reqEnd = taskRunning() ? '' : (end || baseline);
+      const endQ = reqEnd ? `&end=${encodeURIComponent(reqEnd)}` : '';
+      const c = await fetch(`/api/changes?baseline=${encodeURIComponent(baseline)}${sidQ}${endQ}`).then((x) => x.json());
+      dockCp = { id: baseline, end, files: (c.files || []).length, additions: null, deletions: null };
     } catch (e) {
       dockCp = null;
     }
@@ -3709,7 +3786,6 @@
     try { localStorage.setItem('customCss', customCss); } catch (e) {}
     saveUiPrefs();
     applyFrameMicro();
-    applyExtMicroAll();
   }
 
   // —— 界面微调模式：右击元素弹出属性面板，实时预览，生成微调规则 ——
@@ -3761,6 +3837,19 @@
   // 改的时候本地留一份兜底，同时防抖推给服务端；迁移时随数据目录一起走。 ——
   let uiPrefsLoaded = false;
   let uiPrefsTimer = 0;
+  let uiPrefsPath = ''; // 规则文件路径（主动注入 CSS 与微调规则同一份 ui-prefs.json）
+  // 界面语言（2026-12-05）：目前只记录/持久化选择，英文文案翻译后续接入
+  let uiLanguage = (localStorage.getItem('pawchUiLang') === 'en' ? 'en' : 'zh');
+  function applyUiLanguage() {
+    document.documentElement.lang = uiLanguage === 'en' ? 'en' : 'zh-CN';
+  }
+  function setUiLanguage(lang) {
+    uiLanguage = lang === 'en' ? 'en' : 'zh';
+    try { localStorage.setItem('pawchUiLang', uiLanguage); } catch (e) {}
+    applyUiLanguage();
+    saveUiPrefs(true);
+  }
+  $: if (typeof document !== 'undefined') { uiLanguage; applyUiLanguage(); setI18nLang(uiLanguage); }
   function persistMicroTweaks() {
     try { localStorage.setItem('microTweaks', JSON.stringify(microTweaks)); } catch (e) {}
     saveUiPrefs();
@@ -3771,7 +3860,7 @@
       apiJson('/api/ui-prefs', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ microTweaks, customCss, wallpaper, wallpaperKind, wallpaperOpacity }),
+        body: JSON.stringify({ microTweaks, customCss, wallpaper, wallpaperKind, wallpaperOpacity, uiLanguage }),
       }, '服务没有 UI 偏好接口（请重启服务）').catch(() => {});
     };
     clearTimeout(uiPrefsTimer);
@@ -3781,6 +3870,7 @@
   async function loadUiPrefs() {
     try {
       const p = await apiJson('/api/ui-prefs', {}, '服务没有 UI 偏好接口（请重启服务）');
+      uiPrefsPath = (p && typeof p === 'object' && typeof p.path === 'string') ? p.path : '';
       const hasPrefs = p && typeof p === 'object'
         && (p.microTweaks || typeof p.customCss === 'string' || typeof p.wallpaper === 'string');
       if (hasPrefs) {
@@ -3796,6 +3886,7 @@
         }
         if (typeof p.wallpaperKind === 'string') wallpaperKind = p.wallpaperKind;
         if (typeof p.wallpaperOpacity === 'number') wallpaperOpacity = p.wallpaperOpacity;
+        if (typeof p.uiLanguage === 'string') uiLanguage = p.uiLanguage === 'en' ? 'en' : 'zh';
         try { localStorage.setItem('microTweaks', JSON.stringify(microTweaks)); } catch (e) {}
         try { localStorage.setItem('customCss', customCss); } catch (e) {}
         uiPrefsLoaded = true;
@@ -3854,6 +3945,9 @@
   function onMicroContext(e) {
     if (!editMode) return;
     if (e.target.closest && e.target.closest('.micro-panel')) return;
+    // 捕获阶段接管：面板自己的行右键（项目文件）会 stopPropagation，
+    // 冒泡阶段收不到；微调模式下右击一律先归宿主，选完元素再让面板菜单让路。
+    e.stopPropagation();
     // 目标归一化：SVG/文本节点先收敛到可调元素——点中图标里的 path 先升到 button，
     // 点中按钮里的文字/图标先升到该按钮，避免结构选择器落到 svg/path/span 碎片上
     let target = e.target;
@@ -3864,41 +3958,6 @@
       else if (target instanceof SVGElement) target = target.closest('button') || target.parentElement || target;
     }
     if (!target || !target.closest) return;
-    // 跨源插件 iframe：右击 iframe 元素本体（边框/空隙）——真正的元素级右击由插件桥
-    // 在面板内部接管（新桥插件）。这里给个说明面板，别让右击没反应（2026-11-03）
-    if (target.tagName === 'IFRAME') {
-      const hit = Object.entries(extFrameEls).find(([, el]) => el === target);
-      if (hit) {
-        e.preventDefault();
-        const extName = hit[0];
-        const supported = extMicroCap[extName] === true;
-        microPanel = {
-          unsupported: true,
-          msg: supported
-            ? `${extName}：请在面板内容上右击选择要微调的元素（这个 iframe 的边框上选不到内部元素）。`
-            : `${extName}：该插件版本暂不支持微调（桥客户端还没有微调协议）。更新/重装这个插件后，在面板内容上右击即可微调。`,
-          extName,
-          name: `插件面板 · ${extName}`,
-          sel: '',
-          el: null,
-          x: e.clientX,
-          y: e.clientY,
-          key: '',
-          bgHost: null,
-          scope: 'all',
-          color: '#000000',
-          bg: '#000000',
-          bgTransparent: true,
-          bgOpacity: 0,
-          radius: 0,
-          border: 0,
-          borderColor: '#000000',
-          blur: 0,
-          fontSize: 14,
-        };
-        return;
-      }
-    }
     // 候选收集：所有命中的别名都算上，按"离点击最近"排序；
     // pick:'self' 的大容器只有点中自身（空隙/padding）时才参选，点中子元素时让位给具体控件；
     // pick:选择器的容器先收敛到内部最近控件，找不到才回落容器自身
@@ -4015,6 +4074,16 @@
     // md-* 里只有微调无意义的排除（横线/图片自己有面板兜底），其余都是合法可调目标——
     // 上一轮全量豁免 md-*，长按行内代码 .md-code 被迫回退到 .md-p
     'md-hr', 'md-img',
+    // 2026-12-05 右侧栏新面板里的通用类：不当选择器锚点（否则 .card/.row 会匹配
+    // 到别的面板），由 ELEMENT_ALIASES 里带面板前缀的条目接管。
+    'card', 'row', 'bar', 'empty', 'status', 'list', 'toolbar', 'meta', 'time', 'events',
+    'screen', 'legend', 'count', 'crumb', 'stats', 'stat', 'table', 'offset', 'badge',
+    'sum', 'pair', 'folded', 'msg', 'spin', 'picker', 'dir', 'file', 'cur', 'sep', 'nm',
+    'arw', 'fico', 'dim', 'strong', 'loading', 'booting', 'slice', 'track', 'dc-v', 'dc-k',
+    'sk', 'sv', 'mv',
+    // 时间线专属类也交给别名（否则微调标题只显示 task-head 这种原类名）
+    'trace-wrap', 'trace-head', 'trace-refresh', 'trace-empty', 'trace-note', 'task', 'task-head',
+    'idx', 'caret', 'scope', 'stale', 'events', 'ev', 'offset', 'badge', 'sum', 'pair', 'folded',
   ]);
   function autoClassTarget(el) {
     // 只认被点元素自己的类名（不再向上爬）：上一层是登记容器时不能反过来抢，
@@ -4149,7 +4218,7 @@
   // 常态/悬停切换：换 key 重开面板（悬停 key 带 ' ::hover'），读数按对应规则回放
   function setMicroState(st) {
     const p = microPanel;
-    if (!p || p.extName) return;
+    if (!p) return;
     if ((st === 'hover') === (p.state === 'hover')) return;
     clearMicroInline(p.el);
     const baseKey = p.key.replace(/ ::hover$/, '');
@@ -4161,20 +4230,8 @@
     const p = microPanel;
     if (!p || !p.bgHost) return;
     const h = p.bgHost;
-    // 跨源插件元素：改上级也是插件文档里的元素——重新开一块面板（按选择器命中，整类生效）
-    if (p.extName) {
-      openExtMicroPanel(p.extName, { sel: h.sel, label: h.name || h.sel, styles: h.styles || {} }, { x: p.x, y: p.y });
-      return;
-    }
     clearMicroInline(p.el);
     openMicroPanel(p.x, p.y, h.name || '上级元素', h.sel, h.el);
-  }
-
-  // 直达面板最底层（body）：深色底就是它画的，一层层「改上级」不如一键跳
-  function usePanelRoot() {
-    const p = microPanel;
-    if (!p || !p.extName || !p.root) return;
-    openExtMicroPanel(p.extName, { sel: p.root.sel, label: p.root.name, styles: p.root.styles }, { x: p.x, y: p.y });
   }
 
   function microPreview(prop, value) {
@@ -4186,15 +4243,6 @@
     try {
       window.dispatchEvent(new CustomEvent('micro-preview', { detail: { sel: microPanel.sel } }));
     } catch (e) {}
-    // 跨源插件元素：整包 CSS 经桥下发预览（主文档的 el.style 路径够不着 iframe）。
-    // 追加「选中高亮」——用户得看得见自己右击选中了哪个元素（2026-11-03 真机实测
-    // 「微调了没反应」一半是不知道选中的是容器：改文字色对子元素自有颜色的容器无效）
-    if (microPanel.extName) {
-      const sel = microPanel.sel;
-      const hl = sel ? `/* 选中高亮 */\n${sel} { outline: 2px dashed rgba(186,138,120,.85) !important; outline-offset: -1px; }\n` : '';
-      sendExtCss(microPanel.extName, extCssFor(microPanel.extName, extPreviewEntry()) + hl);
-      return;
-    }
     const el = microPanel.el;
     if (!el || !el.isConnected) return;
     if (prop === 'border') {
@@ -4246,6 +4294,30 @@
     el.style[prop === 'radius' ? 'borderRadius' : 'fontSize'] = `${value}px`;
   }
 
+  // 微调面板的十六进制输入：大小写都收，3 位缩写失焦补全
+  function normalizeHex(v) {
+    let s = String(v || '').trim().toLowerCase();
+    if (s.startsWith('#')) s = s.slice(1);
+    if (/^[0-9a-f]{3}$/.test(s)) s = s.split('').map((c) => c + c).join('');
+    return /^[0-9a-f]{6}$/.test(s) ? '#' + s : '';
+  }
+  function microHexInput(prop, e) {
+    const raw = String(e.target.value || '').trim();
+    const body = raw.startsWith('#') ? raw.slice(1) : raw;
+    if (body.length !== 6) return; // 3 位等失焦再补全，避免输入中途被改写
+    const v = normalizeHex(raw);
+    if (v) microPreview(prop, v);
+  }
+  function microHexBlur(prop, e) {
+    const v = normalizeHex(e.target.value);
+    if (v) {
+      microPreview(prop, v);
+      e.target.value = v;
+    } else if (microPanel) {
+      e.target.value = microPanel[prop] || '#000000';
+    }
+  }
+
 
   function clearMicroInline(el) {
     for (const k of ['color', 'backgroundColor', 'backgroundImage', 'borderRadius', 'backdropFilter', 'fontSize', 'borderWidth', 'borderColor', 'borderStyle', 'boxShadow']) el.style[k] = '';
@@ -4261,51 +4333,6 @@
       const v = val(name);
       return v == null || v === '' ? undefined : +v;
     };
-    if (p.extName) {
-      // 跨源插件元素：规则 key=frame:ext:<插件名>|<选择器>，按 dirty 落盘后经桥整包下发
-      const prev = (microTweaks[p.key] && typeof microTweaks[p.key] === 'object') || {};
-      const entry = { sel: p.sel, name: p.name };
-      if (p.colorDirty) entry.color = val('color') ?? p.color;
-      else if (prev.color) entry.color = prev.color;
-      if (p.bgTransparent) {
-        if (prev.bg) {
-          entry.bg = prev.bg;
-          if (prev.bgOpacity != null) entry.bgOpacity = prev.bgOpacity;
-        }
-      } else if (p.bgDirty) {
-        entry.bg = val('bg') ?? p.bg;
-        entry.bgOpacity = num('bgOpacity') ?? p.bgOpacity;
-      } else if (prev.bg) {
-        entry.bg = prev.bg;
-        if (prev.bgOpacity != null) entry.bgOpacity = prev.bgOpacity;
-      }
-      if (p.radiusDirty) entry.radius = `${num('radius') ?? p.radius}px`;
-      else if (prev.radius) entry.radius = prev.radius;
-      if (p.borderDirty) entry.border = `${num('border') ?? p.border}px`;
-      else if (prev.border) entry.border = prev.border;
-      if (p.borderColorDirty) entry.borderColor = val('borderColor') ?? p.borderColor;
-      else if (prev.borderColor) entry.borderColor = prev.borderColor;
-      const blurN = num('blur') ?? p.blur;
-      const bgEffOpaque = p.bgTransparent
-        ? false
-        : p.bgDirty
-          ? (num('bgOpacity') ?? p.bgOpacity ?? 100) >= 85
-          : prev.bg
-            ? (prev.bgOpacity ?? 100) >= 85
-            : (p.bgOpacity ?? 100) >= 85;
-      if (p.blurDirty && !((parseInt(blurN, 10) || 0) > 0 && bgEffOpaque)) entry.blur = blurN;
-      else if (prev.blur != null && !(bgEffOpaque && (parseInt(prev.blur, 10) || 0) > 0)) entry.blur = prev.blur;
-      if (p.fontSizeDirty) entry.fontSize = `${num('fontSize') ?? p.fontSize}px`;
-      else if (prev.fontSize) entry.fontSize = prev.fontSize;
-      const cur = { ...microTweaks };
-      cur[p.key] = entry;
-      microTweaks = cur;
-      persistMicroTweaks();
-      microPanel = null;
-      applyCustomCss();
-      toast(`已应用微调：${p.name}`);
-      return;
-    }
     const color = val('color') ?? p.color;
     const bg = val('bg') ?? p.bg;
     const bgOpacity = num('bgOpacity') ?? p.bgOpacity;
@@ -4415,18 +4442,6 @@
   function resetMicro() {
     const p = microPanel;
     if (!p) return;
-    if (p.extName) {
-      const cur = { ...microTweaks };
-      delete cur[p.key];
-      microTweaks = cur;
-      persistMicroTweaks();
-      const n = p.extName;
-      microPanel = null;
-      applyCustomCss();
-      sendExtCss(n, extCssFor(n));
-      toast('已重置该元素的微调');
-      return;
-    }
     clearMicroInline(p.el);
     const saveKey = p.state === 'hover' ? p.key.replace(/ ::hover$/, '') + ' ::hover' : p.key;
     const prevUid = microTweaks[saveKey] && microTweaks[saveKey].uid;
@@ -4453,13 +4468,6 @@
 
   function cancelMicro() {
     if (!microPanel) return;
-    if (microPanel.extName) {
-      // 插件元素：撤销预览 = 回到已存规则（整包重下发）
-      const n = microPanel.extName;
-      microPanel = null;
-      applyExtMicro(n);
-      return;
-    }
     clearMicroInline(microPanel.el);
     microPanel = null;
   }
@@ -4528,7 +4536,7 @@
         if (!hs) {
           hs = doc.createElement('style');
           hs.id = 'pawch-micro-hover';
-          hs.textContent = '*:hover { outline: 1px dashed rgba(186,138,120,.55); outline-offset: -1px; }';
+          hs.textContent = '*:hover { outline: 1px dashed rgba(128,151,196,.55); outline-offset: -1px; }';
           (doc.head || doc.documentElement).appendChild(hs);
         }
       } catch (e) {}
@@ -4591,143 +4599,6 @@
     },
     true
   );
-
-  // —— 跨源插件 iframe 的微调（桥协议扩展，2026-11-03 深夜立项）——
-  // 插件 iframe 是 sandbox 不透明源：主文档 contentDocument 够不着（抛异常），
-  // 右击/悬停/注入都要插件桥配合。协议：宿主→插件 {type:'pawch:micro',op:enter|exit|apply}，
-  // 插件→宿主 {type:'pawch:micro-ack'}（enter 应答=支持微调）与
-  // {type:'pawch:micro-pick',pick:{sel,label,styles,x,y}}（微调监听态下右击上报）。
-  // 旧插件没有这套 op：ack 不回来 = 面板显示「暂不支持微调」，不崩、不受影响。
-  let extMicroCap = {}; // 插件名 → true(已应答支持) / false(超时未认) / undefined(待定)
-  const EXT_RULE_PREFIX = 'frame:ext:';
-  function extRulePrefix(name) {
-    return `${EXT_RULE_PREFIX}${name}|`;
-  }
-  function extCssFor(name, overrideEntry) {
-    const prefix = extRulePrefix(name);
-    const bare = {};
-    for (const [k, t] of Object.entries(microTweaks || {})) {
-      if (k.startsWith(prefix) && t) bare[k.slice(prefix.length)] = t;
-    }
-    if (overrideEntry && overrideEntry.sel) bare[overrideEntry.sel] = overrideEntry;
-    return microCss(bare, true); // 插件文档里的选择器，不挂 #app
-  }
-  function sendExtCss(name, css) {
-    const el = extFrameEls[name];
-    if (el && el.contentWindow) el.contentWindow.postMessage({ type: 'pawch:micro', op: 'apply', css }, '*');
-  }
-  function sendExtMicro(name, op, extra) {
-    const el = extFrameEls[name];
-    if (el && el.contentWindow) el.contentWindow.postMessage({ type: 'pawch:micro', op, ...(extra || {}) }, '*');
-  }
-  // 编辑模式开关同步到所有已登记的插件 iframe：enter(listen) / exit。
-  // 600ms 内没 ack 的标记「不支持」——面板右击 iframe 时给出说明而不是没反应。
-  function syncExtMicro() {
-    for (const e of enabledExts) {
-      if (!extFrameEls[e.name]) continue;
-      if (editMode) {
-        if (extMicroCap[e.name] !== true) extMicroCap = { ...extMicroCap, [e.name]: undefined };
-        sendExtMicro(e.name, 'enter', { listen: true });
-      } else {
-        sendExtMicro(e.name, 'exit');
-      }
-    }
-    if (editMode) {
-      setTimeout(() => {
-        const next = {};
-        for (const e of enabledExts) next[e.name] = extMicroCap[e.name] === true;
-        extMicroCap = next;
-      }, 600);
-    }
-  }
-  $: syncExtMicro(editMode);
-  function applyExtMicro(name) {
-    sendExtCss(name, extCssFor(name));
-  }
-  function applyExtMicroAll() {
-    // 对所有在跑的插件面板都发一遍（没有规则的发空 CSS=清掉旧样式），
-    // 否则删光规则后 iframe 里残留上一次的注入样式。
-    // 启动早期 applyCustomCss() 会先于 enabledExts/extFrameEls 的 let 声明跑到这里
-    // （TDZ）——跨源注入只在桥就位后有意义，早期直接跳过。
-    try {
-      for (const e of enabledExts) {
-        if (!extFrameEls[e.name]) continue;
-        sendExtCss(e.name, extCssFor(e.name));
-      }
-    } catch (e) {
-      /* 启动早期插件桥未就位：跳过 */
-    }
-  }
-  // 微调面板打开时按面板当前值整包预览（应用才按 dirty 落盘）
-  function extPreviewEntry() {
-    const p = microPanel;
-    const prev = (microTweaks[p.key] && typeof microTweaks[p.key] === 'object') || {};
-    const entry = { sel: p.sel, name: p.name };
-    if (p.bgTransparent) {
-      if (prev.bg) {
-        entry.bg = prev.bg;
-        entry.bgOpacity = prev.bgOpacity ?? 100;
-      }
-    } else {
-      entry.bg = p.bg;
-      entry.bgOpacity = p.bgOpacity;
-    }
-    entry.color = p.color;
-    entry.radius = `${p.radius}px`;
-    entry.border = `${p.border}px`;
-    entry.borderColor = p.borderColor;
-    const opaque = !p.bgTransparent && p.bgOpacity >= 85;
-    if ((parseInt(p.blur, 10) || 0) > 0 && !opaque) entry.blur = p.blur;
-    entry.fontSize = `${p.fontSize}px`;
-    return entry;
-  }
-  function openExtMicroPanel(name, pick, at) {
-    const el = extFrameEls[name];
-    const rect = at ? { left: 0, top: 0 } : (el ? el.getBoundingClientRect() : { left: 0, top: 0 });
-    const st = pick.styles || {};
-    const cs = (k, d) => (st[k] != null && st[k] !== '' ? st[k] : d);
-    const numOr = (v, fallback) => {
-      const n = parseFloat(v);
-      return Number.isFinite(n) ? n : fallback;
-    };
-    const key = extRulePrefix(name) + (pick.sel || '元素');
-    const saved = microTweaks[key] || null;
-    const bgParsed = parseCssColor(cs('bg', ''));
-    const bgNow = rgbToHex(cs('bg', ''));
-    microPanel = {
-      extName: name,
-      x: Math.max(8, Math.min(at ? at.x : rect.left + (pick.x || 40), window.innerWidth - 300)),
-      y: Math.max(8, Math.min(at ? at.y : rect.top + (pick.y || 40), window.innerHeight - 340)),
-      key,
-      name: `${pick.label || pick.sel || '插件元素'} · ${name}`,
-      sel: pick.sel || '',
-      el: null,
-      color: saved?.color || rgbToHex(cs('color', '')) || '#000000',
-      bg: saved?.bg || bgNow || '#000000',
-      bgTransparent: !saved?.bg && (!bgParsed || bgParsed.a === 0),
-      bgDirty: false,
-      colorDirty: false,
-      radiusDirty: false,
-      blurDirty: false,
-      fontSizeDirty: false,
-      borderDirty: false,
-      borderColorDirty: false,
-      bgOpacity: saved != null && saved.bgOpacity != null ? saved.bgOpacity : bgParsed ? Math.round(bgParsed.a * 100) : 0,
-      radius: numOr(saved?.radius, Math.round(numOr(cs('radius', 0), 0))),
-      border: numOr(saved?.border, Math.round(numOr(cs('border', 0), 0))),
-      borderColor: saved?.borderColor || rgbToHex(cs('borderColor', '')) || '#000000',
-      blur: numOr(saved?.blur, numOr(cs('blur', 0), 0)),
-      fontSize: numOr(saved?.fontSize, Math.round(numOr(cs('fontSize', 14), 14))),
-      // 插件元素本身透明时，桥会一并上报真正画底色的祖先（body/卡片壳）——给「改上级」入口
-      bgHost: pick.bgHost
-        ? { name: pick.bgHost.label || pick.bgHost.sel || '上级元素', sel: pick.bgHost.sel || '', styles: pick.bgHost.styles || {}, el: null }
-        : null,
-      // 面板最底层的 body（插件页整块深色就是它画的）：给「改整个面板底色」直达入口
-      root: pick.root ? { name: pick.root.label || '面板底色', sel: pick.root.sel || 'body', styles: pick.root.styles || {} } : null,
-      // 跨源拿不到稳定节点路径，「仅此元素」的 data-mt 标记补盖不回来——插件元素按选择器整类生效
-      scope: 'all',
-    };
-  }
 
   // —— CSS 规则导出 / 导入：把「微调规则」与「手写 CSS」打包成一个 JSON 文件，可备份、换机迁移 ——
   let cssImportInput;
@@ -5249,6 +5120,12 @@
                 // 与审批共用输入框上方的 dock 槽位派生；回答经 /api/ask 回传给挂起中的工具。
                 // 2026-11-25 起一次可带 1~4 题（ask_request.questions），作答草稿在 askUi。
                 patch((m) => ({ ...m, question: { ...d.ask_request, answered: null } }));
+              else if (d.ask_timeout)
+                // 提问超时自动继续：把卡片标成已结束，pendingQuestions 自然把它撤掉
+                patch((m) => {
+                  if (!(m.question && m.question.id === d.ask_timeout.id)) return m;
+                  return { ...m, question: { ...m.question, answered: { dismissed: true, timeout: true } } };
+                });
               else if (d.task_baseline) {
                 // 任务起点基线：开跑即挂到本轮用户消息上，git 面板立刻换到本轮检查点。
                 // 不能等收尾统计条——任务跑动中会退回上一轮旧基线算差（2026-12-02 实锤：
@@ -5264,6 +5141,7 @@
                 refreshGitPane(true);
                 // 产物账本在任务收尾才写入：产物标签开着就地重拉
                 if (rpTab === 'artifacts') loadArtifacts();
+                if (rpTab === 'trace') traceReload += 1;
                 // 回滚锚点（2026-10-27）：任务起点基线记到触发的那条用户消息上，
                 // 之后「回滚」按它恢复工作区文件
                 attachCpToLastUser(skey, d.checkpoint.id);
@@ -5377,6 +5255,7 @@
                   // 产物账本在任务收尾写入（零改动也会落空账本，用于区分「已记账、
                   // 本轮没产物」与「旧会话无记录」）；产物标签开着就刷新
                   if (rpTab === 'artifacts') loadArtifacts();
+                  if (rpTab === 'trace') traceReload += 1;
                 }
               }
               // 记住最后收到的事件序号：刷新后 attach 从这里补发（同一轮的直播尾巴）
@@ -5450,7 +5329,6 @@
         loadSessions(); // 刷新会话列表（新会话出现/标题更新）
         // 时间线面板跟着本轮走：它只显示当前对话，不广播
         // 的话跑完一轮面板还是旧数据，得用户手点刷新
-        notifyExtsSession(skey);
         // 出队（027）：这一轮跑完了，把排在最前的排队消息自动发出去（发完它再发下一条）
         drainOutbox(skey);
       }
@@ -5573,6 +5451,9 @@
   function fmtMs(ms) {
     if (ms == null) return '—';
     return ms >= 1000 ? (ms / 1000).toFixed(1) + ' 秒' : ms + ' ms';
+  }
+  function fmtTokUnit(n) {
+    return n == null ? '—' : Number(n).toLocaleString('zh-CN') + ' token';
   }
 
   // 会话在跑就先停（编辑的前提：上下文要改写，继续输出没有意义），等服务端收尾
@@ -5737,10 +5618,16 @@
       ? '回滚到这条消息？\n工作区文件会恢复到它发出前的检查点状态，这条和它之后的所有消息都会删除，不可恢复。'
       : '回滚到这条消息？\n这条消息没有文件基线记录（旧会话），只回滚对话、文件不动；这条和它之后的所有消息都会删除。'))) return;
     const wasPinned = chatPinned;
+    const userIndex = fileUserIndex(key, m);
+    if (userIndex < 0) {
+      await reloadSessionView(key);
+      await confirmAsk('页面数据已刷新，请重新选择要回滚的消息', true);
+      return;
+    }
     if (!wasPinned) beginScrollFreeze(key); // 点确认时的视口就是标准
     await ensureIdle(key);
     try {
-      await truncateRequest(key, fileUserIndex(key, m), 'rollback', m.cp || '', contentText(m.content).trim().slice(0, 80));
+      await truncateRequest(key, userIndex, 'rollback', m.cp || '', contentText(m.content).trim().slice(0, 80));
       // 截断前先垫一屏留白：setMsgs 那一帧新高度还没算，没留白浏览器会先钳一次
       if (scrollFreeze && chatBody) {
         scrollSpacerPx = chatBody.clientHeight;
@@ -5759,6 +5646,7 @@
     } catch (e) {
       scrollFreeze = null;
       scrollSpacerPx = 0;
+      if (String(e.message || e).includes('消息序号和会话文件对不上')) await reloadSessionView(key);
       pushMsg(key, { id: nextId(), role: 'error', content: `[回滚失败] ${e.message || e}` });
     }
   }
@@ -5768,11 +5656,17 @@
   async function forkMsg(m) {
     const key = curKey();
     if (!key) return;
+    const userIndex = fileUserIndex(key, m);
+    if (userIndex < 0) {
+      await reloadSessionView(key);
+      await confirmAsk('页面数据已刷新，请重新选择要分叉的消息', true);
+      return;
+    }
     try {
       const r = await fetch('/api/sessions/fork', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: key, user_index: fileUserIndex(key, m) }),
+        body: JSON.stringify({ id: key, user_index: userIndex }),
       }).then((x) => x.json());
       if (!r.id) throw new Error(r.error || '分叉失败');
       await loadSessions();
@@ -5855,10 +5749,17 @@
     pendingAttachments = b.atts;
     pendingConvs = b.convs;
     editTarget = null;
+    // 立即把草稿改回备份（空输入会删掉草稿）。只在 tick 后写的话，编辑期间
+    // 存下的「消息正文草稿」可能被别的回读/切会话抢在前面，输入框看起来没清掉。
+    persistComposer(curKey());
     tick().then(() => {
       resetComposerHeight();
+      if (composerInputEl) {
+        // 兜底同步 DOM：取消后如果备份为空，输入框必须真的空掉
+        if (!composerComposing) composerInputEl.value = input;
+        composerInputEl.focus();
+      }
       persistComposer(curKey());
-      if (composerInputEl) composerInputEl.focus();
     });
   }
 
@@ -5876,6 +5777,13 @@
     }
     if (!text && !atts.length && !convs.length) return; // 空的先不发
     const wasPinned = chatPinned;
+    const userIndex = fileUserIndex(key, target);
+    if (userIndex < 0) {
+      editTarget = null;
+      await reloadSessionView(key);
+      await confirmAsk('页面数据已刷新，请重新编辑消息', true);
+      return;
+    }
     // 点发送这一刻的视口就是标准：输入框收起、截断、重发全过程都用它
     if (!wasPinned) beginScrollFreeze(key);
     editTarget = null;
@@ -5888,7 +5796,7 @@
     persistComposer(key);
     await ensureIdle(key);
     try {
-      await truncateRequest(key, fileUserIndex(key, target), 'rollback', '', contentText(target.content).trim().slice(0, 80));
+      await truncateRequest(key, userIndex, 'rollback', '', contentText(target.content).trim().slice(0, 80));
       // 截断前先垫一屏留白：setMsgs 那一帧新高度还没算，没留白浏览器会先钳一次
       if (scrollFreeze && chatBody) {
         scrollSpacerPx = chatBody.clientHeight;
@@ -5909,6 +5817,7 @@
     } catch (e) {
       scrollFreeze = null;
       scrollSpacerPx = 0;
+      if (String(e.message || e).includes('消息序号和会话文件对不上')) await reloadSessionView(key);
       pushMsg(key, { id: nextId(), role: 'error', content: `[编辑重发失败] ${e.message || e}` });
     }
   }
@@ -6286,8 +6195,10 @@
       // 服务端用量快照（会话文件里随事件落盘的那份）：重启/重开程序后圆环和缓存行
       // 从这里恢复，不用等下一轮请求再攒。活数据优先，这里只兜底
       if (r.usage) serverUsage = { ...serverUsage, [id]: usageFromServer(r.usage) };
-      // 本地已有缓冲就用本地（含流式思考等尚未落盘的新内容），没有才从服务端重建
-      if (!sessionMsgs[id]) {
+      // 本地已有缓冲就用本地（含流式思考等尚未落盘的新内容）；没有或缓存是空数组才从服务端重建。
+      // 空数组必须重建：刷新/草稿通知等路径可能先建了一个 []，旧条件会把它当“已有缓存”，
+      // 导致整段历史不显示（2026-12-05 用户实锤：刷新后对话全空）。
+      if (!sessionMsgs[id] || !sessionMsgs[id].length) {
         sessionMsgs = { ...sessionMsgs, [id]: rebuildFromSession(r.messages || []) };
       }
       // 对账（2026-09-27 真机实测「切界面/开关程序丢对话内容」）：本页没有这条会话的流，
@@ -6680,7 +6591,6 @@
       await loadSettings();
       foldersMsg = '已添加';
       // 文件面板/插件树即时跟上（复用工作区事件，board 收到即重拉树）
-      notifyExtsWorkspace(workspace);
     } catch (e) {
       foldersMsg = `添加失败: ${e.message || e}`;
     } finally {
@@ -6702,7 +6612,6 @@
         return;
       }
       await loadSettings();
-      notifyExtsWorkspace(workspace);
     } catch (e) {
       foldersMsg = `移除失败: ${e.message || e}`;
     }
@@ -7072,27 +6981,48 @@
 
   // —— 主题系统（深/浅/跟随系统）——
   const sysDark = window.matchMedia('(prefers-color-scheme: dark)');
+  // 首次安装默认浅色（用户 2026-12-04 拍板：装完打开就是浅色）
   let themeMode = ['dark', 'light', 'system'].includes(localStorage.getItem('theme'))
     ? localStorage.getItem('theme')
-    : 'dark';
+    : 'light';
   let theme = resolveTheme(themeMode);
-  // 组件初始化阶段就会调 applyThemeMode，那时插件桥还没建（extFrameEls 在 TDZ 里会抛）
-  let extsBridgeReady = false;
   function resolveTheme(mode) {
     return mode === 'system' ? (sysDark.matches ? 'dark' : 'light') : mode;
   }
-  function applyThemeMode(m) {
+  function applyThemeMode(m, origin) {
     themeMode = m;
     localStorage.setItem('theme', m);
-    theme = resolveTheme(m);
-    document.documentElement.dataset.theme = theme;
-    // 主题变了，已在跑的插件 iframe 也要换肤：重发一次 init（插件按 payload.theme 切 body.light）
-    if (extsBridgeReady) {
-      for (const name of Object.keys(extFrameEls)) {
-        const ext = extList.find((e) => e.name === name);
-        postToNameBoth(name, { type: 'pawch:init', payload: extInitPayload(ext) });
-      }
+    const next = resolveTheme(m);
+    const commit = () => {
+      theme = next;
+      document.documentElement.dataset.theme = next;
+    };
+    // 2026-12-04 用户：恢复「从点击处扩散」的主题切换动画（View Transitions + 圆形裁切）
+    if (!origin || typeof document.startViewTransition !== 'function') {
+      commit();
+      return;
     }
+    const x = Number(origin.x) || window.innerWidth / 2;
+    const y = Number(origin.y) || window.innerHeight / 2;
+    const r = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    const vt = document.startViewTransition(commit);
+    vt.ready
+      .then(() => {
+        document.documentElement.animate(
+          {
+            clipPath: [
+              `circle(0px at ${x}px ${y}px)`,
+              `circle(${r}px at ${x}px ${y}px)`,
+            ],
+          },
+          {
+            duration: 520,
+            easing: 'cubic-bezier(.22,1,.36,1)',
+            pseudoElement: '::view-transition-new(root)',
+          }
+        );
+      })
+      .catch(() => {});
   }
   function toggleTheme() {
     applyThemeMode(theme === 'dark' ? 'light' : 'dark');
@@ -7102,20 +7032,12 @@
   });
   applyThemeMode(themeMode); // 首屏即应用（组件初始化阶段，早于首帧渲染）
 
-  // —— 选中态口径（2026-11-12 用户拍板）：hl=文字高亮（默认）/ bg=背景高亮。
-  // 所有选中态样式只引用 --sel-fg/--sel-bg 变量（ui.css），这里只切根属性并让插件 iframe 跟随
-  let selStyle = localStorage.getItem('selStyle') === 'bg' ? 'bg' : 'hl';
-  function applySelStyle(m) {
-    selStyle = m === 'bg' ? 'bg' : 'hl';
+  // 2026-12-04 用户：选中样式只保留文字高亮，背景高亮选项已移除
+  let selStyle = 'hl';
+  function applySelStyle() {
+    selStyle = 'hl';
     localStorage.setItem('selStyle', selStyle);
     document.documentElement.dataset.sel = selStyle;
-    // 项目文件树等插件 iframe 跟着换口径：重发 init（payload.selStyle）
-    if (extsBridgeReady) {
-      for (const name of Object.keys(extFrameEls)) {
-        const ext = extList.find((e) => e.name === name);
-        postToNameBoth(name, { type: 'pawch:init', payload: extInitPayload(ext) });
-      }
-    }
   }
   applySelStyle(selStyle); // 首屏即应用（组件初始化阶段，早于首帧渲染）
 
@@ -7229,7 +7151,8 @@
 
   // —— 设置分区（左侧导航）——
   // 'params' 页签已并入「模型配置」；旧 localStorage 值回退到 model
-  let settingsTab = ['appearance', 'model', 'roles', 'memory', 'skills', 'mcp', 'ext', 'schedule', 'data', 'about'].includes(localStorage.getItem('settingsTab'))
+  // 2026-12-05：新增顶层「通用」（断线取消/调整自身界面和设置/电脑操作），摆第一位。
+  let settingsTab = ['general', 'appearance', 'model', 'roles', 'memory', 'skills', 'mcp', 'ext', 'schedule', 'data', 'about'].includes(localStorage.getItem('settingsTab'))
     ? localStorage.getItem('settingsTab')
     : 'model';
   function pickSettingsTab(t) {
@@ -7237,10 +7160,13 @@
     localStorage.setItem('settingsTab', t);
     if (t === 'mcp' || t === 'plugins') loadMcp();
     if (t === 'skills') loadSkills();
-    if (t === 'ext') { loadGitRuntime(); loadExt(); loadSandboxInfo(); }
+    if (t === 'ext') { loadGitRuntime(); loadExt(); loadSandboxInfo(); loadAndroidRuntime(); }
   }
-  // 功能桥接被关掉时若正停在该页签，自动切走（features 随 applyState 回来，可能晚于首屏）
-  $: if (settingsTab === 'roles' && features && features.roles === false) settingsTab = 'model';
+  // 通用页三项：直接写 features（断线取消/调整自身界面和设置/电脑操作）
+  function setGeneralFeature(key, value) {
+    features = { ...features, [key]: value };
+    autoSave({ features }, 0);
+  }
 
   // 内置功能开关（插件页功能行）：写 settings.features，联动收起受影响的入口
   function toggleFeature(k) {
@@ -7257,6 +7183,7 @@
   $: if (settingsOpen && settingsTab === 'ext') {
     loadGitRuntime();
     loadSandboxInfo();
+    loadAndroidRuntime();
   }
 
   // 操作/删除类提示只在本页停留期间有效：下次进入该页（切页签或重开设置）就清掉，
@@ -7267,20 +7194,25 @@
 
   // —— 技能（Skill / SKILL.md）分区 ——
   let skillsData = [];
+  let skillsRoots = []; // 项目 / 全局 / 内置技能目录（设置页底部路径提示）
   let skillsLoading = false;
   async function loadSkills() {
     skillsLoading = true;
     try {
       const r = await fetch('/api/skills').then((r) => r.json());
       skillsData = r.skills || [];
+      // 目录提示：内置在前、用户在后（扫描仍按后端顺序，用户覆盖同名内置）
+      skillsRoots = (r.roots || []).slice().sort((a, b) => (a.source === 'builtin' ? 0 : 1) - (b.source === 'builtin' ? 0 : 1));
     } catch (e) {
       skillsData = [];
+      skillsRoots = [];
     }
     skillsLoading = false;
   }
 
   // —— MCP 插件分区
   let mcpServers = [];
+  let mcpSettingsPath = ''; // MCP 配置所在的 settings.json 路径（设置页底部提示）
   let wasmPlugins = []; // WASM 工具插件清单（loadMcp 灌；此前漏声明，能力菜单一开就 ReferenceError）
   let mcpLoading = false; // 能力菜单占位用：菜单先开、数据后台补（2026-11-07）
   // git 运行时状态（插件分区顶部卡片）：系统装的 / 内置包解压的 / 不可用
@@ -7314,6 +7246,20 @@
       gitRuntime = null;
     }
   }
+  // 安卓模拟器本体探测（插件页「宿主能力」）：SDK 来源 / emulator 版本 / AVD 清单。
+  // 只查本体，不启动模拟器；页面进入与「重新检测」共用。
+  let androidRuntime = null;
+  let androidProbing = false;
+  async function loadAndroidRuntime() {
+    if (androidProbing) return;
+    androidProbing = true;
+    try {
+      androidRuntime = await fetch('/api/android/probe', { cache: 'no-store' }).then((r) => r.json());
+    } catch (e) {
+      androidRuntime = { ok: false, error: String(e.message || e) };
+    }
+    androidProbing = false;
+  }
   // 沙箱档位（运行状态卡首卡）：配置档 / 生效档（含 AC→受限回退与原因）/ 探测链
   let sandboxInfo = null;
   async function loadSandboxInfo(refresh) {
@@ -7328,18 +7274,23 @@
     try {
       const r = await fetch('/api/mcp').then((r) => r.json());
       mcpServers = r.servers || [];
+      mcpSettingsPath = r.settings_path || '';
       wasmPlugins = r.wasm || [];
     } catch (e) {
       mcpServers = [];
+      mcpSettingsPath = '';
       wasmPlugins = [];
     }
     mcpLoading = false;
   }
   async function mcpAction(action, name, server) {
     // 删除类先弹确认（技能/MCP/插件/定时任务等删除一律先确认）
-    if (action === 'remove' && !(await confirmAsk(`删除 MCP 服务「${name}」？\n配置与已授权状态会一并移除，不可恢复。`))) return;
+    if (action === 'remove' && !(await confirmAsk(`删除 MCP 服务「${name}」？\n配置与已授权状态会一并移除，不可恢复。`))) {
+      return { ok: false, error: '已取消' };
+    }
+    let r = {};
     try {
-      const r = await fetch('/api/mcp', {
+      r = await fetch('/api/mcp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, name, server }),
@@ -7350,32 +7301,28 @@
       if (action === 'oauth_authorize' && r.tx) settingsMsg = r.tx.message || '授权已发起';
       if (action === 'oauth_revoke') settingsMsg = '已撤销授权';
     } catch (e) {
-      settingsMsg = `MCP ${action} 失败: ${e.message || e}`;
+      r = { ok: false, error: e.message || String(e) };
+      settingsMsg = `MCP ${action} 失败: ${r.error}`;
     }
     await loadMcp();
+    return r;
   }
 
-  // —— 021 组件总线 v0：UI 扩展（iframe 插槽 + 白名单数据桥）——
-  // 隔离：iframe sandbox="allow-scripts"（无 allow-same-origin）→ 不透明源，拿不到宿主
-  // DOM / localStorage / cookie；唯一通道是 postMessage，父侧只放行下面这几个只读方法。
+  // —— host 插件清单（2026-12-05 去 iframe：UI 走 import()，API 走 ctx.call）——
+  // 插件是用户自己的本地可信代码；manifest 只描述 ui.mount/style/install 与工具/技能。
   let extList = [];
-  let extInfo = { app_dir: '', workspace_dir: '' };
+  let extInfo = { builtin_dir: '', user_dir: '', app_dir: '', workspace_dir: '' };
   let extOpen = false;
+  let extReloadSeq = 0;
   let extCurrent = null; // 当前打开的扩展（{ name, title, ... }）
-  let extFrame = null; // 面板里那个 iframe 元素（当前打开的扩展）
-  // 2026-10-08：弹窗型插件（manifest popup:true）——设置→插件「打开」开居中小窗口，
-  // 不开右侧大面板。定下的交互：点打开 → 弹小窗 → 确定 → 落进新对话。
-  let extPopup = null;
-  let extPopupFrame = null;
   // 插件页 post 过来的内容高度（0 = 用 CSS 默认）：弹窗贴着内容长，不在下面留空白
-  let extPopupFrameH = 0;
   let extMsg = '';
   let extSeq = 0;
   const extPending = new Map(); // 请求 id → 发起方（这次是父侧主动调用扩展，留口）
 
   // 内置插件的图标（24×24 stroke 内联标记，画在 .plug-ico 里；未知插件回退首字）
   // 2026-10-06 插件重整：5 个纯技能插件（Word/PDF/演示/表格/GitHub）降级成全局技能、
-  // git-panel/sandbox-panel 移出插件位，它们的图标一并收掉；「中枢」（原自改）补图标
+  // git-panel/sandbox-panel 移出插件位，它们的图标一并收掉；「调整自身界面和设置」（原自改）补图标
   const EXT_ICONS = {
     // 安卓：Android 机器人头（半圆+双天线+双眼）；整体下移 2.7 让图形落在 24 画布正中
     // （原画法底部留白 8 格，图标相对文字偏上——2026-11-22 用户实锤）
@@ -7408,6 +7355,10 @@
       '<path d="M21 8.2 12 3.4 3 8.2v7.6l9 4.8 9-4.8z"/><path d="M3 8.2l9 4.8 9-4.8"/><path d="M12 13v7.6"/>',
     git: '<circle cx="6.5" cy="6" r="2.5"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="12" r="2.5"/><path d="M6.5 8.5v7M9 6h3.5a3 3 0 0 1 3 3v1"/>',
     web: '<circle cx="12" cy="12" r="8.4"/><path d="M3.6 12h16.8"/><ellipse cx="12" cy="12" rx="3.8" ry="8.4"/>',
+    trace: '<path d="M5 6.5h11.5M5 12h6.5M5 17.5h13.5"/><circle cx="19.6" cy="6.5" r="1.4"/><circle cx="14.4" cy="12" r="1.4"/><circle cx="21.4" cy="17.5" r="1.4"/>',
+    board: '<path d="M4.6 16.5a7.6 7.6 0 1 1 14.8 0"/><path d="M12 14.5 15.5 9.5"/><circle cx="12" cy="15" r="0.9" fill="currentColor" stroke="none"/>',
+    usage: '<circle cx="12" cy="12" r="8.4"/><path d="M8.8 7.5 12 12l3.2-4.5"/><path d="M12 12v5.2"/><path d="M9.3 13.8h5.4"/>',
+    android: '<path d="M2.5 18.7a9.5 9.5 0 0 1 19 0z"/><path d="M7.2 9.1 5.4 5.3"/><path d="M16.8 9.1 18.6 5.3"/><circle cx="7.8" cy="14.3" r="1.4" fill="currentColor" stroke="none"/><circle cx="16.2" cy="14.3" r="1.4" fill="currentColor" stroke="none"/>',
     file: '<path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/><path d="M9.5 12h5M9.5 15h5"/>',
     diff: '<rect x="3.5" y="4.5" width="7" height="15" rx="1.2"/><rect x="13.5" y="4.5" width="7" height="15" rx="1.2"/><path d="M5.3 12h3.4"/><path d="M15.3 12h3.4M17 10.3v3.4"/>',
   };
@@ -7423,7 +7374,13 @@
     try {
       const r = await fetch('/api/plugins', { cache: 'no-store' }).then((r) => r.json());
       extList = r.plugins || [];
-      extInfo = { app_dir: r.app_dir || '', workspace_dir: r.workspace_dir || '' };
+      extInfo = {
+        builtin_dir: r.builtin_dir || '',
+        user_dir: r.user_dir || r.app_dir || '',
+        app_dir: r.app_dir || '',
+        workspace_dir: r.workspace_dir || '',
+      };
+      syncHostExtInstalls();
     } catch (e) {
       extList = [];
       extMsg = `读取插件失败: ${e.message || e}`;
@@ -7444,13 +7401,32 @@
   // settings_changed：agent 改了设置，插件页/侧栏即时重拉清单——不然 agent 改完用户
   // 看到的还是旧状态（真机实测：agent 停用用量插件落盘成功，插件页还显示开着）。
   function rpOpenExtByName(name) {
-    if (!RP_EXT_PANELS.has(name)) return;
     const e = enabledExts.find((x) => x.name === name);
-    if (!e) return; // 未启用或清单没到手：不硬开（渲染层本来也不显示）
-    const u = (e.ui || []).find((x) => x.slot === 'dock' || x.slot === 'toolbar');
-    addRpTab({ key: 'ext:' + name, kind: 'ext', name, title: (u && u.title) || e.title || name });
-    rightPanelOpen = true;
-    if (terminalOpen) terminalOpen = false;
+    if (e && e.mount) openExt(e);
+  }
+
+  // 宿主页签与插件页签共用 open_panel/close_panel 的名字：先按宿主页签找，
+  // 找不到再落到插件 ext 页签（trace/board/usage/android 现在是宿主页签）。
+  function rpOpenPanelByName(name) {
+    if (name === 'android') {
+      if (!androidOn) return;
+      addRpTab({ key: 'android', kind: 'android', title: '安卓模拟器' });
+      rightPanelOpen = true;
+      if (terminalOpen) terminalOpen = false;
+      return;
+    }
+    const b = RP_BUILTIN.find((x) => x.kind === name);
+    if (b) {
+      addRpTab(b);
+      rightPanelOpen = true;
+      if (terminalOpen) terminalOpen = false;
+      return;
+    }
+    rpOpenExtByName(name);
+  }
+  function rpClosePanelByName(name) {
+    if (name === 'android' || RP_BUILTIN.some((x) => x.kind === name)) closeRpTab(name);
+    else closeRpTab('ext:' + name);
   }
 
   // —— UI_OPS 注册表（2026-10-03 重构轮）：界面动作的自描述清单，服务两条入口 ——
@@ -7471,13 +7447,13 @@
   const UI_OPS = {
     open_panel: {
       kind: 'open_panel', title: '打开右侧边栏面板', risk: 'safe', internal: false,
-      args: 'name: 面板插件 id（trace=时间线/board=项目文件/usage=使用统计）',
-      run(m) { rpOpenExtByName(m.name); },
+      args: 'name: 面板 id（trace=时间线/board=项目文件/usage=使用统计/android=安卓模拟器）',
+      run(m) { rpOpenPanelByName(m.name); },
     },
     close_panel: {
       kind: 'close_panel', title: '关闭右侧边栏面板', risk: 'safe', internal: false,
-      args: 'name: 面板插件 id',
-      run(m) { closeRpTab('ext:' + m.name); },
+      args: 'name: 面板 id',
+      run(m) { rpClosePanelByName(m.name); },
     },
     sidebar: {
       kind: 'sidebar', title: '开合左右侧边栏', risk: 'safe', internal: false,
@@ -7510,7 +7486,7 @@
     },
     settings: {
       kind: 'settings', title: '开关设置弹窗', risk: 'safe', internal: false,
-      args: 'open: true/false；tab 可选（appearance/model/roles/memory/skills/mcp/ext/schedule）',
+      args: 'open: true/false；tab 可选（general/appearance/model/roles/memory/skills/mcp/ext/schedule）',
       run(m) {
         if (m.open) {
           settingsOpen = true;
@@ -7570,8 +7546,7 @@
       kind: 'android_touched', title: '（内部）agent 碰了安卓', risk: 'safe', internal: true,
       args: 'ms: 触碰时刻（仅通知用）',
       run() {
-        if (!RP_EXT_PANELS.has('android')) return;
-        rpOpenExtByName('android');
+        rpOpenPanelByName('android');
       },
     },
     close_tab: {
@@ -7587,7 +7562,7 @@
     open_memory: {
       kind: 'open_memory', title: '打开记忆库（星云视图）', risk: 'safe', internal: false,
       args: '无（入口关着时前端不收）',
-      run() { if (features.galaxy) galaxyOpen = true; },
+      run() { galaxyOpen = true; },
     },
     css_inject: {
       kind: 'css_inject', title: '注入自定义 CSS', risk: 'normal', internal: false,
@@ -7772,12 +7747,33 @@
       },
     },
 
-    // —— 插件桥方法（扩展 iframe postMessage；阶段4 并表）——
-    // perm = manifest 声明的权限（省略 = 只读信息类，与 workspace.info 同级不占白名单）。
-    // run(ctx) 自己 reply 恰好一次；抛错由桥分发兜底翻成 reply(false, e.message)。
+    // —— host 插件 API 表（2026-12-05 去 iframe/postMessage；ctx.call 直接调用）——
+    // perm 字段已退役，不再拦截；run(ctx) 自己 reply 恰好一次，抛错翻成 reply(false, e.message)。
     'app.info': {
       bridge: true, title: '插件握手（拿初始载荷）',
-      run({ reply }) { reply(true, extInitPayload()); },
+      run({ reply, ext }) { reply(true, extInitPayload(ext)); },
+    },
+    // 能力清单（2026-12-04）：宿主当前真实可用的桥方法与 WASM 宿主函数。
+    // 插件制作器用它生成提示词，静态清单和宿主漂移的问题由这条收口；只读，不占权限。
+    'capabilities.list': {
+      bridge: true, title: '读宿主能力清单',
+      run({ reply }) {
+        const bridge = Object.entries(UI_OPS)
+          .filter(([, op]) => op.bridge)
+          .map(([method, op]) => ({ method, title: op.title || '', perm: op.perm || '' }));
+        reply(true, {
+          bridge,
+          host: [
+            { name: 'host.storage_get', note: '读插件命名空间 KV' },
+            { name: 'host.storage_set', note: '写插件命名空间 KV' },
+            { name: 'host.fs_read', note: '读工作区文本 ≤256KB' },
+            { name: 'host.fs_write', note: '写工作区文件 ≤512KB；导入即高危，调用走审批' },
+            { name: 'host.exec', note: '沙箱执行命令；导入即高危，调用走审批' },
+            { name: 'host.http_get', note: '公网 GET ≤64KB，SSRF 闸' },
+            { name: 'host.http_request', note: '任意 method + headers/body，≤64KB，SSRF 闸' },
+          ],
+        });
+      },
     },
     'workspace.info': {
       bridge: true, title: '读工作区信息',
@@ -7834,6 +7830,56 @@
       bridge: true, title: '读当前会话信息',
       run({ reply }) { reply(true, { id: currentSessionId, title: displayTitle }); },
     },
+    // 当前会话的产物清单（产物面板插件化第一步）：只读，不占权限。
+    // 会话 id 由宿主注入——插件只能看当前会话，拿不到别的会话的账本。
+    // 口径与内置产物面板 loadArtifacts 同源：/api/artifacts?session= 的账本，
+    // 再并上对话里 write_file/edit_file 明确写过的路径（旧会话没有账本时兜底，
+    // shell/截图产生的改动看不到）。files[].path 是稳定字段，其余按后端原样透传；
+    // workspace 供插件拼绝对路径（宿主不替它拼，路径分隔符口径只有一处）。
+    'artifacts.list': {
+      bridge: true, title: '读当前会话产物清单',
+      async run({ reply, get }) {
+        const derived = filesTouchedInMessages(messages, workspace);
+        const base = { session: currentSessionId || '', workspace: workspace || '' };
+        if (!currentSessionId) {
+          return reply(true, {
+            ...base,
+            tracked: false,
+            backfilled: false,
+            files: derived,
+            note: derived.length ? '' : '新对话还没有产物。agent 改动工作区文件后会列在这里。',
+          });
+        }
+        let r;
+        try {
+          r = await get(`/api/artifacts?session=${encodeURIComponent(currentSessionId)}`);
+        } catch (e) {
+          // 读取失败别吞成空清单：把原因带出去，同时给对话兜底（与内置面板同形）
+          return reply(true, {
+            ...base,
+            tracked: false,
+            backfilled: false,
+            files: derived,
+            note: `读取产物记录失败: ${e.message || e}`,
+            error: String(e.message || e),
+          });
+        }
+        const seen = new Map();
+        for (const f of r.files || []) seen.set(f.path, f);
+        for (const f of derived) if (!seen.has(f.path)) seen.set(f.path, f);
+        const files = [...seen.values()];
+        const note = r.tracked
+          ? r.note || (files.length ? '' : '本会话还没有改动过工作区里的文件。')
+          : r.note || '这个会话早于产物归属记录：这里只列出对话里明确写过的文件，shell 命令和截图产生的改动从下一轮任务开始记录。';
+        reply(true, {
+          ...base,
+          tracked: !!r.tracked,
+          backfilled: !!r.backfilled,
+          files,
+          note,
+        });
+      },
+    },
     // —— 写操作（都要 manifest 里先声明权限）——
     'composer.insert': {
       bridge: true, perm: 'composer.insert', title: '往输入框插入文本',
@@ -7869,8 +7915,6 @@
           resetComposerHeight();
           composerInputEl?.focus();
         }
-        // 弹窗型插件（插件制作器）：事已成，小窗让位——用户直接落进新对话看预填
-        if (extPopup) extPopup = null;
         reply(true, { id: currentSessionId, workspace });
       },
     },
@@ -7885,25 +7929,45 @@
         reply(true, { ok: true });
       },
     },
+    // 插件调宿主工具（2026-12-04）：审批/沙箱/审计与 agent 走同一套。
+    // 服务端按本会话档位判风险：需要审批时先回 need_approval，这里用宿主确认框问用户，
+    // 确认后带 approved=true 重发——插件桥没有 SSE，审批不在服务端挂起等。
+    'tool.run': {
+      bridge: true, perm: 'tool.run', title: '调用宿主工具（走审批与沙箱）',
+      async run({ reply, params, from }) {
+        const tool = String(params.tool || '').trim();
+        if (!tool) return reply(false, '缺少 tool');
+        const args = params.args === undefined ? {} : params.args;
+        const call = async (approved) => {
+          const r = await fetch('/api/plugins/tool', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ plugin: from, session: currentSessionId || '', tool, args, approved }),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error || '工具调用失败');
+          return j;
+        };
+        let j = await call(false);
+        if (j.need_approval) {
+          const preview = JSON.stringify(args);
+          const ok = await confirmAsk(
+            `插件「${from}」请求执行工具：\n\n${tool}\n参数：${preview.length > 500 ? preview.slice(0, 500) + '…' : preview}\n\n风险：${j.risk || ''}${j.reason ? '（' + j.reason + '）' : ''}\n\n允许吗？`
+          );
+          if (!ok) return reply(false, '用户拒绝');
+          j = await call(true);
+        }
+        if (j.ok) reply(true, { text: j.text });
+        else reply(false, j.error || '工具执行失败');
+      },
+    },
     'bus.publish': {
-      bridge: true, perm: 'bus.publish', title: '扩展间广播（宿主转发）',
+      bridge: true, title: '插件间广播（宿主 window 事件）',
       run({ reply, params, from }) {
-        // 扩展间通信：宿主转发给其它**已启用**扩展（发布者自己不发回）
         const topic = String(params.topic || '').trim();
         if (!topic) return reply(false, '缺少 topic');
-        let delivered = 0;
-        for (const e of enabledExts) {
-          if (e.name === from) continue;
-          const el = extFrameEls[e.name];
-          if (el && el.contentWindow) {
-            el.contentWindow.postMessage(
-              { type: 'bus.message', from, topic, payload: params.payload ?? null },
-              '*'
-            );
-            delivered += 1;
-          }
-        }
-        reply(true, { delivered });
+        window.dispatchEvent(new CustomEvent('pawch:plugin-bus', { detail: { from, topic, payload: params.payload ?? null } }));
+        reply(true, { delivered: 1 });
       },
     },
     'workspace.write': {
@@ -8425,12 +8489,22 @@
           custom_css: customCss,
           // 自描述动作清单：后端据此喂给模型「界面能干什么」+ 通用通道准入参考
           ops: uiOpsManifest(),
+          // 2026-12-04 用户：agent 要能直接读当前上下文占用，不用开使用统计面板
+          context: ctxUsage.window
+            ? {
+                projected: ctxUsage.projected || 0,
+                window: ctxUsage.window,
+                percent: Math.min(100, Math.round(((ctxUsage.projected || 0) / ctxUsage.window) * 100)),
+                pressure: ctxUsage.pressure ?? null,
+                note: "当前上下文占用；回答上下文/用量问题直接用它，不用打开使用统计面板",
+              }
+            : null,
           seq,
         }),
       });
     } catch {}
   }
-  $: reportUiState(sidebarCollapsed, rightPanelOpen, rpTabs, terminalOpen, settingsOpen, themeMode);
+  $: reportUiState(sidebarCollapsed, rightPanelOpen, rpTabs, terminalOpen, settingsOpen, themeMode, ctxUsage);
 
   // 全局事件流（/api/ui/events）：连接生命周期在 lib/events.js，这里只给回调。
   connectUiEvents({
@@ -8446,34 +8520,27 @@
 
   // 已启用的扩展（停用的不加载、不给按钮）
   $: enabledExts = extList.filter((e) => e.enabled !== false && e.ok);
-  // 电脑操作现在住在插件列表里（2026-11-04）：插件停用 = 聊天区的「电脑操作」入口一并收起
-  $: computerOnUi = enabledExts.some((e) => e.name === 'computer');
+  // 电脑操作总闸在 设置→通用（features.computer）：关 = 聊天区「电脑操作」入口收起
+  $: computerOnUi = features.computer !== false;
   // 分组（Git/沙箱/内置面板插件统一归「内置」一组，别分两层）；
   // 第三方（工作区来源 / user 来源 / 草稿）单独一组
   $: builtInExts = extList.filter((e) => e.source !== 'workspace' && e.origin !== 'user' && !e.draft);
   $: thirdPartyExts = extList.filter((e) => !builtInExts.includes(e));
   // —— 右侧边栏标签：可见（开着的）+ 可添加（+ 号菜单 / 空态选择页）——
-  // 插件面板只收 RP_EXT_PANELS 三件套（时间线/项目文件/用量，旧 toolbar 视同面板并入），
-  // 其余插件不再进侧栏——+ 菜单与选择页都不出（六个够了）。
-  // 停用插件的标签渲染时隐藏；插件清单没到手（extList 空）时不判 ext 标签失效——
-  // 那只是「还没加载」，不是「被停用」；否则默认激活的时间线标签会被提前顶成「产物」（真机冒烟实测）。
+  // 现在只有宿主内置页签；插件 UI 走 设置→插件→打开 的 host 模块，不再注册侧栏 iframe 标签。
   // 「网页」是宿主内置面板，但能力归「浏览器」插件管（插件开关=能力总闸，
   // 关掉浏览器 = agent 调不动 + 面板入口也没了）。同一套 extList 空载豁免也适用于它。
-  $: browserOn = extList.length === 0 || enabledExts.some((e) => e.name === 'browser');
+  $: browserOn = true; // 2026-12-05：浏览器能力常驻（不再由插件开关控制）
+  // 安卓模拟器页签是宿主 Svelte，但能力仍归「安卓模拟器」插件管：停用 = 页签消失 + 工具下架
+  $: androidOn = extList.length === 0 || enabledExts.some((e) => e.name === 'android');
   $: rpVisibleTabs = rpTabs.filter((t) => {
     if (t.kind === 'web') return browserOn;
-    return t.kind !== 'ext' || (RP_EXT_PANELS.has(t.name) && (!extList.length || enabledExts.some((e) => e.name === t.name)));
+    if (t.kind === 'android') return androidOn;
+    return true;
   });
-  $: rpAddable = [
-    ...RP_BUILTIN.filter((b) => (b.kind !== 'web' || browserOn)),
-    ...enabledExts
-      .filter((e) => RP_EXT_PANELS.has(e.name))
-      .flatMap((e) =>
-        (e.ui || [])
-          .filter((u) => u.slot === 'dock' || u.slot === 'toolbar')
-          .map((u) => ({ key: 'ext:' + e.name, kind: 'ext', name: e.name, title: u.title || e.title || e.name }))
-      ),
-  ].filter((p) => !rpTabs.some((t) => t.key === p.key));
+  $: rpAddable = RP_BUILTIN
+    .filter((b) => (b.kind !== 'web' || browserOn) && (b.kind !== 'android' || androidOn))
+    .filter((p) => !rpTabs.some((t) => t.key === p.key));
   // 激活标签掉出可见集合（插件被停用/标签被关）→ 退回第一个可见标签
   $: if (rpVisibleTabs.length && !rpVisibleTabs.some((t) => t.key === rpTab)) rpTab = rpVisibleTabs[0].key;
   $: if (!rpVisibleTabs.length && rpTab) rpTab = '';
@@ -8513,82 +8580,48 @@
     rpStripDrag = null;
   }
   // 面板打开时待投递的插槽事件（iframe 还没 load 完就先排队）
-  let extPendingMsgs = [];
 
-  // 「新建插件」不再就地建空壳，直接开插件制作器的弹窗——
-  // 要求写清楚、选工作区、确定就落进新对话。制作器插件不在列表里（被删/老包）才退回旧表单。
+  // 「新建插件」= 宿主 Svelte 模态（2026-12-05 起不再走 plugin-maker 插件弹窗）。
   function openMaker() {
-    const maker = [...builtInExts, ...thirdPartyExts].find((e) => e.name === 'plugin-maker');
-    if (maker && maker.popup && maker.entry) openExt(maker);
-    else extCreateOpen = true;
+    pluginMakerOpen = true;
+  }
+
+  let pluginMakerOpen = false;
+  // 制作器确定后：切工作区 → 建会话 → 预填提示词（不代发）。与 session.create 桥同路。
+  async function createPluginSession({ workspace: ws, text }) {
+    try {
+      if (ws && normPath(ws).toLowerCase() !== normPath(workspace).toLowerCase()) {
+        await applyWorkspace(ws);
+        if (normPath(workspace).toLowerCase() !== normPath(ws).toLowerCase()) {
+          return { ok: false, error: `没能切换到工作区：${ws}` };
+        }
+      }
+      await startNewSession();
+      if (text) {
+        input = text;
+        await tick();
+        resetComposerHeight();
+        composerInputEl?.focus();
+      }
+      pluginMakerOpen = false;
+      settingsOpen = false;
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e.message || e) };
+    }
   }
 
   function openExt(e, slotEvent) {
-    // 弹窗型插件（manifest popup:true）：开居中小窗口，不开侧面板；设置弹窗同时让位，
-    // 小窗确定后用户直接落进新对话（不再被设置弹窗压着）
-    if (e.popup && e.entry) {
-      extPopup = e;
-      extMsg = '';
-      settingsOpen = false;
-      return;
-    }
-    // 面板此刻是不是已经开着同一个扩展（决定插槽事件直接投还是排队等面板 iframe load）
-    const wasOpenSame = extOpen && extCurrent && extCurrent.name === e.name;
+    // 2026-12-05 host 插件：不再有 iframe/弹窗/桥。打开固定进右侧 host 面板，
+    // 由 PluginHostPane 直接 import 插件的 ui.js；slotEvent 仅保留签名兼容。
+    if (!e || !e.mount) return;
     extCurrent = e;
     extMsg = '';
     extOpen = true;
-    // 2026-10-25 E2E 补测实测：从设置弹窗里点「打开」，面板开在弹窗背后、看起来像没反应
-    // （iframe 已加载只是被盖住）——面板分支和 popup 分支一样让设置弹窗让位
     settingsOpen = false;
-    // 与右侧产物面板互斥，避免三个面板挤在一起
     rightPanelOpen = false;
     terminalOpen = false;
-    if (slotEvent) {
-      const msg = { type: 'pawch:slot', slot: slotEvent.slot, id: slotEvent.id || '', title: slotEvent.title || '' };
-      // 注意：打开的瞬间后台那个常驻 iframe 会被卸载，别往里投——排队等**面板** iframe load 时投
-      if (wasOpenSame && extFrameEls[e.name] && extFrameEls[e.name].contentWindow) postToNameBoth(e.name, msg);
-      else extPendingMsgs.push({ name: e.name, msg });
-    }
-  }
-
-  /// 面板 iframe 加载完成：登记元素 + 发 init + 补投排队中的插槽事件
-  function onExtFrameLoad(name) {
-    // 右侧标签里的插件 iframe（bind:this 进 dockPaneFrames）也要登记：postToName 靠
-    // extFrameEls 找它（标签切换时 iframe 常驻不重载，状态不丢）
-    if (dockPaneFrames[name]) extFrameEls[name] = dockPaneFrames[name];
-    // 独立插件面板那个 iframe 绑的是 extFrame，这里补登记：否则 postToName 找不到它，
-    // init / 插槽事件都投不进去（后台 iframe 此时已经卸载）
-    if (extFrame && extCurrent && extCurrent.name === name) extFrameEls[name] = extFrame;
-    // 弹窗型插件那个 iframe 绑的是 extPopupFrame，同样要登记（后台 iframe 此时已卸载）
-    if (extPopupFrame && extPopup && extPopup.name === name) extFrameEls[name] = extPopupFrame;
-    const ext = extList.find((e) => e.name === name);
-    postToNameBoth(name, { type: 'pawch:init', payload: extInitPayload(ext) });
-    // 微调桥探针：桥脚本就位后会回 micro-ack，宿主随之补下发已存的微调规则；
-    // 旧插件不认识这条消息（无 ack）→ extMicroCap 标 false，右击 iframe 时给「暂不支持」说明
-    setTimeout(() => {
-      if (extFrameEls[name]) {
-        sendExtMicro(name, 'enter', { listen: editMode });
-        setTimeout(() => {
-          if (extMicroCap[name] !== true) extMicroCap = { ...extMicroCap, [name]: false };
-        }, 600);
-      }
-    }, 250);
-    extPendingMsgs = extPendingMsgs.filter((p) => {
-      if (p.name !== name) return true;
-      postToName(name, p.msg);
-      return false;
-    });
-  }
-
-  /// 打开插件的指定页（manifest settings_entry，如「使用统计」插件的价格设置页）
-  function openExtPage(e, page) {
-    const wasOpenSame = extOpen && extCurrent && extCurrent.name === e.name;
-    extCurrent = { ...e, entry: page };
-    extMsg = '';
-    extOpen = true;
-    rightPanelOpen = false;
-    terminalOpen = false;
-    if (!wasOpenSame) extPendingMsgs.push({ name: e.name, msg: { type: 'pawch:init', payload: extInitPayload(e) } });
+    extReloadSeq += 1;
   }
 
   /// 扩展启用/停用：写设置 + 刷新清单
@@ -8598,14 +8631,8 @@
     if (e.version) parts.push(`v${e.version}`);
     if (e.dir) parts.push(e.dir);
     if (e.tools?.length) parts.push(`工具: ${e.tools.map((t) => `wasm__${e.name}__${t[0] ?? t.name}`).join('、')}`);
-    if (e.permissions?.length) parts.push(`权限: ${e.permissions.join('、')}`);
-    if (e.ui?.length) parts.push(`界面: ${e.ui.map((u) => u.slot).join('、')}`);
+    if (e.mount) parts.push(`界面: host 模块 ${e.mount}`);
     return parts.join('\n');
-  }
-  // dock/toolbar 面板插件（时间线/项目文件/用量 + 其余面板插件）：插件页不再给「打开/设置」
-  // 入口——面板归侧边栏，不在这重复给一份界面
-  function isDockExt(e) {
-    return (e.ui || []).some((u) => u.slot === 'dock' || u.slot === 'toolbar');
   }
   function sandboxProbeTip(p) {
     return (p.results || []).map((r) => `${r.ok ? '✓' : '✗'} ${r.name}${r.detail ? '：' + r.detail : ''}`).join('\n');
@@ -8621,7 +8648,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: e.name, enabled: !on }),
       }).then((r) => r.json());
-      if (r.plugins) extList = r.plugins;
+      if (r.plugins) { extList = r.plugins; syncHostExtInstalls(); }
       if (on && extCurrent && extCurrent.name === e.name) extOpen = false; // 停用后关面板
     } catch (err) {
       extMsg = `切换失败: ${err.message || err}`;
@@ -8638,7 +8665,7 @@
       }).then((r) => r.json());
       if (r.error) extMsg = `转正失败: ${r.error}`;
       else extMsg = `已转正「${e.title || e.name}」（来源已改为 user，重启后仍在）`;
-      if (r.plugins) extList = r.plugins;
+      if (r.plugins) { extList = r.plugins; syncHostExtInstalls(); }
     } catch (err) {
       extMsg = `转正失败: ${err.message || err}`;
     }
@@ -8650,7 +8677,7 @@
       const r = await fetch(`/api/plugins/draft?name=${encodeURIComponent(e.name)}`, { method: 'DELETE' }).then((r) => r.json());
       if (r.error) extMsg = `丢弃失败: ${r.error}`;
       else extMsg = `已丢弃「${e.title || e.name}」`;
-      if (r.plugins) extList = r.plugins;
+      if (r.plugins) { extList = r.plugins; syncHostExtInstalls(); }
     } catch (err) {
       extMsg = `丢弃失败: ${err.message || err}`;
     }
@@ -8676,52 +8703,284 @@
       // 两个面：右侧 rpTab（时间线这类进侧栏的）+ 插件面板本体（extOpen 正展示着它的话）
       closeRpTab('ext:' + e.name);
       if (extCurrent && extCurrent.name === e.name) extOpen = false;
-      if (r.plugins) extList = r.plugins;
+      if (r.plugins) { extList = r.plugins; syncHostExtInstalls(); }
       else await loadExt();
     } catch (err) {
       extMsg = `删除失败: ${err.message || err}`;
     }
   }
 
-  // 插件页「新建插件」——和技能/MCP 同款，表单默认收起。创建只是在
-  // 工作区 plugins/ 下生成脚手架（manifest + index.html），不等于放行：新插件出现在
-  // 第三方分组，仍要走既有「审核/信任」链路才加载
-  let extCreateOpen = false;
-  let extCreateForm = { name: '', description: '' };
-  function cancelCreateExt() {
-    extCreateForm = { name: '', description: '' };
-    extCreateOpen = false;
-  }
-  async function createExt() {
-    const name = extCreateForm.name.trim();
-    if (!name) {
-      extMsg = '插件名不能为空';
-      return;
-    }
-    try {
-      const resp = await fetch('/api/plugins/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, description: extCreateForm.description.trim() }),
-      });
-      // 旧版本服务没有这个路由时返回的是非 JSON 空体——直接 .json() 会炸出一段
-      // 「Unexpected end of JSON input」洋文，这里兜住说人话（2026-10-05 真机实测）
-      const r = await resp.json().catch(() => null);
-      if (!r) {
-        extMsg = `新建插件失败: 服务没有返回数据（HTTP ${resp.status}）。如果刚更新过应用，重启后再试`;
-        return;
+  // —— host 插件安装脚本（2026-12-05 去 iframe）——
+  // 启用中的插件若声明 ui.install，就在宿主页面里 import 它并执行 install(ctx)：
+  // 插件可自己往侧栏/顶栏/设置导航/任意坐标插 DOM、绑事件，不做权限闸；风险用户自担。
+  // 卸载/停用/换版本时调用返回的 dispose，尽量把插件插入的节点收掉。
+  let hostExtInstalls = new Map(); // name -> { key, dispose }
+  let hostExtSyncSeq = 0;
+  async function syncHostExtInstalls() {
+    const my = ++hostExtSyncSeq;
+    const wanted = new Map(
+      (extList || [])
+        .filter((e) => e && e.enabled !== false && e.ok && e.install)
+        .map((e) => [e.name, e])
+    );
+    for (const [name, rec] of hostExtInstalls) {
+      const e = wanted.get(name);
+      if (!e || e.install !== rec.key) {
+        try { await rec.dispose?.(); } catch {}
+        hostExtInstalls.delete(name);
       }
-      if (r.error) {
-        extMsg = `新建插件失败: ${r.error}`;
-        return;
+    }
+    for (const [name, e] of wanted) {
+      if (hostExtInstalls.has(name)) continue;
+      const rec = { key: e.install, dispose: null };
+      hostExtInstalls.set(name, rec);
+      try {
+        const base = (f) => `/plugins/${encodeURIComponent(name)}/${String(f).split('/').map(encodeURIComponent).join('/')}`;
+        const links = [];
+        if (e.style) {
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = base(e.style);
+          document.head.appendChild(link);
+          links.push(link);
+        }
+        const mod = await import(/* @vite-ignore */ base(e.install));
+        if (my !== hostExtSyncSeq) return;
+        if (mod.install) {
+          const disposers = [];
+          const makeEntry = (item = {}, cls = 'plugin-entry') => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = cls;
+            b.title = item.title || e.title || e.name;
+            if (item.icon) {
+              const img = document.createElement('img');
+              img.src = base(item.icon);
+              img.alt = '';
+              img.style.width = '16px';
+              img.style.height = '16px';
+              b.appendChild(img);
+            }
+            if (item.html) b.insertAdjacentHTML('beforeend', String(item.html));
+            else b.appendChild(document.createTextNode(item.title || e.title || e.name));
+            if (item.order != null) b.style.order = String(item.order);
+            const hasXY = item.x != null || item.y != null;
+            if (hasXY) {
+              const posKey = `pawchPluginTopbar:${e.name}:${item.id || 'default'}`;
+              let saved = {};
+              try { saved = JSON.parse(localStorage.getItem(posKey) || '{}') || {}; } catch {}
+              b.style.position = 'fixed';
+              b.style.left = Number(saved.x ?? item.x ?? 0) + 'px';
+              b.style.top = Number(saved.y ?? item.y ?? 0) + 'px';
+              b.style.zIndex = String(Number(item.z) || 40);
+              if (item.w != null) b.style.width = Number(item.w) + 'px';
+              if (item.h != null) b.style.height = Number(item.h) + 'px';
+              if (item.draggable !== false) {
+                let sx = 0, sy = 0, ox = 0, oy = 0, drag = false;
+                b.addEventListener('pointerdown', (ev) => {
+                  drag = true; sx = ev.clientX; sy = ev.clientY; ox = b.offsetLeft; oy = b.offsetTop;
+                  b.setPointerCapture(ev.pointerId);
+                });
+                b.addEventListener('pointermove', (ev) => {
+                  if (!drag) return;
+                  b.style.left = Math.max(0, ox + ev.clientX - sx) + 'px';
+                  b.style.top = Math.max(0, oy + ev.clientY - sy) + 'px';
+                });
+                const end = () => {
+                  if (!drag) return;
+                  drag = false;
+                  try { localStorage.setItem(posKey, JSON.stringify({ x: b.offsetLeft, y: b.offsetTop })); } catch {}
+                };
+                b.addEventListener('pointerup', end);
+                b.addEventListener('pointercancel', end);
+              }
+            }
+            b.onclick = () => { if (typeof item.onClick === 'function') item.onClick(ctx); else ctx.open(); };
+            return b;
+          };
+          // 宿主容器可能被 Svelte 重建（设置弹窗/侧栏），observer 保证插件入口跟着回来
+          const attachTo = (selector, item, cls) => {
+            let btn = null;
+            const sync = () => {
+              const host = document.querySelector(selector);
+              if (!host) {
+                if (btn) btn.remove();
+                btn = null;
+                return;
+              }
+              if (!btn || !btn.isConnected || btn.parentElement !== host) {
+                if (btn) btn.remove();
+                btn = makeEntry(item, cls);
+                host.appendChild(btn);
+                if (item.order != null) btn.style.order = String(item.order);
+              }
+            };
+            sync();
+            const mo = new MutationObserver(sync);
+            mo.observe(document.body, { childList: true, subtree: true });
+            return () => { mo.disconnect(); if (btn) btn.remove(); };
+          };
+          // 侧栏：默认进独立插件行容器；带 index/anchor 时直接插进会话列表（宿主 Svelte
+          // 重排后由 observer 补回，位置按 data-sid / index 重新找）。
+          const attachSidebarRow = (item = {}) => {
+            let btn = null;
+            const anchored = item.anchor != null || item.index != null;
+            const sync = () => {
+              const scroll = document.querySelector('.side-scroll');
+              if (!scroll) {
+                if (btn) btn.remove();
+                btn = null;
+                return;
+              }
+              if (!btn || !btn.isConnected) {
+                if (btn) btn.remove();
+                btn = makeEntry(item, 'plugin-side-row');
+              }
+              if (!anchored) {
+                const host = scroll.querySelector('#pawch-plugin-rows');
+                if (!host) return;
+                if (btn.parentElement !== host) host.appendChild(btn);
+                return;
+              }
+              let anchor = null;
+              const a = item.anchor == null ? '' : String(item.anchor);
+              if (a === 'current' || a === 'active') {
+                anchor = scroll.querySelector('.conv.active');
+              }
+              const sid = a.startsWith('session:') ? a.slice('session:'.length) : a;
+              if (!anchor && sid && sid !== 'current' && sid !== 'active') {
+                try {
+                  anchor = scroll.querySelector(`.conv[data-sid="${CSS.escape(sid)}"]`);
+                } catch {
+                  anchor = null;
+                }
+              }
+              if (!anchor && item.index != null) {
+                const rows = [...scroll.children].filter((el) => el.classList && (el.classList.contains('conv') || el.classList.contains('proj')));
+                anchor = rows[Math.max(0, Number(item.index) || 0)] || null;
+              }
+              if (anchor) {
+                if (btn.parentElement !== scroll || btn.nextSibling !== anchor) scroll.insertBefore(btn, anchor);
+              } else if (btn.parentElement !== scroll) {
+                scroll.appendChild(btn);
+              }
+            };
+            sync();
+            const mo = new MutationObserver(sync);
+            mo.observe(document.body, { childList: true, subtree: true });
+            return () => { mo.disconnect(); if (btn) btn.remove(); };
+          };
+          const ctx = {
+            ext: { name: e.name, title: e.title, version: e.version },
+            placements: e.placements || [],
+            root: document.body,
+            get session() { return currentSessionId; },
+            get workspace() { return workspace; },
+            get theme() { return document.documentElement.dataset.theme || 'dark'; },
+            api: (url, opts) => fetch(url, opts),
+            call: (method, params) => hostExtCall(e, method, params),
+            open: () => openExt(e),
+            addSidebarRow: (item = {}) => attachSidebarRow(item),
+            addSettingsNav: (item = {}) => attachTo('#pawch-plugin-settings-nav', item),
+            addTopbarButton: (item = {}) => attachTo('.chat-head', item),
+            float: (item = {}) => {
+              const key = `pawchPluginFloat:${e.name}:${item.id || 'default'}`;
+              let saved = {};
+              try { saved = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}
+              const box = document.createElement('div');
+              box.className = 'plugin-float';
+              const x = Number(saved.x ?? item.x ?? 80);
+              const y = Number(saved.y ?? item.y ?? 80);
+              const w = Number(saved.w ?? item.w ?? 360);
+              const h = Number(saved.h ?? item.h ?? 260);
+              box.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px;z-index:${Number(item.z) || 50};`;
+              if (item.resizable !== false) box.style.resize = 'both';
+              const bar = document.createElement('div');
+              bar.className = 'plugin-float-bar';
+              bar.textContent = item.title || e.title || e.name;
+              const xbtn = document.createElement('button');
+              xbtn.type = 'button';
+              xbtn.className = 'plugin-float-x';
+              xbtn.textContent = '×';
+              xbtn.onclick = () => box.remove();
+              bar.appendChild(xbtn);
+              const body = document.createElement('div');
+              body.className = 'plugin-float-body';
+              box.appendChild(bar);
+              box.appendChild(body);
+              document.body.appendChild(box);
+              if (item.draggable !== false) {
+                let sx = 0, sy = 0, ox = 0, oy = 0, drag = false;
+                bar.addEventListener('pointerdown', (ev) => {
+                  if (ev.target === xbtn) return;
+                  drag = true; sx = ev.clientX; sy = ev.clientY; ox = box.offsetLeft; oy = box.offsetTop;
+                  bar.setPointerCapture(ev.pointerId);
+                });
+                bar.addEventListener('pointermove', (ev) => {
+                  if (!drag) return;
+                  box.style.left = Math.max(0, ox + ev.clientX - sx) + 'px';
+                  box.style.top = Math.max(0, oy + ev.clientY - sy) + 'px';
+                });
+                const end = () => {
+                  if (!drag) return;
+                  drag = false;
+                  try { localStorage.setItem(key, JSON.stringify({ x: box.offsetLeft, y: box.offsetTop, w: box.offsetWidth, h: box.offsetHeight })); } catch {}
+                };
+                bar.addEventListener('pointerup', end);
+                bar.addEventListener('pointercancel', end);
+              }
+              let ro = null;
+              if (item.resizable !== false && typeof ResizeObserver !== 'undefined') {
+                ro = new ResizeObserver(() => {
+                  try { localStorage.setItem(key, JSON.stringify({ x: box.offsetLeft, y: box.offsetTop, w: box.offsetWidth, h: box.offsetHeight })); } catch {}
+                });
+                ro.observe(box);
+              }
+              const close = () => { try { ro?.disconnect(); } catch {} box.remove(); };
+              return { root: body, box, close, dispose: close };
+            },
+            addStyle: (href) => {
+              const link = document.createElement('link');
+              link.rel = 'stylesheet';
+              link.href = base(href);
+              document.head.appendChild(link);
+              return () => link.remove();
+            },
+            when: (selector, cb) => {
+              const run = () => {
+                const el = document.querySelector(selector);
+                return el ? cb(el) : null;
+              };
+              const hit = run();
+              if (hit) return hit;
+              const mo = new MutationObserver(() => {
+                const r = run();
+                if (r) { mo.disconnect(); if (typeof r === 'function') disposers.push(r); }
+              });
+              mo.observe(document.body, { childList: true, subtree: true });
+              return () => mo.disconnect();
+            },
+            dispose: (fn) => { if (typeof fn === 'function') disposers.push(fn); },
+            onDispose: (fn) => { if (typeof fn === 'function') disposers.push(fn); },
+          };
+          const ret = await mod.install(ctx);
+          if (typeof ret === 'function') disposers.push(ret);
+          for (const l of links) disposers.push(() => l.remove());
+          rec.dispose = async () => {
+            try { await mod.uninstall?.(); } catch {}
+            for (const d of disposers.reverse()) { try { await d(); } catch {} }
+          };
+        } else {
+          for (const l of links) l.remove();
+        }
+      } catch (err) {
+        console.error(`[plugin:${name}] install 失败`, err);
+        extMsg = `插件 ${name} 安装脚本失败：${err && err.message ? err.message : err}`;
       }
-      extMsg = `已在工作区 plugins/ 下建好「${name}」，到第三方分组点「信任」后即可打开`;
-      if (r.plugins) extList = r.plugins;
-      cancelCreateExt();
-    } catch (err) {
-      extMsg = `新建插件失败: ${err.message || err}`;
     }
   }
+
+  // 插件页「新建插件」= 宿主 Svelte 模态（2026-12-05 起不再生成空壳/走插件弹窗）
 
   function extInitPayload(ext) {
     return {
@@ -8733,49 +8992,10 @@
       sessionId: currentSessionId,
       title: displayTitle,
       // 告诉扩展「你是谁」（权限 / 插槽声明它自己在 manifest 里写）
-      ext: ext ? { name: ext.name, title: ext.title, permissions: ext.permissions || [] } : null,
+      ext: ext ? { name: ext.name, title: ext.title } : null,
     };
   }
 
-  /// 扩展 iframe 元素表：面板里那个 + 后台常驻的那些（扩展间通信要它们都活着）。
-  let extFrameEls = {};
-  extsBridgeReady = true; // 插件桥就位：此后主题切换才会通知到插件 iframe
-  function extWindowName(win) {
-    for (const [name, el] of Object.entries(extFrameEls)) {
-      if (el && el.contentWindow === win) return name;
-    }
-    return null;
-  }
-  function postToName(name, msg) {
-    const el = extFrameEls[name];
-    if (el && el.contentWindow) el.contentWindow.postMessage(msg, '*');
-  }
-
-  /// 插件桥协议双前缀发送（改名迁移轮 2026-10-22：agent:* → pawch:*，兼容一个版本）：
-  /// init / slot / event 这类「不等请求」的消息两种前缀都发——在役旧插件（改名轮之前
-  /// 用户自建的）只听 agent:，新插件只听 pawch:，各得其所。请求回复不走这里（必须按
-  /// 请求方的前缀回，见 onExtMessage）。
-  function postToNameBoth(name, msg) {
-    postToName(name, msg);
-    postToName(name, { ...msg, type: msg.type.replace(/^pawch:/, 'agent:') });
-  }
-
-  /// 广播「当前会话变了」给所有已启用插件面板：时间线只显示当前对话
-  /// 切会话/切工作区/新对话后面板必须跟着换数据——
-  /// iframe 常驻不重载，不广播就还停在旧对话上。通用事件，不认的类型按插件
-  /// 契约忽略。
-  function notifyExtsSession(id) {
-    for (const e of enabledExts) {
-      postToNameBoth(e.name, { type: 'pawch:event', event: 'session', id: id || '' });
-    }
-  }
-  /// 广播「当前工作区变了」：插件面板常驻不重载，工作区范围的数据（文件树、
-  /// 工作区下拉）必须跟着刷新，否则切项目后还显示旧项目的清单。
-  function notifyExtsWorkspace(path) {
-    for (const e of enabledExts) {
-      postToNameBoth(e.name, { type: 'pawch:event', event: 'workspace', path: path || '' });
-    }
-  }
   /// 刷新/重载时把「正在跑的会话」的内存消息打个快照：整页导航会丢内存态，
   /// 服务端此刻通常只落了用户消息（助手内容还在流里），不兜这一层用户会以为内容丢了。
   /// 只存当前标签页（sessionStorage），只认 10 分钟内、同一会话、且服务端仍 running。
@@ -8954,7 +9174,6 @@
     try {
       sessionStorage.setItem('curSession', id || '@new');
     } catch {}
-    notifyExtsSession(id);
   }
 
   /// 写剪贴板：插件 iframe 是 sandbox 不透明源（非安全上下文），navigator.clipboard 与
@@ -8982,71 +9201,31 @@
   /// 扩展 → 宿主：查 UI_OPS 桥条目（bridge: true）分发。只读信息类不占权限白名单，
   /// 写操作按条目 perm 声明的 manifest 权限放行，没声明一律拒；写工作区文件等敏感动作
   /// 在条目里额外弹确认（宿主替扩展问）。新桥方法 = 表加一行，这里不再写分支。
-  async function onExtMessage(ev) {
-    const from = extWindowName(ev.source);
-    if (!from) return; // 只认我们挂出去的扩展 iframe
-    // 早到的桥调用常比插件清单先到（面板一拿到 init 就 call，宿主启动流水线还在
-    // await）：空清单会把 perm 类方法误判「未声明权限」。等清单落地再判；
-    // 从未触发或已失败时 promise 已落定，不卡。
-    if (!extList.length && extListPromise) {
-      try { await extListPromise; } catch (e) { /* 加载失败也照常判，别卡死桥 */ }
-    }
-    const ext = extList.find((e) => e.name === from) || {};
-    if (ext.enabled === false) return; // 停用的扩展不服务
-    const perms = ext.permissions || [];
-    const d = ev.data || {};
-    // 协议类型去前缀归一（改名迁移轮兼容一个版本：agent:* 与 pawch:* 都认）
-    const protoBase = typeof d.type === 'string' ? d.type.replace(/^(agent|pawch):/, '') : '';
-    if (protoBase === 'hello') {
-      postToNameBoth(from, { type: 'pawch:init', payload: extInitPayload(ext) });
-      return;
-    }
-    // 弹窗型插件的内容高度上报（通用协议，不占权限）：插件页把自身高度 post 过来，
-    // 宿主让弹窗下边缘贴着内容——固定高度会在内容下方留一条空白（真机实测：
-    // 「下边缘为什么不直接到确定取消刚好下面」）。夹在 [260, 视口-140] 防爆框。
-    if (protoBase === 'resize' && extPopup && ev.source === extPopupFrame?.contentWindow) {
-      const h = Number(d.height) || 0;
-      if (h > 0) extPopupFrameH = Math.max(200, Math.min(h, window.innerHeight - 140));
-      return;
-    }
-    // —— 微调桥（2026-11-03）：ack=支持微调（补下发已存规则），pick=监听态右击上报元素 ——
-    if (protoBase === 'micro-ack') {
-      extMicroCap = { ...extMicroCap, [from]: true };
-      applyExtMicro(from); // 面板重载后规则回放
-      return;
-    }
-    if (protoBase === 'micro-pick') {
-      if (editMode) openExtMicroPanel(from, d.pick || {});
-      return;
-    }
-    if (protoBase !== 'request') return;
-    const id = d.id;
-    // 回复按请求方的前缀回（agent:request ↔ agent:response，pawch: 同理）——消息按
-    // type 配对，前缀错了插件侧 pending 永远等不到 reply
-    const respType = String(d.type).replace(/:request$/, ':response');
-    const reply = (ok, result) => postToName(from, { type: respType, id, ok, result });
-    // 桥上的 GET 回传的必须是**解析后的 JSON**：fetch 的 Response 过不了 postMessage 的
-    // 结构化克隆——真机原话 "Response object could not be cloned"，插件侧只看到这句天书，
-    // 面板整个瘫掉（用量/价格/trace/工作区/git 六个只读方法全走这里）。
-    // 旧版服务没有这些接口时请求落进 SPA 兜底返回 HTML，统一翻成「请重启服务」的人话。
-    const get = (url) =>
-      apiJson(url, { cache: 'no-store' }, '服务端没有这个接口，跑的还是旧版程序——请重启服务（先 cargo build --release 再 start.bat）');
-    try {
-      const op = UI_OPS[d.method];
-      if (!op || !op.bridge) return reply(false, `未知方法: ${d.method}`);
-      if (op.perm && !perms.includes(op.perm)) return reply(false, `未声明权限 ${op.perm}`);
-      await op.run({ params: d.params || {}, from, ext, perms, reply, get });
-    } catch (e) {
-      reply(false, String(e.message || e));
-    }
+  // 能力授权（2026-12-04）：插件落盘即加载、没有安装步骤，确认点放在**第一次用受控能力**时。
+  // 用户插件展示能力清单并确认；内置插件随包审查，预授权；版本/权限一变指纹变，重新确认。
+  /// host 插件直接调用宿主 API（2026-12-05 去 iframe/postMessage）：桥条目表
+  /// UI_OPS 仍是唯一实现源，host 插件通过挂载上下文里的 ctx.call 直调，不发消息。
+  function hostExtCall(ext, method, params = {}) {
+    const op = UI_OPS[method];
+    if (!op || !op.bridge) return Promise.reject(new Error(`未知插件 API: ${method}`));
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const reply = (ok, result) => {
+        if (done) return;
+        done = true;
+        if (ok) resolve(result);
+        else reject(new Error(typeof result === 'string' ? result : (result && result.error) || '插件调用失败'));
+      };
+      const get = (url) => apiJson(url, { cache: 'no-store' }, '服务端没有这个接口，跑的还是旧版程序——请重启服务');
+      Promise.resolve()
+        .then(() => op.run({ params: params || {}, ext, from: ext.name, reply, get }))
+        .catch((e) => reply(false, (e && e.message) || String(e)));
+    });
   }
 
   // —— 记忆库星云：每个光点 = 一次会话；搜索走向量检索 ——
   let galaxyOpen = false;
-  // 入口被关时（插件开关联动写 features.galaxy，事件经 settings_changed 回来）弹层跟着收——
-  // 否则侧栏按钮没了，星云弹层还开着，里面数据照样在跑，与「已停用」对不上。
-  // 与上面 roles 页签的让位同一套路（features 是异步回来的，晚于首屏）。
-  $: if (features && features.galaxy === false && galaxyOpen) galaxyOpen = false;
+  // 记忆库常驻（2026-12-05）：不再受 features.galaxy 控制
   function openSessionFromGalaxy(e) {
     galaxyOpen = false;
     loadSession(e.detail);
@@ -9060,7 +9239,7 @@
   }
 </script>
 
-<svelte:window on:contextmenu={onMicroContext} on:click={onGlobalClick} />
+<svelte:window on:contextmenu|capture={onMicroContext} on:click={onGlobalClick} />
 
 {#if wallpaper}
   {#if wallpaperKind === 'video'}
@@ -9102,7 +9281,8 @@
     {manageTotal}
     {runningIds}
     {currentSessionId}
-    galaxy={features.galaxy}
+    galaxy={true}
+    {settingsOpen}
     on:newchat={startNewSession}
     on:collapse={() => (sidebarCollapsed = true)}
     on:toggle-project={(e) => toggleProjectRow(e.detail)}
@@ -9242,49 +9422,50 @@
       <button class="jump-bottom" on:click={scrollToBottom} title="回到底部">回到底部</button>
     {/if}
 
-    <footer class="chat-input" bind:this={chatInputEl}>
+    <footer class="chat-input" class:ability-open={abilityMenuOpen} bind:this={chatInputEl}>
       <!-- 多选操作条：必须放 footer 内部（输入框是绝对定位浮层，放普通流里整条被
-           盖住、按钮看得见点不着——subagent-strip 同款坑，2026-10-26 实测抓到） -->
+           盖住、按钮看得见点不着——子代理 chip 同款坑，2026-10-26 实测抓到） -->
       {#if msgSelectMode}
         <div class="select-bar">
           <span>已选 {msgSelected.length} 条</span>
-          <button class="btn" disabled={!msgSelected.length} on:click={deleteSelected}>删除所选</button>
+          <button class="btn select-del" disabled={!msgSelected.length} on:click={deleteSelected}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+            删除
+          </button>
           <span class="select-flex"></span>
-          <button class="btn ghost" on:click={exitSelect}>退出多选</button>
+          <button class="btn ghost" on:click={exitSelect}>退出</button>
         </div>
       {/if}
       <!-- 子代理实时条（主区、输入框上方；不落侧边栏）。必须放在 footer 里：
            输入框是 position:absolute 浮层，放它外面（普通流）会被整个盖住（实测 y 重叠
            82px，命中测试全落到 composer 上）。footer 子元素自带 pointer-events:auto。
-           只占一行「子代理 · N 个在跑」：点整行开卡片弹窗；× 只收起本对话提示，
-           不取消子代理（取消/查看明细都在弹窗里） -->
-      {#if subagentStripVisible}
-        <div class="subagent-strip">
-          <button class="subagent-strip-open" on:click={openSubagentPanel} title="查看子代理详情">
-            <span class="subagent-strip-title">子代理 · {subagentActive.length} 个在跑</span>
-          </button>
-          <button class="chip-x" title="收起本对话的子代理提示" aria-label="收起" on:click={dismissSubagentChip}>×</button>
-        </div>
-      {:else if subagentChipVisible}
-        <!-- 本会话派发过子代理（都跑完了）：留一颗不占地的小 chip，想回看就点；
-             右边 × 收起本对话的提示（和电脑操作提示条同一口径：不跨对话、刷新仍收起，
-             这个对话再有新派发会自动冒头） -->
-        <div class="subagent-chiprow">
-          <span class="chip-pill">
-            <button class="subagent-chip" on:click={openSubagentPanel}>子代理 ×{subagentPanelRows.length}</button>
-            <button class="chip-x" title="收起本对话的子代理提示" aria-label="收起" on:click={dismissSubagentChip}>×</button>
-          </span>
-        </div>
-      {/if}
-      <!-- 操作电脑实时条（第 4 轮；同子代理纪律：主区、输入框上方、不落侧边栏）。
-           常驻：出现后一直显示，切会话或点 × 才消失（不是
-           「最后一次动作过几秒就收起」）。有任务清单时多让一点距离，别贴在清单卡片上。 -->
-      {#if computerOnUi && computerHint}
-        <div class="computer-strip" class:with-todo={todoDockVisible}>
-          <span class="computer-badge">操作电脑</span>
-          <span class="computer-action" title={computerHint}>{computerHint}</span>
-          <button class="computer-strip-more" on:click={openComputerPanel}>查看屏幕</button>
-          <button class="chip-x" title="收起（不再出现）" aria-label="收起" on:click={dismissComputerHint}>×</button>
+           只占一颗圆胶囊「子代理进行中 ×N」：点胶囊开卡片弹窗；× 只收起本对话提示，
+           不取消子代理（取消/查看明细都在弹窗里）。电脑操作提示同一行并排，不叠上下。 -->
+      {#if subagentStripVisible || subagentChipVisible || (computerOnUi && computerHint)}
+        <div class="strip-chiprow">
+          {#if subagentStripVisible}
+            <span class="chip-pill">
+              <button class="subagent-chip" on:click={openSubagentPanel} title="查看子代理详情">子代理进行中 ×{subagentActive.length}</button>
+              <button class="chip-x" title="收起本对话的子代理提示" aria-label="收起" on:click={dismissSubagentChip}>×</button>
+            </span>
+          {:else if subagentChipVisible}
+            <!-- 本会话派发过子代理（都跑完了）：留一颗不占地的小 chip，想回看就点；
+                 右边 × 收起本对话的提示（和电脑操作提示条同一口径：不跨对话、刷新仍收起，
+                 这个对话再有新派发会自动冒头） -->
+            <span class="chip-pill">
+              <button class="subagent-chip" on:click={openSubagentPanel}>子代理 ×{subagentPanelRows.length}</button>
+              <button class="chip-x" title="收起本对话的子代理提示" aria-label="收起" on:click={dismissSubagentChip}>×</button>
+            </span>
+          {/if}
+          {#if computerOnUi && computerHint}
+            <!-- 操作电脑实时条（第 4 轮；同子代理纪律：主区、输入框上方、不落侧边栏）。
+                 和子代理 chip 同一形态：只留一颗圆胶囊「电脑操作」；点胶囊看屏幕，
+                 完整动作描述进悬停提示；× 收起本对话提示。 -->
+            <span class="chip-pill">
+              <button class="computer-chip" on:click={openComputerPanel} title={computerHint ? `查看屏幕：${computerHint}` : '查看屏幕'}>电脑操作</button>
+              <button class="chip-x" title="收起（不再出现）" aria-label="收起" on:click={dismissComputerHint}>×</button>
+            </span>
+          {/if}
         </div>
       {/if}
       <div class="composer">
@@ -9300,7 +9481,7 @@
         <!-- 2026-11-15 阶段 B：输入栏抽成 lib/composer/ 五组件（todo dock / 审批+提问 dock /
              附件+引用对话+已引导 chips / 高亮输入区 / 左右工具条）。状态簇全留根——菜单互斥
              （closeBarMenus + 全局点外收起）、发送流、审批流、模型/思考切换、上下文派生都在根上；
-             动作事件上行，input/composing/inputEl/hlEl/compactPercent 走 bind 双向 -->
+             动作事件上行，input/composing/inputEl/hlEl 走 bind 双向 -->
         <TodoDock
           todoDockVisible={todoDockVisible}
           todoDockOpen={todoDockOpen}
@@ -9327,7 +9508,7 @@
           pendingAttachments={pendingAttachments}
           pendingConvs={pendingConvs}
           guidedList={guided[curKey()] || []}
-          on:preview={(e) => openAttPreview(e.detail)}
+          on:preview={(e) => openAttachmentTab(e.detail)}
           on:rmatt={(e) => removeAttachment(e.detail)}
           on:rmconv={(e) => removePendingConv(e.detail)}
           on:rmguided={(e) => dismissGuided(curKey(), e.detail)}
@@ -9373,7 +9554,6 @@
           ctxPct={ctxPct}
           ctxRows={ctxRows}
           apiTotals={apiTotals}
-          bind:compactPercent={compactPercent}
           modelMenuOpen={modelMenuOpen}
           menuExpandedCfg={menuExpandedCfg}
           configs={configs}
@@ -9394,10 +9574,10 @@
           on:togglethink={toggleThinkMenu}
           on:ctxpicker={openCtxPicker}
           on:openability={openAbilityMenu}
+          on:closeability={() => (abilityMenuOpen = false)}
           on:insertref={(e) => { abilityMenuOpen = false; insertAtCursor(e.detail); }}
           on:files={(e) => onFileSelect(e.detail)}
           on:pickapproval={(e) => pickApproval(e.detail)}
-          on:compactsaved={compactThresholdSaved}
           on:expandcfg={(e) => (menuExpandedCfg = menuExpandedCfg === e.detail ? '' : e.detail)}
           on:pickmodel={(e) => pickCrossModel(e.detail.cfg, e.detail.m)}
           on:manage={() => { modelMenuOpen = false; settingsOpen = true; }}
@@ -9469,11 +9649,11 @@
             <button
               class="rp-tab"
               class:active={rpTab === t.key}
-              title={t.kind === 'file' ? t.path : t.kind === 'ext' ? rpExtTitle(t.name) : t.title}
+              title={t.kind === 'file' ? t.path : t.title}
               on:click={() => activateRpTab(t.key)}
             >
               <svg class="rp-tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{@html rpTabIcon(t)}</svg>
-              <span class="rp-tab-title">{t.kind === 'ext' ? rpExtTitle(t.name) : t.title}</span>
+              <span class="rp-tab-title">{t.title}</span>
               <!-- × 只在激活标签上且顶到标签最右：五个标签也放得下，关别的先点它 -->
               {#if rpTab === t.key}
                 <span class="rp-tab-x" title="关闭标签" role="button" tabindex="-1" on:click|stopPropagation={() => closeRpTab(t.key)}>×</span>
@@ -9500,15 +9680,7 @@
             <div class="rp-add-menu">
               {#each rpAddable as p (p.key)}
                 <button on:click|stopPropagation={() => addRpTab(p)}>
-                  {#if p.kind === 'ext' && extIcon(p.name)}
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{@html extIcon(p.name)}</svg>
-                  {:else if p.kind === 'web'}
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8.4"/><path d="M3.6 12h16.8"/><ellipse cx="12" cy="12" rx="3.8" ry="8.4"/></svg>
-                  {:else if p.kind === 'git'}
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.5" cy="6" r="2.5"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="12" r="2.5"/><path d="M6.5 8.5v7M9 6h3.5a3 3 0 0 1 3 3v1"/></svg>
-                  {:else}
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/><path d="M9.5 12h5M9.5 15h5"/></svg>
-                  {/if}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{@html p.kind === 'ext' ? menuExtIcon(p.name) : (RP_TAB_ICONS[p.kind] || RP_TAB_ICONS.file)}</svg>
                   <span>{p.title}</span>
                 </button>
               {/each}
@@ -9518,7 +9690,7 @@
         </span>
         <span class="flex-sp"></span>
         {#if rpTab === 'artifacts'}
-          <button class="rp-refresh" title="刷新产物清单" on:click={loadArtifacts}>↻</button>
+          <button class="rp-refresh" title="刷新产物清单" on:click={loadArtifacts}><span class="refresh-glyph">↻</span></button>
         {/if}
         <!-- 窗口控制（无边框壳）：右面板开着时贴右侧栏右缘（「侧边栏右边」指这栏）；
              右面板没开时回顶栏 head-side -->
@@ -9551,15 +9723,7 @@
             <div class="rp-open-list">
               {#each rpAddable as p (p.key)}
                 <button class="rp-open-row" on:click={() => addRpTab(p)}>
-                  {#if p.kind === 'ext' && extIcon(p.name)}
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{@html extIcon(p.name)}</svg>
-                  {:else if p.kind === 'web'}
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.4"/><path d="M3.6 12h16.8"/><ellipse cx="12" cy="12" rx="3.8" ry="8.4"/></svg>
-                  {:else if p.kind === 'git'}
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.5" cy="6" r="2.5"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="12" r="2.5"/><path d="M6.5 8.5v7M9 6h3.5a3 3 0 0 1 3 3v1"/></svg>
-                  {:else}
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/><path d="M9.5 12h5M9.5 15h5"/></svg>
-                  {/if}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{@html p.kind === 'ext' ? menuExtIcon(p.name) : (RP_TAB_ICONS[p.kind] || RP_TAB_ICONS.file)}</svg>
                   <span>{p.title}</span>
                 </button>
               {/each}
@@ -9576,10 +9740,29 @@
                   note={rpArtifactsNote}
                   backfilled={rpBackfilled}
                   selPath={rpSelPath}
+                  previewCache={rpPreviewCache}
                   on:select={(e) => (rpSelPath = e.detail)}
+                  on:expandpreview={(e) => loadPreview(e.detail)}
                   on:preview={(e) => openPreviewTab(e.detail)}
                   on:artmenu={(e) => openArtMenu(e.detail.e, e.detail.path)}
                 />
+              {:else if t.kind === 'trace'}
+                <!-- 2026-12-05：时间线从 iframe 插件页迁成宿主 Svelte（数据自取 /api/trace） -->
+                <TracePane sessionId={currentSessionId} {traceReload} />
+              {:else if t.kind === 'board'}
+                <!-- 2026-12-05：项目文件从 iframe 插件页迁成宿主 Svelte -->
+                <BoardPane
+                  workspace={workspace}
+                  onPreview={async (p) => openPreviewTab(p)}
+                  onCopy={putClipboard}
+                  onInsert={async (p) => insertAtCursor('@' + p + ' ')}
+                />
+              {:else if t.kind === 'usage'}
+                <!-- 2026-12-05：使用统计从 iframe 插件页迁成宿主 Svelte（含价格表编辑） -->
+                <UsagePane sessionId={currentSessionId} />
+              {:else if t.kind === 'android'}
+                <!-- 2026-12-05：安卓模拟器面板迁成宿主 Svelte；引擎/帧源不变 -->
+                <AndroidPane active={rpTab === 'android'} />
               {:else if t.kind === 'git'}
                 <!-- 2026-11-15 阶段 A-3：git 标签抽成组件（rv* 簇/gitInfo/dockCp 留根——SSE
                      钩子与提交流程都在根上，动作事件上行，rvSource/commitMsg 走 bind 双向） -->
@@ -9607,7 +9790,10 @@
                     rvFiles = [];
                     rvOpen = {};
                     rvDiff = {};
-                    refreshGitPane(true);
+                    rvLoading = true;
+                    // 切卡片只换清单档，总览/计数不跟着变——直接拉清单，别先等
+                    // 1~2 秒的 overview（真机反馈「未提交改动死活刷不出来」）
+                    loadReview();
                   }}
                   on:refresh={() => refreshGitPane(true)}
                   on:undo={() => undoCheckpoint(dockCp)}
@@ -9629,17 +9815,9 @@
                   on:mediaerror={() =>
                     rpSet(t.path, { error: '浏览器解不了这个音视频（编码不支持或文件已损坏）；可转成 mp3 / m4a 再预览' })}
                 />
-              {:else if t.kind === 'ext'}
-                <!-- 2026-11-15 阶段 A-4：插件 dock 标签抽成组件（插件桥留根；iframe 元素
-                     经 bind:frame 上行登记进 dockPaneFrames，load 上行走 onExtFrameLoad） -->
-                <ExtPane
-                  title={rpExtTitle(t.name)}
-                  ready={!!enabledExts.find((e) => e.name === t.name)}
-                  src={`/plugins/${encodeURIComponent(t.name)}/${(enabledExts.find((e) => e.name === t.name) || {}).entry || 'index.html'}`}
-                  placeholder={extList.length || extMsg ? '插件未加载或已停用' : '加载中…'}
-                  bind:frame={dockPaneFrames[t.name]}
-                  on:load={() => onExtFrameLoad(t.name)}
-                />
+              {:else if t.kind === 'attachment'}
+                <!-- 输入栏附件统一在右栏预览（2026-12-06 去掉附件预览弹窗） -->
+                <AttachmentPane att={rpAttachment} err={attPreviewErr} on:open-external={(e) => openAttachmentExternal(e.detail)} />
               {:else if t.kind === 'web'}
                 <!-- 2026-11-15 阶段 A-4：网页标签抽成组件（壳桥状态簇/视口同步/弹窗让位全留根，
                      markup+样式+页签滑杆随组件走；动作事件上行，address/bodyEl/bodyW/bodyH 双向） -->
@@ -9689,59 +9867,23 @@
         <button
           class="rp-refresh"
           title="重新加载插件"
-          on:click={() => {
-            if (extFrame) extFrame.src = extFrame.src;
-          }}>↻</button
+          on:click={() => (extReloadSeq += 1)}><span class="refresh-glyph">↻</span></button
         >
         <button class="btn ghost" on:click={() => (extOpen = false)}>关闭</button>
       </div>
-      <iframe
-        class="ext-frame"
-        bind:this={extFrame}
-        title={extCurrent.title}
-        sandbox="allow-scripts"
-        src={`/plugins/${encodeURIComponent(extCurrent.name)}/${extCurrent.entry || 'index.html'}`}
-        on:load={() => onExtFrameLoad(extCurrent.name)}
-      ></iframe>
+      {#key extCurrent.name + ':' + extReloadSeq}
+        <PluginHostPane
+          ext={extCurrent}
+          session={currentSessionId}
+          workspace={workspace}
+          call={(m, p) => hostExtCall(extCurrent, m, p)}
+          close={() => (extOpen = false)}
+        />
+      {/key}
     </aside>
   {/if}
 
-  {#if extPopup}
-    <div class="modal-backdrop" on:click={() => (extPopup = null)}>
-      <div class="ext-popup" on:click|stopPropagation>
-        <div class="modal-head">
-          <b>{extPopup.title}</b>
-          <span class="flex-sp"></span>
-          <button class="btn ghost" on:click={() => (extPopup = null)}>关闭</button>
-        </div>
-        <iframe
-          class="ext-popup-frame"
-          bind:this={extPopupFrame}
-          title={extPopup.title}
-          sandbox="allow-scripts"
-          style={extPopupFrameH ? `height:${extPopupFrameH}px` : ''}
-          src={`/plugins/${encodeURIComponent(extPopup.name)}/${extPopup.entry || 'index.html'}`}
-          on:load={() => onExtFrameLoad(extPopup.name)}
-        ></iframe>
-      </div>
-    </div>
-  {/if}
 
-  <!-- 扩展间通信：其它已启用扩展常驻后台（不可见），消息由宿主转发。 -->
-  {#each enabledExts.filter((e) => e.entry && !(e.ui || []).some((u) => u.slot === 'dock')) as e (e.name)}
-    {#if !(extOpen && extCurrent && extCurrent.name === e.name) && !(extPopup && extPopup.name === e.name)}
-      <iframe
-        class="ext-hidden"
-        title={`插件后台：${e.title}`}
-        sandbox="allow-scripts"
-        bind:this={extFrameEls[e.name]}
-        src={`/plugins/${encodeURIComponent(e.name)}/${e.entry || 'index.html'}`}
-        on:load={() => onExtFrameLoad(e.name)}
-      ></iframe>
-    {/if}
-  {/each}
-
-</div>
 
 {#if microPanel}
   <div
@@ -9766,13 +9908,22 @@
     <div class="micro-body">
       <div class="micro-row">
         <label>文字色</label>
-        <input type="color" data-m="color" value={microPanel.color} on:input={(e) => microPreview('color', e.target.value)} />
-        <span class="micro-val">{microPanel.color}</span>
+        <span class="micro-swatch" style="background:{microPanel.color}" aria-hidden="true"></span>
+        <input class="micro-hex" type="text" value={microPanel.color}
+          on:input={(e) => microHexInput('color', e)}
+          on:change={(e) => microHexBlur('color', e)}
+          on:keydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+          spellcheck="false" autocomplete="off" maxlength="7" aria-label="文字色十六进制值" />
       </div>
       <div class="micro-row">
         <label>背景色</label>
-        <input type="color" data-m="bg" value={microPanel.bg} on:input={(e) => microPreview('bg', e.target.value)} />
-        <span class="micro-val">{microPanel.bgTransparent && !microPanel.bgDirty ? '透明（不动）' : microPanel.bg}</span>
+        <span class="micro-swatch" style="background:{microPanel.bg}" aria-hidden="true"></span>
+        <input class="micro-hex" type="text" value={microPanel.bg}
+          on:input={(e) => microHexInput('bg', e)}
+          on:change={(e) => microHexBlur('bg', e)}
+          on:keydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+          spellcheck="false" autocomplete="off" maxlength="7" aria-label="背景色十六进制值" />
+        {#if microPanel.bgTransparent && !microPanel.bgDirty}<span class="micro-val">透明（不动）</span>{/if}
       </div>
       <div class="micro-row">
         <label>背景透明</label>
@@ -9790,14 +9941,10 @@
           <button class="btn primary" on:click={useBgHost}>改上级「{microPanel.bgHost.name || microPanel.bgHost.sel}」</button>
         </div>
       {/if}
-      {#if microPanel.extName && microPanel.root && microPanel.sel !== microPanel.root.sel}
-        <div class="micro-actions" style="margin-top:0">
-          <button class="btn ghost" on:click={usePanelRoot}>改整个面板底色（body）</button>
-        </div>
-      {/if}
       <div class="micro-row">
         <label>模糊</label>
-        <input type="range" min="0" max="30" data-m="blur" value={microPanel.blur} on:input={(e) => microPreview('blur', +e.target.value)} />
+        <!-- 2026-12-05 用户：模糊/圆角/描边都支持 0.5px 级微调 -->
+        <input type="range" min="0" max="30" step="0.5" data-m="blur" value={microPanel.blur} on:input={(e) => microPreview('blur', +e.target.value)} />
         <span class="micro-val">{microPanel.blur}px</span>
       </div>
       {#if microPanel.blur > 0 && microPanel.bgOpacity >= 85 && !microPanel.bgTransparent}
@@ -9805,25 +9952,29 @@
       {/if}
       <div class="micro-row">
         <label>圆角</label>
-        <input type="range" min="0" max="40" data-m="radius" value={microPanel.radius} on:input={(e) => microPreview('radius', +e.target.value)} />
+        <input type="range" min="0" max="40" step="0.5" data-m="radius" value={microPanel.radius} on:input={(e) => microPreview('radius', +e.target.value)} />
         <span class="micro-val">{microPanel.radius}px</span>
       </div>
       <div class="micro-row">
         <label>描边</label>
-        <input type="range" min="0" max="8" data-m="border" value={microPanel.border} on:input={(e) => microPreview('border', +e.target.value)} />
+        <!-- 2026-12-05 用户：描边支持 0.5px 级微调（发丝线/半像素），其余行仍按 1px -->
+        <input type="range" min="0" max="8" step="0.5" data-m="border" value={microPanel.border} on:input={(e) => microPreview('border', +e.target.value)} />
         <span class="micro-val">{microPanel.border}px</span>
       </div>
       <div class="micro-row">
         <label>描边色</label>
-        <input type="color" data-m="borderColor" value={microPanel.borderColor} on:input={(e) => microPreview('borderColor', e.target.value)} />
-        <span class="micro-val">{microPanel.borderColor}</span>
+        <span class="micro-swatch" style="background:{microPanel.borderColor}" aria-hidden="true"></span>
+        <input class="micro-hex" type="text" value={microPanel.borderColor}
+          on:input={(e) => microHexInput('borderColor', e)}
+          on:change={(e) => microHexBlur('borderColor', e)}
+          on:keydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+          spellcheck="false" autocomplete="off" maxlength="7" aria-label="描边色十六进制值" />
       </div>
       <div class="micro-row">
         <label>字号</label>
         <input type="number" min="9" max="24" data-m="fontSize" value={microPanel.fontSize} on:input={(e) => microPreview('fontSize', +e.target.value)} />
         <span class="micro-val">{microPanel.fontSize}px</span>
       </div>
-      {#if !microPanel.extName}
         <div class="micro-row">
           <label>状态</label>
           <div class="scope-opts">
@@ -9843,8 +9994,7 @@
             <button class="scope-opt" class:active={microPanel.state === 'hover' || microPanel.scope === 'all'} on:click={() => (microPanel = { ...microPanel, scope: 'all' })}>同类全部</button>
           </div>
         </div>
-      {/if}
-      <div class="micro-hint">改动实时预览；「应用」只保存你动过的属性。{microPanel.extName ? '插件面板的改动按选择器整类生效，规则随面板重载自动回放。' : microPanel.state === 'hover' ? '悬停态：预览按"一直显示"的效果看，应用后只在鼠标悬停时生效（悬停固定同类，不能只改一个）。' : '作用范围默认「同类全部」，同类元素一起变；只想改这一个就切「仅此元素」。'}生成的规则见下方 CSS 注入器里的只读预览，手写 CSS 永远优先。</div>
+      <div class="micro-hint">改动实时预览；「应用」只保存你动过的属性。{microPanel.state === 'hover' ? '悬停态：预览按"一直显示"的效果看，应用后只在鼠标悬停时生效（悬停固定同类，不能只改一个）。' : '作用范围默认「同类全部」，同类元素一起变；只想改这一个就切「仅此元素」。'}生成的规则见下方 CSS 注入器里的只读预览，手写 CSS 永远优先。</div>
     </div>
     <div class="micro-foot">
       <div class="micro-actions">
@@ -9868,13 +10018,16 @@
       <div class="modal-head">
         <b>设置</b>
         <span class="hint">{settingsMsg}</span>
-        <button class="btn ghost" on:click={() => (settingsOpen = false)}>关闭</button>
+        <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={() => (settingsOpen = false)}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
       </div>
       <div class="settings-body">
         <div class="settings-nav">
+          <button class:active={settingsTab === 'general'} on:click={() => pickSettingsTab('general')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg> 通用</button>
           <button class:active={settingsTab === 'appearance'} on:click={() => pickSettingsTab('appearance')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="12.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="11" r="1.2" fill="currentColor"/></svg> 主题外观</button>
           <button class:active={settingsTab === 'model'} on:click={() => pickSettingsTab('model')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0Z"/><path d="M12 16v5"/></svg> 模型配置</button>
-          {#if features.roles}<button class:active={settingsTab === 'roles'} on:click={() => pickSettingsTab('roles')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="8.5" r="3"/><path d="M3.5 19.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/><circle cx="17" cy="9.5" r="2.4"/><path d="M16 15.2c2.4.2 3.9 1.6 4.4 4"/></svg> 功能桥接</button>{/if}
+          <button class:active={settingsTab === 'roles'} on:click={() => pickSettingsTab('roles')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="8.5" r="3"/><path d="M3.5 19.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/><circle cx="17" cy="9.5" r="2.4"/><path d="M16 15.2c2.4.2 3.9 1.6 4.4 4"/></svg> 功能桥接</button>
           <button class:active={settingsTab === 'memory'} on:click={() => pickSettingsTab('memory')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4.5A7.5 7.5 0 0 0 4.5 12c0 2.4 1.1 4.2 2.8 5.5.4.3.7.9.7 1.5v1.5h9V19c0-.6.3-1.2.7-1.5 1.7-1.3 2.8-3.1 2.8-5.5A7.5 7.5 0 0 0 12 4.5Z"/></svg> 记忆约定</button>
           <button class:active={settingsTab === 'skills'} on:click={() => pickSettingsTab('skills')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 5.5 13.5H11l-1 8L18.5 10H13l1-7.5Z"/></svg> skill</button>
           <button class:active={settingsTab === 'mcp'} on:click={() => pickSettingsTab('mcp')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0Z"/><path d="M12 16v5"/></svg> mcp</button>
@@ -9882,8 +10035,25 @@
           <button class:active={settingsTab === 'schedule'} on:click={() => pickSettingsTab('schedule')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg> 定时任务</button>
           <button class:active={settingsTab === 'data'} on:click={() => pickSettingsTab('data')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg> 数据管理</button>
           <button class:active={settingsTab === 'about'} on:click={() => pickSettingsTab('about')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v6"/><circle cx="12" cy="7.8" r="1" fill="currentColor" stroke="none"/></svg> 关于</button>
+          <!-- host 插件的设置导航入口（install.js 通过 ctx.addSettingsNav 往这里插） -->
+          <div class="plugin-settings-nav" id="pawch-plugin-settings-nav"></div>
         </div>
         <div class="settings-content">
+      <GeneralTab
+        tab={settingsTab}
+        {features}
+        language={uiLanguage}
+        compactEnabled={compactEnabled}
+        compactPercent={compactPercent}
+        askWaitForever={askWaitForever}
+        askTimeoutSecs={askTimeoutSecs}
+        onChange={setGeneralFeature}
+        onLanguage={setUiLanguage}
+        onCompactEnabled={compactEnabledToggle}
+        onCompactPercent={compactPercentSaved}
+        onAskWaitForever={askWaitForeverSaved}
+        onAskTimeout={askTimeoutSaved}
+      />
       <AppearanceTab
         tab={settingsTab}
         {themeMode}
@@ -9895,7 +10065,9 @@
         {wallpaperMsg}
         {onWallpaperPick}
         {clearWallpaper}
-        cssTool={features.css_tool}
+        cssTool={true}
+        cssRulesPath={uiPrefsPath}
+        microRulesPath={uiPrefsPath}
         bind:customCss
         {applyCustomCss}
         {microTweaks}
@@ -9930,10 +10102,10 @@
         {autoSave}
         confirm={confirmAsk}
       />
-      <RolesTab tab={settingsTab} rolesShown={features.roles} {configs} {configLabel} bind:roles {autoSave} />
+      <RolesTab tab={settingsTab} rolesShown={true} {configs} {configLabel} bind:roles {autoSave} />
       <MemoryTab tab={settingsTab} />
-      <SkillsTab tab={settingsTab} skills={skillsData} loading={skillsLoading} confirm={confirmAsk} on:reload={loadSkills} />
-      <McpTab tab={settingsTab} servers={mcpServers} on:action={(e) => mcpAction(e.detail.action, e.detail.name, e.detail.server)} on:reload={loadMcp} />
+      <SkillsTab tab={settingsTab} skills={skillsData} roots={skillsRoots} loading={skillsLoading} confirm={confirmAsk} on:reload={loadSkills} />
+      <McpTab tab={settingsTab} servers={mcpServers} settingsPath={mcpSettingsPath} saveMcp={(srv, original) => mcpAction('save', original || null, srv)} on:action={(e) => mcpAction(e.detail.action, e.detail.name, e.detail.server)} on:reload={loadMcp} />
       <ExtTab
         tab={settingsTab}
         {extMsg}
@@ -9941,13 +10113,7 @@
         {thirdPartyExts}
         {extInfo}
         {loadExt}
-        {createExt}
-        {cancelCreateExt}
-        bind:extCreateOpen
-        bind:extCreateForm
         {openExt}
-        {openExtPage}
-        {isDockExt}
         {extTip}
         {extIcon}
         {toggleExt}
@@ -9957,6 +10123,9 @@
         {gitRuntime}
         {gitSourceLabel}
         {loadGitRuntime}
+        {androidRuntime}
+        {androidProbing}
+        {loadAndroidRuntime}
         {sandboxInfo}
         {sandboxProbe}
         {sandboxProbeBusy}
@@ -9965,7 +10134,7 @@
         {openMaker}
       />
 
-      <ScheduleTab tab={settingsTab} workspace={workspace} recentWorkspaces={recentWorkspaces} on:open-session={(e) => openScheduleSession(e.detail.id)} />
+      <ScheduleTab tab={settingsTab} workspace={workspace} recentWorkspaces={recentWorkspaces} language={uiLanguage} on:open-session={(e) => openScheduleSession(e.detail.id)} />
       <DataTab tab={settingsTab} confirm={confirmAsk} />
       <AboutTab tab={settingsTab} version={appVersion?.version || ''} />
 
@@ -9980,15 +10149,20 @@
     <div class="modal ctx-modal" on:click|stopPropagation>
       <div class="modal-head">
         <b>添加上下文</b>
-        <span class="hint">{ctxTab === 'conv' ? '把对话内容作为上下文发给模型' : '插入 @相对路径（模型自行读取）'}</span>
-        <button class="btn ghost" on:click={() => (ctxPickerOpen = false)}>关闭</button>
+        <span class="flex-sp"></span>
+        <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={() => (ctxPickerOpen = false)}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
       </div>
       <div class="ctx-tabs">
         <button class="ctx-tab" class:active={ctxTab === 'conv'} on:click={() => { ctxTab = 'conv'; loadCtxSessions(); }}>对话</button>
         <button class="ctx-tab" class:active={ctxTab === 'files'} on:click={() => (ctxTab = 'files')}>文件</button>
       </div>
+      <div class="ctx-search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input class="ctx-search" bind:value={ctxQuery} />
+      </div>
       {#if ctxTab === 'conv'}
-        <input class="ctx-search" placeholder="搜索对话标题…" bind:value={ctxQuery} />
         <div class="ctx-file-list">
           {#if ctxSessionsLoading}
             <div class="trace-empty">加载中…</div>
@@ -10006,7 +10180,6 @@
           {/if}
         </div>
       {:else}
-        <input class="ctx-search" placeholder="搜索文件…" bind:value={ctxQuery} />
         <div class="ctx-file-list">
           {#if ctxLoading}
             <div class="trace-empty">加载中…</div>
@@ -10024,14 +10197,6 @@
   </div>
 {/if}
 
-<WorkspaceModal
-    open={wsModalOpen}
-    msg={wsMsg}
-    workspace={workspace}
-    recent={recentWorkspaces}
-    on:apply={(e) => applyWorkspace(e.detail)}
-    on:close={() => (wsModalOpen = false)}
-  />
 <RenameModal modal={renameModal} on:close={() => (renameModal = null)} on:submit={submitRename} />
 {#if subagentPanelOpen}
   <!-- 子代理回看面板：居中小弹窗（与插件制作器同款形态，不落侧边栏）。
@@ -10041,7 +10206,10 @@
       <div class="modal-head">
         <b>子代理</b>
         <span class="subagent-modal-count">{subagentPanelRows.length} 次派发</span>
-        <button class="btn ghost" on:click={() => (subagentPanelOpen = false)}>关闭</button>
+        <span class="flex-sp"></span>
+        <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={() => (subagentPanelOpen = false)}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
       </div>
       <div class="subagent-list">
         {#if !subagentPanelRows.length}
@@ -10121,6 +10289,10 @@
       <div class="modal-head">
         <b>操作电脑</b>
         <span class="subagent-modal-count">{computerLog.length} 个动作</span>
+        <span class="flex-sp"></span>
+        <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={closeComputerPanel}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
       </div>
       <div class="computer-body">
         <div class="computer-log">
@@ -10130,7 +10302,6 @@
                 <!-- 截图条目：默认只留一行字，点开才加载这张图（不常驻） -->
                 <button
                   class="computer-log-row shot"
-                  class:last={i === 0}
                   on:click={() => toggleComputerShot(i)}
                   title={computerOpenShots[i] ? '收起截图' : '展开看这张截图'}
                 >
@@ -10146,7 +10317,7 @@
                   />
                 {/if}
               {:else}
-                <div class="computer-log-row" class:last={i === 0}>{a}</div>
+                <div class="computer-log-row">{a}</div>
               {/if}
             </div>
           {:else}
@@ -10165,6 +10336,9 @@
     if (resolve) resolve(e.detail);
   }}
 />
+{#if pluginMakerOpen}
+  <PluginMakerModal onCreate={createPluginSession} on:close={() => (pluginMakerOpen = false)} />
+{/if}
 
 <ModelPicker
     open={modelModalOpen}
@@ -10177,32 +10351,43 @@
   />
 
 <ImagePreview src={previewImageModal} on:close={() => (previewImageModal = null)} />
-<!-- 输入框附件预览（2026-11-10）：图片/音视频浮层直看，文档给系统程序打开 -->
-<AttachmentPreview
-  att={attPreview}
-  err={attPreviewErr}
-  on:close={() => (attPreview = null)}
-  on:open-external={(e) => openAttachmentExternal(e.detail)}
-/>
 
 {#if statsModal}
-  <!-- 消息信息卡（2026-10-26）：这条回复从哪来、多快、多少 token -->
+  <!-- 输出数据（2026-10-26）：这条回复从哪来、多快、多少 token -->
   <div class="modal-backdrop" on:click={() => (statsModal = null)}>
     <div class="modal stats-modal" on:click|stopPropagation>
       <div class="modal-head">
-        <b>这条回复的信息</b>
-        <button class="btn ghost" on:click={() => (statsModal = null)}>关闭</button>
+        <b>输出数据</b>
+        <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={() => (statsModal = null)}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
       </div>
-      <div class="stats-grid">
-        <span>模型</span><b>{statsModal.stats?.model || '—'}</b>
-        <span>来源配置</span><b>{statsModal.stats?.config || '—'}</b>
-        <span>供应商</span><b>{statsModal.stats?.provider_id || '—'}</b>
-        <span>首 token 延迟</span><b>{fmtMs(statsModal.stats?.ttft_ms)}</b>
-        <span>输出耗时</span><b title="首包到达 → 本次输出结束（含思考与工具参数）">{fmtMs(statsModal.stats?.decode_ms)}</b>
-        <span>输出速度</span><b title="输出 tokens ÷ 输出耗时（同一口径，含思考与工具参数）">{statsModal.stats?.completion_tokens && statsModal.stats?.decode_ms ? (statsModal.stats.completion_tokens / (statsModal.stats.decode_ms / 1000)).toFixed(1) + ' tokens/秒' : '—'}</b>
-        <span>输入 tokens</span><b>{statsModal.stats?.prompt_tokens ?? '—'}</b>
-        <span>输出 tokens</span><b>{statsModal.stats?.completion_tokens ?? '—'}</b>
-        <span>缓存输入</span><b>{statsModal.stats?.cached_tokens ?? '—'}{statsModal.stats?.prompt_tokens > 0 && statsModal.stats?.cached_tokens != null ? `（命中 ${((statsModal.stats.cached_tokens / statsModal.stats.prompt_tokens) * 100).toFixed(1)}%）` : ''}</b>
+      <div class="stats-body">
+        <div class="stats-sec">
+          <div class="stats-sec-title">模型与来源</div>
+          <div class="stats-box">
+            <div class="stats-row"><span class="stats-k">模型</span><span class="stats-v">{statsModal.stats?.model || '—'}</span></div>
+            <div class="stats-row"><span class="stats-k">来源配置</span><span class="stats-v">{statsModal.stats?.config || '—'}</span></div>
+            <div class="stats-row"><span class="stats-k">供应商</span><span class="stats-v">{statsModal.stats?.provider_id || '—'}</span></div>
+          </div>
+        </div>
+        <div class="stats-sec">
+          <div class="stats-sec-title">Token 用量</div>
+          <div class="stats-box">
+            <div class="stats-row"><span class="stats-k">输入</span><span class="stats-v">{fmtTokUnit(statsModal.stats?.prompt_tokens)}</span></div>
+            <div class="stats-row"><span class="stats-k">输出</span><span class="stats-v">{fmtTokUnit(statsModal.stats?.completion_tokens)}</span></div>
+            <div class="stats-row"><span class="stats-k">缓存输入</span><span class="stats-v">{fmtTokUnit(statsModal.stats?.cached_tokens)}</span></div>
+          </div>
+        </div>
+        <div class="stats-sec">
+          <div class="stats-sec-title">其他</div>
+          <div class="stats-box">
+            <div class="stats-row"><span class="stats-k">首 token 延迟</span><span class="stats-v">{fmtMs(statsModal.stats?.ttft_ms)}</span></div>
+            <div class="stats-row"><span class="stats-k">输出耗时</span><span class="stats-v" title="首包到达 → 本次输出结束（含思考与工具参数）">{fmtMs(statsModal.stats?.decode_ms)}</span></div>
+            <div class="stats-row"><span class="stats-k">输出速度</span><span class="stats-v" title="输出 tokens ÷ 输出耗时（同一口径，含思考与工具参数）">{statsModal.stats?.completion_tokens && statsModal.stats?.decode_ms ? (statsModal.stats.completion_tokens / (statsModal.stats.decode_ms / 1000)).toFixed(1) + ' tps' : '—'}</span></div>
+            <div class="stats-row"><span class="stats-k">缓存命中率</span><span class="stats-v">{statsModal.stats?.prompt_tokens > 0 && statsModal.stats?.cached_tokens != null ? ((statsModal.stats.cached_tokens / statsModal.stats.prompt_tokens) * 100).toFixed(1) + '%' : '—'}</span></div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -10212,6 +10397,8 @@
   <!-- 记忆库星云：光点 = 会话；搜索 = 向量检索过滤 -->
   <Galaxy currentSessionId={currentSessionId || ''} on:close={() => (galaxyOpen = false)} on:open={openSessionFromGalaxy} />
 {/if}
+
+</div>
 
 <style>
 
@@ -10240,31 +10427,29 @@
     background: transparent;
   }
   :global(body.has-wallpaper) .chat-head {
-    background: color-mix(in srgb, var(--g1) 62%, transparent);
+    background: color-mix(in srgb, var(--g1) 80%, transparent);
     border-bottom-color: color-mix(in srgb, var(--g4) 30%, transparent);
   }
   /* 消息流内的深色面全部转半透明：88% 实色在壁纸上就是一块黑，用户 CSS 想盖也因为
      规则分散（.process/.cp-bar/...）而显得"去不掉"，这里统一收口 */
   :global(body.has-wallpaper) :global(.asst-bubble) {
-    background: color-mix(in srgb, var(--g1) 72%, transparent);
+    background: color-mix(in srgb, var(--g1) 80%, transparent);
     border-color: color-mix(in srgb, var(--g2) 50%, transparent);
   }
-  /* 输入框外壳已统一用 --glass-float（92%），壁纸下不再单独降透明度 */
-  :global(body.has-wallpaper) :global(.process),
-  :global(body.has-wallpaper) :global(.tool-detail),
+  /* 壁纸下只有审批卡保留半透明底；过程块/工具详情走无背景口径，不在这里刷底 */
   :global(body.has-wallpaper) :global(.approval-box) {
-    background: color-mix(in srgb, var(--g1) 66%, transparent);
+    background: color-mix(in srgb, var(--g1) 80%, transparent);
     border-color: color-mix(in srgb, var(--g3) 50%, transparent);
   }
-  /* 上下文明细卡是浮层，跟模型/思考下拉同一块浮层底（--glass-float 92%）：
+  /* 上下文明细卡是浮层，跟模型/思考下拉同一块浮层底（--glass-float 80%）：
      之前被并进上面这组 66% 的正文面板，壁纸下比旁边的下拉透一大截（2026-11-25 用户实锤） */
   /* 右侧产物/预览面板：整块 g0 实色，之前漏了壁纸半透明，表现为"改了内部元素透明度还是黑" */
   :global(body.has-wallpaper) .right-panel {
-    background: color-mix(in srgb, var(--g0) 60%, transparent);
+    background: color-mix(in srgb, var(--g0) 80%, transparent);
     border-left-color: color-mix(in srgb, var(--g4) 30%, transparent);
   }
   :global(body.has-wallpaper) :global(.rp-preview) {
-    background: color-mix(in srgb, var(--g1) 66%, transparent);
+    background: color-mix(in srgb, var(--g1) 80%, transparent);
     border-color: color-mix(in srgb, var(--g3) 50%, transparent);
   }
   /* 侧栏收起时展开按钮浮在左上角，标题要让位，否则两者叠在一起 */
@@ -10289,7 +10474,7 @@
   }
   .sidebar-restore:hover {
     color: var(--g7);
-    background: var(--g2);
+    background: transparent;
   }
   .sidebar-restore svg {
     width: 20px;
@@ -10313,7 +10498,7 @@
     justify-content: center;
     border: 2px dashed color-mix(in srgb, var(--g5) 70%, transparent);
     border-radius: 14px;
-    background: color-mix(in srgb, var(--g1) 76%, transparent);
+    background: color-mix(in srgb, var(--g1) 80%, transparent);
     color: var(--g7);
     font-size: 15px;
     pointer-events: none;
@@ -10550,7 +10735,7 @@
   }
   .rp-tabs button:hover {
     color: var(--g7);
-    background: var(--veil);
+    background: transparent;
   }
   .rp-tabs button.active {
     /* 页签激活（2026-11-12 选中口径统一）：背景高亮口径铺 --sel-bg；文字高亮口径
@@ -10628,7 +10813,7 @@
   }
   .rp-tab .rp-tab-x:hover {
     color: var(--g7);
-    background: var(--g3);
+    background: transparent;
   }
   /* 网页标签页式描边（2026-11-22）——**只作用于文字高亮口径**（:not([data-sel=bg])）：
      背景高亮口径维持原样（激活铺 --sel-bg、悬浮铺 veil、无描边），两种口径各自成立。
@@ -10681,7 +10866,7 @@
     white-space: nowrap;
   }
   .rp-add-menu button:hover {
-    background: var(--g3);
+    background: transparent;
     color: var(--g7);
   }
   .rp-add-menu svg {
@@ -10700,7 +10885,10 @@
     flex-direction: column;
     flex: 1;
     min-height: 0;
+    min-width: 0;
     overflow-y: auto;
+    /* 横向滚动只留给预览里的内容容器（xlsx/pptx 等），外层不再出第二条横滑杆 */
+    overflow-x: hidden;
   }
   .rp-pane.hidden {
     display: none;
@@ -10748,7 +10936,7 @@
     cursor: pointer;
   }
   .rp-open-row:hover {
-    background: var(--g2);
+    background: transparent;
     color: var(--g7);
     border-color: var(--g4);
   }
@@ -10768,12 +10956,14 @@
   }
   .rp-refresh:hover {
     color: var(--g7);
-    background: var(--g2);
+    background: transparent;
   }
   .rp-body {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 8px;
     display: flex;
     flex-direction: column;
@@ -10815,7 +11005,7 @@
     z-index: 200; /* 盖过设置弹窗（z-20）等一切浮层 */
     width: 270px;
     box-sizing: border-box; /* max-height 必须把 padding/border 一起算进去，否则底部会溢出视口 */
-    background: color-mix(in srgb, var(--g2) 92%, transparent);
+    background: color-mix(in srgb, var(--g2) 80%, transparent);
     border: 1px solid var(--g5);
     border-radius: 10px;
     padding: 10px;
@@ -10836,7 +11026,7 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
-    scrollbar-color: var(--g4) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
     padding-right: 2px;
   }
   .micro-foot {
@@ -10881,6 +11071,30 @@
     border-radius: 5px;
     background: transparent;
     cursor: pointer;
+  }
+  .micro-row .micro-swatch {
+    width: 34px;
+    height: 24px;
+    flex: none;
+    border-radius: 5px;
+    border: 1px solid var(--g3);
+    background: var(--g2);
+  }
+  .micro-row .micro-hex {
+    width: 82px;
+    flex: none;
+    background: var(--g1);
+    color: var(--g7);
+    border: 1px solid var(--g3);
+    border-radius: 5px;
+    padding: 3px 6px;
+    font-family: Consolas, monospace;
+    font-size: 11px;
+    text-transform: none;
+  }
+  .micro-row .micro-hex:focus {
+    outline: none;
+    border-color: var(--g6);
   }
   .micro-row input[type='range'] {
     flex: 1;
@@ -10954,6 +11168,9 @@
   .chat-body {
     flex: 1;
     overflow-y: auto;
+    /* 2026-12-04 用户：输入框与正文左边界对齐——滚动条槽常驻，消息列宽永远扣 15px，
+       输入框按同一列宽定位，不会因为有没有滚动条左右跳 */
+    scrollbar-gutter: stable;
     padding: 20px 0 170px; /* 底部留出悬浮输入框 + 改动条的高度，最后一条消息不被遮挡 */
     /* 长会话性能（2026-10-07 真机实测：7000+ 条消息的会话，拖侧栏调宽每帧 120ms+，
        卡成一帧一顿）：这里**不能**用 flex 列——flex 子项不认 contain-intrinsic-size，
@@ -11165,10 +11382,11 @@
   }
   /* {@html} 注入的 span 不带作用域类，必须 :global（同入下输入框浮层那个坑） */
   :global(.user-text .ref) {
-    /* 引用高亮回橙色（2026-11-12 用户：怎么变成白色了；11-11 统一描边那轮被改成白字） */
-    color: var(--brand-text);
+    /* 引用高亮走独立的 --ref-fg（{@html} 的 span 不带作用域类）
+       2026-12-06 橙转蓝：原暖橙改为蓝 */
+    color: var(--ref-fg);
     text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--brand-text) 45%, transparent);
+    text-decoration-color: color-mix(in srgb, var(--ref-fg) 45%, transparent);
     text-underline-offset: 2px;
   }
   /* 2026-10-30 排版重做：正文是主角——15px/1.78 的阅读节奏，标题/列表/代码块
@@ -11251,7 +11469,7 @@
     cursor: pointer;
   }
   :global(.content .md-copy:hover) {
-    background: var(--veil);
+    background: transparent;
     color: var(--g7);
   }
   :global(.content .md-pre) {
@@ -11449,7 +11667,7 @@
     white-space: nowrap;
   }
   :global(.msg-act:hover) {
-    background: var(--g2);
+    background: transparent;
     color: var(--g7);
   }
   :global(.msg-act svg) {
@@ -11468,11 +11686,25 @@
     flex-shrink: 0;
   }
   :global(.msg-check input) {
+    appearance: none;
+    -webkit-appearance: none;
     width: 15px;
     height: 15px;
+    margin: 0;
+    border: 1px solid var(--g5);
+    border-radius: 3px;
+    background: transparent;
     cursor: pointer;
     /* 整行点击负责勾选：复选框只做指示，避免 label/change + 行 click 双触发 */
     pointer-events: none;
+  }
+  :global(.msg-check input:checked) {
+    border-color: var(--g5);
+    background-color: transparent;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6' fill='none' stroke='%238a8a8a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 10px 10px;
   }
   .select-bar {
     display: flex;
@@ -11480,32 +11712,79 @@
     gap: 10px;
     padding: 8px 24px;
     border-top: 1px solid var(--g2);
-    background: var(--glass-chrome);
+    background: transparent;
     font-size: 12.5px;
     color: var(--g6);
   }
   .select-flex {
     flex: 1;
   }
+  .select-del {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--tint-red-fg);
+  }
+  .select-del svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
   .stats-modal {
-    width: min(430px, 92vw);
+    width: min(460px, 92vw);
   }
-  .stats-grid {
-    display: grid;
-    grid-template-columns: 108px 1fr;
-    gap: 9px 14px;
-    padding: 14px 4px 6px;
+  .stats-body {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+    padding: 2px 0 0;
+  }
+  .stats-sec {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .stats-sec-title {
     font-size: 13px;
-    align-content: start;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--g6);
   }
-  .stats-grid > span {
-    color: var(--g4);
+  .stats-box {
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 10px;
+    overflow: hidden;
   }
-  .stats-grid > b {
+  .stats-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 9px 12px;
+    position: relative;
+  }
+  .stats-row + .stats-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    height: 1px;
+    background: var(--settings-nav-line);
+  }
+  .stats-k {
+    flex: none;
+    font-size: 13px;
     color: var(--g7);
-    font-weight: 500;
-    word-break: break-all;
+  }
+  .stats-v {
+    min-width: 0;
+    text-align: right;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--g7);
     font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
   }
   :global(.error-bubble) {
     background: var(--tint-red-bg);
@@ -11550,7 +11829,7 @@
     animation: compact-pulse 1.6s ease-in-out infinite;
   }
   :global(.compact-divider.failed) {
-    color: var(--warn, #c98a4b);
+    color: var(--warn, #e6c84a);
   }
   /* 失败行的「重试」按钮：清服务端暂停标记，下轮收尾再试（2026-11-10） */
   :global(.compact-divider .compact-retry) {
@@ -11595,26 +11874,28 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--brand);
+    /* 2026-12-04 用户：正在工作/过程进行中的呼吸点用蓝色 */
+    background: #7aa6ff;
     flex: none;
     animation: live-pulse 1.6s ease-out infinite;
   }
   @keyframes live-pulse {
     0% {
-      box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 55%, transparent);
+      box-shadow: 0 0 0 0 color-mix(in srgb, #7aa6ff 55%, transparent);
     }
     70% {
-      box-shadow: 0 0 0 6px color-mix(in srgb, var(--brand) 0%, transparent);
+      box-shadow: 0 0 0 6px color-mix(in srgb, #7aa6ff 0%, transparent);
     }
     100% {
-      box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 0%, transparent);
+      box-shadow: 0 0 0 0 color-mix(in srgb, #7aa6ff 0%, transparent);
     }
   }
   :global(.process) {
     margin: 8px 0 12px;
     border: 1px solid var(--g2);
     border-radius: 10px;
-    background: color-mix(in srgb, var(--g2) 52%, transparent);
+    /* 2026-12-04 用户：Pawch 走无背景模式，过程块只留描边 */
+    background: transparent;
     overflow: hidden;
   }
   :global(.process.live) {
@@ -11636,7 +11917,7 @@
     user-select: none;
   }
   :global(.process-head:hover) {
-    background: color-mix(in srgb, var(--g3) 45%, transparent);
+    background: transparent;
     color: var(--g7);
   }
   /* 纯问答轮的同行样式（无过程可展开）：长得和过程行一样，只是不可点、无悬停反馈 */
@@ -11724,10 +12005,7 @@
     transform: rotate(180deg);
   }
   :global(.think-live) {
-    padding: 0 5px;
-    border-radius: 4px;
-    background: color-mix(in srgb, var(--brand) 12%, transparent);
-    color: var(--brand-text);
+    color: var(--think-live-fg);
     font-size: 10.5px;
   }
   /* 流式期间封顶 240px（不随吐字跳变）；读完后超长封顶 280。
@@ -11768,14 +12046,14 @@
     height: 13px;
   }
   :global(.think-jump:hover) {
-    background: var(--g3);
+    background: transparent;
   }
   /* —— 工具行：一行一个动作，点开才是参数/结果 —— */
   :global(.tool-item) {
     border-radius: 7px;
   }
   :global(.tool-item:hover) {
-    background: color-mix(in srgb, var(--g3) 30%, transparent);
+    background: transparent;
   }
   :global(.tool-row) {
     display: flex;
@@ -11792,7 +12070,7 @@
     border-radius: 7px;
   }
   :global(.tool-row:hover) {
-    background: color-mix(in srgb, var(--g3) 34%, transparent);
+    background: transparent;
   }
   :global(.tool-ico) {
     display: grid;
@@ -11927,7 +12205,8 @@
     padding: 8px 10px;
     border: 1px solid var(--g2);
     border-radius: 8px;
-    background: color-mix(in srgb, var(--g1) 70%, transparent);
+    /* 2026-12-06 用户：展开工具详情也不铺底，只留描边 */
+    background: transparent;
   }
   :global(.tool-sec) {
     position: relative;
@@ -11977,7 +12256,7 @@
     height: 12px;
   }
   :global(.tool-jump:hover) {
-    background: var(--g3);
+    background: transparent;
   }
   :global(.tool-wait) {
     font-size: 11.5px;
@@ -11985,7 +12264,7 @@
   }
   /* 审批卡（2026-11-03 重塑：跟随柔和主题，不再红框警示——严重度由档位徽章自己说话） */
   :global(.approval-box) {
-    background: color-mix(in srgb, var(--g1) 70%, transparent);
+    background: color-mix(in srgb, var(--g1) 80%, transparent);
     border: 1px solid var(--g3);
     border-left: 2px solid var(--g5);
     border-radius: 10px;
@@ -12116,7 +12395,7 @@
     align-self: flex-start;
   }
   :global(.msg-att-file-act:hover) {
-    background: color-mix(in srgb, var(--veil) 70%, var(--tint-blue-fg) 8%);
+    background: transparent;
   }
 
   /* 基线陈旧警告（顶层目录被挪走造成的幽灵删除）：与 git-missing-note 同一只警示色，不带底边——它挂在清单上方，不是把横幅顶掉 */
@@ -12159,60 +12438,31 @@
     cursor: pointer;
   }
   .rv-menu button:hover {
-    background: var(--g3);
+    background: transparent;
   }
   .rv-menu-sep {
     height: 1px;
     margin: 4px 6px;
     background: var(--g3);
   }
-  /* —— 子代理（2026-10-20 第 2 轮；主区实时条 + 居中小弹窗，不落侧边栏）—— */
-  .subagent-strip {
-    margin: 0 16px 8px;
-    padding: 7px 10px;
-    background: var(--g2);
-    border: 1px solid var(--g3);
-    border-radius: 8px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-  }
-  .subagent-strip-open {
-    flex: 1;
-    min-width: 0;
-    text-align: left;
-    background: none;
-    border: 0;
-    padding: 0;
-    color: var(--g6);
-    font: inherit;
-    cursor: pointer;
-  }
-  .subagent-strip-open:hover {
-    color: var(--g7);
-  }
-  .subagent-strip-title {
-    font-weight: 600;
-  }
-  .subagent-strip .chip-x {
-    flex: none;
-    padding: 2px 4px;
-  }
-  .subagent-chiprow {
+  /* —— 子代理（2026-10-20 第 2 轮；主区圆胶囊 + 居中小弹窗，不落侧边栏）—— */
+  .strip-chiprow {
     display: flex;
     justify-content: center;
+    align-items: center;
+    gap: 8px;
     padding: 0 16px 6px;
   }
   /* 可收起的 chip：整颗是一枚胶囊，左边按钮开面板、右边 × 收起 */
   .chip-pill {
     display: inline-flex;
     align-items: center;
-    background: var(--g2);
+    background: transparent;
     border: 1px solid var(--g3);
     border-radius: 999px;
   }
-  .chip-pill .subagent-chip {
+  .chip-pill .subagent-chip,
+  .chip-pill .computer-chip {
     background: transparent;
     border: 0;
     padding-right: 4px;
@@ -12225,12 +12475,16 @@
     line-height: 1;
     padding: 2px 9px 2px 0;
     cursor: pointer;
+    /* × 字形视觉中心偏上 1px，往下降一点和胶囊里的文字对齐 */
+    position: relative;
+    top: 1px;
   }
   .chip-x:hover {
     color: var(--tint-red-fg);
   }
-  .subagent-chip {
-    background: var(--g2);
+  .subagent-chip,
+  .computer-chip {
+    background: transparent;
     border: 1px solid var(--g3);
     border-radius: 999px;
     color: var(--g6);
@@ -12238,7 +12492,8 @@
     padding: 2px 10px;
     cursor: pointer;
   }
-  .subagent-chip:hover {
+  .subagent-chip:hover,
+  .computer-chip:hover {
     color: var(--tint-blue-fg);
     border-color: var(--tint-blue-fg);
   }
@@ -12248,39 +12503,33 @@
     border-radius: 4px;
     font-size: 11px;
   }
+  /* 状态只用文字颜色区分，不铺底色（完成/进行中尤其不要背景块） */
   .subagent-badge.queued {
-    background: var(--g3);
-    color: var(--tint-amber-fg, #d4a017);
+    color: var(--tint-amber-fg, #e6c84a);
   }
   .subagent-badge:global(.running) {
-    background: var(--g3);
     color: var(--tint-blue-fg);
   }
   .subagent-badge.done {
-    background: var(--tint-green-bg);
     color: var(--tint-green-fg);
   }
   .subagent-badge.cancelled {
-    background: var(--g3);
     color: var(--g5);
   }
   .subagent-badge.timeout,
   .subagent-badge.error {
-    background: var(--tint-red-bg);
     color: var(--tint-red-fg);
   }
   .subagent-label {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--g6);
+    color: var(--g7);
   }
   .subagent-modal {
-    min-width: 460px;
-    max-width: 640px;
+    width: min(560px, 92vw);
   }
   .subagent-modal-count {
-    margin-left: auto;
     font-size: 12px;
     font-weight: 400;
     color: var(--g5);
@@ -12288,23 +12537,25 @@
   .subagent-list {
     max-height: 55vh;
     overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 10px;
   }
   .subagent-empty {
     color: var(--g5);
     font-size: 12px;
     line-height: 1.7;
-    padding: 8px 2px;
+    padding: 16px 12px;
+    text-align: center;
   }
   .subagent-item {
-    border: 1px solid var(--g3);
-    border-radius: 8px;
-    padding: 8px 10px;
+    padding: 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 3px;
+    position: relative;
+  }
+  .subagent-item + .subagent-item {
+    border-top: 1px solid var(--settings-nav-line);
   }
   .subagent-item-head {
     display: flex;
@@ -12337,10 +12588,10 @@
   .subagent-item-open {
     margin-left: auto;
     background: none;
-    border: 1px solid var(--g4);
-    border-radius: 5px;
-    font-size: 11px;
-    padding: 2px 8px;
+    border: 0;
+    border-radius: 0;
+    font-size: 11.5px;
+    padding: 0;
     cursor: pointer;
     color: var(--g6);
   }
@@ -12353,51 +12604,8 @@
     border-color: var(--tint-blue-fg);
   }
   /* —— 操作电脑（2026-10-20 第 4 轮；同子代理纪律：主区、不落侧边栏）—— */
-  .computer-strip {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-    padding: 7px 10px;
-    margin: 0 16px 8px;
-    background: var(--g2);
-    border: 1px solid var(--g3);
-    border-radius: 8px;
-  }
-  /* 有任务清单时清单卡片变高：条子额外上移，别贴着清单顶部 */
-  .computer-strip.with-todo {
-    margin-bottom: 16px;
-  }
-  .computer-badge {
-    flex: none;
-    padding: 1px 6px;
-    border-radius: 4px;
-    font-size: 11px;
-    background: var(--g3);
-    color: var(--tint-blue-fg);
-  }
-  .computer-action {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--g6);
-  }
-  .computer-strip-more {
-    margin-left: auto;
-    flex: none;
-    background: none;
-    border: none;
-    color: var(--tint-blue-fg);
-    font-size: 12px;
-    cursor: pointer;
-    padding: 2px 4px;
-  }
-  .computer-strip-more:hover {
-    text-decoration: underline;
-  }
   .computer-modal {
-    min-width: 640px;
-    max-width: 860px;
+    width: min(640px, 92vw);
   }
   /* —— 多文件夹项目管理弹窗 —— */
   .folders-modal {
@@ -12414,9 +12622,10 @@
     align-items: center;
     gap: 10px;
     padding: 8px 10px;
-    border: 1px solid var(--g3);
+    /* 2026-12-03 用户要求：文件夹框去背景、只留边框 */
+    border: 1px solid var(--g4);
     border-radius: 8px;
-    background: var(--g1);
+    background: transparent;
   }
   .folders-row > svg {
     width: 17px;
@@ -12429,7 +12638,7 @@
     min-width: 0;
   }
   .folders-info b {
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--g7);
   }
   .folders-path {
@@ -12466,7 +12675,7 @@
     flex: none;
   }
   .row-btn:hover {
-    background: var(--g2);
+    background: transparent;
     color: var(--g7);
   }
   .row-btn svg {
@@ -12501,28 +12710,29 @@
   .computer-log {
     max-height: 50vh;
     overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 10px;
   }
   .computer-log-item {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+  }
+  .computer-log-item + .computer-log-item {
+    border-top: 1px solid var(--settings-nav-line);
   }
   .computer-log-row {
-    font-size: 11px;
-    color: var(--g6);
-    font-family: Consolas, monospace;
-    padding: 4px 6px;
-    background: var(--g2);
-    border-radius: 5px;
+    font-size: 13px;
+    color: var(--g7);
+    font-family: inherit;
+    padding: 9px 12px;
+    background: transparent;
+    border-radius: 0;
     word-break: break-all;
     text-align: left;
     border: none;
     cursor: default;
   }
-  /* 截图条目可点（展开/收起）；最后一次操作描个高亮边，一眼看到最新的 */
+  /* 截图条目可点（展开/收起） */
   .computer-log-row.shot {
     cursor: pointer;
     display: flex;
@@ -12530,10 +12740,6 @@
     align-items: baseline;
   }
   .computer-log-row.shot:hover {
-    color: var(--g7);
-  }
-  .computer-log-row.last {
-    border: 1px solid var(--g5);
     color: var(--g7);
   }
   .clr-text {
@@ -12564,34 +12770,60 @@
     /* 左右各让 14px（输入框离侧边栏/边缘左右间隔对称）；
        右侧 14px 同时给聊天区滚动条留位——输入框是悬浮层，滑条从背后穿过 */
     left: 14px;
-    right: 14px;
+    /* 右侧 14 + 15（对话区滚动条槽）= 输入框与消息正文同一条中线 */
+    right: 29px;
     z-index: 5;
     padding: 12px 0 16px;
     background: transparent;
     pointer-events: none; /* 空白区域点击穿透到底下的消息 */
   }
+  /* 能力弹窗开着时抬升输入区层级，避免回到底部按钮(6)等小浮层压到弹窗遮罩上 */
+  .chat-input.ability-open {
+    z-index: 30;
+  }
+  /* 2026-12-04 用户：输入框保持透明，但上滑的消息不能直接透到框里和文字叠在一起。
+     在输入区背后垫一层「向上淡出」的页面底色（浅色白/深色 #1b），消息滚到底部先淡掉。 */
+  .chat-input::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -36px;
+    bottom: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      to top,
+      var(--g1) 0%,
+      var(--g1) 68%,
+      color-mix(in srgb, var(--g1) 70%, transparent) 86%,
+      transparent 100%
+    );
+  }
   .chat-input > * {
     pointer-events: auto;
+    /* 压在底部淡出层之上（否则淡出层会盖住输入框里的字） */
+    position: relative;
+    z-index: 1;
     width: 100%;
-    max-width: 880px;
+    max-width: 820px;
     margin-left: auto;
     margin-right: auto;
-    padding-left: 24px;
-    padding-right: 24px;
+    padding-left: 0;
+    padding-right: 0;
     box-sizing: border-box;
   }
   .composer {
-    /* 输入框外壳跟菜单/上下文明细卡同一档浮层玻璃（2026-11-27）：原来是 55%，
-       壁纸下比周围的卡片透一大截；统一到 --glass-float 92% 不再单独调 */
-    background: var(--glass-float);
-    border: 1.5px solid var(--g3);
+    /* 2026-12-04 用户：输入框背景全透明、描边 3px
+       左右 15px = 消息正文的 24px 内边距 − 3px 边框 − 6px 输入区文字内边距 */
+    background: transparent;
+    border: 3px solid var(--g4);
     border-radius: 16px;
-    padding: 6px 12px 10px;
+    padding: 6px 15px 10px;
     transition: border-color 0.15s, box-shadow 0.15s;
     box-shadow: none;
   }
   .composer:focus-within {
-    border-color: var(--g6);
+    /* 2026-12-04 用户：选中态不再加/换描边 */
     box-shadow: none;
   }
   /* 编辑并重发：输入框顶部的「正在编辑」条 */
@@ -12630,26 +12862,30 @@
   .composer-edit-cancel:hover {
     background: color-mix(in srgb, var(--brand-text) 12%, transparent);
   }
-  /* @ 弹窗的 对话/文件 页签 */
+  /* @ 弹窗的 对话/文件 页签：一整个外框，选中只提亮文字，不铺底色 */
   .ctx-tabs {
-    display: flex;
-    gap: 6px;
-    margin-bottom: 8px;
+    display: inline-flex;
+    align-self: flex-start;
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 7px;
+    overflow: hidden;
+    margin-bottom: 0;
   }
   .ctx-tab {
-    border: 1px solid var(--g3);
+    border: 0;
     background: transparent;
-    color: var(--g6);
-    border-radius: 999px;
+    color: var(--g5);
+    border-radius: 0;
     padding: 4px 14px;
     font-size: 12.5px;
     cursor: pointer;
   }
+  .ctx-tab + .ctx-tab {
+    border-left: 1px solid var(--settings-nav-line);
+  }
   .ctx-tab.active {
-    /* 选中口径（2026-12-02 两态）：文字高亮=橙字+浅橙描边；底色模式描边置空铺 --sel-bg */
-    background: var(--sel-bg);
-    color: var(--sel-fg);
-    border-color: var(--sel-line);
+    background: transparent;
+    color: var(--g7);
     font-weight: 600;
   }
   /* 对话行：块级上下两行——标题一行（超长省略），
@@ -12665,7 +12901,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 1.45;
   }
   .ctx-conv-ts {
@@ -12699,45 +12935,63 @@
   }
   /* 插件行 ▾ 箭头 + 展开后的技能子项（2026-10-02） */
   .ctx-modal {
-    width: 620px;
+    width: min(600px, 92vw);
     height: 70vh;
     display: flex;
     flex-direction: column;
     gap: 10px;
+    /* 浅色下弹窗描边要黑，别用近白的 --g3 */
+    border-color: #1a1a1a;
+  }
+  :global([data-theme='dark']) .ctx-modal {
+    border-color: var(--g4);
+  }
+  .ctx-search-box {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 32px;
+    padding: 0 9px;
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 8px;
+    color: var(--g5);
+  }
+  .ctx-search-box:focus-within {
+    border-color: var(--g6);
+  }
+  .ctx-search-box svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
   }
   .ctx-search {
-    /* 与弹窗同色：透明底（2026-11-12 用户：搜索框颜色要和旁边一样），
-     * 之前 var(--g1) 在浅色下近纯白，跟奶油底弹窗割裂 */
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
     background: transparent;
     color: var(--g7);
-    border: 1px solid var(--g3);
-    border-radius: 8px;
-    padding: 8px 10px;
     font-size: 13px;
     outline: none;
-  }
-  .ctx-search:focus {
-    border-color: var(--g6);
   }
   .ctx-file-list {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 10px;
   }
   .ctx-file {
     display: block;
     width: 100%;
     text-align: left;
-    padding: 7px 10px;
-    border: none;
-    border-radius: 6px;
+    padding: 9px 12px;
+    border: 0;
+    border-radius: 0;
     background: transparent;
-    color: var(--g6);
+    color: var(--g7);
     font-family: Consolas, monospace;
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 1.5;
     cursor: pointer;
     /* flex 列容器里 overflow:hidden 的子项自动最小尺寸归零，会把行压成一条
@@ -12746,6 +13000,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    position: relative;
+  }
+  .ctx-file + .ctx-file::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    height: 1px;
+    background: var(--settings-nav-line);
   }
   /* 「添加上下文 → 文件」行首的 @ 标记：与能力菜单的 / 标记同口径 */
   .ctx-file-at {
@@ -12755,7 +13019,7 @@
   }
   /* 对话行用正文字体（列表是会话标题不是代码路径） */
   .ctx-file:hover {
-    background: var(--g2);
+    background: transparent;
     color: var(--g7);
   }
   .menu-empty {
@@ -12769,9 +13033,23 @@
     max-width: 94vw;
     /* 固定高度：所有设置页统一窗口大小（以最高的「模型配置」页为准），短页留白，内容区自行滚动 */
     height: 85vh;
-    /* 设置是大面积正文面板，背后聊天文字在 92% 玻璃下会透成一层「阴影」；
-       收到 96%（与弹窗 97% 同口径），只留一点透感，不再干扰阅读 */
-    background: color-mix(in srgb, var(--g2) 96%, transparent);
+    /* 2026-12-06 用户：全部面层统一 80% */
+    background: color-mix(in srgb, var(--g2) 80%, transparent);
+  }
+  /* 设置面板右上角关闭：保留 1.5px 描边，只把「关闭」文字换成叉号 */
+  .modal-x {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    line-height: 0;
+  }
+  .modal-x svg {
+    width: 14px;
+    height: 14px;
   }
   /* 设置弹窗统一「描边无底色」v2（2026-11-11 用户复审定稿）：
      全部按钮/输入框透明底+灰描边——主按钮也不加橙（只保留字重），品牌橙不进设置弹窗；
@@ -12880,20 +13158,12 @@
     border-color: var(--g5);
   }
   .settings-modal :global(.model-card.cur .model-name) {
-    color: var(--g7);
+    /* 当前模型名字用模型高亮色（原金色，2026-12-06 改蓝） */
+    color: var(--model-cur);
     font-weight: 600;
   }
   .settings-modal :global(.act.on) {
     background: transparent;
-    color: var(--g7);
-  }
-  .settings-modal :global(.use-current) {
-    border-color: var(--g3);
-    color: var(--g6);
-  }
-  .settings-modal :global(.use-current:hover) {
-    background: transparent;
-    border-color: var(--g5);
     color: var(--g7);
   }
   .settings-body {
@@ -12920,7 +13190,8 @@
     font-size: 13px;
   }
   .settings-nav button:hover {
-    background: var(--g2);
+    /* 2026-12-04 用户：hover 不再铺白底，只提亮文字 */
+    background: transparent;
     color: var(--g7);
   }
   .settings-nav button.active {
@@ -12929,7 +13200,8 @@
     background: var(--sel-bg);
     color: var(--sel-fg);
     font-weight: 600;
-    box-shadow: inset 0 0 0 1px var(--sel-line-soft);
+    /* 2026-12-05 用户：导航块描边改中性色，深 #454545 / 浅 #b8b8b8，1.5px 不变 */
+    box-shadow: inset 0 0 0 1.5px var(--settings-nav-line);
   }
   .settings-content {
     flex: 1;

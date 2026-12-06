@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub struct Skill {
     pub name: String,
     pub description: String,
-    /// "project"（工作区 skills/）| "global"（应用根 skills/）| "plugin"（插件自带）
+    /// "global"（用户数据目录 skills/）| "builtin"（安装目录 skills/）| "plugin"（插件自带）
     pub source: String,
     pub dir: String,
     pub content: String,
@@ -27,28 +27,66 @@ pub struct Skill {
     pub enabled: bool,
 }
 
-/// 技能根目录：(路径, 来源)。项目级在前，同名时项目覆盖全局。
-/// 「全局」= **应用数据目录**下的 `skills/`（2026-11-02 起可变数据统一进数据目录）——
-/// 2026-10-02 修正：「应该保存到我们这个 agent 的 skill 目录，不是整个电脑的」。
-/// 安装目录自己的 `skills/` 继续作为**内置**根参与扫描（随包分发的技能不复制）。
+/// 技能只有两个长期根：用户（数据目录）和内置（安装目录），不再有工作区/项目级。
+/// 同名时用户技能先入清单、压过内置（顺序稳定）。
 pub fn global_skills_root() -> PathBuf {
     crate::config::data_root().join("skills")
 }
 
-/// 随包分发的内置技能根（安装目录）。与数据目录同名时数据目录优先（顺序在后覆盖）。
+/// 随包分发的内置技能根（安装目录）。
 pub fn builtin_skills_root() -> PathBuf {
     crate::config::app_root().join("skills")
 }
 
 pub fn roots() -> Vec<(PathBuf, &'static str)> {
-    let mut v = vec![(crate::tools::workspace_root().join("skills"), "project")];
     let global = global_skills_root();
     let builtin = builtin_skills_root();
-    v.push((global.clone(), "global"));
-    if builtin != global && builtin.is_dir() {
+    let mut v = vec![(global, "global")];
+    if builtin != v[0].0 && builtin.is_dir() {
         v.push((builtin, "builtin"));
     }
     v
+}
+
+/// 技能是长期资产：旧版本的 `<工作区>/skills` 统一搬到数据目录，不再按工作区扫描。
+pub fn migrate_workspace_skills() {
+    let ws = crate::tools::workspace_root().join("skills");
+    let data = global_skills_root();
+    if ws == data || !ws.is_dir() {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(&ws) else { return };
+    let mut moved = 0usize;
+    for e in rd.flatten() {
+        let src = e.path();
+        let Ok(meta) = fs::symlink_metadata(&src) else { continue };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = src.file_name() else { continue };
+        let dst = data.join(name);
+        if dst.exists() {
+            continue;
+        }
+        let _ = fs::create_dir_all(&data);
+        if fs::rename(&src, &dst).is_err() {
+            migrate_skill_dir(&src, &dst);
+            let _ = fs::remove_dir_all(&src);
+        }
+        moved += 1;
+    }
+    if moved > 0 {
+        crate::observability::try_event(
+            crate::observability::EventType::State,
+            serde_json::json!({
+                "kind": "skill.migrated",
+                "from": ws.display().to_string(),
+                "to": data.display().to_string(),
+                "count": moved,
+            }),
+        );
+        let _ = fs::remove_dir(&ws);
+    }
 }
 
 // —— 启停名单（对照插件模式 plugin::ui::set_disabled）：skills::list 每轮对话都跑，
@@ -71,18 +109,17 @@ pub fn disabled() -> Vec<String> {
         .clone()
 }
 
-/// 供 UI/索引使用：带启用位的技能列表（停用的排在后面，一眼能看出被关掉的）。
+/// 供 UI/索引使用：带启用位的技能列表。顺序固定跟磁盘扫描结果走——
+/// 2026-12-05 用户：行内开关技能时列表不能重排，关掉的留在原地。
 pub fn list_ui() -> Vec<Skill> {
     let dis = disabled();
-    let mut out: Vec<Skill> = list()
+    list()
         .into_iter()
         .map(|mut s| {
             s.enabled = !dis.contains(&s.name);
             s
         })
-        .collect();
-    out.sort_by_key(|s| !s.enabled);
-    out
+        .collect()
 }
 
 /// 解析 `---` 围栏 frontmatter，返回 (name, description, 正文)。
@@ -187,8 +224,9 @@ fn load_skill(dir: &Path, source: &str) -> Option<Skill> {
     })
 }
 
-/// 扫描全部根目录（项目覆盖同名全局）。
+/// 扫描用户 + 内置根（用户同名压过内置；旧工作区技能先迁到用户目录）。
 pub fn list() -> Vec<Skill> {
+    migrate_workspace_skills();
     let mut out: Vec<Skill> = Vec::new();
     for (root, source) in roots() {
         let Ok(rd) = fs::read_dir(&root) else {
@@ -258,7 +296,7 @@ pub fn read(name: &str) -> Result<String, String> {
     // 兼容：文件夹名与 frontmatter name 不一致时，按文件夹名兜底
     for (root, _) in roots() {
         let dir = root.join(name);
-        if let Some(s) = load_skill(&dir, "project") {
+        if let Some(s) = load_skill(&dir, "global") {
             return Ok(s.content);
         }
     }
@@ -343,7 +381,7 @@ fn find_dir(name: &str) -> Option<PathBuf> {
     }
     for (root, _) in roots() {
         let dir = root.join(name);
-        if load_skill(&dir, "project").is_some() {
+        if load_skill(&dir, "global").is_some() {
             return Some(dir);
         }
     }
@@ -382,18 +420,58 @@ fn valid_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// 保存（仅项目级）：写 `<workspace>/skills/<name>/SKILL.md`，frontmatter 由 description 生成。
+/// 保存：写用户技能根 `<data>/skills/<name>/SKILL.md`，frontmatter 由 description 生成。
 pub fn save(name: &str, description: &str, content: &str) -> Result<String, String> {
+    save_as(name, None, description, content)
+}
+
+/// 保存（可改名）：old_name 是原技能名。用户技能整目录改名；内置技能改名后落到用户技能根。
+pub fn save_as(
+    name: &str,
+    old_name: Option<&str>,
+    description: &str,
+    content: &str,
+) -> Result<String, String> {
     valid_name(name)?;
     // 描述压成单行：换行会破坏 frontmatter 结构
     let desc = description.trim().replace(['\r', '\n'], " ");
     let body = content.trim_start();
     let full = if body.starts_with("---") {
-        // 已有 frontmatter：同步其中的 description（缺行则补在 name 后）
-        sync_desc(body, &desc)
+        // 已有 frontmatter：同步 description，并把 name 改成新技能名
+        let synced = sync_desc(body, &desc);
+        set_fm_name(&synced, name)
     } else {
         format!("---\nname: {}\ndescription: {}\n---\n\n{}", name, desc, body)
     };
+    let old = old_name.map(str::trim).filter(|s| !s.is_empty() && *s != name);
+    let mut renamed_from: Option<std::path::PathBuf> = None;
+    let mut old_override: Option<std::path::PathBuf> = None;
+    if let Some(old) = old {
+        let global_old = global_skills_root().join(old);
+        let builtin_old = builtin_skills_root().join(old);
+        if !global_old.is_dir() && !builtin_old.is_dir() {
+            return Err(format!("未找到技能「{old}」"));
+        }
+        if list().iter().any(|s| s.name == name) {
+            return Err(format!("技能「{name}」已存在"));
+        }
+        let new_dir = global_skills_root().join(name);
+        if new_dir.exists() {
+            return Err(format!("技能「{name}」已存在"));
+        }
+        if builtin_old.is_dir() {
+            // 内置技能改名 = 把内置目录搬到用户技能根（改名后归用户管理）；
+            // 用户在数据目录里的同名覆盖副本随后并入，资产保留。
+            fs::rename(&builtin_old, &new_dir).map_err(|e| format!("改名失败: {e}"))?;
+            renamed_from = Some(builtin_old);
+            if global_old.is_dir() {
+                old_override = Some(global_old);
+            }
+        } else {
+            fs::rename(&global_old, &new_dir).map_err(|e| format!("改名失败: {e}"))?;
+            renamed_from = Some(global_old);
+        }
+    }
     // 2026-10-02（第四轮实测）：技能落**agent 应用目录** skills/（app_root，
     // 与 plugins/prompts 同级；「不是整个电脑的」）。项目级旧副本写完全局后顺手搬走
     // ——否则 list() 的项目级覆盖规则会让它继续顶着全局版，chip 还显示项目级。
@@ -401,8 +479,23 @@ pub fn save(name: &str, description: &str, content: &str) -> Result<String, Stri
     // remove_dir_all 一把删——旧代码编辑一个项目级技能的描述就会静默毁掉它的
     // 参考资料与脚本资产（delete() 对符号链接目录都有防护，这条删除路径原先没有）。
     let dir = global_skills_root().join(name);
-    fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败: {e}"))?;
-    crate::fsx::write_atomic_str(&dir.join("SKILL.md"), &full).map_err(|e| format!("写入失败: {e}"))?;
+    let rollback = |dir: &std::path::Path, renamed_from: &Option<std::path::PathBuf>| {
+        if let Some(old) = renamed_from {
+            let _ = fs::rename(dir, old);
+        }
+    };
+    if let Err(e) = fs::create_dir_all(&dir) {
+        rollback(&dir, &renamed_from);
+        return Err(format!("创建目录失败: {e}"));
+    }
+    if let Err(e) = crate::fsx::write_atomic_str(&dir.join("SKILL.md"), &full) {
+        rollback(&dir, &renamed_from);
+        return Err(format!("写入失败: {e}"));
+    }
+    // 内置技能改名时，数据目录里的同名用户覆盖副本并入新目录（SKILL.md 以刚写的新版为准）
+    if let Some(ov) = old_override.as_deref().filter(|p| p.is_dir()) {
+        migrate_skill_dir(ov, &dir);
+    }
     // 守卫：工作区根与应用根同目录时（开发形态跑在工作区上）stale==dir，别把刚写的删了
     let stale = crate::tools::workspace_root().join("skills").join(name);
     if stale != dir && stale.is_dir() {
@@ -451,6 +544,27 @@ fn migrate_skill_dir(from: &std::path::Path, to: &std::path::Path) {
 }
 
 /// 内容自带 frontmatter 时，把其中的 description 行同步为传入值（缺行则补在 name 行后）。
+/// 改 frontmatter 里的 name（rename 时用；正文里的 `name:` 行不动）。
+fn set_fm_name(full: &str, name: &str) -> String {
+    let mut out = String::with_capacity(full.len() + 16);
+    let mut fences = 0u32;
+    for line in full.lines() {
+        if line.trim() == "---" && fences < 2 {
+            fences += 1;
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if fences == 1 && line.trim_start().starts_with("name:") {
+            out.push_str(&format!("name: {name}\n"));
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 fn sync_desc(full: &str, desc: &str) -> String {
     if desc.is_empty() {
         return full.to_string();
@@ -762,16 +876,16 @@ mod tests {
     /// 写错名时，按文件夹名兜底曾把项目级同名技能删掉（用户什么都没做，技能没了）。
     #[test]
     fn delete_fallback_refuses_to_delete_a_different_skill() {
-        let proj = crate::tools::workspace_root().join("skills");
-        std::fs::create_dir_all(proj.join("zz-real-docx")).unwrap();
+        let user = global_skills_root();
+        std::fs::create_dir_all(user.join("zz-real-docx")).unwrap();
         std::fs::write(
-            proj.join("zz-real-docx/SKILL.md"),
-            "---\nname: zz-real-docx\ndescription: 项目级真技能\n---\n正文",
+            user.join("zz-real-docx/SKILL.md"),
+            "---\nname: zz-real-docx\ndescription: 用户真技能\n---\n正文",
         )
         .unwrap();
-        // 全局位放一个 frontmatter 名写错的技能（有效名 zz-typo，文件夹 zz-real-docx
-        // 在项目位已被占——这里直接用另一个文件夹名制造「按文件夹名兜底会误命中」）
-        let global = global_skills_root();
+        // 用户根里放一个 frontmatter 名写错的技能（有效名 zz-typo，文件夹名不同
+        // ——制造「按文件夹名兜底会误命中」）
+        let global = user.clone();
         std::fs::create_dir_all(global.join("zz-typo-folder")).unwrap();
         std::fs::write(
             global.join("zz-typo-folder/SKILL.md"),
@@ -782,7 +896,7 @@ mod tests {
         // 按有效名删：走主路径，删的是全局那个（项目级同名才优先，这里不同名）
         assert!(delete("zz-typo-name").is_ok(), "有效名删除应成功");
         assert!(!global.join("zz-typo-folder").exists(), "有效名对应的目录应被删");
-        assert!(proj.join("zz-real-docx").exists(), "项目级真技能不许被牵连");
+        assert!(user.join("zz-real-docx").exists(), "用户真技能不许被牵连");
 
         // 按文件夹名删一个有效名不同的技能：必须拒绝（这是别的技能）
         std::fs::create_dir_all(global.join("zz-typo-folder")).unwrap();
@@ -793,9 +907,9 @@ mod tests {
         .unwrap();
         assert!(delete("zz-typo-folder").is_err(), "文件夹名与有效名不一致时必须拒删");
         assert!(global.join("zz-typo-folder").exists(), "拒删后目录必须还在");
-        assert!(proj.join("zz-real-docx").exists(), "项目级真技能依旧不许被牵连");
+        assert!(user.join("zz-real-docx").exists(), "用户真技能依旧不许被牵连");
 
-        let _ = std::fs::remove_dir_all(proj.join("zz-real-docx"));
+        let _ = std::fs::remove_dir_all(user.join("zz-real-docx"));
         let _ = std::fs::remove_dir_all(global.join("zz-typo-folder"));
     }
 
@@ -902,40 +1016,29 @@ mod tests {
         let _ = fs::remove_dir_all(&outside);
     }
 
-    /// 2026-11-10 审查 P1：同名技能必须「项目级 > 全局 > 内置」。旧实现是后到覆盖，
-    /// 全局/内置会顶掉项目级——编辑内置技能（写入数据目录）永远不生效。
+    /// 技能只有用户/内置两个长期根：旧工作区技能迁到用户根，不再按项目扫描。
     #[test]
-    fn list_priority_project_over_global() {
-        let name = format!("zz-priority-{}", std::process::id());
-        let proj = crate::tools::workspace_root().join("skills").join(&name);
-        let glob = global_skills_root().join(&name);
-        let _ = fs::remove_dir_all(&proj);
-        let _ = fs::remove_dir_all(&glob);
-        fs::create_dir_all(&proj).unwrap();
+    fn workspace_skill_migrates_to_user_root() {
+        let name = format!("zz-migrate-{}", std::process::id());
+        let ws = crate::tools::workspace_root().join("skills").join(&name);
+        let user = global_skills_root().join(&name);
+        let _ = fs::remove_dir_all(&ws);
+        let _ = fs::remove_dir_all(&user);
+        fs::create_dir_all(&ws).unwrap();
         fs::write(
-            proj.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: 项目版\n---\n项目正文"),
-        )
-        .unwrap();
-        fs::create_dir_all(&glob).unwrap();
-        fs::write(
-            glob.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: 全局版\n---\n全局正文"),
+            ws.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: 工作区版\n---\n工作区正文"),
         )
         .unwrap();
         let hit = list()
             .into_iter()
             .find(|s| s.name == name)
-            .expect("同名技能应列出");
-        assert_eq!(hit.source, "project", "项目级必须压过全局/内置");
-        assert!(read(&name).unwrap().contains("项目正文"));
-        assert_eq!(
-            list().into_iter().filter(|s| s.name == name).count(),
-            1,
-            "同名只留一条"
-        );
-        let _ = fs::remove_dir_all(&proj);
-        let _ = fs::remove_dir_all(&glob);
+            .expect("迁移后的技能应列出");
+        assert_eq!(hit.source, "global", "工作区技能应迁成用户技能");
+        assert!(read(&name).unwrap().contains("工作区正文"));
+        assert!(user.join("SKILL.md").exists(), "文件应落到用户目录");
+        assert!(!ws.exists(), "旧工作区目录应迁走");
+        let _ = fs::remove_dir_all(&user);
     }
 
     /// 2026-11-10（真机反馈）：编辑内置技能后数据目录留了覆盖副本，界面必须仍显示

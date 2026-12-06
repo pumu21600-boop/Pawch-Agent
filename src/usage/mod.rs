@@ -155,6 +155,18 @@ impl Ledger {
         // 花费硬闸（红线 1）会失效，超支也拦不住。锁中毒也改用 into_inner
         // （数据仍可用，与全仓其余锁的用法一致）。
         let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        // 外部替换/截断（维护脚本换台账、日志轮转）后旧句柄会继续写进已脱离路径的
+        // 旧文件，界面上看起来「一直没有新记录」。落盘前对一下磁盘大小，发现不一致
+        // 就重开到当前路径（不能调 self.reopen()，会重复锁 file）。
+        if let Ok(meta) = std::fs::metadata(&self.path) {
+            let on_disk = meta.len();
+            if on_disk != self.bytes.load(Ordering::Relaxed)
+                && let Ok(nf) = OpenOptions::new().create(true).append(true).open(&self.path)
+            {
+                *f = nf;
+                self.bytes.store(on_disk, Ordering::Relaxed);
+            }
+        }
         if let Err(e) = f.write_all(full.as_bytes()).and_then(|_| f.flush()) {
             crate::observability::warn_write_failed("台账", &e);
         }
@@ -404,6 +416,10 @@ pub struct Report {
     /// 只算 purpose=main 的子合计（会话口径时与圆环「平均缓存命中率」同源——
     /// 媒体转接（media）等旁路请求没有缓存概念，混进分母会把命中率稀释出假差异）。
     pub totals_main: Agg,
+    /// 本会话媒体理解旁路消耗的总 token（prompt+completion；只读展示，不进主统计/命中率）
+    pub media_tokens: u64,
+    /// 本会话上下文压缩消耗的总 token（prompt+completion；只读展示，压缩本来就不进会话主统计）
+    pub compact_tokens: u64,
     pub spend_cap_usd: f64,
     pub spend_total_usd: f64,
     /// 是否全部记录都已计价（false = 有未计价请求，界面要显式说明）
@@ -518,6 +534,7 @@ fn range_from(range: &str) -> Option<DateTime<Utc>> {
 
 /// 聚合报表。group = provider | model；range = today | 7d | 30d | all；
 /// `session` 非空 = 只算该会话（面板的「当前对话」口径；不传 = 全量）。
+/// 子代理的花销记在 `parent_session` 上，也要算进父会话的「本次对话用量」。
 pub fn report(group: &str, range: &str, session: &str) -> Report {
     let group = if group == GROUP_MODEL { GROUP_MODEL } else { GROUP_PROVIDER };
     let from = range_from(range);
@@ -525,14 +542,14 @@ pub fn report(group: &str, range: &str, session: &str) -> Report {
     let mut groups: HashMap<String, Acc> = HashMap::new();
     let mut totals = Acc::default();
     let mut totals_main = Acc::default();
+    let mut media_tokens = 0u64;
+    let mut compact_tokens = 0u64;
     let mut unpriced_total = 0u64;
     for r in &records {
-        if !session.is_empty() && r.session_id != session {
-            continue;
-        }
-        // 会话口径（面板「本次对话用量」）只算对话本身：标题/摘要/压缩是记账杂项，
-        // 不是对话消耗（2026-10-01 真机实测）；全局报表不传 session 时仍含全部用途
-        if !session.is_empty() && matches!(r.purpose.as_str(), "title" | "summary" | "compact") {
+        if !session.is_empty()
+            && r.session_id != session
+            && r.parent_session.as_deref() != Some(session)
+        {
             continue;
         }
         if let Some(f) = from {
@@ -540,6 +557,18 @@ pub fn report(group: &str, range: &str, session: &str) -> Report {
             if ts.with_timezone(&Utc) < f {
                 continue;
             }
+        }
+        // 旁路/压缩的 token 单独汇总给面板显示（只读，不进下面的主统计）。
+        // 压缩记录马上会在会话口径里被跳过，所以必须在这个 continue 之前累计。
+        if r.purpose == "media" {
+            media_tokens += r.prompt_tokens + r.completion_tokens;
+        } else if r.purpose == "compact" {
+            compact_tokens += r.prompt_tokens + r.completion_tokens;
+        }
+        // 会话口径（面板「本次对话用量」）只算对话本身：标题/摘要/压缩是记账杂项，
+        // 不是对话消耗（2026-10-01 真机实测）；全局报表不传 session 时仍含全部用途
+        if !session.is_empty() && matches!(r.purpose.as_str(), "title" | "summary" | "compact") {
+            continue;
         }
         // 费用已冻结在记录里：直接取，不按当前价格回算（改价不动历史账）
         let cost = r.cost_usd;
@@ -554,7 +583,8 @@ pub fn report(group: &str, range: &str, session: &str) -> Report {
             r.provider.clone()
         };
         totals.add(r, cost);
-        if r.purpose == "main" {
+        // 子代理是父任务的一部分：算进「本次对话」主统计，不落到媒体旁路
+        if r.purpose == "main" || r.purpose == "subagent" {
             totals_main.add(r, cost);
         }
         groups.entry(key).or_default().add(r, cost);
@@ -575,6 +605,8 @@ pub fn report(group: &str, range: &str, session: &str) -> Report {
         rows,
         totals: totals.finish(""),
         totals_main: totals_main.finish("main"),
+        media_tokens,
+        compact_tokens,
         spend_cap_usd: cap_value(),
         spend_total_usd: spend_total(),
         priced: unpriced_total == 0,
@@ -669,6 +701,26 @@ mod tests {
         let ia = rep.rows.iter().position(|r| r.key == "api.a.com").unwrap();
         let ib = rep.rows.iter().position(|r| r.key == "api.b.com").unwrap();
         assert!(ia < ib, "应按花费降序");
+    }
+
+    /// 外部替换台账文件后，旧追加句柄不能继续写进脱路径的旧文件：
+    /// append 必须发现磁盘大小变化、重开到当前路径（否则新记录整段消失）。
+    #[test]
+    fn append_reopens_after_external_replacement() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("pawch-ledger-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ledger = Ledger::open(&dir).unwrap();
+        ledger.append(r#"{"a":1}"#);
+        // 模拟维护脚本换文件：新内容写到临时文件，再整体替换原路径
+        let replacement = dir.join("replacement.jsonl");
+        std::fs::write(&replacement, "external\n").unwrap();
+        std::fs::rename(&replacement, dir.join("ledger.jsonl")).unwrap();
+        ledger.append(r#"{"b":2}"#);
+        let text = std::fs::read_to_string(dir.join("ledger.jsonl")).unwrap();
+        assert_eq!(text, "external\n{\"b\":2}\n", "替换后应写进当前文件，而不是旧句柄");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -767,6 +819,29 @@ mod tests {
         assert!(all.totals.prompt_tokens >= 6000, "不传 session = 全量");
     }
 
+    /// 子代理花销记在 parent_session：父会话的「本次对话用量」必须算进去，
+    /// 且算主统计（totals_main），不能落进「媒体理解转接」的差值。
+    #[test]
+    fn session_report_includes_subagent_calls() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ledger();
+        prices_star();
+        record(rec_at("sess-parent", "api.x.com", "m", (1000, 0, 0, "ok", 10)));
+        let mut child = rec_at("sess-child", "api.x.com", "m", (2000, 0, 0, "ok", 20));
+        child.parent_session = Some("sess-parent".into());
+        child.purpose = "subagent".into();
+        record(child);
+        let p = report(GROUP_MODEL, "all", "sess-parent");
+        assert_eq!(p.totals.requests, 2, "父会话统计要含子代理那次调用");
+        assert_eq!(p.totals.prompt_tokens, 3000);
+        assert_eq!(p.totals_main.requests, 2, "子代理算进主统计，不算媒体旁路");
+        assert_eq!(p.totals.requests - p.totals_main.requests, 0, "不能显示成媒体理解转接");
+        // 子会话自己看仍然只算自己那一笔
+        let c = report(GROUP_MODEL, "all", "sess-child");
+        assert_eq!(c.totals.requests, 1);
+        assert_eq!(c.totals.prompt_tokens, 2000);
+    }
+
     #[test]
     fn session_report_excludes_title_and_summary() {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -787,6 +862,30 @@ mod tests {
         // 全局口径（不传 session）仍含全部用途——成本全景不能漏
         let global = report(GROUP_MODEL, "all", "");
         assert!(global.rows.iter().any(|r| r.key == "title-m"));
+    }
+
+    #[test]
+    fn session_report_exposes_media_and_compact_tokens() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ledger();
+        prices_star();
+        record(rec_at("sess-aux", "api.x.com", "m", (1000, 100, 0, "ok", 10)));
+        let mut media = rec_at("sess-aux", "api.y.com", "media-m", (300, 20, 0, "ok", 400));
+        media.purpose = "media".into();
+        record(media);
+        let mut compact = rec_at("sess-aux", "api.y.com", "compact-m", (4000, 500, 0, "ok", 600));
+        compact.purpose = "compact".into();
+        record(compact);
+        let card = report(GROUP_MODEL, "all", "sess-aux");
+        // 媒体旁路进总量、不进主统计；压缩两边都不进（但单独汇总给面板显示）
+        assert_eq!(card.totals_main.requests, 1);
+        assert_eq!(card.totals.requests, 2, "media 计入总量，compact 不计");
+        assert_eq!(card.media_tokens, 320, "媒体理解 token = prompt + completion");
+        assert_eq!(card.compact_tokens, 4500, "压缩 token = prompt + completion");
+        // 另一个会话看不到了
+        let other = report(GROUP_MODEL, "all", "sess-other");
+        assert_eq!(other.media_tokens, 0);
+        assert_eq!(other.compact_tokens, 0);
     }
 
     #[test]

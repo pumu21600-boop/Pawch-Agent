@@ -352,7 +352,7 @@
     text-align: left;
   }
   .web-menu button:hover {
-    background: var(--g3);
+    background: transparent;
   }
   .web-menu svg {
     width: 14px;
@@ -382,7 +382,7 @@
     cursor: pointer;
   }
   .web-nav:hover:not(:disabled) {
-    background: var(--g2);
+    background: transparent;
     color: var(--g7);
   }
   .web-nav:disabled {

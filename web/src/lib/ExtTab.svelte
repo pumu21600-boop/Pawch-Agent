@@ -5,32 +5,36 @@
   export let extMsg = '';
   export let builtInExts = [];
   export let thirdPartyExts = [];
-  export let extInfo = { app_dir: '', workspace_dir: '' };
+  export let extInfo = { builtin_dir: '', user_dir: '', app_dir: '', workspace_dir: '' };
   export let loadExt = () => {};
-  export let createExt = () => {};
-  export let cancelCreateExt = () => {};
-  export let extCreateOpen = false;
-  export let extCreateForm = { name: '', description: '' };
   export let openExt = () => {};
-  export let openExtPage = () => {};
-  export let isDockExt = () => false;
   export let extTip = () => '';
   export let extIcon = () => '';
   export let toggleExt = () => {};
   export let promoteExt = () => {};
   export let discardExt = () => {};
   export let removeExt = () => {};
-  // 宿主能力两卡：git 运行时 / 沙箱自检（2026-10-06 重整后不是插件，留在设置页）
+  // 宿主能力：git 运行时 / 安卓模拟器本体 / 沙箱自检（2026-10-06 重整后不是插件，留在设置页）
   export let gitRuntime = null;
   export let gitSourceLabel = () => '';
   export let loadGitRuntime = () => {};
+  export let androidRuntime = null;
+  export let androidProbing = false;
+  export let loadAndroidRuntime = () => {};
   export let sandboxInfo = null;
   export let sandboxProbe = null;
   export let sandboxProbeBusy = false;
   export let runSandboxProbe = () => {};
   export let sandboxProbeTip = () => '';
-  // 「新建插件」直接开插件制作器弹窗（App 侧找 plugin-maker 并 openExt）
+  // 「新建插件」= 宿主 Svelte 模态（2026-12-05 起不再走 plugin-maker 插件弹窗）
   export let openMaker = () => {};
+
+  // emulator -version 的第一行形如「Android emulator version 37.3.10.0 (build_id …)」，
+  // 行里只留版本号，完整原文放进悬停提示
+  function androidVersion(v) {
+    const m = /version\s+(\S+)/i.exec(v || '');
+    return m ? m[1] : v || '';
+  }
 </script>
 
 {#if tab === 'ext'}
@@ -46,90 +50,12 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
     </button>
   </div>
-  {#if extCreateOpen}
-    <div class="field">
-      <label>新建插件（工作区）</label>
-      <div class="sub-row">
-        <input placeholder="名称（字母数字-_）" bind:value={extCreateForm.name} style="max-width:160px" />
-        <input placeholder="一句话描述" bind:value={extCreateForm.description} />
-        <button class="btn primary" on:click={createExt} disabled={!extCreateForm.name.trim()}>创建</button>
-        <button class="btn" on:click={cancelCreateExt}>取消</button>
-      </div>
-    </div>
-  {/if}
 
-  <!-- 权限放开轮：内置能力已全部插件化——Git/沙箱/功能桥接/
-     css-ui工具/记忆库/断线取消 现在是 plugins/ 下的真插件（功能总开关 = 插件开关，
-     host 侧 toggle_plugin 同步写 settings.features），此行起全是插件，没有特例行。
-     2026-10-06 重整：git-panel / sandbox-panel 移出插件位（能力留在宿主），5 个纯
-     技能插件降级成全局技能（住技能页）。
-     电脑操作也并入下方插件列表（plugins/computer，与浏览器同款
-     能力总闸），「内置工具」特例行退役——本页从上到下只有插件一种行。 -->
-  <div class="group-label">插件 {builtInExts.length}</div>
-
-  {#each builtInExts as e}
-    <div class="plug-row" title={extTip(e)}>
-      <div class="plug-ico">
-        {#if extIcon(e.name)}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html extIcon(e.name)}</svg>{:else}{(e.title || e.name || '?').slice(0, 1).toUpperCase()}{/if}
-      </div>
-      <div class="plug-meta">
-        <div class="plug-title">{e.title}</div>
-        <div class="plug-desc">{e.description || e.dir}</div>
-      </div>
-      {#if e.draft}<span class="plug-chip warn">草稿</span>{/if}
-      {#if e.origin === 'model_generated'}<span class="plug-chip">模型自产</span>{/if}
-      {#if e.source === 'workspace'}<span class="plug-chip" title={e.shadowed ? '同名内置插件被工作区这份覆盖' : ''}>{e.shadowed ? '覆盖内置' : '工作区'}</span>{/if}
-      {#if !e.ok}<span class="plug-chip warn">加载失败</span>{/if}
-      <span class="flex-sp"></span>
-      {#if e.draft}
-        <button class="btn ghost" on:click={() => promoteExt(e)}>转正</button>
-        <button class="btn ghost" on:click={() => discardExt(e)}>丢弃</button>
-      {:else}
-        {#if e.settings_entry && !isDockExt(e)}<button class="btn ghost" on:click={() => openExtPage(e, e.settings_entry)} disabled={!e.ok || e.enabled === false}>设置</button>{/if}
-        {#if e.entry && !isDockExt(e)}<button class="icon-act" title="打开插件" aria-label="打开" on:click={() => openExt(e)} disabled={!e.ok || e.enabled === false}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg></button>{/if}
-        {#if e.origin === 'user'}
-          <button class="btn ghost danger" on:click={() => removeExt(e)} title="删除插件目录（不可恢复）">删除</button>
-        {/if}
-        <button class="switch" class:on={e.feature ? e.feature_on === true : e.enabled !== false} role="switch" aria-checked={e.feature ? e.feature_on === true : e.enabled !== false} aria-label="{e.title} 启用/停用" on:click={() => toggleExt(e)}><span class="knob"></span></button>
-      {/if}
-    </div>
-    {#if e.error}<div class="plug-sub">{e.error}</div>{/if}
-  {/each}
-
-  {#if thirdPartyExts.length}
-    <div class="group-label">第三方 {thirdPartyExts.length}</div>
-    {#each thirdPartyExts as e}
-      <div class="plug-row" title={extTip(e)}>
-        <div class="plug-ico">
-          {#if extIcon(e.name)}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html extIcon(e.name)}</svg>{:else}{(e.title || e.name || '?').slice(0, 1).toUpperCase()}{/if}
-        </div>
-        <div class="plug-meta">
-          <div class="plug-title">{e.title}</div>
-          <div class="plug-desc">{e.description || e.dir}</div>
-        </div>
-        {#if e.draft}<span class="plug-chip warn">草稿</span>{/if}
-        {#if e.origin === 'model_generated'}<span class="plug-chip">模型自产</span>{/if}
-        {#if e.source === 'workspace'}<span class="plug-chip" title={e.shadowed ? '同名内置插件被工作区这份覆盖' : ''}>{e.shadowed ? '覆盖内置' : '工作区'}</span>{/if}
-        {#if !e.ok}<span class="plug-chip warn">加载失败</span>{/if}
-        <span class="flex-sp"></span>
-        {#if e.draft}
-          <button class="btn ghost" on:click={() => promoteExt(e)}>转正</button>
-          <button class="btn ghost" on:click={() => discardExt(e)}>丢弃</button>
-        {:else}
-          {#if e.settings_entry && !isDockExt(e)}<button class="btn ghost" on:click={() => openExtPage(e, e.settings_entry)} disabled={!e.ok || e.enabled === false}>设置</button>{/if}
-          {#if e.entry && !isDockExt(e)}<button class="icon-act" title="打开插件" aria-label="打开" on:click={() => openExt(e)} disabled={!e.ok || e.enabled === false}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg></button>{/if}
-          {#if e.origin === 'user'}
-            <button class="btn ghost danger" on:click={() => removeExt(e)} title="删除插件目录，不可恢复">删除</button>
-          {/if}
-          <button class="switch" class:on={e.feature ? e.feature_on === true : e.enabled !== false} role="switch" aria-checked={e.feature ? e.feature_on === true : e.enabled !== false} aria-label="{e.title} 启用/停用" on:click={() => toggleExt(e)}><span class="knob"></span></button>
-        {/if}
-      </div>
-      {#if e.error}<div class="plug-sub">{e.error}</div>{/if}
-    {/each}
-  {/if}
-  <!-- 宿主能力（2026-10-06 重整后不再是插件，留在设置页）：Git 运行时状态卡片从
-     git-panel 插件分区搬来（哪个 git 在生效 + 重新检测）；沙箱自检同理 -->
+  <!-- 2026-12-05 顺序：宿主能力 → 内置插件 → 第三方插件。
+       宿主能力不是插件（Git / 安卓模拟器本体 / 沙箱）；内置插件只剩安卓模拟器（能力开关）；
+       其余是用户自己装的第三方插件。 -->
   <div class="group-label">宿主能力</div>
+  <div class="list-box">
   <div class="plug-row" title="git.exe 发现链：环境变量 PAWCH_AGENT_GIT_PATH（旧名 AGENT_GIT_PATH 兼容一个版本）→ PATH → 注册表 → 常见安装位置 → exe 同级 tools/git → 内置 zip 懒解压">
     <div class="plug-ico">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="18" r="2.4"/><circle cx="18" cy="8" r="2.4"/><path d="M6 8.4v7.2M18 10.4c0 3-2.5 3.6-6 3.6"/></svg>
@@ -147,6 +73,27 @@
     </div>
     <span class="flex-sp"></span>
     <button class="icon-act" disabled={!gitRuntime} on:click={() => loadGitRuntime(true)} title="重新检测：重新跑一遍 git.exe 发现链" aria-label="重新检测">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+    </button>
+  </div>
+  <div class="plug-row" title="安卓模拟器探测：android.sdk_path → PAWCH_AGENT_ANDROID_SDK / ANDROID_SDK_ROOT / ANDROID_HOME → 常见安装位；只查 emulator.exe / adb.exe / 版本 / AVD，不启动模拟器">
+    <div class="plug-ico">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 18.7a9.5 9.5 0 0 1 19 0z"/><path d="M7.2 9.1 5.4 5.3"/><path d="M16.8 9.1 18.6 5.3"/><circle cx="7.8" cy="14.3" r="1.4" fill="currentColor" stroke="none"/><circle cx="16.2" cy="14.3" r="1.4" fill="currentColor" stroke="none"/></svg>
+    </div>
+    <div class="plug-meta">
+      <div class="plug-title">安卓模拟器</div>
+      {#if androidRuntime && androidRuntime.ok}
+        <div class="plug-desc" title={`SDK：${androidRuntime.sdk}\n模拟器：${androidRuntime.version || '版本未知'}\n来源：${androidRuntime.source || '未知'}`}>
+          {androidRuntime.sdk}{androidRuntime.version ? ` · ${androidVersion(androidRuntime.version)}` : ''}{androidRuntime.avds_error ? ' · AVD 读取失败' : androidRuntime.avds?.length ? ` · AVD ${androidRuntime.avds.length} 个` : ' · 无 AVD'}
+        </div>
+      {:else if androidRuntime}
+        <div class="plug-desc warn-text" title={androidRuntime.error}>{androidRuntime.error || '未检测到 Android SDK'}</div>
+      {:else}
+        <div class="plug-desc">读取中…</div>
+      {/if}
+    </div>
+    <span class="flex-sp"></span>
+    <button class="icon-act" disabled={androidProbing} on:click={() => loadAndroidRuntime()} title="重新检测：重新解析 SDK / emulator.exe / adb.exe 和 AVD，不启动模拟器" aria-label="重新检测">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
     </button>
   </div>
@@ -174,10 +121,91 @@
       {/if}
     {/if}
   </div>
-  <div class="param-hint">目录：内置 {extInfo.app_dir || '（读取中）'} ｜ 工作区 {extInfo.workspace_dir || '（读取中）'}</div>
+  </div>
+
+  <div class="group-label">内置插件</div>
+
+  <div class="list-box">
+  {#each builtInExts as e}
+    <div class="list-item">
+    <div class="plug-row" title={extTip(e)}>
+      <div class="plug-ico">
+        {#if extIcon(e.name)}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html extIcon(e.name)}</svg>{:else}{(e.title || e.name || '?').slice(0, 1).toUpperCase()}{/if}
+      </div>
+      <div class="plug-meta">
+        <div class="plug-title">{e.title}</div>
+        <div class="plug-desc">{e.description || e.dir}</div>
+      </div>
+      {#if e.draft}<span class="plug-chip warn">草稿</span>{/if}
+      {#if e.origin === 'model_generated'}<span class="plug-chip">模型自产</span>{/if}
+      {#if !e.ok}<span class="plug-chip warn">加载失败</span>{/if}
+      <span class="flex-sp"></span>
+      {#if e.draft}
+        <button class="btn ghost" on:click={() => promoteExt(e)}>转正</button>
+        <button class="btn ghost" on:click={() => discardExt(e)}>丢弃</button>
+      {:else}
+        {#if e.mount}<button class="icon-act" title="打开插件" aria-label="打开" on:click={() => openExt(e)} disabled={!e.ok || e.enabled === false}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg></button>{/if}
+        {#if e.origin === 'user'}
+          <button class="icon-act danger" on:click={() => removeExt(e)} title="删除插件目录（不可恢复）" aria-label="删除">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+          </button>
+        {/if}
+        <button class="switch" class:on={e.feature ? e.feature_on === true : e.enabled !== false} role="switch" aria-checked={e.feature ? e.feature_on === true : e.enabled !== false} aria-label="{e.title} 启用/停用" on:click={() => toggleExt(e)}><span class="knob"></span></button>
+      {/if}
+    </div>
+    {#if e.error}<div class="plug-sub">{e.error}</div>{/if}
+    </div>
+  {/each}
+  </div>
+
+  {#if thirdPartyExts.length}
+    <div class="group-label">第三方插件</div>
+    <div class="list-box">
+    {#each thirdPartyExts as e}
+      <div class="list-item">
+      <div class="plug-row" title={extTip(e)}>
+        <div class="plug-ico">
+          {#if extIcon(e.name)}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html extIcon(e.name)}</svg>{:else}{(e.title || e.name || '?').slice(0, 1).toUpperCase()}{/if}
+        </div>
+        <div class="plug-meta">
+          <div class="plug-title">{e.title}</div>
+          <div class="plug-desc">{e.description || e.dir}</div>
+        </div>
+        {#if e.draft}<span class="plug-chip warn">草稿</span>{/if}
+        {#if e.origin === 'model_generated'}<span class="plug-chip">模型自产</span>{/if}
+        {#if !e.ok}<span class="plug-chip warn">加载失败</span>{/if}
+        <span class="flex-sp"></span>
+        {#if e.draft}
+          <button class="btn ghost" on:click={() => promoteExt(e)}>转正</button>
+          <button class="btn ghost" on:click={() => discardExt(e)}>丢弃</button>
+        {:else}
+          {#if e.mount}<button class="icon-act" title="打开插件" aria-label="打开" on:click={() => openExt(e)} disabled={!e.ok || e.enabled === false}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg></button>{/if}
+          {#if e.origin === 'user'}
+            <button class="icon-act danger" on:click={() => removeExt(e)} title="删除插件目录，不可恢复" aria-label="删除">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+            </button>
+          {/if}
+          <button class="switch" class:on={e.feature ? e.feature_on === true : e.enabled !== false} role="switch" aria-checked={e.feature ? e.feature_on === true : e.enabled !== false} aria-label="{e.title} 启用/停用" on:click={() => toggleExt(e)}><span class="knob"></span></button>
+        {/if}
+      </div>
+      {#if e.error}<div class="plug-sub">{e.error}</div>{/if}
+      </div>
+    {/each}
+    </div>
+  {/if}
+  <div class="param-hint">
+    插件目录：内置 <code>{extInfo.builtin_dir || '（读取中）'}</code> ｜ 用户 <code>{extInfo.user_dir || extInfo.app_dir || '（读取中）'}</code>
+  </div>
 {/if}
 
 <style>
+  /* 首个分组贴近「新建插件」，和 mcp / 定时任务页的首块对齐 */
+  .sub-row + .group-label {
+    margin-top: -10px;
+  }
+  .sub-row + .group-label + .list-box {
+    margin-top: -14px;
+  }
   .mcp-cmd {
     font-family: Consolas, monospace;
     font-size: 11px;

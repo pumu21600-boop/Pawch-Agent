@@ -17,7 +17,7 @@
 
 {#if open}
   <div class="modal-backdrop" on:click={() => dispatch('close')}>
-    <div class="modal" on:click|stopPropagation>
+    <div class="modal model-picker-modal" on:click|stopPropagation>
       <div class="modal-head">
         <b>获取到的模型（{models.length} 个，勾选即加入）</b>
         <div class="modal-actions">
@@ -27,8 +27,10 @@
         </div>
       </div>
       <div class="model-filter">
-        <span class="mf-label">搜索</span>
-        <input class="mf-input" type="text" bind:value={filter} />
+        <div class="mf-box">
+          <svg class="mf-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input class="mf-input" type="text" bind:value={filter} />
+        </div>
         {#if needle}<span class="mf-count">{shown.length}/{models.length}</span>{/if}
       </div>
       <div class="model-list">
@@ -36,7 +38,7 @@
           <div class="empty">{models.length ? '没有匹配的模型' : '渠道未返回任何模型'}</div>
         {/if}
         {#each shown as m}
-          <label class="model-item">
+          <label class="model-item" class:checked={saved.includes(m)}>
             <input type="checkbox" checked={saved.includes(m)} on:change={() => dispatch('toggle', m)} />
             <span class="m-name">{m}</span>
           </label>
@@ -59,32 +61,54 @@
     background: transparent;
     border-color: var(--g5);
   }
+  .model-picker-modal {
+    border-color: #1a1a1a;
+  }
+  :global([data-theme='dark']) .model-picker-modal {
+    border-color: var(--g4);
+  }
   .model-filter {
     display: flex;
     align-items: center;
     gap: 8px;
+    /* 框体与下面的模型清单大框左右对齐；框内图标再缩进到 checkbox 一列 */
     margin: 0 0 8px;
   }
-  .mf-label {
-    font-size: 12px;
-    color: var(--g5);
+  .mf-box {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    /* 左 12px = 清单 6px padding + 行 6px padding，放大镜与 checkbox 左缘对齐 */
+    padding: 0 9px 0 12px;
+    border: 1.5px solid #1a1a1a;
+    border-radius: 6px;
+  }
+  :global([data-theme='dark']) .mf-box {
+    border-color: var(--g4);
+  }
+  .mf-box:focus-within {
+    border-color: var(--g6);
+  }
+  .mf-icon {
+    width: 14px;
+    height: 14px;
     flex: none;
+    color: var(--g5);
   }
   .mf-input {
     flex: 1;
     min-width: 0;
-    height: 26px;
-    padding: 0 9px;
-    border: 1.5px solid var(--g3);
-    border-radius: 6px;
+    height: 100%;
+    padding: 0;
+    border: 0;
     background: transparent;
     color: var(--g7);
     font-size: 12.5px;
     font-family: inherit;
-  }
-  .mf-input:focus {
     outline: none;
-    border-color: var(--g6);
   }
   .mf-count {
     flex: none;
@@ -94,7 +118,8 @@
   }
   .model-list {
     overflow-y: auto;
-    border: 1px solid var(--g2);
+    /* 深浅两套都要看得见：不能再用近白/近黑的 g2 */
+    border: 1px solid var(--settings-nav-line);
     border-radius: 8px;
     padding: 6px;
     max-height: 50vh;
@@ -117,7 +142,7 @@
     margin: 0;
     display: inline-grid;
     place-items: center;
-    border: 1.5px solid var(--g3);
+    border: 1.5px solid var(--settings-nav-line);
     border-radius: 3px;
     background: transparent;
     cursor: pointer;
@@ -135,6 +160,10 @@
     border-left: 1.5px solid var(--g7);
     border-bottom: 1.5px solid var(--g7);
     transform: rotate(-45deg) translate(0, -1px);
+  }
+  /* 已选模型用模型高亮色（原金色，2026-12-06 改蓝） */
+  .model-item.checked .m-name {
+    color: var(--model-cur);
   }
   .m-name {
     flex: 1;

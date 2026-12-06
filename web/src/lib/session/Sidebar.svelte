@@ -1,5 +1,5 @@
 <script>
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onMount } from 'svelte';
   import { relShort } from '../format.js';
 
   // —— 会话侧栏（阶段 D 从 App.svelte 平移）——
@@ -10,6 +10,15 @@
   // closeMenusOnOutside/enterManage/batchDelete 等要读要写）；动作一律事件上行，
   // 载荷在 e.detail（Svelte 组件事件直挂收 CustomEvent，父层必须取 detail）。
   const dispatch = createEventDispatcher();
+  let reloadBtn;
+  // 点了「重新加载界面」立即导航，动画由新页面接着转（URL 带 ?r=）
+  onMount(() => {
+    if (!new URLSearchParams(location.search).has('r')) return;
+    const svg = reloadBtn?.querySelector('svg');
+    if (!svg) return;
+    svg.classList.add('refresh-spin');
+    setTimeout(() => svg.classList.remove('refresh-spin'), 700);
+  });
 
   export let collapsed = false; // 根上的 sidebarCollapsed（reportUiState/UI_OPS/主区让位都要读）
   export let resizing = false; // 拖拽中标记（根 afterUpdate 拖拽期跳过滚动锚定，避免每帧 reflow）
@@ -28,20 +37,45 @@
   export let runningIds = new Set();
   export let currentSessionId = null;
   export let galaxy = true; // features.galaxy：记忆库入口开合
+  export let settingsOpen = false; // 设置面板是否打开（打开时设置按钮高亮）
 
   // 侧栏宽度边界：2026-12-01 真机量得 16px/650 的「Pawch Agent」宽 100.4px，
   // 240 时品牌名只剩 92px（logo 30 + 两个 28px 图标 + 间距占完），会被截成
   // "Pawch Ag..."。最窄提到 256（名字可用 108px），logo 与全名完整显示。
   const SIDEBAR_MIN = 256;
   const SIDEBAR_MAX = 720;
-  // 初始宽度刚好放下品牌名（右缘拖拽可调，256–720）；旧 localStorage 里的窄值也要夹回
+  // 2026-12-04 用户：重开/安装默认最窄；旧存档（含默认 280）清一次
+  if (!localStorage.getItem('sidebarWMinReset20261204')) {
+    localStorage.removeItem('sidebarW');
+    localStorage.setItem('sidebarWMinReset20261204', '1');
+  }
+  // 初始宽度 = 最窄（右缘拖拽可调，256–720）；旧 localStorage 里的窄值也要夹回
   let sidebarW = Math.min(
     SIDEBAR_MAX,
-    Math.max(SIDEBAR_MIN, Number(localStorage.getItem('sidebarW')) || 280),
+    Math.max(SIDEBAR_MIN, Number(localStorage.getItem('sidebarW')) || SIDEBAR_MIN),
   );
   let searchOpen = false;
+  // 工作区区块收起（2026-12-06 用户）：收起后不显示项目/会话列表，只留「工作区」标题行；
+  // 状态存本地，重开侧栏保持。
+  const WORK_COLLAPSED_KEY = 'sidebarWorkspaceCollapsed';
+  let workCollapsed = localStorage.getItem(WORK_COLLAPSED_KEY) === '1';
+  function setWorkCollapsed(v) {
+    workCollapsed = !!v;
+    localStorage.setItem(WORK_COLLAPSED_KEY, workCollapsed ? '1' : '0');
+    if (workCollapsed) {
+      searchOpen = false;
+      searchQuery = '';
+      sideMenuOpen = false;
+      sessMenuId = null;
+      projMenuPath = null;
+    }
+  }
+  function toggleWorkCollapsed() {
+    setWorkCollapsed(!workCollapsed);
+  }
 
   function toggleSearch() {
+    if (workCollapsed) setWorkCollapsed(false); // 收起状态下点搜索先展开，否则输入框看不见
     searchOpen = !searchOpen;
     if (!searchOpen) searchQuery = '';
   }
@@ -82,6 +116,10 @@
     handle.addEventListener('pointerup', up);
     handle.addEventListener('pointercancel', up);
   }
+  // 重新加载界面：点了直接导航（不等人看动画）
+  function reloadUi() {
+    location.href = location.pathname + '?r=' + Date.now();
+  }
 </script>
 
 <aside class="sidebar" class:collapsed={collapsed} class:resizing={resizing} style="width:{sidebarW}px">
@@ -94,7 +132,7 @@
       </button>
       <!-- 重新加载界面（铁律 1 配套，2026-10-31）：前端换新构建后点一下丢旧代码。
            带时间戳强制拉最新入口（assets 带 hash，不受缓存影响）。 -->
-      <button class="icon-btn" title="重新加载界面（前端更新后点这个）" on:click={() => (location.href = location.pathname + '?r=' + Date.now())}>
+      <button class="icon-btn" title="重新加载界面（前端更新后点这个）" bind:this={reloadBtn} on:click={reloadUi}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6"/><path d="M20 5v6h-6"/></svg>
       </button>
     </div>
@@ -105,7 +143,18 @@
     </button>
 
     <div class="section-row bar-menu">
-      <span class="section-label">工作区</span>
+      <div class="section-left">
+        <button
+          class="ws-toggle"
+          title={workCollapsed ? '展开工作区' : '收起工作区'}
+          aria-label={workCollapsed ? '展开工作区' : '收起工作区'}
+          aria-expanded={!workCollapsed}
+          on:click={toggleWorkCollapsed}
+        >
+          <svg class="ws-caret" class:open={!workCollapsed} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg>
+        </button>
+        <span class="section-label">工作区</span>
+      </div>
       <span class="section-tools">
         <button class="icon-btn" class:on={searchOpen} title="搜索会话" on:click={toggleSearch}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.3" y2="16.3"/></svg>
@@ -130,7 +179,7 @@
             {#if sidebarView === 'list'}<svg class="sel-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>{/if}
           </button>
           <div class="menu-sep"></div>
-          <button on:click={() => dispatch('enter-manage')}>
+          <button on:click={() => { if (workCollapsed) setWorkCollapsed(false); dispatch('enter-manage'); }}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="7" height="7" rx="1.5"/><path d="m5.2 7.6 1.4 1.4 2.4-2.6"/><rect x="13.5" y="4" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>
             <span>会话管理</span>
           </button>
@@ -138,21 +187,27 @@
       {/if}
     </div>
 
-    {#if searchOpen}
+    {#if searchOpen && !workCollapsed}
       <input class="side-search" bind:value={searchQuery} placeholder="搜索会话" />
     {/if}
 
-    {#if manageMode}
+    {#if manageMode && !workCollapsed}
       <div class="manage-bar">
         <span class="m-count">已选 {checkedIds.length} / {manageTotal}</span>
         <button class="m-btn" on:click={() => dispatch('select-all')}>全选</button>
-        <button class="m-btn danger" disabled={!checkedIds.length} on:click={() => dispatch('batch-delete')}>删除所选</button>
+        <button class="m-btn danger" disabled={!checkedIds.length} on:click={() => dispatch('batch-delete')}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+          删除
+        </button>
         <button class="m-btn primary" on:click={() => dispatch('exit-manage')}>完成</button>
       </div>
     {/if}
   </div>
 
   <div class="side-scroll">
+    <!-- host 插件的侧栏入口（install.js 通过 ctx.addSidebarRow 往这里插） -->
+    <div class="plugin-side-rows" id="pawch-plugin-rows"></div>
+    {#if !workCollapsed}
     {#each displayRows as row}
       {#if row.type === 'proj'}
         <div
@@ -209,7 +264,7 @@
                   项目文件夹
                 </button>
               {/if}
-              <button on:click|stopPropagation={() => dispatch('remove-project', { path: row.path, name: row.name })}>
+              <button class="danger" on:click|stopPropagation={() => dispatch('remove-project', { path: row.path, name: row.name })}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5h18"/><path d="M8 6.5V4.8A1.3 1.3 0 0 1 9.3 3.5h5.4A1.3 1.3 0 0 1 16 4.8v1.7"/><path d="M5.5 6.5 6.4 19a2 2 0 0 0 2 1.9h7.2a2 2 0 0 0 2-1.9l.9-12.5"/></svg>
                 删除项目
               </button>
@@ -220,7 +275,9 @@
         {@const s = row.s}
         <div
           class="conv"
+          data-sid={s.id}
           class:active={s.id === currentSessionId}
+          class:managing={manageMode}
           role="button"
           tabindex="0"
           on:click={() => (manageMode ? dispatch('toggle-check', s.id) : dispatch('open-session', s.id))}
@@ -254,7 +311,7 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16.8 3.7a2.1 2.1 0 0 1 3 3L7.3 19.2 3 20.3l1.1-4.3Z"/><path d="M13.5 20h7"/></svg>
                 重命名
               </button>
-              <button on:click|stopPropagation={() => dispatch('delete-session', s)}>
+              <button class="danger" on:click|stopPropagation={() => dispatch('delete-session', s)}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
                 删除会话
               </button>
@@ -269,6 +326,7 @@
         <div class="side-empty">{searchQ ? '没有匹配的会话' : '暂无会话，点上方「新对话」开始'}</div>
       {/if}
     {/each}
+    {/if}
   </div>
 
   <div class="side-foot">
@@ -278,7 +336,7 @@
       记忆库
     </button>
     {/if}
-    <button class="foot-btn galaxy-btn" on:click={() => dispatch('open-settings')}>
+    <button class="foot-btn galaxy-btn" class:active={settingsOpen} on:click={() => dispatch('open-settings')}>
       <svg class="settings-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6h.09A1.7 1.7 0 0 0 10 3.05V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.01z"/></svg>
       设置
     </button>
@@ -289,15 +347,15 @@
 <style>
   /* 壁纸模式下侧栏玻璃化：壁纸透出，文字仍有底（与 App 内其余面板同一批规则） */
   :global(body.has-wallpaper) .sidebar {
-    background: color-mix(in srgb, var(--g0) 60%, transparent);
+    background: color-mix(in srgb, var(--g1) 80%, transparent);
     border-right-color: color-mix(in srgb, var(--g4) 30%, transparent);
   }
   .sidebar {
     width: 280px;
     box-sizing: border-box; /*  修复：宽=sidebarW 语义对齐（渲染宽不再多出 padding+border 25px，拖拽手柄贴手指） */
     flex: none;
-    /* 2026-11-11 全局透明+描边：面板玻璃化（壁纸透出，文字仍有底） */
-    background: var(--glass-panel);
+    /* 2026-12-04 用户：和对话区同色（g1；浅色=白），不再用 g0 的浅灰面板 */
+    background: var(--glass-chrome);
     border-right: 1px solid var(--g3);
     display: flex;
     flex-direction: column;
@@ -319,7 +377,7 @@
     touch-action: none;
   }
   .resize-handle:hover {
-    background: var(--veil);
+    background: transparent;
   }
   .sidebar.collapsed {
     display: none;
@@ -430,6 +488,38 @@
     justify-content: space-between;
     padding: 14px 4px 6px;
   }
+  .section-left {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  /* 工作区标题左侧的收起/展开箭头（不占三钮那一排） */
+  .ws-toggle {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--g5);
+    cursor: pointer;
+    flex: none;
+  }
+  .ws-toggle:hover {
+    /* 只提亮，不铺底色（2026-12-06 用户） */
+    color: var(--g7);
+  }
+  .ws-caret {
+    width: 12px;
+    height: 12px;
+    transition: transform 0.12s;
+  }
+  .ws-caret.open {
+    transform: rotate(90deg);
+  }
   .section-label {
     color: var(--g5);
     font-size: 14px;
@@ -491,27 +581,35 @@
   .manage-bar {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 2px 10px;
+    gap: 4px;
+    padding: 4px 0 8px;
     flex-wrap: wrap;
   }
   .m-count {
     color: var(--g5);
-    font-size: 13px;
+    font-size: 12.5px;
     margin-right: auto;
-    padding-left: 4px;
+    padding-left: 2px;
   }
   .m-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     background: var(--g1);
     border: 1px solid var(--g2);
     color: var(--g6);
-    font-size: 13px;
+    font-size: 12.5px;
     border-radius: 8px;
-    padding: 5px 10px;
+    padding: 4px 8px;
     cursor: pointer;
   }
+  .m-btn svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
   .m-btn:hover:not(:disabled) {
-    background: var(--g2);
+    background: transparent;
   }
   .m-btn:disabled {
     opacity: 0.45;
@@ -522,7 +620,7 @@
     border-color: color-mix(in srgb, var(--err, #e5697a) 38%, transparent);
   }
   .m-btn.danger:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--err, #e5697a) 12%, transparent);
+    background: transparent;
   }
   .m-btn:global(.primary) {
     background: transparent;
@@ -622,7 +720,7 @@
     flex: none;
   }
   .row-btn:hover {
-    background: var(--g2);
+    background: transparent;
     color: var(--g7);
   }
   .row-btn.on {
@@ -652,6 +750,10 @@
     color: var(--sel-fg);
     background: var(--sel-bg);
     font-weight: 600;
+  }
+  /* 多选态勾选框贴到列表左缘，不再跟着会话缩进 */
+  .conv.managing {
+    padding-left: 10px;
   }
   /* 运行中：会话行/项目行前的小转圈（本页的流即时，服务端在跑的靠 3 秒轮询补） */
   .conv-spin {
@@ -696,10 +798,11 @@
     opacity: 0;
   }
   .conv-check.on {
-    background: var(--g7);
-    border-color: var(--g7);
+    background: transparent;
+    border-color: var(--g5);
   }
   .conv-check.on svg {
+    color: var(--g7);
     opacity: 1;
   }
   .conv-title {
@@ -722,7 +825,7 @@
     flex: none;
   }
   .conv-more:hover {
-    background: var(--g2);
+    background: transparent;
     color: var(--g7);
   }
   .conv-more svg {
@@ -754,7 +857,7 @@
   }
   .expand-more:hover {
     color: var(--g6);
-    background: var(--veil);
+    background: transparent;
   }
   .side-empty {
     color: var(--g4);
@@ -802,8 +905,16 @@
     white-space: nowrap;
   }
   .side-menu button:hover {
-    /* 菜单底子已是 g2 系玻璃：hover 要深/浅一档（g3）才看得见 */
-    background: var(--g3);
+    /* 2026-12-06 用户：悬停/选中一律不铺底色 */
+    background: transparent;
+  }
+  .side-menu button.danger,
+  .side-menu button.danger svg {
+    color: var(--tint-red-fg);
+  }
+  .side-menu button.danger:hover {
+    background: transparent;
+    color: var(--tint-red-fg);
   }
   .side-menu button svg {
     width: 17px;
@@ -825,7 +936,8 @@
   .foot-btn {
     flex: 1;
     background: transparent;
-    border: 1px solid var(--g2);
+    /* 2026-12-03 用户要求边框明显：g2 在深浅两套里都几乎和底同色，提到 g4 */
+    border: 1px solid var(--g4);
     color: var(--g5);
     font-size: 13px;
     border-radius: 10px;
@@ -834,7 +946,15 @@
   }
   .foot-btn:hover {
     color: var(--g6);
-    background: var(--g1);
+    background: transparent;
+  }
+  /* 设置面板打开时：无背景、文字高亮（2026-12-03 用户口径） */
+  .foot-btn.active,
+  .foot-btn.active:hover {
+    background: transparent;
+    color: var(--brand-text);
+    font-weight: 650;
+    border-color: var(--g6);
   }
   .galaxy-btn {
     display: inline-flex;

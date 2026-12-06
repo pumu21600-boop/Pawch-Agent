@@ -6,14 +6,14 @@ const TAU = Math.PI * 2;
 
 // 项目配色：暖色为主，掺几个冷色做区分；同一项目名永远同色
 const CLUSTER_COLORS = [
-  '#d09a7d',
-  '#d5b57e',
-  '#c6b490',
-  '#c4a2b5',
-  '#b7a894',
-  '#b8a6bd',
-  '#b5b0a0',
-  '#c8a3a3',
+  '#8fb8f0',
+  '#6fa8e8',
+  '#5f9df0',
+  '#7fc4e8',
+  '#9aa8f0',
+  '#4f7fd0',
+  '#a8c8f5',
+  '#6fd0e8',
 ];
 
 export function hashStr(s) {

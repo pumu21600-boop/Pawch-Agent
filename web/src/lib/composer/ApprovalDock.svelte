@@ -107,7 +107,7 @@
                       <button class="btn" on:click={() => dispatch('submitall', { q })}>提交</button>
                     {/if}
                     <button class="btn ghost" on:click={() => dispatch('answer', { q, payload: { dismissed: true } })}>跳过全部</button>
-                    <span class="approval-hint">没答的题按跳过处理，让它自己拿主意</span>
+                    <span class="approval-hint">{q.timeout_secs > 0 ? `没答的题按跳过处理；${q.timeout_secs} 秒不答会自动继续` : '没答的题按跳过处理，让它自己拿主意'}</span>
                   </div>
                 </div>
               {:else}
@@ -148,7 +148,7 @@
                     <button class="btn" disabled={!it.other.trim()} on:click={() => dispatch('submitother', { q, item: 0 })}>提交</button>
                     <button class="btn ghost" on:click={() => dispatch('answer', { q, payload: { dismissed: true } })}>跳过</button>
                   </div>
-                  <span class="approval-hint">回答前这一轮会挂起等你；跳过 = 让它自己拿主意</span>
+                  <span class="approval-hint">{q.timeout_secs > 0 ? `回答前这一轮会挂起等你；${q.timeout_secs} 秒不答会自动继续（也可直接跳过）` : '回答前这一轮会挂起等你；跳过 = 让它自己拿主意'}</span>
                 </div>
               {/if}
             {/each}
@@ -298,7 +298,7 @@
     padding: 6px 9px;
     border: 1px solid var(--g3);
     border-radius: 8px;
-    background: var(--g2);
+    background: transparent;
     color: var(--g7);
     font-size: 12.5px;
   }
@@ -348,9 +348,8 @@
   }
   /* 审批卡（2026-11-03 重塑：跟随柔和主题，不再红框警示——严重度由档位徽章自己说话） */
   .approval-box {
-    background: color-mix(in srgb, var(--g1) 70%, transparent);
+    background: color-mix(in srgb, var(--g1) 80%, transparent);
     border: 1px solid var(--g3);
-    border-left: 2px solid var(--g5);
     border-radius: 10px;
     padding: 10px 12px;
     font-size: 13px;

@@ -38,23 +38,58 @@ pub(super) async fn post_mcp(
                     Ok(c) => c,
                     Err(e) => return err(format!("server 配置不合法: {e}")),
                 };
+                // 编辑时可以改名：req.name 是原始名称（新建为空），cfg.name 是新名称。
+                let old_name = {
+                    let n = req.name.clone().unwrap_or_default();
+                    let n = n.trim().to_string();
+                    if n.is_empty() { cfg.name.clone() } else { n }
+                };
+                if old_name != cfg.name && s.mcp_servers.iter().any(|c| c.name == cfg.name) {
+                    return err(format!("MCP 名称已存在: {}", cfg.name));
+                }
                 // 2026-11-10：GET 不再回显 client_secret（前端圆点），编辑保存时回传
                 // 空值/圆点占位 → 沿用旧 secret，别把已存密钥冲掉（与 API Key 同款）。
                 if let Some(new_oauth) = cfg.oauth.as_mut()
                     && (new_oauth.client_secret.trim().is_empty()
                         || new_oauth.client_secret.trim() == "••••••••")
-                    && let Some(old) = s.mcp_servers.iter().find(|c| c.name == cfg.name)
+                    && let Some(old) = s.mcp_servers.iter().find(|c| c.name == old_name)
                     && let Some(old_oauth) = &old.oauth
                 {
                     new_oauth.client_secret = old_oauth.client_secret.clone();
+                }
+                // env / headers 在 GET 里同样脱敏（只留尾巴）。编辑表单原样回传
+                // 掩码时沿用旧值，避免把「••••xx」当成新密钥写回去。
+                if let Some(old) = s.mcp_servers.iter().find(|c| c.name == old_name) {
+                    for (k, v) in cfg.env.iter_mut() {
+                        if let Some(ov) = old.env.get(k)
+                            && *v == mask_value(ov)
+                        {
+                            *v = ov.clone();
+                        }
+                    }
+                    for (k, v) in cfg.headers.iter_mut() {
+                        if let Some(ov) = old.headers.get(k)
+                            && *v == mask_value(ov)
+                        {
+                            *v = ov.clone();
+                        }
+                    }
                 }
                 // transport 合法性 + 必需字段 + 名称规则：与 settings 工具的整表替换
                 // 共用同一份校验（mcp::validate_server_cfg）
                 if let Err(e) = crate::mcp::validate_server_cfg(&cfg) {
                     return err(e);
                 }
-                s.mcp_servers.retain(|c| c.name != cfg.name);
-                s.mcp_servers.push(cfg);
+                if old_name != cfg.name {
+                    // 名称是 OAuth token 的键；改名时把授权一起搬过去
+                    crate::mcp::oauth::rename(&old_name, &cfg.name);
+                }
+                // 编辑已有服务时原位置替换，不把卡片挪到列表末尾（用户口径：位置不动）
+                if let Some(pos) = s.mcp_servers.iter().position(|c| c.name == old_name) {
+                    s.mcp_servers[pos] = cfg;
+                } else {
+                    s.mcp_servers.push(cfg);
+                }
             }
             "remove" => {
                 let Some(name) = &req.name else { return err("缺少 name".into()) };
@@ -140,18 +175,22 @@ pub(super) async fn post_mcp(
 /// 只给尾 4 位（key_hint）的纪律不一致，也违反 McpServerCfg.headers 字段
 /// 自述的「值绝不进日志」。前端编辑走 McpTab 自己的表单 textarea，不消费这里
 /// 的值；留键名 + 尾 2 位只够确认「存没存」。
+fn mask_value(v: &str) -> String {
+    let n = v.chars().count();
+    if n > 4 {
+        let tail: String = v.chars().skip(n - 2).collect();
+        format!("••••{tail}")
+    } else if n > 0 {
+        "••••".to_string()
+    } else {
+        String::new()
+    }
+}
+
 fn mask_secret_map(m: &std::collections::BTreeMap<String, String>) -> Value {
     m.iter()
         .map(|(k, v)| {
-            let n = v.chars().count();
-            let hint = if n > 4 {
-                let tail: String = v.chars().skip(n - 2).collect();
-                format!("••••{tail}")
-            } else if n > 0 {
-                "••••".to_string()
-            } else {
-                String::new()
-            };
+            let hint = mask_value(v);
             json!({ "key": k, "hint": hint })
         })
         .collect()
@@ -207,7 +246,12 @@ fn get_mcp_inner(state: &AppState) -> Json<Value> {
             })
         })
         .collect();
-    Json(json!({ "servers": servers, "wasm": wasm_list }))
+    Json(json!({
+        "servers": servers,
+        "wasm": wasm_list,
+        // 设置页 MCP 底部的配置文件路径（mcp_servers 存在 settings.json）
+        "settings_path": crate::config::data_root().join("settings.json").display().to_string(),
+    }))
 }
 
 /// 把每个插件声明的 feature 键的**当前值**补进清单（界面开关要显示真实状态）。
@@ -226,128 +270,35 @@ fn fill_feature_state(
     }
 }
 
-/// GET /api/plugins —— 组件总线 v0：UI 扩展清单（应用根内置 + 当前工作区自带）。
+/// GET /api/plugins —— 组件总线 v0：UI 扩展清单（安装目录内置 + 数据目录用户插件）。
 pub(super) async fn list_plugins(State(state): State<AppState>) -> Json<Value> {
+    // 插件目录可能刚被写入（插件制作器生成、用户手放）：先重扫一次工具注册表，
+    // 让新工具插件在下一次 open/调用前就位；旧工作区插件也在这一步迁到数据目录。
+    crate::plugin::wasm::rescan();
     let s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
     let disabled = s.disabled_plugins.clone();
     // 二合一（027）：面板插件 + 工具插件（wasm 桥）+ 内存 draft，一份清单
     let mut extensions = crate::plugin::ui::scan_all(&disabled);
     fill_feature_state(&mut extensions, &s.features);
+    // 能力授权（2026-12-04）：用户插件首次使用受控能力前由宿主展示能力清单并确认。
+    // 指纹 = 版本 + 排序后的权限——插件升级或加权限就重新确认；内置插件随包审查，预授权。
+    let plugins: Vec<Value> = extensions
+        .into_iter()
+        .map(|e| serde_json::to_value(&e).unwrap_or(Value::Null))
+        .collect();
     Json(json!({
-        "plugins": extensions,
+        "plugins": plugins,
         "dir": crate::plugin::ui::DIR,
+        // 两个长期目录：随包内置 / 用户统一安装（不再有工作区插件目录）
+        "builtin_dir": crate::config::app_root().join(crate::plugin::ui::DIR).display().to_string(),
+        "user_dir": crate::config::data_root().join(crate::plugin::ui::DIR).display().to_string(),
         "app_dir": crate::config::data_root().join(crate::plugin::ui::DIR).display().to_string(),
         "workspace_dir": crate::tools::workspace_root().join(crate::plugin::ui::DIR).display().to_string(),
     }))
 }
 
-/// 新建插件的起始 index.html：自包含、无外联、无动态执行——干净起步；
-/// 深浅色主题变量对齐其它内置面板。
-const STARTER_INDEX_HTML: &str = r#"<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>新插件</title>
-<style>
-  :root { color-scheme: dark; }
-  body {
-    --bg: #17171a; --fg: #e8e8ea; --dim: #9a9aa2; --line: #2c2c31;
-    margin: 0; padding: 16px 18px;
-    font: 13px/1.7 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-    background: var(--bg); color: var(--fg);
-  }
-  body.light {
-    --bg: #ffffff; --fg: #1a1a1c; --dim: #6b6b74; --line: #e4e4e8;
-    color-scheme: light;
-  }
-  h3 { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
-  p { margin: 6px 0; }
-  .dim { color: var(--dim); font-size: 12px; }
-  code {
-    background: var(--line); border-radius: 4px; padding: 1px 5px;
-    font-family: Consolas, monospace; font-size: 12px;
-  }
-</style>
-</head>
-<body>
-  <h3>新插件已就绪</h3>
-  <p>改插件目录下的 <code>index.html</code> 与 <code>manifest.json</code>，这个页面就是插件本体。</p>
-  <p class="dim">插件跑在沙箱 iframe 里，碰不到宿主页面；要数据走 postMessage 桥，写法参考内置面板。</p>
-</body>
-</html>
-"#;
-
-/// POST /api/plugins/create —— 插件页「新建插件」脚手架。在工作区
-/// plugins/<name>/ 下生成 manifest.json + 起始 index.html。创建即落位即加载（来源
-/// user、权限自己声明；模型自产的 draft 隔离区不适用于用户主动创建的场景）。
-pub(super) async fn create_plugin(
-    State(state): State<AppState>,
-    Json(req): Json<Value>,
-) -> (StatusCode, Json<Value>) {
-    let name = req.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    let description = req
-        .get("description")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let err = |m: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": m })));
-    if !crate::plugin::draft::safe_name(&name) {
-        return err("插件名非法（仅字母数字与 - _ .，且不能是 . 或 ..）".into());
-    }
-    if description.len() > 200 {
-        return err("描述太长（200 字以内）".into());
-    }
-    // 重名即拒：内置 / 工作区 / 内存 draft / 工具注册表全查（避免「同名覆盖内置」的迷惑性）
-    if crate::plugin::ui::scan_all(&[]).iter().any(|e| e.name == name)
-        || crate::plugin::wasm::has_plugin(&name)
-    {
-        return err(format!("已存在同名插件（{name}），换一个名字"));
-    }
-    let dir = crate::tools::workspace_root().join(crate::plugin::ui::DIR).join(&name);
-    if dir.exists() && std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
-        return err(format!("目录 {name} 已存在且非空：换一个名字或先手工清理"));
-    }
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        return err(format!("建插件目录失败: {e}"));
-    }
-    let manifest = json!({
-        "apiVersion": 1,
-        "source": "user",
-        "title": name,
-        "description": description,
-        "version": "0.1.0",
-        "entry": "index.html",
-    });
-    if let Err(e) = crate::fsx::write_atomic_str(
-        &dir.join("manifest.json"),
-        &serde_json::to_string_pretty(&manifest).unwrap_or_default(),
-    ) {
-        return err(format!("写 manifest.json 失败: {e}"));
-    }
-    if let Err(e) = crate::fsx::write_atomic_str(&dir.join("index.html"), STARTER_INDEX_HTML) {
-        return err(format!("写 index.html 失败: {e}"));
-    }
-    let disabled = state
-        .settings
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .disabled_plugins
-        .clone();
-    let list = crate::plugin::ui::scan_all(&disabled);
-    observability::event(
-        EventType::State,
-        json!({ "kind": "plugin.create", "name": name, "dir": dir.display().to_string() }),
-    );
-    (
-        StatusCode::OK,
-        Json(json!({ "ok": true, "plugins": list, "dir": dir.display().to_string() })),
-    )
-}
-
 /// POST /api/plugins/remove {name} —— 删除插件（2026-10-06 插件重整：补上「新建插件
-/// 只建不删」的缺口，与 create_plugin 对偶）。只让删 user/draft 来源，built_in 拒删
+/// 只建不删」的缺口）。只让删 user/draft 来源，built_in 拒删
 /// 并说人话（内核见 plugin::ui::remove，agent 的 plugin 工具 action=remove 走同一份）。
 /// 删除类界面侧先弹 ConfirmModal（delete-class-confirm 纪律）。
 pub(super) async fn remove_plugin(
@@ -555,7 +506,7 @@ pub(super) async fn delete_plugin_data(Query(q): Query<PluginDataQuery>) -> (Sta
     }
 }
 
-/// GET /plugins/{name} —— 扩展入口页（entry 由 manifest 指定）。
+/// GET /plugins/{name} —— 插件静态资源；空路径取 manifest 的默认 UI 文件。
 pub(super) async fn plugin_entry(State(state): State<AppState>, AxumPath(name): AxumPath<String>) -> Response {
     serve_plugin(&state, &name, "")
 }
@@ -566,6 +517,132 @@ pub(super) async fn plugin_asset(
     AxumPath((name, path)): AxumPath<(String, String)>,
 ) -> Response {
     serve_plugin(&state, &name, &path)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PluginToolReq {
+    /// 哪个插件发起的（审计与确认文案用）
+    #[serde(default)]
+    pub plugin: String,
+    /// 当前会话：审批档位按会话取（缺省用全局默认档）
+    #[serde(default)]
+    pub session: String,
+    pub tool: String,
+    #[serde(default)]
+    pub args: Value,
+    /// 前端已经向用户确认过（只有桥的 tool.run 会在 confirmAsk 之后带 true）
+    #[serde(default)]
+    pub approved: bool,
+}
+
+/// POST /api/plugins/tool —— 插件桥 `tool.run` 的服务端：插件调宿主工具。
+///
+/// 安全口径与 agent 走同一套单点：
+/// - 风险分级 `rules::evaluate_risk`；
+/// - 红线 `rules::red_line_hold` 必问；
+/// - 档位映射 `rules::should_ask_approval`（含完全访问档的 unsandboxed_approval）；
+/// - 本会话已授权的同类 scope 复用（与 ChatGate 同一份 approved_scopes）；
+/// - 执行走 `tools::execute` + 同一套沙箱/工作区配置。
+///   需要确认时先回 `need_approval`，前端确认后带 approved=true 重发——不在服务端挂起
+///   等审批（插件桥没有 SSE 通道，挂起会死等）。
+pub(super) async fn plugin_tool(
+    State(state): State<AppState>,
+    Json(req): Json<PluginToolReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let tool = req.tool.trim().to_string();
+    if tool.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 tool" }))));
+    }
+    let args_json = match &req.args {
+        Value::Null => "{}".to_string(),
+        Value::String(s) => s.clone(),
+        v => v.to_string(),
+    };
+    let args_val: Value = serde_json::from_str(&args_json).unwrap_or_else(|_| json!({}));
+    let ws = crate::tools::workspace_root();
+    if crate::tools::find(&tool).is_none()
+        && !tool.starts_with(crate::plugin::wasm::PREFIX)
+        && !tool.starts_with(crate::mcp::PREFIX)
+    {
+        // 未知工具直接拒：执行层本来也会报「未知工具」，这里先把人话回给插件
+        return Ok(Json(json!({ "ok": false, "error": format!("未知工具：{tool}") })));
+    }
+    let (risk, reason) = crate::core::rules::evaluate_risk(&tool, &args_val, &ws);
+    let mode = {
+        let m = state
+            .session_approval
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&req.session)
+            .cloned();
+        m.unwrap_or_else(|| {
+            state
+                .approval_mode
+                .read()
+                .map(|m| m.clone())
+                .unwrap_or_default()
+        })
+    };
+    let unsandboxed_mode = matches!(mode.as_str(), "full-access" | "local");
+    let need_approval = if crate::core::rules::red_line_hold(&tool, &args_val, &ws) {
+        true
+    } else if unsandboxed_mode && state.agent_cfg.unsandboxed_approval {
+        risk >= crate::core::rules::RiskLevel::Dangerous
+    } else {
+        let scope = crate::core::rules::approval_scope(&tool, &args_val, risk);
+        let remembered = state
+            .approved_scopes
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&req.session).map(|s| s.contains(&scope)))
+            .unwrap_or(false);
+        !remembered && crate::core::rules::should_ask_approval(&mode, risk)
+    };
+    if need_approval && !req.approved {
+        return Ok(Json(json!({
+            "ok": false,
+            "need_approval": true,
+            "risk": risk.label(),
+            "reason": reason,
+            "mode": mode,
+        })));
+    }
+    let cfg = crate::tools::ExecConfig {
+        sandbox: (*state.sandbox_cfg).clone(),
+        max_chars: state.agent_cfg.tool_result_max_chars.min(200_000),
+        // 与 ChatGate::sandbox_enabled 同一口径：完全访问 + 显式开本机直跑才脱沙箱
+        unsandboxed: unsandboxed_mode && state.agent_cfg.allow_unsandboxed,
+        // 与 ChatGate::file_tools_unconfined 同一口径：auto / full-access 允许越出工作区
+        fs_unconfined: matches!(
+            mode.as_str(),
+            "auto" | "full-auto" | "auto-edit" | "full-access" | "local"
+        ),
+        cpu_percent: crate::sandbox::SANDBOX_CPU_PERCENT,
+        workspace: ws,
+        // 插件调用是单次请求：没有停止信号/阻塞提问通道（ask 工具会按无人值守报错）
+        cancel: None,
+        ask: None,
+    };
+    let result = crate::tools::execute(&cfg, &tool, &args_json).await;
+    let ok = result.is_ok();
+    // 审计：哪个插件、在哪个会话、以什么档位调了什么工具、结果如何
+    crate::observability::event(
+        crate::observability::EventType::State,
+        json!({
+            "kind": "plugin.tool",
+            "plugin": req.plugin,
+            "session": req.session,
+            "tool": tool,
+            "risk": risk.label(),
+            "mode": mode,
+            "approved": req.approved,
+            "ok": ok,
+        }),
+    );
+    match result {
+        Ok(text) => Ok(Json(json!({ "ok": true, "text": text }))),
+        Err(e) => Ok(Json(json!({ "ok": false, "error": e }))),
+    }
 }
 
 /// 分发扩展资产：越界/缺失一律 404（不区分，避免探测目录结构）；停用的也 404。
@@ -593,7 +670,7 @@ fn serve_plugin(state: &AppState, name: &str, rel: &str) -> Response {
     // （027）：draft 面板资产走内存 overlay——键必须与提交时的文件名完全一致，
     // 不做路径拼接（构造上无穿越）；命中即返回，未命中落回磁盘路径。
     let eff_rel = if rel.trim().is_empty() {
-        crate::plugin::draft::entry_file(name)
+        crate::plugin::draft::default_ui_file(name)
     } else {
         Some(rel.to_string())
     };
@@ -606,8 +683,8 @@ fn serve_plugin(state: &AppState, name: &str, rel: &str) -> Response {
     let rel = if rel.trim().is_empty() {
         list.iter()
             .find(|e| e.name == name)
-            .map(|e| e.entry.clone())
-            .unwrap_or_else(|| "index.html".to_string())
+            .map(|e| if e.mount.is_empty() { e.install.clone() } else { e.mount.clone() })
+            .unwrap_or_default()
     } else {
         rel.to_string()
     };
@@ -618,6 +695,30 @@ fn serve_plugin(state: &AppState, name: &str, rel: &str) -> Response {
         },
         Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
     }
+}
+
+/// GET /api/plugin-maker/prompt —— 插件制作器的提示词模板。
+/// 2026-12-05 插件制作器迁宿主 Svelte：模板从插件页搬到运行时可读文件
+/// `prompts/plugin-maker.md`（WAT 示例 `prompts/plugin-maker.wat`）。
+/// 数据目录优先、应用目录兜底——改模板不用重编译宿主。
+pub(super) async fn maker_prompt() -> Json<Value> {
+    fn read(name: &str) -> String {
+        let data = crate::config::data_root().join("prompts").join(name);
+        let app = crate::config::app_root().join("prompts").join(name);
+        for p in [&data, &app] {
+            if let Ok(t) = std::fs::read_to_string(p) {
+                return t;
+            }
+        }
+        String::new()
+    }
+    Json(json!({
+        "ok": true,
+        "prompt": read("plugin-maker.md"),
+        "wat": read("plugin-maker.wat"),
+        // 插件长期放数据目录，不跟工作区走（制作器提示词用）
+        "plugins_dir": crate::config::data_root().join(crate::plugin::ui::DIR).display().to_string(),
+    }))
 }
 
 #[cfg(test)]

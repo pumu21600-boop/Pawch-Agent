@@ -133,17 +133,17 @@ pub struct FeatureSettings {
     /// 全部回主渠道或默认退化（config.toml [roles] 一并不再生效）
     #[serde(default = "default_true")]
     pub roles: bool,
-    /// css-ui工具（界面微调引擎 + 手写 CSS）：关 = 收起工具入口，已调好的样式继续生效
+    /// 界面微调（引擎 + 手写 CSS）：关 = 收起工具入口，已调好的样式继续生效
     #[serde(default = "default_true")]
     pub css_tool: bool,
-    /// 星云入口（记忆库可视化/检索）：关 = 只藏入口，记忆功能本体不受影响
+    /// 记忆库入口（可视化/检索）：关 = 只藏入口，记忆功能本体不受影响
     #[serde(default = "default_true")]
     pub galaxy: bool,
     /// SSE 断线即取消本轮任务（审计 07）：关（默认）= 任务在后台跑完，刷新页面能接着聊；
     /// 开 = 检测到连接断开就取消本轮，不再继续烧 token
     #[serde(default)]
     pub cancel_on_disconnect: bool,
-    /// 自改总闸（2026-10-03 定为 B）：关 = agent 所有「改自身」动作（设置/渠道/
+    /// 允许Pawch调整自身界面和设置（2026-10-03 定为 B）：关 = agent 所有「改自身」动作（设置/渠道/
     /// 插件技能启停/定时任务/会话管理/面板）一律拒绝并引导用户到插件页打开；
     /// 开 = 按当前审批档位放行（红线仍必问）。只读不闸。
     /// 默认开——与插件行「装着即启用」一致（行开关是唯一真相，toggle 会同步写这里）。
@@ -581,10 +581,22 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedule_dismissed: Vec<String>,
 
-    /// 上下文压缩线（% 窗口，40–85；缺省 85）。达到阈值在本轮收尾后静默压缩——
+    /// 上下文压缩线（% 窗口，0–100；缺省 85）。达到阈值在本轮收尾后静默压缩——
     /// 可调阈值让用户自己把控上下文节奏：日常等于不压缩，撞线才付一次压缩成本。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_percent: Option<u8>,
+
+    /// 自动压缩总开关（2026-12-05）：缺省开；关 = 到线也不自动压缩（阈值仍保留）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_enabled: Option<bool>,
+
+    /// ask 提问后是否一直等待（缺省 true）。false = 到 ask_timeout_secs 自动按最佳判断继续。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_wait_forever: Option<bool>,
+
+    /// ask 提问超时秒数（缺省 300；仅 ask_wait_forever=false 生效）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_timeout_secs: Option<u64>,
 
     // —— 历史迁移源（仅在反序列化旧版 settings.json 时读入，序列化时不写出） ——
     #[serde(default, skip_serializing)]
@@ -853,14 +865,35 @@ impl Settings {
         }
     }
 
-    /// 电脑操作闸并入插件列表：旧 `features.computer=false`
-    /// 的用户一次性迁到 disabled_plugins（「电脑操作」插件停用态），内置工具开关行退役。
-    /// 只迁不开：本来就开着（缺省）的不动，停用名单里已有的也不动。
-    fn migrate_computer_gate_to_plugin(&mut self) {
-        if self.features.computer || self.disabled_plugins.iter().any(|d| d == "computer") {
-            return;
+    /// 电脑操作回到功能开关（2026-12-05 插件瘦身）：旧停用名单里的 computer
+    /// 迁回 features.computer=false 并从名单移除；否则「停用了却找不到开关再打开」。
+    fn migrate_computer_plugin_to_feature(&mut self) {
+        if let Some(pos) = self.disabled_plugins.iter().position(|d| d == "computer") {
+            self.features.computer = false;
+            self.disabled_plugins.remove(pos);
         }
-        self.disabled_plugins.push("computer".to_string());
+    }
+
+    /// 退役内置插件（2026-12-05）：这些名字不再以插件形式存在，从停用名单清掉。
+    /// browser/css_tool/roles/galaxy 无开关常驻，强制为开；self_mod/cancel_on_disconnect
+    /// 的真实状态在 features 里（插件开关当时同步写过），这里只清名单不动值。
+    fn migrate_retired_plugins(&mut self) {
+        const RETIRED: &[&str] = &[
+            "browser",
+            "css-ui",
+            "disconnect-cancel",
+            "nebula",
+            "roles",
+            "selfmod",
+            "trace",
+            "board",
+            "usage",
+            "plugin-maker",
+        ];
+        self.disabled_plugins.retain(|d| !RETIRED.contains(&d.as_str()));
+        self.features.roles = true;
+        self.features.css_tool = true;
+        self.features.galaxy = true;
     }
 
     /// 子代理「派发前询问」档下线：旧设置里的 `subagent_mode=ask`
@@ -1177,8 +1210,9 @@ pub(crate) fn settings_from_text(text: &str) -> Result<Settings, serde_json::Err
     s.migrate_provider_keys_to_urls();
     // v2.3 -> v2.4：key 从按 base_url 共享改为按配置独占
     s.migrate_url_keys_to_configs();
-    // 2026-11-04：电脑操作闸并入插件列表，旧 features.computer=false 一次性迁到停用名单
-    s.migrate_computer_gate_to_plugin();
+    // 2026-12-05：电脑操作闸回到 features.computer（插件瘦身），旧停用名单迁回
+    s.migrate_computer_plugin_to_feature();
+    s.migrate_retired_plugins();
     // 2026-11-07：子代理「派发前询问」档下线，旧 ask 设置归回跟随主渠道
     s.migrate_subagent_ask_mode();
     // 确保存在有效激活配置
@@ -1249,8 +1283,9 @@ fn parse_settings(text: &str) -> Result<Settings, serde_json::Error> {
 
 /// 「本该是数字/布尔却写成字符串/null」的已知字段名（保守清单：只收语义明确的键，
 /// `thinking` 这类合法字符串字段绝不在内）。
-const NUMERIC_SETTING_KEYS: [&str; 15] = [
+const NUMERIC_SETTING_KEYS: [&str; 16] = [
     "compact_percent",
+    "ask_timeout_secs",
     "context_length",
     "max_output_tokens",
     "max_tokens",
@@ -1266,7 +1301,7 @@ const NUMERIC_SETTING_KEYS: [&str; 15] = [
     "port",
     "max_concurrent",
 ];
-const BOOL_SETTING_KEYS: [&str; 9] = [
+const BOOL_SETTING_KEYS: [&str; 10] = [
     "enabled",
     "stream",
     "vision",
@@ -1276,6 +1311,7 @@ const BOOL_SETTING_KEYS: [&str; 9] = [
     "pinned",
     "archived",
     "allow_unsandboxed",
+    "ask_wait_forever",
 ];
 
 fn numeric_from_value(v: &serde_json::Value) -> Option<serde_json::Value> {

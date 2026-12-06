@@ -259,7 +259,7 @@ pub const SCHEMA: &[SchemaEntry] = &[
     },
     SchemaEntry {
         path: "features.css_tool",
-        label: "css-ui 工具",
+        label: "界面微调",
         ty: "bool",
         enum_values: &[],
         default: Some("true"),
@@ -268,7 +268,7 @@ pub const SCHEMA: &[SchemaEntry] = &[
     },
     SchemaEntry {
         path: "features.galaxy",
-        label: "星云入口",
+        label: "记忆库入口",
         ty: "bool",
         enum_values: &[],
         default: Some("true"),
@@ -286,17 +286,15 @@ pub const SCHEMA: &[SchemaEntry] = &[
     },
     SchemaEntry {
         path: "features.self_mod",
-        label: "自改总闸",
+        label: "允许Pawch调整自身界面和设置",
         ty: "bool",
         enum_values: &[],
         default: Some("true"),
         risk: "normal",
-        desc: "关=agent 所有「改自身」动作（设置/界面/会话）一律拒绝并引导；只读不闸",
+        desc: "关=agent 所有调整自身界面/设置的动作一律拒绝并引导；只读不闸",
     },
-    // 注意：电脑操作闸已并入插件列表——「电脑操作」插件的
-    // 停用开关就是总闸，与浏览器同款。旧 features.computer 刻意不入表：agent 自己
-    // 不得读写这个总闸；插件停用走 plugin 工具的审批/信任闸，
-    // 同样不在 agent 手里。
+    // 注意：电脑操作总闸是 设置→通用 的「允许Pawch操控电脑」（features.computer）。
+    // 刻意不入 schema：agent 自己不得读写这个总闸。
     // —— roles.* 点号子路径（旁路专用配置名；None=回落主渠道）——
     SchemaEntry {
         path: "roles.summary",
@@ -384,9 +382,27 @@ pub const SCHEMA: &[SchemaEntry] = &[
         label: "上下文压缩线",
         ty: "integer",
         enum_values: &[],
-        default: Some("缺省 85；0=恢复默认"),
+        default: Some("缺省 85"),
         risk: "normal",
-        desc: "窗口百分比 40–85；达到阈值在本轮收尾后静默压缩",
+        desc: "窗口百分比 0–100；达到阈值在本轮收尾后静默压缩",
+    },
+    SchemaEntry {
+        path: "ask_wait_forever",
+        label: "ask 提问后一直等待",
+        ty: "bool",
+        enum_values: &[],
+        default: Some("true"),
+        risk: "normal",
+        desc: "true=挂到用户回答/跳过；false=到 ask_timeout_secs 自动按最佳判断继续",
+    },
+    SchemaEntry {
+        path: "ask_timeout_secs",
+        label: "ask 提问超时",
+        ty: "integer",
+        enum_values: &[],
+        default: Some("300"),
+        risk: "normal",
+        desc: "秒（10–86400）；仅 ask_wait_forever=false 生效",
     },
     // —— android.* 点号子路径（安卓模拟器；SDK 路径必须工作区之外）——
     SchemaEntry {
@@ -616,17 +632,30 @@ pub(crate) fn apply_entry_value(s: &mut Settings, path: &str, v: &Value) -> Resu
         }
         "compact_percent" => {
             let Some(n) = v.as_u64() else {
-                return Err("compact_percent 需要整数（0=恢复默认，40–85 生效）".into());
+                return Err("compact_percent 需要整数（0–100）".into());
             };
-            let n = n.min(u8::MAX as u64) as u8;
-            if n == 0 {
-                s.compact_percent = None;
-            } else if (40..=85).contains(&n) {
-                s.compact_percent = Some(n);
-            } else {
-                return Err(format!("compact_percent={n} 不在 40–85（0=恢复默认）"));
+            if n > 100 {
+                return Err(format!("compact_percent={n} 不在 0–100"));
             }
+            s.compact_percent = Some(n as u8);
             Ok("compact_percent".into())
+        }
+        "ask_wait_forever" => {
+            s.ask_wait_forever = Some(
+                v.as_bool()
+                    .ok_or_else(|| "ask_wait_forever 需要 true/false".to_string())?,
+            );
+            Ok("ask_wait_forever".into())
+        }
+        "ask_timeout_secs" => {
+            let Some(n) = v.as_u64() else {
+                return Err("ask_timeout_secs 需要整数秒（10–86400）".into());
+            };
+            if !(10..=86400).contains(&n) {
+                return Err(format!("ask_timeout_secs={n} 不在 10–86400"));
+            }
+            s.ask_timeout_secs = Some(n);
+            Ok("ask_timeout_secs".into())
         }
         p if p.starts_with("roles.") => {
             let key = &p["roles.".len()..];
@@ -862,10 +891,13 @@ mod tests {
         let mut s = crate::config::settings::Settings::default();
         assert_eq!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(60)).unwrap(), "compact_percent");
         assert_eq!(s.compact_percent, Some(60));
-        assert!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(30)).is_err(), "低于 40 拒收");
-        assert!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(90)).is_err(), "高于 85 拒收");
+        assert_eq!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(30)).unwrap(), "compact_percent");
+        assert_eq!(s.compact_percent, Some(30), "30 现在是合法阈值");
+        assert_eq!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(0)).unwrap(), "compact_percent");
+        assert_eq!(s.compact_percent, Some(0), "0 是合法阈值，不再清除回默认");
+        assert_eq!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(100)).unwrap(), "compact_percent");
+        assert_eq!(s.compact_percent, Some(100));
+        assert!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(101)).is_err(), "高于 100 拒收");
         assert!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!("六十")).is_err(), "类型不对必须报错");
-        apply_entry_value(&mut s, "compact_percent", &serde_json::json!(0)).unwrap();
-        assert_eq!(s.compact_percent, None, "0 = 恢复默认 85");
     }
 }

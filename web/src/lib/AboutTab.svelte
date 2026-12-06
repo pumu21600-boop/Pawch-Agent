@@ -11,6 +11,11 @@
   let dl = null;
   let timer = 0;
   let installing = false;
+  let canceling = false;
+  let probing = false;
+  let probeErr = '';
+  let mirrorLines = [];
+  let selectedLine = '';
 
   const GITHUB_URL = 'https://github.com/pumu21600-boop/Pawch-Agent';
 
@@ -51,11 +56,36 @@
     msg = '';
     try {
       info = await api('/api/update/check');
+      mirrorLines = [];
+      selectedLine = '';
+      // 不自动测速：测速要向十几个镜像站各发一个请求，等用户点「测速」再跑
     } catch (e) {
       err = e.message || String(e);
     } finally {
       checking = false;
     }
+  }
+  async function probe() {
+    probing = true;
+    probeErr = '';
+    try {
+      const r = await api('/api/update/probe');
+      mirrorLines = r.mirrors || [];
+      const still = mirrorLines.find((l) => l.id === selectedLine && l.available);
+      const best = mirrorLines.find((l) => l.available);
+      selectedLine = (still || best)?.id || '';
+    } catch (e) {
+      probeErr = e.message || String(e);
+    } finally {
+      probing = false;
+    }
+  }
+  function fmtSpeed(n) {
+    const v = Number(n) || 0;
+    if (!v) return '—';
+    if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB/s`;
+    if (v >= 1024) return `${(v / 1024).toFixed(0)} KB/s`;
+    return `${v} B/s`;
   }
 
   function stopPoll() {
@@ -74,7 +104,7 @@
     err = '';
     msg = '';
     try {
-      await api('/api/update/download', {});
+      await api('/api/update/download', { mirror: selectedLine || 'direct' });
       dl = { running: true, bytes: 0, total: info?.asset_size || 0 };
       stopPoll();
       timer = setInterval(poll, 500);
@@ -92,102 +122,175 @@
       err = e.message || String(e);
     }
   }
+  async function cancelDownload() {
+    if (canceling) return;
+    canceling = true;
+    err = '';
+    try {
+      await api('/api/update/cancel', {});
+      stopPoll();
+      dl = null;
+      msg = '下载已取消';
+    } catch (e) {
+      err = e.message || String(e);
+    } finally {
+      canceling = false;
+    }
+  }
 
   onDestroy(stopPoll);
 </script>
 
 {#if tab === 'about'}
-  <div class="about-card">
+  <div class="about-page">
     <div class="brand">
       <img class="app-icon" src="/pawch-icon.svg" alt="Pawch Agent" />
       <div class="brand-text">
         <div class="app-name">Pawch Agent</div>
-        <div class="app-ver">当前版本 {version || '—'}</div>
       </div>
     </div>
 
-    <div class="field">
-      <div class="field-label">项目链接</div>
-      <a
-        class="url-row"
-        href={GITHUB_URL}
-        target="_blank"
-        rel="noreferrer"
-        title="在默认浏览器中打开"
-        on:click={(e) => openExternal(e, GITHUB_URL)}
-      >
-        <span class="url-text">{GITHUB_URL}</span>
-        <svg class="url-ext" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-8.5 8.5"/><path d="M18 13.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5.5"/></svg>
-      </a>
-    </div>
-
-    <div class="field">
-      <div class="field-label">版本更新</div>
-      <div class="acts">
-        <button class="btn primary" disabled={checking || installing} on:click={check}>
-          {checking ? '检查中…' : '检查更新'}
-        </button>
-        {#if info && !info.has_update}<span class="hint">已是最新版本</span>{/if}
+    <section class="g-sec">
+      <div class="g-sec-title">项目链接</div>
+      <div class="g-box">
+        <a
+          class="g-item url-row"
+          href={GITHUB_URL}
+          target="_blank"
+          rel="noreferrer"
+          title="在默认浏览器中打开"
+          on:click={(e) => openExternal(e, GITHUB_URL)}
+        >
+          <span class="g-label">GitHub 仓库</span>
+          <span class="url-link">
+            <span class="url-text">{GITHUB_URL}</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-8.5 8.5"/><path d="M18 13.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5.5"/></svg>
+          </span>
+        </a>
       </div>
+    </section>
 
-      {#if info && info.has_update}
-        <div class="upd">
-          <div class="upd-title">
-            发现新版本 <b>v{info.latest}</b>
-            {#if info.via_mirror}<span class="hint">（走镜像检查）</span>{/if}
+    <section class="g-sec">
+      <div class="g-sec-title">版本更新</div>
+      <div class="g-box">
+        <div class="g-item">
+          <span class="g-label">当前版本 v{version || '—'}</span>
+          <div class="update-ctl">
+            {#if info && !info.has_update}<span class="upd-status">已是最新版本</span>{/if}
+            <button class="btn" disabled={checking || installing} on:click={check}>
+              {checking ? '检查中…' : '检查更新'}
+            </button>
           </div>
-          {#if info.notes}<pre class="notes">{info.notes}</pre>{/if}
-          {#if !dl || (!dl.running && !dl.done)}
-            <div class="acts">
-              <button class="btn primary" on:click={download}>下载更新</button>
-              <a class="link" href={info.page_url} target="_blank" rel="noreferrer" on:click={(e) => openExternal(e, info.page_url)}>查看发布页</a>
-            </div>
-          {/if}
-          {#if dl && (dl.running || dl.done)}
-            <div class="prog"><div class="prog-fill" style={`width:${pct}%`}></div></div>
-            <div class="hint">
-              已下载 {fmtBytes(dl.bytes)} / {fmtBytes(dl.total)}（{pct}%）
-              {#if dl.used_mirror} · 镜像下载{/if}
-              {#if dl.done} · SHA256 校验通过{/if}
-            </div>
-          {/if}
-          {#if dl && dl.done && !installing}
-            <div class="acts">
-              <button class="btn primary" on:click={install}>安装并重启</button>
-              <a class="link" href={info.page_url} target="_blank" rel="noreferrer" on:click={(e) => openExternal(e, info.page_url)}>查看发布页</a>
-            </div>
-          {/if}
-          {#if dl && dl.error}<div class="err">{dl.error}</div>{/if}
         </div>
-      {/if}
-    </div>
 
-    {#if msg}<div class="hint">{msg}</div>{/if}
-    {#if err}<div class="err">{err}</div>{/if}
+        {#if info && info.has_update}
+          <div class="g-item">
+            <span class="g-label">
+              发现新版本 <b>v{info.latest}</b>
+              {#if info.via_mirror}<span class="upd-sub">（镜像检查）</span>{/if}
+            </span>
+            <div class="update-actions">
+              {#if !dl || (!dl.running && !dl.done)}
+                <button class="btn" disabled={probing} on:click={download}>{probing ? '测速中…' : '下载更新'}</button>
+              {/if}
+              <a
+                class="btn page-link"
+                href={info.page_url}
+                target="_blank"
+                rel="noreferrer"
+                on:click={(e) => openExternal(e, info.page_url)}
+              >查看发布页</a>
+            </div>
+          </div>
+
+          {#if dl && (dl.running || dl.done)}
+            <div class="g-item">
+              <span class="g-label">{dl.done ? '下载完成' : '下载进度'}</span>
+              <span class="dl-status">
+                {pct}% · 已下载 {fmtBytes(dl.bytes)} / {fmtBytes(dl.total)}
+                {#if dl.used_mirror} · 镜像{/if}
+              </span>
+              {#if dl.running}
+                <button class="btn" disabled={canceling} on:click={cancelDownload}>{canceling ? '取消中…' : '取消下载'}</button>
+              {/if}
+            </div>
+            <div class="g-progress">
+              <div class="seek">
+                <div class="seek-track"><div class="seek-fill" style={`width:${pct}%`}></div></div>
+              </div>
+            </div>
+          {/if}
+
+          {#if info.notes}
+            <div class="g-notes-block">
+              <div class="g-notes-title">更新说明</div>
+              <pre class="notes">{info.notes}</pre>
+            </div>
+          {/if}
+
+          {#if dl && dl.done && !installing}
+            <div class="g-item sep-top">
+              <span class="g-label">安装</span>
+              <button class="btn" on:click={install}>安装并重启</button>
+            </div>
+          {/if}
+
+          {#if dl && dl.error}
+            <div class="g-error-block">{dl.error}</div>
+          {/if}
+        {/if}
+      </div>
+    </section>
+
+    {#if info && info.has_update}
+      <section class="g-sec">
+        <div class="g-sec-title">下载线路</div>
+        <div class="g-box">
+          <div class="g-item">
+            <span class="g-label">选择下载源</span>
+            <div class="update-actions">
+              <span class="upd-status">{probing ? '测速中…' : mirrorLines.length ? '已测速' : '尚未测速，默认直连'}</span>
+              <button class="btn" disabled={probing || (dl && dl.running)} on:click={probe}>
+                {probing ? '测速中…' : mirrorLines.length ? '重新测速' : '测速'}
+              </button>
+            </div>
+          </div>
+          {#each mirrorLines as l (l.id)}
+            <button
+              class="mirror-row"
+              class:sel={selectedLine === l.id}
+              disabled={!l.available}
+              title={`${l.url}${l.error ? `\n${l.error}` : ''}`}
+              on:click={() => (selectedLine = l.id)}
+            >
+              <span class="mirror-dot" class:ok={l.available}></span>
+              <span class="mirror-name">{l.label}</span>
+              <span class="mirror-lat">{l.available ? `${l.latency_ms} ms` : '不可用'}</span>
+              <span class="mirror-speed">{l.available ? fmtSpeed(l.speed_bps) : ''}</span>
+            </button>
+          {/each}
+          {#if probeErr}<div class="mirror-err">{probeErr}</div>{/if}
+        </div>
+      </section>
+    {/if}
+
+    {#if msg}<div class="about-msg">{msg}</div>{/if}
+    {#if err}<div class="about-msg err">{err}</div>{/if}
   </div>
 {/if}
 
 <style>
-  .about-card {
+  .about-page {
     width: 100%;
-    max-width: 620px;
-    margin: 0 auto;
     display: flex;
     flex-direction: column;
     gap: 22px;
-  }
-  /* 字段标题口径同设置页其他分区（.field label：12px/600/--g6） */
-  .field-label {
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    color: var(--g6);
   }
   .brand {
     display: flex;
     align-items: center;
     gap: 14px;
-    padding: 4px 0 2px;
+    padding: 2px 0 6px;
   }
   .app-icon {
     width: 56px;
@@ -201,78 +304,240 @@
     font-weight: 650;
     line-height: 1.3;
     letter-spacing: 0.2px;
+    color: var(--g7);
   }
-  .app-ver {
-    margin-top: 3px;
+  .g-sec {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .g-sec-title {
     font-size: 13px;
-    color: var(--g5);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--g6);
+  }
+  .g-box {
+    border: 1.5px solid var(--g3);
+    border-radius: 10px;
+    padding: 0 12px;
+    background: transparent;
+  }
+  .g-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 0;
+  }
+  .g-item + .g-item {
+    border-top: 1px solid var(--settings-nav-line);
+  }
+  .g-label {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--g7);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .url-row {
+    color: inherit;
+    text-decoration: none;
+  }
+  .url-link {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 10px 12px;
-    border: 1.5px solid var(--g3);
-    border-radius: 10px;
-    color: var(--g7);
-    text-decoration: none;
-    transition: border-color 0.15s ease;
-  }
-  .url-row:hover {
-    border-color: var(--g5);
+    min-width: 0;
+    max-width: 70%;
+    color: var(--g6);
   }
   .url-text {
-    flex: 1;
-    min-width: 0;
-    font-size: 13px;
-    line-height: 1.45;
-    word-break: break-all;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .url-ext {
+  .url-link svg {
     width: 14px;
     height: 14px;
     flex: none;
     color: var(--g5);
   }
-  .url-row:hover .url-ext {
+  .url-row:hover .url-link {
     color: var(--g7);
   }
-  .acts { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-  .upd {
+  .update-ctl {
     display: flex;
-    flex-direction: column;
+    align-items: center;
     gap: 10px;
-    padding: 12px;
-    border: 1px solid var(--g3);
-    border-radius: 10px;
+    flex: none;
   }
-  .upd-title b { color: var(--brand-text); font-weight: 600; }
-  .notes {
-    margin: 0;
-    max-height: 220px;
-    overflow: auto;
-    white-space: pre-wrap;
-    word-break: break-word;
-    font: inherit;
-    line-height: 1.55;
-    color: var(--g6);
+  .update-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
   }
-  .prog {
-    height: 6px;
+  .upd-status,
+  .upd-sub {
+    font-size: 11.5px;
+    color: var(--g5);
+  }
+  .upd-sub {
+    font-weight: 400;
+  }
+  .page-link {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+  }
+  .dl-status {
+    font-size: 11.5px;
+    color: var(--g5);
+    font-variant-numeric: tabular-nums;
+  }
+  .g-progress {
+    padding: 2px 0 12px;
+    overflow: hidden;
+  }
+  .seek {
+    position: relative;
+    height: 8px;
+    display: flex;
+    align-items: center;
+  }
+  /* 普通进度条：4px 高、平滑推进，无发光头部/尾焰 */
+  .seek-track {
+    width: 100%;
+    height: 4px;
     border-radius: 999px;
     background: var(--g3);
     overflow: hidden;
   }
-  .prog-fill {
+  .seek-fill {
     height: 100%;
-    background: var(--brand);
-    transition: width 0.2s ease;
+    border-radius: inherit;
+    background: var(--g7);
+    transition: width 0.3s ease;
   }
-  .hint { color: var(--g6); }
-  .link {
-    color: var(--brand-text);
-    text-decoration: none;
+  .g-notes-block {
+    padding: 12px 0;
+    border-top: 1px solid var(--settings-nav-line);
   }
-  .link:hover { text-decoration: underline; text-underline-offset: 3px; }
-  .err { color: var(--danger, #d33); }
+  .g-notes-title {
+    margin-bottom: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--g6);
+  }
+  .notes {
+    margin: 0;
+    max-height: 190px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--g6);
+  }
+  .sep-top {
+    border-top: 1px solid var(--settings-nav-line);
+  }
+  .g-error-block {
+    padding: 10px 0 12px;
+    border-top: 1px solid var(--settings-nav-line);
+    color: var(--tint-red-fg);
+    font-size: 12px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .mirror-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--g7);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    position: relative;
+  }
+  .mirror-row:hover {
+    background: transparent;
+    color: var(--g7);
+  }
+  .mirror-row.sel {
+    color: var(--sel-fg);
+    font-weight: 600;
+  }
+  .mirror-row:disabled {
+    cursor: default;
+    opacity: 0.65;
+  }
+  .mirror-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--g4);
+    flex: none;
+  }
+  .mirror-dot.ok {
+    background: var(--tint-green-fg);
+  }
+  .mirror-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mirror-lat {
+    flex: none;
+    width: 58px;
+    text-align: right;
+    color: var(--g6);
+    font-variant-numeric: tabular-nums;
+  }
+  .mirror-speed {
+    flex: none;
+    width: 92px;
+    text-align: right;
+    color: var(--g5);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mirror-row:disabled .mirror-speed {
+    color: var(--tint-red-fg);
+  }
+  .mirror-err {
+    padding: 8px 12px;
+    color: var(--tint-red-fg);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+  .about-msg {
+    margin-top: -6px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--g5);
+    overflow-wrap: anywhere;
+  }
+  .about-msg.err {
+    color: var(--danger, #d9534f);
+  }
 </style>

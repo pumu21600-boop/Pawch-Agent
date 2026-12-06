@@ -135,11 +135,10 @@
   }
   /* {@html} 注入的 span 不带 Svelte 作用域类，必须 :global 才吃得到样式（同 markdown 那坑） */
   .composer-hl :global(.ref) {
-    /* 引用高亮（/能力、@文件）回到橙色（2026-11-12 用户：怎么变成白色了）——
-       11-11 全局透明+描边那轮改成白字+下划线，丢了强调色 */
-    color: var(--brand-text);
+    /* 引用高亮（/能力、@文件）走独立的 --ref-fg（2026-12-06 橙转蓝） */
+    color: var(--ref-fg);
     text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--brand-text) 45%, transparent);
+    text-decoration-color: color-mix(in srgb, var(--ref-fg) 45%, transparent);
     text-underline-offset: 2px;
   }
   .composer-input:disabled {

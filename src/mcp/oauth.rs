@@ -143,6 +143,17 @@ pub fn store_tokens(name: &str, tokens: McpTokens) {
     *c = next;
 }
 
+/// 改名迁移 OAuth token（名称是 token 的键；不迁移会丢授权）。
+pub fn rename(old: &str, new: &str) {
+    if old == new || old.is_empty() || new.is_empty() {
+        return;
+    }
+    if let Some(t) = token_for(old) {
+        store_tokens(new, t);
+        revoke(old);
+    }
+}
+
 /// 撤销授权（删 token；下次调用回到「未授权」人话错误）。
 pub fn revoke(name: &str) {
     let mut c = token_cache().lock().unwrap_or_else(|e| e.into_inner());

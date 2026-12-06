@@ -14,6 +14,18 @@
     if (e.key === 'Enter') answer(true);
     else if (e.key === 'Escape') answer(modal && modal.okOnly ? true : false);
   }
+  // 不新增调用方字段：从文案推导标题/危险按钮，老调用点不用改
+  $: title = !modal ? '' : modal.okOnly ? '提示'
+    : /完全访问/.test(modal.text) ? '切换到完全访问'
+    : /(撤销|回滚)/.test(modal.text) ? '确认回滚'
+    : /(删除|清空|移除|丢弃)/.test(modal.text) ? '确认删除'
+    : '确认';
+  $: danger = !!modal && !modal.okOnly && /(完全访问|撤销|回滚|删除|清空|移除|丢弃)/.test(modal.text);
+  $: okLabel = !modal ? '' : modal.okOnly ? '知道了'
+    : /完全访问/.test(modal.text) ? '切换'
+    : /(撤销|回滚)/.test(modal.text) ? '回滚'
+    : /(删除|清空|移除|丢弃)/.test(modal.text) ? '删除'
+    : '确定';
 </script>
 
 <svelte:window on:keydown={onKey} />
@@ -22,14 +34,18 @@
   <div class="modal-backdrop" on:click={() => answer(modal.okOnly ? true : false)}>
     <div class="modal confirm-modal" on:click|stopPropagation>
       <div class="modal-head">
-        <b>{modal.okOnly ? '提示' : '确认'}</b>
+        <b>{title}</b>
+        <span class="flex-sp"></span>
+        <button class="btn ghost confirm-x" title="关闭" aria-label="关闭" on:click={() => answer(modal.okOnly ? true : false)}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
       </div>
       <div class="confirm-text">{modal.text}</div>
       <div class="confirm-actions">
         {#if !modal.okOnly}
           <button class="btn" on:click={() => answer(false)}>取消</button>
         {/if}
-        <button class="btn primary" on:click={() => answer(true)}>{modal.okOnly ? '知道了' : '确定'}</button>
+        <button class={danger ? 'btn strong danger' : 'btn primary strong'} on:click={() => answer(true)}>{okLabel}</button>
       </div>
     </div>
   </div>
@@ -37,19 +53,35 @@
 
 <style>
   .confirm-modal {
-    min-width: 380px;
-    max-width: 520px;
+    width: min(420px, 92vw);
+  }
+  .confirm-modal .modal-head {
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--settings-nav-line);
+  }
+  .confirm-x {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .confirm-x svg {
+    width: 14px;
+    height: 14px;
   }
   .confirm-text {
     white-space: pre-line;
-    font-size: 14px;
-    line-height: 1.6;
-    color: var(--g6);
+    font-size: 13px;
+    line-height: 1.75;
+    color: var(--g7);
   }
   .confirm-actions {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
-    margin-top: 16px;
+    margin-top: 12px;
   }
 </style>

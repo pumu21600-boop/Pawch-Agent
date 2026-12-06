@@ -253,6 +253,8 @@ async fn main() -> anyhow::Result<()> {
     };
     // 多文件夹项目（2026-11-04）：启动时把当前项目的额外根同步进工具层守卫
     tools::sync_workspace_extra_from_settings(&user_settings);
+    // 工作区在首次插件扫描之后才落定：重扫一次，把 <工作区>/plugins 的工具插件也装进注册表
+    crate::plugin::wasm::rescan();
     // 记忆层：双层存储 + index 登记 + AGENTS.md 模板（开箱即用）；工作区切换时热重开
     let mem_cfg = std::sync::Arc::new(config.memory.clone());
     let memory = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(

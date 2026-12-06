@@ -52,7 +52,7 @@
 ### 子代理与定时
 
 - 子任务派给独立子代理：单独会话跑完整轮、回答回注父任务，一轮多个自动并行，花费记进父任务账
-- 定时任务到点自动唤醒跑一轮，完成记录可回看；「记忆提醒」类型会先翻最近对话，列出待跟进的事项
+- 定时任务到点自动唤醒跑一轮，完成记录可回看
 
 ### 台账
 
@@ -70,7 +70,7 @@
 | **Skill** | 一个 `SKILL.md` 就是一个技能；系统提示只带名字和一句话，模型按需拉全文 |
 | **MCP** | stdio / Streamable HTTP / SSE 三种 transport，支持 OAuth 授权 |
 | **插件** | 一个目录 + 一份 manifest.json；面板跑在沙箱 iframe 里经白名单桥取数，manifest 没声明的权限一律拒绝 |
-| **插件制作器** | 内置插件：说清需求就自动搭一个能用的；模型自产的先进隔离区，转正才落盘 |
+| **插件制作器** | 内置工具：说清需求就自动搭一个能用的插件，首次动用它的能力前先经你确认 |
 
 ---
 
@@ -93,11 +93,11 @@
 
 ## 界面预览
 
-![聊天与内置浏览器](docs/assets/ui-chat-v2.jpg)
+![对话与 Git 面板](docs/assets/ui-chat-v3.jpg)
 
-![记忆库星图](docs/assets/ui-galaxy-v2.jpg)
+![记忆库星图](docs/assets/ui-galaxy-v3.jpg)
 
-![用量台账](docs/assets/ui-usage-v2.png)
+![使用统计](docs/assets/ui-usage-v3.png)
 
 ---
 
@@ -158,8 +158,8 @@ src/          Rust 服务（axum）：执行循环、工具、网关、会话、
 web/          Svelte 前端：聊天界面、设置、记忆星图、右侧面板
 desktop/      Tauri 桌面壳：窗口、托盘、内置浏览器宿主
 installer/    单文件 Windows 安装器
-plugins/      内置插件（项目文件 / 浏览器 / 记忆库 / 时间线 / 用量价格 等 9 个）
-skills/       内置技能（docx / xlsx / pptx / pdf / git / github）
+plugins/      内置插件（目前只有安卓模拟器；时间线、使用统计等面板已收编为内置功能）
+skills/       内置技能（docx / xlsx / pptx / pdf / git / github / browser-use）
 prompts/      系统提示词
 scripts/      构建、打包、门禁脚本
 tests/        集成测试

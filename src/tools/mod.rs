@@ -301,6 +301,20 @@ fn builtin_tools() -> Vec<ToolSpec> {
             danger_level: 1,
         },
         ToolSpec {
+            name: "subagent_stop",
+            description: "停止本任务派出去、还在排队或执行中的子代理（按 dispatch id / label / 全部；不填选择器=停本任务全部）。只取消派发，不会影响父任务已完成的结果；已经跑完的子代理无法撤销。注意：subagent_spawn 会阻塞到子代理结束，想让子代理『跑一会儿就掐掉』，就在同一条 assistant 消息里同时发 subagent_spawn 和 subagent_stop（并行执行），并用 after_ms 指定先跑多久；stop 会等最多 3 秒让刚派发的子代理登记。单独在 spawn 返回后再调通常已经没有可停的子代理。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "dispatch": { "type": "string", "description": "精确的派发 id（从子代理面板/事件里拿；可选）" },
+                    "label": { "type": "string", "description": "按派发时给的 label 匹配（包含匹配；可选）" },
+                    "all": { "type": "boolean", "description": "true=停本任务派出的全部子代理；不填 dispatch/label 时默认就是全部" },
+                    "after_ms": { "type": "integer", "description": "先等这么多毫秒再停（0–300000）；配合同批 subagent_spawn 做定时掐断" }
+                }
+            }),
+            danger_level: 0,
+        },
+        ToolSpec {
             name: "browser",
             description: "内置浏览器（无头 Edge/Chrome，本进程直连控制）——一个工具按 method 覆盖全部动作：navigate/preview_file/back/forward/reload/snapshot/click/fill/type/press/scroll/hover/select/check/drag/screenshot/get_state/element_info/evaluate/page_text/wait_for/get_dialog/handle_dialog/new_tab/close/close_browser/list/activate_tab/capabilities。定位优先级：ref（快照编号）→ text/label（语义）→ x/y（坐标）。工作流：navigate 后直接读返回的快照；点击/输入前先 snapshot 拿最新 ref；每个观察周期只做一个状态变更动作，做完再 snapshot 验证效果；ref 失效时用 text/label 或坐标兜底，别重试同一个 ref。只要整页正文（不交互）用 page_text（比 evaluate 上限宽，走 max_chars）。用户可在右侧「网页」面板看到同一个浏览器（agent 页带徽章），list 查全部标签页，tab_id 可操作面板页。**网页验证优先用本工具**：你的每一步操作用户都在面板里实时看得见（面板自动跟随）；看页面画面用 method=screenshot——只截页面本身、结果内联给模型（能直接看见），不要用 computer 的 screenshot 截整个桌面（慢，还会把编辑器/聊天窗拍进去）；**截图分交付/内部两种**：默认交付（图显示在对话里给用户看），silent=true 是内部截图（只内联给你自己看，对话里不出现）。做前端/网页改动时用 silent 截图自检（空白/错位/样式/报错），自己判断、继续改、再自检；用户要「截图给我看」时，先 silent 拍一张确认没问题（不对就先修），确认后再拍一张默认的交付给用户；不要另起外部浏览器/无头进程做同样的事，非用不可时先向用户说明原因。**验证工作区里的 HTML/前端产物一律 preview_file{path}**（工作区相对路径）——直接渲染成本地 file:// 页面，不起本地服务、不走代理、同目录相对资源照常加载；本地地址（127.0.0.1/localhost/file://）都不走代理，网络不通也照常可开。外网打不开且报错提到代理时，按报错引导用户开系统代理即可，别因此认定内置浏览器不可用。渠道看不到截图时（工具结果里图片被压平成文字）改用客观测量验收：evaluate 取 console 报错、资源加载失败数、横向溢出、关键元素存在性与几何尺寸，用数字说话。完整纪律：read_skill(\"browser-use\")。",
             parameters: json!({
@@ -423,7 +437,7 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "batch",
-            description: "一次调用连做多步（省往返）：steps 按顺序串行执行，每步是一个工具调用。适合**确定要做的连招**——点击→输入→回车、打开应用→截图、find→click、一次读/改多个文件。某步失败立刻停，已经做过的如实返回；最多 8 步。**互不依赖的调用别塞进 batch**：那些直接在同一条消息里发多个 tool_call，会并行跑、更快。shell/git/settings/plugin/skill/session/subagent_spawn/memory 不在白名单（不可批）。中间截图只保留最后一张。审批按整包最高风险一次问清。",
+            description: "一次调用连做多步（省往返）：steps 按顺序串行执行，每步是一个工具调用。适合**确定要做的连招**——点击→输入→回车、打开应用→截图、find→click、一次读/改多个文件。某步失败立刻停，已经做过的如实返回；最多 8 步。**互不依赖的调用别塞进 batch**：那些直接在同一条消息里发多个 tool_call，会并行跑、更快。shell/git/settings/plugin/skill/session/subagent_spawn/subagent_stop/memory 不在白名单（不可批）。中间截图只保留最后一张。审批按整包最高风险一次问清。",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -446,12 +460,12 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "settings",
-            description: "读取或修改本应用自身的运行时设置（settings.json）与 config.toml。get：全部设置快照（key 只给尾号）。schema（只读不受闸）：全部可改路径的自描述（路径/类型/可选值/默认/风险档）——set 之前先读它，别瞎猜键名。set 配 patch（顶层键或点号子路径，如 features.galaxy=false、roles.summary=主力配置名）：普通键静默生效；渠道指向键（base_url/model/provider_id/active_config_id，即请求往哪个端点、用哪个模型名发出去的路由参数）同档按审批走。set_config 配 key+value 改 config.toml（保注释，重启生效）；default_approval 必问。config 配 op：new=新建渠道配置并激活；delete+id=删配置（删密钥，按档位问）。mcp op=refresh+name 重连 MCP；加/改 MCP server 用 set patch={\"mcp_servers\":[...]}（整表替换，先 get 拿现状；字段看 schema）再 mcp op=refresh name=… 验证，不要开设置页用 computer 点；workspace path 切换工作区（按档位问）；alias name 给工作区改显示名（细则见系统提示【工作区】节）；schedule_run id 立即跑定时任务（真花钱，按档位问）；memory op=reindex 重建记忆索引。范围外直接报错：api_key/clear_key（key 永不经模型之手，换 key 请用户到设置页）。审批档位 agent 没有任何通道可改，用户要切档请他去输入框上方的档位菜单手动切。第三方插件信任走 plugin 工具。除 get/schema/set_config 外受「中枢」闸（见系统提示「自我管理与探索纪律」）。",
+            description: "读取或修改本应用自身的运行时设置（settings.json）与 config.toml。get：全部设置快照（key 只给尾号）。schema（只读不受闸）：全部可改路径的自描述（路径/类型/可选值/默认/风险档）——set 之前先读它，别瞎猜键名。set 配 patch（顶层键或点号子路径，如 features.cancel_on_disconnect=true、roles.summary=主力配置名）：普通键静默生效；渠道指向键（base_url/model/provider_id/active_config_id，即请求往哪个端点、用哪个模型名发出去的路由参数）同档按审批走。set_config 配 key+value 改 config.toml（保注释，重启生效）；default_approval 必问。config 配 op：new=新建渠道配置并激活；delete+id=删配置（删密钥，按档位问）。mcp op=refresh+name 重连 MCP；加/改 MCP server 用 set patch={\"mcp_servers\":[...]}（整表替换，先 get 拿现状；字段看 schema）再 mcp op=refresh name=… 验证，不要开设置页用 computer 点；workspace path 切换工作区（按档位问）；alias name 给工作区改显示名（细则见系统提示【工作区】节）；schedule_run id 立即跑定时任务（真花钱，按档位问）；memory op=reindex 重建记忆索引。范围外直接报错：api_key/clear_key（key 永不经模型之手，换 key 请用户到设置页）。审批档位 agent 没有任何通道可改，用户要切档请他去输入框上方的档位菜单手动切。第三方插件信任走 plugin 工具。除 get/schema/set_config 外受「允许Pawch调整自身界面和设置」开关闸（见系统提示「自我管理与探索纪律」）。",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["schema", "get", "set", "set_config", "config", "mcp", "workspace", "alias", "schedule_run", "memory"], "description": "设置动作（每个 action 配什么参数见工具说明）" },
-                    "patch": { "type": "object", "description": "set 时必填：要改的键与新值。顶层键 + 点号子路径均可（点号如 features.galaxy / roles.summary；合法路径全集见 action=schema）；整表替换的键（mcp_servers/schedules/roles/features）先 get 拿现状" },
+                    "patch": { "type": "object", "description": "set 时必填：要改的键与新值。顶层键 + 点号子路径均可（点号如 features.cancel_on_disconnect / roles.summary；合法路径全集见 action=schema）；整表替换的键（mcp_servers/schedules/roles/features）先 get 拿现状" },
                     "key": { "type": "string", "description": "set_config：config.toml 的键路径（形如 agent.max_steps，section.field）" },
                     "value": { "description": "set_config：新值（字符串/数字/布尔/一维数组）" },
                     "op": { "type": "string", "enum": ["new", "delete", "refresh", "reindex"], "description": "config：new/delete；mcp：refresh；memory：reindex" },
@@ -465,12 +479,12 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "auto",
-            description: "操作本应用自己的界面。语义铁律：「打开/展开」=让目标显示，「收起/关闭/隐藏」=让目标隐藏——是状态设置不是切换语义；指令含糊（没说哪个/没说方向）先问用户，猜错方向比多问一句严重。各 method 的参数配套见参数 schema。补充：面板插件停用着打不开（指路 settings 开插件）；终端与右侧面板互斥；inject_css 与设置页 CSS 注入框同路、不依赖「css-ui工具」开关、重开也在（clear=true 清空、append=true 追加、默认覆盖，保留原规则先 state 读 custom_css）；open_memory 入口关着会拒并指路 settings 开 features.galaxy；state/list_panels 读界面状态、面板启用态与界面自报 ops 清单（kind/title/risk/args）；fire_event（event.kind 必填）准入=白名单∪ops 清单 safe/normal 项，投前先 state 读 ops，破坏类永远不收必须走具名方法，未登记 kind 被拒并回带可用清单——能用具名方法就用具名方法；undo_checkpoint 回滚任务改动，不可逆、任何档位必问。除 list_panels/state 外受「中枢」闸（见系统提示「自我管理与探索纪律」）。会话管理用 session 工具。",
+            description: "操作本应用自己的界面。语义铁律：「打开/展开」=让目标显示，「收起/关闭/隐藏」=让目标隐藏——是状态设置不是切换语义；指令含糊（没说哪个/没说方向）先问用户，猜错方向比多问一句严重。各 method 的参数配套见参数 schema。补充：面板插件停用着打不开（指路 settings 开插件）；终端与右侧面板互斥；inject_css 与设置页 CSS 注入框同路、不依赖「界面微调」开关、重开也在（clear=true 清空、append=true 追加、默认覆盖，保留原规则先 state 读 custom_css）；open_memory 入口常驻；state/list_panels 读界面状态、面板启用态与界面自报 ops 清单（kind/title/risk/args），state 里的 context={projected,window,percent} 就是当前上下文占用——回答上下文/用量问题直接读它，不要开使用统计面板；fire_event（event.kind 必填）准入=白名单∪ops 清单 safe/normal 项，投前先 state 读 ops，破坏类永远不收必须走具名方法，未登记 kind 被拒并回带可用清单——能用具名方法就用具名方法；undo_checkpoint 回滚任务改动，不可逆、任何档位必问。除 list_panels/state 外受「允许Pawch调整自身界面和设置」开关闸（见系统提示「自我管理与探索纪律」）。会话管理用 session 工具。",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "method": { "type": "string", "enum": ["open_panel", "close_panel", "list_panels", "open_file", "open_memory", "open_sidebar", "close_sidebar", "open_terminal", "close_terminal", "open_settings", "close_settings", "set_theme", "open_tab", "close_tab", "state", "inject_css", "fire_event", "undo_checkpoint"], "description": "open_panel/close_panel/open_sidebar/close_sidebar 配 name/side；open_tab 配 name；close_tab 配 key；open_settings 可配 tab；set_theme 配 mode；inject_css 配 css；fire_event 配 event；undo_checkpoint 配 id；open_file 配 path；list_panels/state/open_memory 不需要额外参数" },
-                    "name": { "type": "string", "enum": ["trace", "board", "usage", "artifacts", "git", "web"], "description": "面板插件 id（trace=时间线/board=项目文件/usage=用量价格）或内置标签（artifacts=产物/git/web），按 method 区分" },
+                    "name": { "type": "string", "enum": ["trace", "board", "usage", "artifacts", "git", "web"], "description": "面板插件 id（trace=时间线/board=项目文件/usage=使用统计）或内置标签（artifacts=产物/git/web），按 method 区分" },
                     "side": { "type": "string", "enum": ["left", "right"], "description": "open_sidebar/close_sidebar：left=左侧会话列表边栏，right=右侧面板边栏" },
                     "tab": { "type": "string", "enum": ["appearance", "model", "roles", "memory", "skills", "mcp", "ext", "schedule"], "description": "open_settings：跳哪个设置页签（appearance=外观/model=模型/roles=功能桥接/memory=记忆/skills=技能/mcp/ext=插件/schedule=定时）" },
                     "mode": { "type": "string", "enum": ["dark", "light", "system"], "description": "set_theme：dark=深色、light=浅色、system=跟随系统" },
@@ -485,7 +499,7 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "session",
-            description: "会话管理：method=list 列出全部会话（id/标题/工作区/置顶归档态，只读不受闸）；new=新建会话并切过去；open+id=切换到某条会话；rename+id+title=改标题；fork+id=分叉；delete+id=删除（不可逆，必问）；pin/archive+id(+on)=置顶/归档。除 list 外受「中枢」开关闸（见系统提示「自我管理与探索纪律」）。注意：切换/新建后 agent 自己的回复仍落在原会话，结果里要向用户交代这一点。",
+            description: "会话管理：method=list 列出全部会话（id/标题/工作区/置顶归档态，只读不受闸）；new=新建会话并切过去；open+id=切换到某条会话；rename+id+title=改标题；fork+id=分叉；delete+id=删除（不可逆，必问）；pin/archive+id(+on)=置顶/归档。除 list 外受「允许Pawch调整自身界面和设置」开关闸（见系统提示「自我管理与探索纪律」）。注意：切换/新建后 agent 自己的回复仍落在原会话，结果里要向用户交代这一点。",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -500,14 +514,14 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "plugin",
-            description: "模型自产插件安装与删除（受「中枢」开关闸，见系统提示「自我管理与探索纪律」）。action=install 配 name + manifest + files（files 是 {相对路径: 文本内容} 映射，至少要有入口页或工具文件；manifest 按 manifest schema v1：apiVersion=1、title、ui/tools/permissions 声明——模型生成的插件权限一律清空，装完用户可在插件页按需开）：落位到插件目录即加载生效。action=remove 配 name 删除插件（连目录带文件一起删，不可恢复，判 Dangerous 必弹审批卡；只删 user 来源，内置拒删并说人话——想停用内置插件就引导用户关它的开关，别删）。删除前把插件名念给用户确认。",
+            description: "模型自产插件安装与删除（受「允许Pawch调整自身界面和设置」开关闸，见系统提示「自我管理与探索纪律」）。action=install 配 name + manifest + files（files 是 {相对路径: 文本内容} 映射，至少要有 UI 文件或工具文件；manifest 按 manifest schema v1：apiVersion=1、title、ui.mount/style/install、placements、tool_file/skills——不要写 entry/permissions/popup；模型生成的插件同样直接落位生效）：落位到插件目录即加载生效。action=remove 配 name 删除插件（连目录带文件一起删，不可恢复，判 Dangerous 必弹审批卡；只删 user 来源，内置拒删并说人话——想停用内置插件就引导用户关它的开关，别删）。删除前把插件名念给用户确认。",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["install", "remove"], "description": "install 配 name/manifest/files；remove 配 name" },
                     "name": { "type": "string", "description": "install/remove：插件名（仅字母数字与 - _ .）" },
                     "manifest": { "type": "object", "description": "install：manifest.json 内容（apiVersion=1 + title + ui/tools 声明）" },
-                    "files": { "type": "object", "description": "install：{相对路径: 文本内容}，如 {\"index.html\": \"<html>…\"}" }
+                    "files": { "type": "object", "description": "install：{相对路径: 文本内容}，如 {\"ui.js\": \"export function mount(){}\", \"ui.css\": \"...\"}" }
                 },
                 "required": ["action"]
             }),
@@ -530,7 +544,7 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "memory",
-            description: "记忆两用：检索以前聊过什么 + 往自动记忆 profile.md 写条目。检索：search 配 query（语义+关键词混合，跨全部工作区）→ 标题/工作区/时间/命中片段/id；recent 配 limit（默认 10）+可选 workspace（项目名或路径片段）；similar 配 id 找相近会话；read 配 id 读原文。别翻 logs/、别解析 library.json、别读源码考古。写入：write 配 op+section——何时记/记什么/怎么提炼看系统提示「边聊边记（自动记忆）」节；op=add(text)/replace(match+text)/remove(match)/merge(match，confirm=true 表二次踩坑)；section=prefs/lessons；match 必须一字不差，不上会回带该区条目重试；含敏感信息（密钥/手机号/身份证/邮箱等）或到字符硬顶会被拒，别原样重试。只读档下每次记记忆先问用户。「记忆库」插件关着会被拒并指路 设置→插件。",
+            description: "记忆两用：检索以前聊过什么 + 往自动记忆 profile.md 写条目。检索：search 配 query（语义+关键词混合，跨全部工作区）→ 标题/工作区/时间/命中片段/id；recent 配 limit（默认 10）+可选 workspace（项目名或路径片段）；similar 配 id 找相近会话；read 配 id 读原文。别翻 logs/、别解析 library.json、别读源码考古。写入：write 配 op+section——何时记/记什么/怎么提炼看系统提示「边聊边记（自动记忆）」节；op=add(text)/replace(match+text)/remove(match)/merge(match，confirm=true 表二次踩坑)；section=prefs/lessons；match 必须一字不差，不上会回带该区条目重试；含敏感信息（密钥/手机号/身份证/邮箱等）或到字符硬顶会被拒，别原样重试。只读档下每次记记忆先问用户。",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -656,10 +670,12 @@ pub fn definitions() -> Vec<Value> {
     out
 }
 
-/// 电脑操作总闸（2026-11-04 并入插件列表）：「电脑操作」插件停用 = 工具清单
-/// 不下发 + 执行拒绝，与浏览器同款能力总闸。共享设置没安装（测试/极早调用）按开处理。
+/// 电脑操作总闸（2026-12-05 回到 features.computer）：关 = 工具清单不下发 +
+/// 执行拒绝；开关在 设置→通用。共享设置没安装（测试/极早调用）按开处理。
 pub(crate) fn computer_enabled() -> bool {
-    !crate::plugin::ui::disabled().iter().any(|d| d == "computer")
+    crate::config::settings::shared_settings()
+        .map(|h| h.read().map(|s| s.features.computer).unwrap_or(true))
+        .unwrap_or(true)
 }
 
 /// 执行工具，返回文本结果；Err 的内容会作为 tool 消息回填给模型（不中断循环）。
@@ -720,11 +736,11 @@ pub(crate) async fn execute_one(cfg: &ExecConfig, name: &str, args: &str) -> Res
         }
         // 操作电脑（截图/键鼠/窗口；2026-10-20 第 4 轮）
         "computer" => {
-            // 电脑操作总闸（2026-11-04 起为插件开关）：关着时工具清单里也没有它，
+            // 电脑操作总闸（2026-12-05 回到 设置→通用 的功能开关）：关着时工具清单里也没有它，
             // 这里再拦一次——模型从历史上下文/批量步骤里硬调也拒绝。
             if !computer_enabled() {
                 return Err(
-                    "电脑操作当前是关闭状态（设置 → 插件 → 电脑操作）。需要的话请用户先打开再试。".into(),
+                    "电脑操作当前是关闭状态（请到 设置 → 通用 打开「允许Pawch操控电脑」）。需要的话请用户先打开再试。".into(),
                 );
             }
             crate::computer::execute(args, cfg.max_chars).await
@@ -786,9 +802,9 @@ fn cap(s: &str, max: usize) -> String {
     crate::context::compress(s, max)
 }
 
-/// 自改插件闸（2026-10-03 定为 B/A/A/A；插件名「中枢」，2026-10-06 改名）：
-/// 所有「改自身」动作要求插件页「中枢」开关打开；读（settings get / skill list /
-/// ui list_panels / session list）不闸。插件关着时给人话指路（Q4=A 口头引导，
+/// 自改闸（2026-10-03 定为 B/A/A/A；2026-12-05 插件瘦身后改为通用页开关）：
+/// 所有「改自身」动作要求 设置→通用 里的「允许Pawch调整自身界面和设置」开关打开；读（settings get / skill list /
+/// ui list_panels / session list）不闸。关着时给人话指路（Q4=A 口头引导，
 /// agent 不能自己开自己的闸）。放行后的审批仍走原档位规则（Q2=A 跟随档位），红线照旧必问（Q3=A）。
 pub(crate) fn selfmod_gate() -> Result<(), String> {
     let on = crate::config::settings::shared_settings()
@@ -798,7 +814,7 @@ pub(crate) fn selfmod_gate() -> Result<(), String> {
         return Ok(());
     }
     Err(
-        "「中枢」插件没开，我做不了这件事。请到 设置→插件 找到「中枢」一行把开关打开，然后再叫我重做即可。"
+        "「允许Pawch调整自身界面和设置」没开，我做不了这件事。请到 设置→通用 把「允许Pawch调整自身界面和设置」开关打开，然后再叫我重做即可。"
             .to_string(),
     )
 }
@@ -1420,10 +1436,10 @@ mod tests {
         }
         let h = Arc::new(RwLock::new(crate::config::settings::Settings::default()));
         install_shared_settings(h.clone());
-        // 关：拒，且指路「设置→插件」开中枢（Q4=A 口头引导，不许 agent 自开闸）
+        // 关：拒，且指路「设置→通用」开「允许Pawch调整自身界面和设置」（Q4=A 口头引导，不许 agent 自开闸）
         h.write().unwrap().features.self_mod = false;
         let e = selfmod_gate().unwrap_err();
-        assert!(e.contains("中枢") && e.contains("设置→插件"), "{e}");
+        assert!(e.contains("允许Pawch调整自身界面和设置") && e.contains("设置→通用"), "{e}");
         // 开：放行（放行后的审批仍走档位规则，这里只验闸本身）
         h.write().unwrap().features.self_mod = true;
         assert!(selfmod_gate().is_ok());
@@ -1457,7 +1473,7 @@ mod tests {
     #[tokio::test]
     async fn batch_rejects_non_whitelisted() {
         init_logger();
-        for tool in ["shell", "git", "settings", "subagent_spawn", "memory", "plugin", "batch"] {
+        for tool in ["shell", "git", "settings", "subagent_spawn", "subagent_stop", "memory", "plugin", "batch"] {
             let args = format!(r#"{{"steps":[{{"tool":"{tool}","args":{{}}}}]}}"#);
             let err = execute(&cfg(), "batch", &args).await.unwrap_err();
             assert!(err.contains("不能进 batch") || err.contains("嵌套"), "{tool} 应被拒：{err}");

@@ -21,6 +21,8 @@ pub(super) async fn get_usage(State(state): State<AppState>, Query(q): Query<Usa
         "rows": report.rows,
         "totals": report.totals,
         "totals_main": report.totals_main,
+        "media_tokens": report.media_tokens,
+        "compact_tokens": report.compact_tokens,
         "spend_cap_usd": report.spend_cap_usd,
         "spend_total_usd": report.spend_total_usd,
         "priced": report.priced,

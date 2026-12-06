@@ -3,8 +3,8 @@
 //! 侧栏标签/当前会话/弹层是前端状态（rpTabs / galaxyOpen），后端唯一能驱动它们的路是
 //! /api/ui/events 事件流：open_panel/close_panel/open_file/open_memory 推事件，前端执行
 //! 与用户手点完全相同的函数（用户看着的界面即时变化）。
-//! 面板白名单与前端 RP_EXT_PANELS 对齐（trace 时间线 / board 项目文件 / usage 用量）。
-//! 除 list_panels（只读）外全部受「中枢」插件闸；会话动作在 session 工具里。
+//! 面板白名单与前端 RP_EXT_PANELS 对齐（2026-12-05 侧栏全宿主面板，白名单为空）。
+//! 除 list_panels（只读）外全部受「允许Pawch调整自身界面和设置」开关闸；会话动作在 session 工具里。
 //!
 //! 2026-10-03 重构轮：前端把 UI_OPS 注册表序列化成 ops 清单随 /api/ui/state 上报，
 //! fire_event 通用通道的准入改为「SAFE_EVENT_KINDS 白名单 ∪ 前端清单里登记且非破坏类」——
@@ -193,7 +193,7 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             super::selfmod_gate()?;
             let tab = v.get("tab").and_then(|x| x.as_str()).unwrap_or("");
             let tabs = [
-                "appearance", "model", "roles", "memory", "skills", "mcp", "ext", "schedule",
+                "general", "appearance", "model", "roles", "memory", "skills", "mcp", "ext", "schedule",
             ];
             let tab = match tab {
                 "" => "",
@@ -247,12 +247,7 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
         }
         "open_memory" => {
             super::selfmod_gate()?;
-            let galaxy_on = crate::config::settings::shared_settings()
-                .map(|h| h.read().map(|s| s.features.galaxy).unwrap_or(false))
-                .unwrap_or(false);
-            if !galaxy_on {
-                return Err("星云入口当前是关闭状态（features.galaxy=false）；先用 settings 工具把 features.galaxy 打开，再 open_memory".into());
-            }
+            // 2026-12-05：记忆库常驻，不再受 features.galaxy 控制
             crate::server::ui_events::emit(json!({ "kind": "open_memory" }));
             Ok("已打开记忆库（星云视图）".into())
         }

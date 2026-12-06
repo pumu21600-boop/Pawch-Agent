@@ -1,10 +1,11 @@
 <script>
   import { microCss } from '../lib/dom.js';
+  import Select from '../Select.svelte';
 
   export let tab = '';
   // 主题/壁纸/CSS 注入器/微调引擎的状态本体在 App 侧（侧栏主题按钮、壁纸背景层、
   // 微调引擎的全局右键都挂在根上），这里只做设置分区的界面半边
-  export let themeMode = 'dark';
+  export let themeMode = 'light';
   export let applyThemeMode = () => {};
   // 选中态口径（2026-11-12 用户拍板）：hl=文字高亮（默认）/ bg=背景高亮。
   // 全部选中态样式只引用 --sel-fg/--sel-bg，这里切换根元素 data-sel
@@ -18,6 +19,9 @@
   // features.css_tool：内置功能开关（css-ui 工具）关掉时收起注入器与微调模式两卡
   export let cssTool = true;
   export let customCss = '';
+  // 规则文件路径（主动注入 CSS 与微调规则目前同一份 ui-prefs.json；不同则两行都标）
+  export let cssRulesPath = '';
+  export let microRulesPath = '';
   export let applyCustomCss = () => {};
   export let microTweaks = {};
   export let clearAllMicro = () => {};
@@ -25,176 +29,332 @@
   export let exportCssRules = () => {};
   export let onImportCssRules = () => {};
   let cssImportInput;
+  let themeCtrlEl;
+  let wallpaperInput;
+  const THEME_OPTS = [
+    { value: 'dark', label: '深色' },
+    { value: 'light', label: '浅色' },
+    { value: 'system', label: '跟随系统' },
+  ];
+  function pickTheme(m) {
+    const r = themeCtrlEl ? themeCtrlEl.getBoundingClientRect() : null;
+    applyThemeMode(m, r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : undefined);
+  }
+  function setWallpaperOpacity(v) {
+    const n = Math.round(Number(v));
+    wallpaperOpacity = Math.max(0, Math.min(100, Number.isFinite(n) ? n : 0));
+  }
 </script>
 
 {#if tab === 'appearance'}
-  <div class="field">
-    <label>主题</label>
-    <div class="theme-opts">
-      <button class="theme-opt" class:active={themeMode === 'dark'} on:click={() => applyThemeMode('dark')}>深色</button>
-      <button class="theme-opt" class:active={themeMode === 'light'} on:click={() => applyThemeMode('light')}>浅色</button>
-      <button class="theme-opt" class:active={themeMode === 'system'} on:click={() => applyThemeMode('system')}>跟随系统</button>
-    </div>
-  </div>
-  <div class="field">
-    <label>选中样式</label>
-    <div class="theme-opts">
-      <button class="theme-opt" class:active={selStyle === 'hl'} on:click={() => applySelStyle('hl')}>文字高亮</button>
-      <button class="theme-opt" class:active={selStyle === 'bg'} on:click={() => applySelStyle('bg')}>背景高亮</button>
-    </div>
-  </div>
-  <div class="field">
-    <label>背景壁纸</label>
-    <div class="wp-row">
-      <label class="theme-opt wp-pick">选择媒体
-        <input type="file" accept="image/*,video/mp4,video/webm,video/quicktime" on:change={onWallpaperPick} />
-      </label>
-      {#if wallpaper}
-        <button class="theme-opt" on:click={clearWallpaper}>清除壁纸</button>
-        <span class="wp-opacity">不透明度 <b>{wallpaperOpacity}</b>
-          <input type="range" min="0" max="100" bind:value={wallpaperOpacity} />
-        </span>
-      {/if}
-    </div>
-    {#if wallpaperMsg}<div class="param-hint">{wallpaperMsg}</div>{/if}
-  </div>
-  {#if cssTool}
-  <div class="field">
-    <label>CSS 注入器</label>
-    <textarea
-      class="agents-editor css-injector"
-      rows="8"
-      spellcheck="false"
-      bind:value={customCss}
-      on:input={(e) => applyCustomCss(e.currentTarget.value)}
-      placeholder={'直接写 CSS 规则，实时生效并记住。例如：\n.composer { border-radius: 24px; }\n.chat-head { display: none; }'}
-    ></textarea>
-    {#if microCss(microTweaks)}
-      <label>微调生成的规则（只读预览）</label>
-      <textarea
-        class="agents-editor css-injector micro-readonly"
-        rows="6"
-        spellcheck="false"
-        readonly
-        value={microCss(microTweaks)}
-      ></textarea>
-      <div class="sub-row">
-        <button class="btn" on:click={clearAllMicro}>清空全部微调规则</button>
+  <div class="appearance">
+    <section class="g-sec">
+      <div class="g-sec-title">基础</div>
+      <div class="g-box">
+        <div class="g-item">
+          <span class="g-label">主题颜色</span>
+          <div class="g-ctrl" bind:this={themeCtrlEl}>
+            <Select value={themeMode} options={THEME_OPTS} title="主题颜色" on:change={(e) => pickTheme(e.detail)} />
+          </div>
+        </div>
+        <div class="g-item">
+          <span class="g-label">背景壁纸</span>
+          <div class="wall-ctrl">
+            {#if wallpaper}
+              <span class="wall-name">已设置</span>
+              <button class="btn" on:click={() => wallpaperInput && wallpaperInput.click()}>更换</button>
+              <button class="btn" on:click={clearWallpaper}>清除</button>
+            {:else}
+              <button class="btn" on:click={() => wallpaperInput && wallpaperInput.click()}>选择媒体</button>
+            {/if}
+          </div>
+        </div>
+        <div class="g-item">
+          <span class="g-label">不透明度</span>
+          <div class="ws-slider">
+            <div class="slider" style={`--p:${wallpaperOpacity / 100}`}>
+              <div class="track"><div class="fill"></div></div>
+              <div class="thumb"></div>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={wallpaperOpacity}
+                aria-label="壁纸不透明度"
+                on:input={(e) => setWallpaperOpacity(e.currentTarget.value)}
+              />
+            </div>
+            <b>{wallpaperOpacity}%</b>
+          </div>
+        </div>
       </div>
-    {/if}
-    <div class="sub-row">
-      <button class="btn" on:click={exportCssRules}>导出规则</button>
-      <button class="btn" on:click={() => cssImportInput && cssImportInput.click()}>导入规则</button>
+      {#if wallpaperMsg}<div class="param-hint wp-msg">{wallpaperMsg}</div>{/if}
       <input
-        class="css-rules-file"
+        class="file-hidden"
         type="file"
-        accept=".json,.css,.txt,application/json,text/css,text/plain"
-        bind:this={cssImportInput}
-        on:change={onImportCssRules}
+        accept="image/*,video/mp4,video/webm,video/quicktime"
+        bind:this={wallpaperInput}
+        on:change={onWallpaperPick}
       />
-      <span class="param-hint" style="align-self:center">导入会覆盖现有规则</span>
-    </div>
+    </section>
+
+    {#if cssTool}
+      <section class="g-sec">
+        <div class="g-sec-title">高级</div>
+        <div class="g-box">
+          <div class="g-item">
+            <span class="g-label">CSS 注入</span>
+            <div class="actions">
+              <button class="btn" on:click={exportCssRules}>导出规则</button>
+              <button class="btn" title="导入会覆盖现有规则" on:click={() => cssImportInput && cssImportInput.click()}>导入规则</button>
+              <input
+                class="css-rules-file"
+                type="file"
+                accept=".json,.css,.txt,application/json,text/css,text/plain"
+                bind:this={cssImportInput}
+                on:change={onImportCssRules}
+              />
+            </div>
+          </div>
+          <div class="g-editor">
+            <textarea
+              class="code"
+              rows="8"
+              spellcheck="false"
+              bind:value={customCss}
+              on:input={(e) => applyCustomCss(e.currentTarget.value)}
+              placeholder={'直接写 CSS 规则，实时生效并记住。例如：\n.composer { border-radius: 24px; }\n.chat-head { display: none; }'}
+            ></textarea>
+          </div>
+          {#if microCss(microTweaks)}
+            <div class="g-item">
+              <span class="g-label">微调生成的规则</span>
+              <div class="actions">
+                <button class="btn" on:click={clearAllMicro}>清空全部微调规则</button>
+              </div>
+            </div>
+            <div class="g-editor">
+              <textarea class="code readonly" rows="5" spellcheck="false" readonly value={microCss(microTweaks)}></textarea>
+            </div>
+          {/if}
+          <div class="g-item">
+            <span class="g-label">界面微调模式<span class="exp-chip">实验性</span></span>
+            <button class="switch" class:on={editMode} role="switch" aria-checked={editMode} aria-label="界面微调模式" on:click={() => (editMode = !editMode)}>
+              <span class="knob"></span>
+            </button>
+          </div>
+        </div>
+        <div class="param-hint">
+          规则文件：<code>{cssRulesPath || '（读取中）'}</code>
+          {#if microRulesPath && microRulesPath !== cssRulesPath} ｜ 微调规则：<code>{microRulesPath}</code>{/if}
+        </div>
+      </section>
+    {/if}
   </div>
-  <div class="field">
-    <label>界面微调模式 <span class="exp-badge">实验性</span></label>
-    <div class="sub-row">
-      <button class="btn" class:primary={editMode} on:click={() => (editMode = !editMode)}>
-        {editMode ? '● 微调中：右击界面元素即可修改（再点关闭）' : '开启微调：右击界面元素修改样式'}
-      </button>
-    </div>
-  </div>
-  {/if}
 {/if}
 
 <style>
-  .theme-opts {
+  .appearance {
     display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-    align-items: center;
+    flex-direction: column;
+    gap: 22px;
   }
-  .theme-opt {
-    padding: 7px 16px;
-    border-radius: 8px;
-    border: 1px solid var(--g3);
-    background: var(--g2);
-    color: var(--g7);
+  .g-sec {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .g-sec-title {
     font-size: 13px;
-    cursor: pointer;
-  }
-  .theme-opt:hover {
-    border-color: var(--g4);
-  }
-  .theme-opt.active {
-    /* 本页选项钮选中：橙字 + 浅橙描边（2026-11-12 用户拍板：这里的选中态要有描边） */
-    background: var(--sel-bg);
-    border-color: var(--sel-line);
-    color: var(--sel-fg);
-    font-weight: 650;
-  }
-  .exp-badge {
-    display: inline-block;
-    margin-left: 6px;
-    padding: 1px 8px;
-    font-size: 10.5px;
     font-weight: 600;
-    line-height: 1.6;
-    border-radius: 999px;
-    color: var(--brand-text);
-    border: 1px solid color-mix(in srgb, var(--brand) 38%, transparent);
-    background: color-mix(in srgb, var(--brand) 12%, transparent);
-    vertical-align: 1px;
+    letter-spacing: 0.02em;
+    color: var(--g6);
   }
-  .wp-row {
+  .g-box {
+    border: 1.5px solid var(--g3);
+    border-radius: 10px;
+    padding: 0 12px;
+    background: transparent;
+  }
+  .g-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 0;
+  }
+  .g-item + .g-item {
+    border-top: 1px solid var(--settings-nav-line);
+  }
+  .g-label {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--g7);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .g-ctrl {
+    flex: none;
+    width: 90px;
+  }
+  .g-ctrl :global(.csel) {
+    font-size: 12px;
+    padding: 6px 8px;
+  }
+  .g-ctrl :global(.csel-label) {
+    flex: 1;
+    text-align: center;
+  }
+  /* 主题下拉和壁纸按钮都收窄到 90，靠右和下面「导入规则」左边缘对齐（2026-12-06 用户画线） */
+  .wall-ctrl {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    flex: none;
+  }
+  .wall-ctrl .btn {
+    flex: none;
+    width: 90px;
+    min-width: 0;
+  }
+  .wall-name {
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--g5);
+  }
+  .ws-slider {
     display: flex;
     align-items: center;
     gap: 10px;
-    flex-wrap: wrap;
+    flex: none;
   }
-  .wp-pick input[type='file'] {
-    display: none;
+  .slider {
+    position: relative;
+    width: 180px;
+    height: 16px;
+    flex: none;
+    --p: 0.3;
   }
+  .slider .track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 6px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--g3);
+    overflow: hidden;
+  }
+  .slider .fill {
+    height: 100%;
+    width: calc(var(--p) * 100%);
+    border-radius: 2px;
+    background: var(--g5);
+  }
+  .slider .thumb {
+    position: absolute;
+    top: 1px;
+    left: calc(var(--p) * (100% - 14px));
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--g7);
+    pointer-events: none;
+  }
+  .slider input[type='range'] {
+    position: absolute;
+    inset: -4px 0;
+    width: 100%;
+    height: 24px;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .ws-slider b {
+    min-width: 30px;
+    text-align: right;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--g7);
+    font-variant-numeric: tabular-nums;
+  }
+  .g-editor {
+    padding: 10px 0 12px;
+    border-top: 1px solid var(--settings-nav-line);
+    border-bottom: 1px solid var(--settings-nav-line);
+  }
+  .code {
+    display: block;
+    width: 100%;
+    height: 170px;
+    resize: vertical;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--g6);
+    font-family: Consolas, 'Courier New', monospace;
+    font-size: 12px;
+    line-height: 1.75;
+    outline: none;
+  }
+  .code:focus {
+    outline: 1px solid var(--g4);
+    outline-offset: 4px;
+    border-radius: 4px;
+  }
+  .code.readonly {
+    color: var(--g5);
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+  .file-hidden,
   .css-rules-file {
     display: none;
   }
-  .wp-opacity {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12.5px;
-    color: var(--g6);
+  /* 「实验性」跟在标签后面：蓝字加括号（2026-12-07 由描边胶囊改来；括号用伪元素，
+     文本节点保持纯「实验性」才能被英文模式字典命中） */
+  .exp-chip {
+    flex: none;
+    margin-left: -8px;
+    color: var(--ref-fg);
+    font-weight: 600;
   }
-  .wp-opacity b {
-    color: var(--g7);
-    font-variant-numeric: tabular-nums;
-    min-width: 26px;
-    text-align: right;
+  .exp-chip::before {
+    content: '（';
   }
-  .wp-opacity input[type='range'] {
-    width: 180px;
-    accent-color: var(--g5);
+  .exp-chip::after {
+    content: '）';
   }
-  .agents-editor {
-    width: 100%;
-    box-sizing: border-box;
+  :global(html[lang='en']) .exp-chip {
+    margin-left: -2px;
+  }
+  :global(html[lang='en']) .exp-chip::before {
+    content: '(';
+  }
+  :global(html[lang='en']) .exp-chip::after {
+    content: ')';
+  }
+  .wp-msg {
+    margin-top: 4px;
+  }
+  .param-hint code {
     font-family: Consolas, 'Courier New', monospace;
-    font-size: 12.5px;
-    line-height: 1.7;
-    background: transparent; /* 描边无底色（2026-11-11 设置统一样式） */
-    color: var(--g7);
-    border: 1px solid var(--g3);
-    border-radius: 8px;
-    padding: 12px 14px;
-    resize: vertical;
-  }
-  .agents-editor:focus {
-    outline: none;
-    border-color: color-mix(in srgb, var(--brand) 45%, var(--g3));
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 12%, transparent);
-  }
-  .agents-editor.micro-readonly {
-    background: var(--g0);
+    font-size: 11px;
     color: var(--g5);
-    resize: vertical;
   }
 </style>

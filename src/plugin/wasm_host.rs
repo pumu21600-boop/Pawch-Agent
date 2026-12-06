@@ -11,13 +11,20 @@
 //! - `host.http_get`：GET 公网（逐跳 SSRF 闸与 web_fetch 同一道、同一个
 //!   `PAWCH_AGENT_WEB_ALLOW_PRIVATE` 调试开关；10s 超时，返回体上限 64KB——宿主函数的
 //!   结果会整段进模型上下文，不能沿用 web_fetch 的 2MB）。
+//! - `host.http_request`（2026-12-04）：任意 method（GET/POST/PUT/PATCH/DELETE/HEAD）+
+//!   headers/body 的公网请求，输入 JSON `{url, method?, headers?, body?}`；SSRF 闸同一道，
+//!   不自动跟重定向，请求体/响应体各 ≤64KB，连接与读体各 10s 超时。
+//! - `host.fs_write` / `host.exec`（2026-12-04）：写工作区文件（相对路径、工作区内、
+//!   512KB、原子写）与执行命令（恒沙箱、工作区 cwd、沿用 sandbox 超时/内存/进程限额）。
+//!   导入这两个函数的工具插件整体按 **Dangerous** 走 agent 审批（wasm::risk_for）——
+//!   能力照开，闸在调用点。
 //!
 //! 授予策略（2026-10-24 撤闸：「插件即能力」——做联网插件就联网、做
 //! 计算插件就计算，能力范围由插件作者决定，不由宿主审）：用户放进 plugins/ 的
 //! 插件（目录形态与裸文件）无条件拿到全部宿主函数；唯一例外是模型自产 draft
 //! 恒为纯计算沙箱（模型本就有等价的文件/网络工具，draft 不需要也不该自带宿主
 //! 口子）。真正的防线不在授予层而在函数本体：工作区判界 / SSRF 逐跳闸 / 大小
-//! 上限见各函数注释。manifest `permissions` 数组从此只归面板桥
+//! 上限见各函数注释。manifest `permissions` 字段已退役，工具侧与面板侧都不再读
 //! （composer.insert 等），工具侧不读。风险档不变：用户主动放置的插件仍
 //! Normal（信任模型见 wasm.rs 模块头）。
 //!
@@ -39,13 +46,19 @@ use crate::storage;
 pub struct HostPerms {
     pub storage: bool,
     pub fs_read: bool,
+    /// 写工作区文件（2026-12-04）：边界与 write_file 一致——相对路径、工作区内、
+    /// 512KB 上限、原子写。导入它的工具插件按 Dangerous 走审批（见 wasm::risk_for）。
+    pub fs_write: bool,
+    /// 执行命令（2026-12-04）：恒走沙箱（不吃 unsandboxed），工作区 cwd、超时/输出上限
+    /// 沿用 sandbox 配置。导入它的工具插件按 Dangerous 走审批。
+    pub exec: bool,
     pub http: bool,
 }
 
 impl HostPerms {
     /// 全量授予（用户放置的插件——插件即能力，权限范围由作者决定）。
     pub fn full() -> Self {
-        Self { storage: true, fs_read: true, http: true }
+        Self { storage: true, fs_read: true, fs_write: true, exec: true, http: true }
     }
 }
 
@@ -105,6 +118,37 @@ pub fn build_linker(perms: &HostPerms, ctx: &HostCtx) -> wasmtime::Linker<wasmti
             })
             .expect("注册 fs_read");
     }
+    if perms.fs_write {
+        let c = ctx.clone();
+        linker
+            .func_wrap(
+                "host",
+                "fs_write",
+                move |mut caller: Caller<'_, wasmtime::StoreLimits>, pp: i32, pl: i32, cp: i32, cl: i32| -> i64 {
+                    let text = match read_str(&mut caller, pp, pl)
+                        .and_then(|rel| read_str(&mut caller, cp, cl).map(|content| (rel, content)))
+                        .map(|(rel, content)| fs_write_ws(&c.ws, &rel, &content))
+                    {
+                        Ok(t) => t,
+                        Err(e) => err_json(&e),
+                    };
+                    host_pack(&mut caller, &text)
+                },
+            )
+            .expect("注册 fs_write");
+    }
+    if perms.exec {
+        let c = ctx.clone();
+        linker
+            .func_wrap("host", "exec", move |mut caller: Caller<'_, wasmtime::StoreLimits>, pp: i32, pl: i32| -> i64 {
+                let text = match read_str(&mut caller, pp, pl) {
+                    Ok(cmd) => exec_shell(&c.handle, &c.ws, &cmd),
+                    Err(e) => err_json(&e),
+                };
+                host_pack(&mut caller, &text)
+            })
+            .expect("注册 exec");
+    }
     if perms.http {
         let c = ctx.clone();
         linker
@@ -116,6 +160,18 @@ pub fn build_linker(perms: &HostPerms, ctx: &HostCtx) -> wasmtime::Linker<wasmti
                 host_pack(&mut caller, &text)
             })
             .expect("注册 http_get");
+        // 任意方法 + headers/body：请求 JSON 进来，响应 "HTTP <status>\n<body>" 出去。
+        // SSRF 闸与 http_get 同一道；不自动跟重定向（方法语义会变，逐跳校验留给插件）。
+        let c = ctx.clone();
+        linker
+            .func_wrap("host", "http_request", move |mut caller: Caller<'_, wasmtime::StoreLimits>, pp: i32, pl: i32| -> i64 {
+                let text = match read_str(&mut caller, pp, pl) {
+                    Ok(req) => http_request(&c.handle, &req),
+                    Err(e) => err_json(&e),
+                };
+                host_pack(&mut caller, &text)
+            })
+            .expect("注册 http_request");
     }
     linker
 }
@@ -196,6 +252,86 @@ fn fs_read_ws(ws: &Path, rel: &str) -> String {
     }
 }
 
+/// 写工作区文件（2026-12-04）：边界与 agent 的 write_file 一致——只收相对路径、
+/// 不许 `..`、父目录 canonicalize 后必须仍在工作区内（junction 出界也拦）、512KB 上限、
+/// 原子写。满足条件才写，失败给人话 JSON。
+fn fs_write_ws(ws: &Path, rel: &str, content: &str) -> String {
+    const MAX_BYTES: usize = 512 * 1024;
+    if rel.trim().is_empty() {
+        return err_json("路径为空");
+    }
+    if rel.contains('\0') {
+        return err_json("路径含非法字符");
+    }
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute() {
+        return err_json("只接受工作区内的相对路径（绝对路径拒绝）");
+    }
+    if rel_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return err_json("路径不能包含 ..");
+    }
+    if content.len() > MAX_BYTES {
+        return err_json(&format!("内容过大（{} 字节，上限 512KB）", content.len()));
+    }
+    let ws_canon = match ws.canonicalize() {
+        Ok(p) => p,
+        Err(e) => return err_json(&format!("工作区解析失败: {e}")),
+    };
+    let target = ws_canon.join(rel_path);
+    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| ws_canon.clone());
+    if let Err(e) = std::fs::create_dir_all(&parent) {
+        return err_json(&format!("创建目录失败: {e}"));
+    }
+    let parent_canon = match parent.canonicalize() {
+        Ok(p) => p,
+        Err(e) => return err_json(&format!("目录解析失败: {e}")),
+    };
+    if !parent_canon.starts_with(&ws_canon) {
+        return err_json("越界：只能写工作区内的文件");
+    }
+    match crate::fsx::write_atomic_str(&target, content) {
+        Ok(()) => format!("{{\"ok\":true,\"bytes\":{}}}", content.len()),
+        Err(e) => err_json(&format!("写文件失败: {e}")),
+    }
+}
+
+/// 执行命令（2026-12-04）：**恒走沙箱**（不吃 unsandboxed/fs_unconfined），
+/// 工作区 cwd、超时/内存/进程数沿用 [sandbox] 配置，输出截断上限收紧到 64KB。
+/// 命令直接交给 shell 工具本体；风险闸不在这里——导入 exec 的插件整体按
+/// Dangerous 走 agent 审批（见 wasm::risk_for），用户批准的是「这个工具」。
+fn exec_shell(handle: &Option<tokio::runtime::Handle>, ws: &Path, command: &str) -> String {
+    let Some(handle) = handle else {
+        return err_json("宿主没有可用的异步运行时句柄（此路径不该执行命令）");
+    };
+    if command.trim().is_empty() {
+        return err_json("命令为空");
+    }
+    let sandbox = crate::server::shared_state()
+        .map(|s| (*s.sandbox_cfg).clone())
+        .unwrap_or_default();
+    let cfg = crate::tools::ExecConfig {
+        sandbox,
+        max_chars: 64 * 1024,
+        unsandboxed: false,
+        fs_unconfined: false,
+        cpu_percent: crate::sandbox::SANDBOX_CPU_PERCENT,
+        workspace: ws.to_path_buf(),
+        cancel: None,
+        ask: None,
+    };
+    match handle.block_on(crate::tools::execute(
+        &cfg,
+        "shell",
+        &serde_json::json!({ "command": command }).to_string(),
+    )) {
+        Ok(out) => out,
+        Err(e) => err_json(&e),
+    }
+}
+
 /// http_get 返回体上限（字节）。
 const HOST_HTTP_MAX_BYTES: usize = 64 * 1024;
 
@@ -240,6 +376,102 @@ fn http_get(handle: &Option<tokio::runtime::Handle>, url: &str) -> String {
         Ok(format!("HTTP {status}\n{text}"))
     })
     .unwrap_or_else(|e: String| err_json(&e))
+}
+
+/// http_request 请求体上限（发给外面的 body）。
+const HOST_HTTP_REQ_MAX_BYTES: usize = 64 * 1024;
+
+/// 任意 method 的公网请求（2026-12-04）：输入 JSON `{url, method?, headers?, body?}`，
+/// 输出 `HTTP <status>\n<body>`。
+/// - SSRF 闸与 http_get 同一道（`check_public_url`：域名解析也判内网段）；
+/// - 不自动跟重定向（方法语义会变；插件要跟就再调一次，重新过闸）；
+/// - headers 拒绝改写 Host / Content-Length / Transfer-Encoding / Connection；
+/// - 请求体与响应体都 ≤64KB，连接与读体各 10s 超时。
+fn http_request(handle: &Option<tokio::runtime::Handle>, req: &str) -> String {
+    let Some(handle) = handle else {
+        return err_json("宿主没有可用的异步运行时句柄（此路径不该发网络请求）");
+    };
+    let v: Value = match serde_json::from_str(req) {
+        Ok(v) => v,
+        Err(e) => return err_json(&format!("请求 JSON 解析失败: {e}")),
+    };
+    let url = v.get("url").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if url.is_empty() {
+        return err_json("缺少 url");
+    }
+    let method_str = v
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET")
+        .to_ascii_uppercase();
+    let method = match method_str.as_str() {
+        "GET" => reqwest::Method::GET,
+        "POST" => reqwest::Method::POST,
+        "PUT" => reqwest::Method::PUT,
+        "PATCH" => reqwest::Method::PATCH,
+        "DELETE" => reqwest::Method::DELETE,
+        "HEAD" => reqwest::Method::HEAD,
+        other => {
+            return err_json(&format!(
+                "不支持的 method: {other}（GET / POST / PUT / PATCH / DELETE / HEAD）"
+            ));
+        }
+    };
+    let body = v.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+    if body.len() > HOST_HTTP_REQ_MAX_BYTES {
+        return err_json("请求体超过 64KB 上限");
+    }
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(hs) = v.get("headers").and_then(Value::as_object) {
+        for (k, val) in hs {
+            let kl = k.to_ascii_lowercase();
+            if matches!(
+                kl.as_str(),
+                "host" | "content-length" | "transfer-encoding" | "connection" | "proxy-connection" | "upgrade"
+            ) {
+                continue; // 头走私/连接语义改写一律不认
+            }
+            let Some(vs) = val.as_str() else { continue };
+            let Ok(name) = reqwest::header::HeaderName::from_bytes(k.as_bytes()) else { continue };
+            let Ok(hv) = reqwest::header::HeaderValue::from_str(vs) else { continue };
+            headers.insert(name, hv);
+        }
+    }
+    handle
+        .block_on(async move {
+            crate::tools::check_public_url(&url).await?;
+            let client = crate::tools::web_client()?;
+            let mut rb = client.request(method, &url);
+            if !headers.is_empty() {
+                rb = rb.headers(headers);
+            }
+            if !body.is_empty() {
+                rb = rb.body(body);
+            }
+            let resp = tokio::time::timeout(std::time::Duration::from_secs(10), rb.send())
+                .await
+                .map_err(|_| "请求超时（10s）".to_string())?
+                .map_err(|e| format!("请求失败: {e}"))?;
+            let status = resp.status();
+            let mut resp = resp;
+            let body = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let mut buf: Vec<u8> = Vec::new();
+                while buf.len() < HOST_HTTP_MAX_BYTES {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => buf.extend_from_slice(&chunk),
+                        Ok(None) => break,
+                        Err(e) => return Err(format!("读响应体失败: {e}")),
+                    }
+                }
+                Ok::<Vec<u8>, String>(buf)
+            })
+            .await
+            .map_err(|_| "读响应体超时（10s）".to_string())??;
+            let mut text = String::from_utf8_lossy(&body).to_string();
+            truncate_utf8(&mut text, HOST_HTTP_MAX_BYTES);
+            Ok(format!("HTTP {status}\n{text}"))
+        })
+        .unwrap_or_else(|e: String| err_json(&e))
 }
 
 /// 按 UTF-8 字符边界截断（`String::truncate` 切在多字节字符中间会 panic）。

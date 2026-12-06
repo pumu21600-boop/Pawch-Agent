@@ -97,12 +97,10 @@ pub(super) fn maybe_start(state: &AppState, t: CompactTrigger) -> bool {
         window,
     } = t;
     let session_id = session_id.as_str();
-    let percent = state
-        .settings
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .compact_percent
-        .unwrap_or(85);
+    let (compact_enabled, percent) = {
+        let s = state.settings.read().unwrap_or_else(|e| e.into_inner());
+        (s.compact_enabled.unwrap_or(true), s.compact_percent.unwrap_or(85))
+    };
     let threshold = compact::threshold_tokens(window, percent);
     // 诊断（2026-11-07）：静默返回全部落一条 not_triggered——「为什么没压」不能再靠猜
     macro_rules! not_triggered {
@@ -114,7 +112,10 @@ pub(super) fn maybe_start(state: &AppState, t: CompactTrigger) -> bool {
             return false;
         }};
     }
-    if threshold == 0 {
+    if !compact_enabled {
+        not_triggered!("自动压缩已关闭");
+    }
+    if window == 0 {
         not_triggered!("窗口未知（context_length 未配置）"); // 窗口未知 = 不压（用户没配 context_length 时宁可不做）
     }
     if pre_tokens < threshold {

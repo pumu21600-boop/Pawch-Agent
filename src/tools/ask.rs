@@ -311,6 +311,41 @@ fn format_answer(questions: &[Question], answers: &[Answer], dismissed: bool) ->
     )
 }
 
+/// ask 等待策略：一直等（默认）或 N 秒后自动继续。
+fn wait_policy() -> (bool, u64) {
+    let (forever, secs) = crate::config::settings::shared_settings()
+        .and_then(|h| h.read().ok().map(|s| (s.ask_wait_forever, s.ask_timeout_secs)))
+        .unwrap_or((None, None));
+    let secs = secs.filter(|n| *n > 0).unwrap_or(300).min(86400);
+    (forever.unwrap_or(true), secs)
+}
+
+fn timeout_text(questions: &[Question], secs: u64) -> String {
+    let list = questions
+        .iter()
+        .map(|q| format!("「{}」", q.question))
+        .collect::<Vec<_>>()
+        .join("");
+    if questions.len() == 1 {
+        format!(
+            "用户 {secs} 秒内没有回答这个问题：{list}。已自动继续，请按你自己的最佳判断处理，\
+             不要编造用户偏好。"
+        )
+    } else {
+        format!(
+            "用户 {secs} 秒内没有回答这些问题：{list}。已自动继续，请按你自己的最佳判断处理，\
+             不要编造用户偏好。"
+        )
+    }
+}
+
+async fn wait_deadline(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(d) => tokio::time::sleep_until(d).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
 pub async fn run(args: &str, cfg: &ExecConfig) -> Result<String, String> {
     let sink = match &cfg.ask {
         Some(s) => s.clone(),
@@ -324,6 +359,9 @@ pub async fn run(args: &str, cfg: &ExecConfig) -> Result<String, String> {
     };
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
     let questions = parse_questions(&v)?;
+    let (wait_forever, timeout_secs) = wait_policy();
+    let deadline = (!wait_forever)
+        .then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs));
 
     let id = uuid::Uuid::new_v4().simple().to_string();
     let (tx, mut rx) = tokio::sync::oneshot::channel::<Value>();
@@ -342,6 +380,8 @@ pub async fn run(args: &str, cfg: &ExecConfig) -> Result<String, String> {
             "header": first.header, "question": first.question,
             "multiSelect": first.multi, "options": first.options_json(),
             "questions": questions.iter().map(Question::json).collect::<Vec<_>>(),
+            // 0 = 一直等；>0 = 到点自动继续（界面显示提示用）
+            "timeout_secs": if wait_forever { 0 } else { timeout_secs },
         }
     }));
     crate::observability::event(
@@ -362,6 +402,19 @@ pub async fn run(args: &str, cfg: &ExecConfig) -> Result<String, String> {
                 if (sink.closed)() {
                     return Err("提问已作废：界面连接断开，没人能看到这个问题".to_string());
                 }
+            }
+            _ = wait_deadline(deadline) => {
+                (sink.send)(json!({
+                    "ask_timeout": { "id": id, "session": sink.session }
+                }));
+                crate::observability::event(
+                    crate::observability::EventType::State,
+                    json!({
+                        "kind": "ask.timeout", "id": id, "session": sink.session,
+                        "count": questions.len(), "timeout_secs": timeout_secs,
+                    }),
+                );
+                return Ok(timeout_text(&questions, timeout_secs));
             }
         }
     };
@@ -582,6 +635,21 @@ mod tests {
         assert!(out.contains("用户没有回答这些问题（直接关掉了提问）"), "{out}");
         assert!(out.contains("「Q1？」"), "{out}");
         assert!(out.contains("「Q2？」"), "{out}");
+    }
+
+    #[test]
+    fn timeout_text_says_auto_continue() {
+        let qs = vec![Question {
+            question: "用哪个？".into(),
+            header: String::new(),
+            options: vec![("甲".into(), String::new()), ("乙".into(), String::new())],
+            multi: false,
+        }];
+        let t = timeout_text(&qs, 30);
+        assert!(t.contains("30 秒"), "{t}");
+        assert!(t.contains("用哪个？"), "{t}");
+        assert!(t.contains("已自动继续"), "{t}");
+        assert!(t.contains("不要编造用户偏好"), "{t}");
     }
 
     fn test_sink() -> Arc<crate::core::agent::AskSink> {

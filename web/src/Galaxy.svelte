@@ -13,13 +13,13 @@
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
       : false;
 
-  // 暖夜色：全屏恒为夜幕，不跟主题切换
+  // 纯黑夜空 + 蓝星（2026-12-04 用户）：背景不带色，只有星点发蓝白光晕
   const PAL = {
-    core: '#fff2de',
-    grid: 'rgba(219, 205, 186, 0.042)',
+    core: '#e6f2ff',
+    grid: 'rgba(200, 200, 200, 0.035)',
     lineAlpha: 0.3,
-    vig: 'rgba(8, 6, 5, 0.62)',
-    halo: 'rgba(104, 54, 26, 0.40)',
+    vig: 'rgba(0, 0, 0, 0.62)',
+    halo: 'rgba(0, 0, 0, 0)',
   };
 
   let hostEl;
@@ -176,13 +176,24 @@
     const w = Math.max(900, (bounds.maxX - bounds.minX) * 1.8);
     const h = Math.max(700, (bounds.maxY - bounds.minY) * 1.8);
     dust = [];
-    for (let i = 0; i < 420; i++) {
+    // 2026-12-04 用户：多撒一些小光点装饰（细尘 780 + 微亮星屑 90）
+    for (let i = 0; i < 780; i++) {
       dust.push({
         x: cx + (rnd() - 0.5) * w,
         y: cy + (rnd() - 0.5) * h,
         r: 0.5 + rnd() * 0.8,
         a: 0.12 + rnd() * 0.26,
         phase: rnd() * TAU,
+      });
+    }
+    for (let i = 0; i < 90; i++) {
+      dust.push({
+        x: cx + (rnd() - 0.5) * w,
+        y: cy + (rnd() - 0.5) * h,
+        r: 1.0 + rnd() * 0.9,
+        a: 0.4 + rnd() * 0.35,
+        phase: rnd() * TAU,
+        spark: true,
       });
     }
   }
@@ -221,7 +232,7 @@
     g.arc(0, 0, r * 1.35, 0, TAU);
     g.fill();
     if (r > 2.4) {
-      g.fillStyle = `rgba(255,252,246,${0.85 * a})`;
+      g.fillStyle = `rgba(230,242,255,${0.85 * a})`;
       g.beginPath();
       g.arc(0, 0, r * 0.42, 0, TAU);
       g.fill();
@@ -266,8 +277,8 @@
   function buildGradients() {
     if (!ctx || !W || !H) return;
     bgGrad = ctx.createRadialGradient(W * 0.5, H * 0.42, 0, W * 0.5, H * 0.42, Math.max(W, H) * 0.78);
-    bgGrad.addColorStop(0, '#181310');
-    bgGrad.addColorStop(1, '#090706');
+    bgGrad.addColorStop(0, '#080808');
+    bgGrad.addColorStop(1, '#000000');
     haloGrad = ctx.createRadialGradient(W * 0.52, H * 0.06, 0, W * 0.52, H * 0.06, H * 0.95);
     haloGrad.addColorStop(0, PAL.halo);
     haloGrad.addColorStop(1, 'rgba(0,0,0,0)');
@@ -565,16 +576,16 @@
       g.rotate(ang);
       const lg = g.createLinearGradient(-L, 0, L, 0);
       lg.addColorStop(0, rgba(tint, 0));
-      lg.addColorStop(0.38, rgba('#ffedd0', al * 0.5 * a));
+      lg.addColorStop(0.38, rgba('#cfe4ff', al * 0.5 * a));
       lg.addColorStop(0.5, rgba('#ffffff', al * 0.85 * a));
-      lg.addColorStop(0.62, rgba('#ffedd0', al * 0.5 * a));
+      lg.addColorStop(0.62, rgba('#cfe4ff', al * 0.5 * a));
       lg.addColorStop(1, rgba(tint, 0));
       g.fillStyle = lg;
       g.fillRect(-L, -w, L * 2, w * 2);
       g.restore();
     }
     if (!thin) {
-      g.strokeStyle = rgba('#ffe9c8', (strong ? 0.24 : 0.18) * a);
+      g.strokeStyle = rgba('#b8d4ff', (strong ? 0.24 : 0.18) * a);
       g.lineWidth = 0.7;
       g.beginPath();
       g.arc(x, y, r * 2.1, 0, TAU);
@@ -582,8 +593,8 @@
     }
     if (strong) {
       const gb = g.createRadialGradient(x, y, 0, x, y, r * 6);
-      gb.addColorStop(0, rgba('#ffdfb8', 0.1 * a));
-      gb.addColorStop(1, rgba('#ffdfb8', 0));
+      gb.addColorStop(0, rgba('#8fb8ff', 0.1 * a));
+      gb.addColorStop(1, rgba('#8fb8ff', 0));
       g.fillStyle = gb;
       g.beginPath();
       g.arc(x, y, r * 6, 0, TAU);
@@ -645,7 +656,14 @@
       const p = w2s(d.x, d.y);
       if (p.x < -4 || p.x > W + 4 || p.y < -4 || p.y > H + 4) continue;
       const tw = 0.75 + 0.25 * Math.sin(t * 0.5 + d.phase);
-      ctx.fillStyle = `rgba(236,226,211,${d.a * tw})`;
+      if (d.spark) {
+        // 微亮星屑：外面一圈很淡的蓝晕，和小光点区分开
+        ctx.fillStyle = `rgba(150,190,255,${d.a * tw * 0.16})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, d.r * 2.8, 0, TAU);
+        ctx.fill();
+      }
+      ctx.fillStyle = `rgba(200,220,255,${d.a * tw})`;
       ctx.beginPath();
       ctx.arc(p.x, p.y, d.r, 0, TAU);
       ctx.fill();
@@ -697,7 +715,7 @@
         hoverId === s.id ||
         s.id === currentSessionId;
       if (!(s.rank < budget) && !hot) {
-        ctx.fillStyle = `rgba(236,226,211,${0.07 * a})`;
+        ctx.fillStyle = `rgba(200,220,255,${0.07 * a})`;
         ctx.beginPath();
         ctx.arc(p.x, p.y, 0.8, 0, TAU);
         ctx.fill();
@@ -1040,22 +1058,22 @@
 </div>
 
 <style>
-  /* 记忆星图恒为暖夜色（不随主题切换） */
+  /* 记忆星图恒为纯黑夜空 + 蓝星（不随主题切换） */
   .galaxy {
-    --gx-ink: #ece2d3;
-    --gx-dim: #a2958a;
-    --gx-faint: #786d62;
-    --gx-line: rgba(236, 226, 211, 0.1);
-    --gx-line-strong: rgba(236, 226, 211, 0.2);
-    --gx-panel: rgba(21, 17, 14, 0.72);
-    --gx-panel-solid: #1a1512;
-    --gx-accent: #c98d72;
-    --gx-accent-soft: rgba(201, 141, 114, 0.14);
-    --gx-accent-line: rgba(201, 141, 114, 0.36);
+    --gx-ink: #e6ecf5;
+    --gx-dim: #9aa8b8;
+    --gx-faint: #6f7b8a;
+    --gx-line: rgba(200, 220, 255, 0.1);
+    --gx-line-strong: rgba(200, 220, 255, 0.2);
+    --gx-panel: rgba(12, 12, 12, 0.75);
+    --gx-panel-solid: #121212;
+    --gx-accent: #5f9df0;
+    --gx-accent-soft: rgba(95, 157, 240, 0.14);
+    --gx-accent-line: rgba(95, 157, 240, 0.36);
     position: fixed;
     inset: 0;
     z-index: 300;
-    background: #0d0b09;
+    background: #000000;
     overflow: hidden;
     user-select: none;
     -webkit-user-select: none;
@@ -1184,7 +1202,7 @@
     border-color: transparent;
   }
   .gx-btn.ghost:hover {
-    background: var(--gx-panel);
+    background: transparent;
   }
   .gx-btn.primary {
     background: var(--gx-accent-soft);
@@ -1260,12 +1278,13 @@
     cursor: pointer;
   }
   .gx-proj:hover {
-    background: rgba(255, 245, 230, 0.05);
+    background: transparent;
     color: var(--gx-ink);
   }
   .gx-proj.on {
-    background: var(--gx-accent-soft);
-    color: var(--gx-ink);
+    background: transparent;
+    color: var(--gx-accent);
+    font-weight: 600;
   }
   .gx-dot {
     width: 7px;
@@ -1299,10 +1318,10 @@
     z-index: 3;
   }
   .gx-status.warn {
-    color: #d8b48a;
+    color: #e6c84a;
   }
   .gx-warn {
-    color: #d8b48a;
+    color: #e6c84a;
   }
   .gx-hint {
     position: absolute;
@@ -1381,7 +1400,7 @@
   }
   .gx-hit:hover,
   .gx-hit.active {
-    background: var(--gx-accent-soft);
+    background: transparent;
     border-color: var(--gx-accent-line);
   }
   .gx-rank {
@@ -1470,7 +1489,7 @@
     z-index: 2;
   }
   .gx-center.err {
-    color: #e0a08f;
+    color: #ff9b9b;
   }
 
   @media (max-width: 760px) {

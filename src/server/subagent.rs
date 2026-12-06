@@ -11,7 +11,7 @@
 //!   （默认拒绝，派发时可显式放行）。
 //! - v1 不支持嵌套派发（子代理不能再派子代理）——防递归烧额度。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use super::*;
@@ -34,6 +34,13 @@ fn depth_slot() -> &'static Mutex<HashMap<String, u32>> {
 fn tokens_slot() -> &'static Mutex<HashMap<String, u64>> {
     static TOKENS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
     TOKENS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 排队中的派发 → 已收到停止请求。排队循环还没进 running_slot，取消按钮/tool
+/// 先打标记，循环下一拍看到就退出（否则排队条目要等它真正开始才能停）。
+fn stop_slot() -> &'static Mutex<HashSet<String>> {
+    static STOP: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    STOP.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
 /// 派发历史（UI「子代理」面板的数据源；有界环形，新→旧）。
@@ -87,8 +94,13 @@ pub(crate) fn recent_dispatches() -> Vec<SubagentRecord> {
         .collect()
 }
 
-/// 按 dispatch id 取消一个活跃子代理（UI「取消」按钮）。返回是否找到并取消。
+/// 按 dispatch id 取消一个活跃子代理（UI「取消」按钮 / `subagent_stop` 工具）。
+/// 返回是否找到并受理：执行中的立即置取消位；排队中的打 stop 标记，由排队循环退出。
 pub(crate) fn cancel_dispatch(dispatch_id: &str) -> bool {
+    let dispatch_id = dispatch_id.trim();
+    if dispatch_id.is_empty() {
+        return false;
+    }
     let hit = {
         let mut running = running_slot().lock().unwrap_or_else(|e| e.into_inner());
         let removed = running.remove(dispatch_id);
@@ -102,20 +114,54 @@ pub(crate) fn cancel_dispatch(dispatch_id: &str) -> bool {
         }
         removed
     };
-    let Some(d) = hit else { return false };
-    d.registry.cancel(&d.child);
+    if let Some(d) = hit {
+        d.registry.cancel(&d.child);
+        ui_push(json!({
+            "kind": "subagent.cancelled",
+            "dispatch": dispatch_id,
+            "parent": d.parent,
+            "child": d.child,
+        }));
+        return true;
+    }
+    // 还没进 running_slot：可能还在排队。只对「排队中」受理，跑完的不追认。
+    let queued = history_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|r| r.dispatch == dispatch_id && r.status == "queued");
+    if queued {
+        stop_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dispatch_id.to_string());
+        return true;
+    }
+    false
+}
+
+/// 把一条派发记录翻成 cancelled 并广播（排队取消 / 启动前取消共用）。
+fn mark_dispatch_cancelled(dispatch_id: &str, parent: &str, child: &str) {
+    history_update(dispatch_id, |r| {
+        if !child.is_empty() {
+            r.child = child.to_string();
+        }
+        r.status = "cancelled".into();
+        r.finished_at = Some(now_ms());
+    });
     ui_push(json!({
         "kind": "subagent.cancelled",
         "dispatch": dispatch_id,
-        "parent": d.parent,
-        "child": d.child,
+        "parent": parent,
+        "child": child,
     }));
-    true
 }
 
 struct Dispatch {
     parent: String,
     child: String,
+    /// 派发时给的标签（`subagent_stop` 按 label 匹配用）
+    label: String,
     registry: Arc<crate::core::cancel::CancelRegistry>,
 }
 
@@ -140,6 +186,69 @@ struct SubagentArgs {
     model: String,
     #[serde(default)]
     timeout_secs: u64,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct StopArgs {
+    /// 精确 dispatch id
+    #[serde(default)]
+    dispatch: String,
+    /// 按派发时的 label 匹配（包含匹配）
+    #[serde(default)]
+    label: String,
+    /// 停本任务派出的全部子代理（不填 dispatch/label 时默认就是全部）
+    #[serde(default)]
+    all: bool,
+    /// 先等这么久再停（毫秒；配合同一批 subagent_spawn 做「跑一会儿再掐」）
+    #[serde(default)]
+    after_ms: u64,
+}
+
+impl StopArgs {
+    fn selector(&self) -> &str {
+        let d = self.dispatch.trim();
+        if !d.is_empty() {
+            d
+        } else {
+            self.label.trim()
+        }
+    }
+
+    fn matches(&self, dispatch: &str, label: &str) -> bool {
+        if !self.dispatch.trim().is_empty() {
+            return dispatch == self.dispatch.trim();
+        }
+        if self.all || self.label.trim().is_empty() {
+            return true;
+        }
+        label == self.label.trim() || label.contains(self.label.trim())
+    }
+}
+
+/// 本父任务名下、匹配选择器的「排队中 / 执行中」派发（id, label）。
+fn active_matches(parent: &str, args: &StopArgs) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    {
+        let running = running_slot().lock().unwrap_or_else(|e| e.into_inner());
+        for (id, d) in running.iter() {
+            if d.parent == parent && args.matches(id, &d.label) {
+                out.push((id.clone(), d.label.clone()));
+            }
+        }
+    }
+    {
+        let hist = history_slot().lock().unwrap_or_else(|e| e.into_inner());
+        for r in hist.iter() {
+            if r.parent == parent
+                && (r.status == "queued" || r.status == "running")
+                && args.matches(&r.dispatch, &r.label)
+                && !out.iter().any(|(id, _)| id == &r.dispatch)
+            {
+                out.push((r.dispatch.clone(), r.label.clone()));
+            }
+        }
+    }
+    out
 }
 
 // 子代理审批档位一律跟随主对话当前档：模型在派发参数里
@@ -183,6 +292,7 @@ pub fn cancel_children(parent: &str) -> usize {
                     Dispatch {
                         parent: d.parent.clone(),
                         child: d.child.clone(),
+                        label: d.label.clone(),
                         registry: d.registry.clone(),
                     },
                 )
@@ -254,6 +364,17 @@ impl SubagentRunner for SubagentDispatcher {
         Box::pin(async move { self.dispatch(&parent, &args).await })
     }
 
+    /// 停止本任务派出的子代理（工具 `subagent_stop`）。
+    fn stop(
+        &self,
+        parent_session: &str,
+        args_json: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + '_>> {
+        let parent = parent_session.to_string();
+        let args = args_json.to_string();
+        Box::pin(async move { self.stop_dispatches(&parent, &args).await })
+    }
+
     /// 父轮 future 被丢弃（停止/打断）时级联取消该父会话派发的子代理：
     /// 打断路径原来没有级联，子代理会在后台继续跑、继续花 token（2026-11-02 审计）。
     fn cancel_children(&self, parent: &str) {
@@ -268,6 +389,56 @@ impl SubagentRunner for SubagentDispatcher {
 }
 
 impl SubagentDispatcher {
+    /// 停止本任务派出的子代理：按 dispatch id / label / 全部。
+    /// 与 subagent_spawn 在同一条 assistant 消息里并行发出时，spawn 可能还没登记，
+    /// 这里最多等 3 秒让它出现；`after_ms` 用于「跑一会儿再掐」。
+    async fn stop_dispatches(&self, parent: &str, args_json: &str) -> String {
+        // 空参数 = 停本任务全部（工具 schema 没有必填项，模型也可能直接不带参数）
+        let args: StopArgs = if args_json.trim().is_empty() {
+            StopArgs::default()
+        } else {
+            match serde_json::from_str(args_json) {
+                Ok(a) => a,
+                Err(e) => return format!("停止失败：参数不是合法 JSON（{e}）。"),
+            }
+        };
+        let after = args.after_ms.min(300_000);
+        if after > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(after)).await;
+        }
+        // 同批并行调用时 spawn 可能还没登记（FuturesUnordered 无固定顺序）——给 3 秒宽限
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let hits = active_matches(parent, &args);
+            if !hits.is_empty() {
+                let mut stopped: Vec<(String, String)> = Vec::new();
+                for (id, label) in hits {
+                    if cancel_dispatch(&id) {
+                        stopped.push((id, label));
+                    }
+                }
+                if !stopped.is_empty() {
+                    let lines = stopped
+                        .iter()
+                        .map(|(id, label)| format!("- {label}（{id}）"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    return format!("已停止 {} 个子代理：\n{lines}", stopped.len());
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let what = if args.dispatch.trim().is_empty() && args.label.trim().is_empty() {
+            "本任务名下".to_string()
+        } else {
+            format!("匹配「{}」的", args.selector())
+        };
+        format!("没有{what}正在排队/执行的子代理可停：可能已经跑完（跑完的结果不能撤销），或不是本任务派出的。")
+    }
+
     async fn dispatch(&self, parent: &str, args_json: &str) -> String {
         let args: SubagentArgs = match serde_json::from_str(args_json) {
             Ok(a) => a,
@@ -313,18 +484,33 @@ impl SubagentDispatcher {
         };
         let task_preview = task.chars().take(80).collect::<String>();
         // 并发度：全局上限 + 单父任务上限，满员等待（轮询式 FIFO 近似，200ms 粒度）。
-        // 等待期间父任务被取消 → 直接返回，不派发。
-        // 排队即上屏：历史记 queued + UI 推一条——用户看得到「在排队」，不是干等。
+        // 等待期间父任务被取消 / 收到 subagent_stop → 直接返回，不派发。
+        // 记录先落 queued（停止工具在排队阶段也能按 id/label 找到它）。
+        history_push(SubagentRecord {
+            dispatch: dispatch_id.clone(),
+            parent: parent.to_string(),
+            child: String::new(),
+            label: label.clone(),
+            model: String::new(),
+            task_chars: task.chars().count(),
+            status: "queued".into(),
+            tokens: 0,
+            duration_ms: 0,
+            started_at: now_ms(),
+            finished_at: None,
+        });
         let mut queued_pushed = false;
         loop {
+            if stop_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&dispatch_id)
+            {
+                mark_dispatch_cancelled(&dispatch_id, parent, "");
+                return "派发已取消：收到停止请求（尚未开始执行）。".to_string();
+            }
             if self.state.cancel.is_set(parent) {
-                if queued_pushed {
-                    history_update(&dispatch_id, |r| {
-                        r.status = "cancelled".into();
-                        r.finished_at = Some(now_ms());
-                    });
-                    ui_push(json!({ "kind": "subagent.cancelled", "dispatch": dispatch_id, "parent": parent }));
-                }
+                mark_dispatch_cancelled(&dispatch_id, parent, "");
                 return "派发失败：父任务已取消，未派发。".to_string();
             }
             if running_total() < self.limits.max_concurrent
@@ -334,19 +520,6 @@ impl SubagentDispatcher {
             }
             if !queued_pushed {
                 queued_pushed = true;
-                history_push(SubagentRecord {
-                    dispatch: dispatch_id.clone(),
-                    parent: parent.to_string(),
-                    child: String::new(),
-                    label: label.clone(),
-                    model: String::new(),
-                    task_chars: task.chars().count(),
-                    status: "queued".into(),
-                    tokens: 0,
-                    duration_ms: 0,
-                    started_at: now_ms(),
-                    finished_at: None,
-                });
                 ui_push(json!({
                     "kind": "subagent.queued",
                     "dispatch": dispatch_id,
@@ -361,22 +534,14 @@ impl SubagentDispatcher {
             );
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
-        // 没排过队（容量当即就绪）：记录还没入队，这里补一条（queued 态），
-        // 下面的 spawned 更新会把它翻成 running——两条路径汇到同一段记录
-        if !queued_pushed {
-            history_push(SubagentRecord {
-                dispatch: dispatch_id.clone(),
-                parent: parent.to_string(),
-                child: String::new(),
-                label: label.clone(),
-                model: String::new(),
-                task_chars: task.chars().count(),
-                status: "queued".into(),
-                tokens: 0,
-                duration_ms: 0,
-                started_at: now_ms(),
-                finished_at: None,
-            });
+        // 刚从排队循环出来、还没注册 running：这一拍收到停止也要拦住
+        if stop_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&dispatch_id)
+        {
+            mark_dispatch_cancelled(&dispatch_id, parent, "");
+            return "派发已取消：收到停止请求（尚未开始执行）。".to_string();
         }
 
         // 子会话：独立会话文件（工作区继承——全局 workspace_root 本来就是共享的）
@@ -389,8 +554,30 @@ impl SubagentDispatcher {
             .insert(child.clone(), child_depth);
         running_slot().lock().unwrap_or_else(|e| e.into_inner()).insert(
             dispatch_id.clone(),
-            Dispatch { parent: parent.to_string(), child: child.clone(), registry: self.state.cancel.clone() },
+            Dispatch {
+                parent: parent.to_string(),
+                child: child.clone(),
+                label: label.clone(),
+                registry: self.state.cancel.clone(),
+            },
         );
+        // 注册 running 的同一瞬收到 stop（检查与 insert 之间的窗口）：立即撤销
+        if stop_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&dispatch_id)
+        {
+            running_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&dispatch_id);
+            depth_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&child);
+            mark_dispatch_cancelled(&dispatch_id, parent, &child);
+            return "派发已取消：收到停止请求（尚未开始执行）。".to_string();
+        }
 
         // 模型解析（草案第 5 节 + 2026-10-25 定稿）：派发级 model 覆盖 >
         // subagent_mode 两档（parent=父任务当前轮的三元组，空则激活配置兜底；
@@ -508,6 +695,11 @@ impl SubagentDispatcher {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&dispatch_id);
+        // 迟到的停止标记不能留到下一个派发（清掉即可；已经跑完的不追认）
+        stop_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&dispatch_id);
         let (status_kind, tokens, ms) = match &result {
             Ok(r) => (r.status.clone(), r.prompt_tokens, r.duration_ms),
             Err(_) => ("error".to_string(), 0, 0),
@@ -593,6 +785,7 @@ mod tests {
         history_slot().lock().unwrap_or_else(|e| e.into_inner()).clear();
         tokens_slot().lock().unwrap_or_else(|e| e.into_inner()).clear();
         depth_slot().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        stop_slot().lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
     /// 并发度核算：全局上限 + 单父任务上限都是硬闸；0 = 不许派发。
     #[test]
@@ -607,9 +800,9 @@ mod tests {
             assert!(!f.is_set());
         }
         let mut running = running_slot().lock().unwrap_or_else(|e| e.into_inner());
-        running.insert("d1".into(), Dispatch { parent: "p1".into(), child: "c1".into(), registry: reg.clone() });
-        running.insert("d2".into(), Dispatch { parent: "p1".into(), child: "c2".into(), registry: reg.clone() });
-        running.insert("d3".into(), Dispatch { parent: "p2".into(), child: "c3".into(), registry: reg.clone() });
+        running.insert("d1".into(), Dispatch { parent: "p1".into(), child: "c1".into(), label: "L1".into(), registry: reg.clone() });
+        running.insert("d2".into(), Dispatch { parent: "p1".into(), child: "c2".into(), label: "L2".into(), registry: reg.clone() });
+        running.insert("d3".into(), Dispatch { parent: "p2".into(), child: "c3".into(), label: "L3".into(), registry: reg.clone() });
         drop(running);
         assert_eq!(running_total(), 3);
         assert_eq!(running_for("p1"), 2);
@@ -744,7 +937,7 @@ mod tests {
         let _f = reg.try_begin("child-1").expect("占位");
         running_slot().lock().unwrap_or_else(|e| e.into_inner()).insert(
             "disp-1".into(),
-            Dispatch { parent: "p1".into(), child: "child-1".into(), registry: reg.clone() },
+            Dispatch { parent: "p1".into(), child: "child-1".into(), label: "L".into(), registry: reg.clone() },
         );
         history_push(SubagentRecord {
             dispatch: "disp-1".into(),
@@ -773,6 +966,51 @@ mod tests {
         assert!(!cancel_dispatch("disp-404"), "不存在的 dispatch 返回 false");
         assert!(!reg.is_set("other"), "不相干的会话不许被误伤");
         clear_all();
+        clear_all();
+    }
+
+    /// subagent_stop 的选择器：dispatch 精确优先，label 包含匹配，全缺省 = 全部。
+    #[test]
+    fn stop_args_selector() {
+        let all = StopArgs::default();
+        assert!(all.matches("d1", "任意标签"), "不填选择器 = 停本任务全部");
+
+        let by_label = StopArgs { label: "调研".into(), ..Default::default() };
+        assert!(by_label.matches("d1", "深度调研"), "label 支持包含匹配");
+        assert!(!by_label.matches("d2", "写代码"));
+
+        let by_id = StopArgs { dispatch: "d1".into(), label: "调研".into(), ..Default::default() };
+        assert!(by_id.matches("d1", "写代码"), "dispatch 精确命中优先于 label");
+        assert!(!by_id.matches("d2", "深度调研"), "给了 dispatch 就不再按 label 兜");
+
+        let all_true = StopArgs { all: true, label: "调研".into(), ..Default::default() };
+        assert!(all_true.matches("d2", "写代码"), "all=true 覆盖 label");
+    }
+
+    /// 排队中的派发也能取消：打 stop 标记，由排队循环退出（UI 取消按钮同样受益）。
+    #[test]
+    fn cancel_queued_dispatch_sets_stop_marker() {
+        let _g = lock();
+        clear_all();
+        history_push(SubagentRecord {
+            dispatch: "queued-1".into(),
+            parent: "p1".into(),
+            child: String::new(),
+            label: "排队任务".into(),
+            model: String::new(),
+            task_chars: 0,
+            status: "queued".into(),
+            tokens: 0,
+            duration_ms: 0,
+            started_at: 1,
+            finished_at: None,
+        });
+        assert!(cancel_dispatch("queued-1"), "排队中的派发应受理取消");
+        assert!(
+            stop_slot().lock().unwrap_or_else(|e| e.into_inner()).contains("queued-1"),
+            "排队中的派发要留下 stop 标记，循环下一拍退出"
+        );
+        assert!(!cancel_dispatch("done-404"), "不存在的 dispatch 仍是 false");
         clear_all();
     }
 }

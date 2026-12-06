@@ -4,11 +4,9 @@
     <meta charset="utf-8" />
     <title>menu</title>
     <style>
-      /* 壳里置顶透明 webview 的「⋯」菜单页（P20.4 补丁四）：
-         整页透明 backdrop 负责接住点击（点哪都关），只有菜单卡片是不透明的。
-         配色对齐 App 当前色板（2026-11-12）：暖黑 + 浮层玻璃（同 .bar-dropdown 的
-         --glass-float：g2 92% 半透明）、g3 描边、g7 字、g3 悬停；
-         浅色同一套暖奶油底。别再用旧的冷黑 #17171a。 */
+      /* 壳里置顶透明 webview 的「⋯」菜单页：
+         整页透明 backdrop 负责接住点击（点哪都关），只有菜单卡片是半透明的。
+         2026-12-03：配色跟主界面中性灰对齐，玻璃统一 75%（--glass-float）。 */
       html,
       body {
         margin: 0;
@@ -23,20 +21,20 @@
         inset: 0;
         background: transparent;
       }
-      /* 浅色主题：主界面同一套微橙暖色（html.light 由下面脚本按 localStorage 的 theme 切，
+      /* 浅色主题：主界面同一套中性灰（html.light 由下面脚本按 localStorage 的 theme 切，
          与宿主 App 的 resolveTheme 口径一致，system 也在这解） */
       html.light .card {
-        background: rgba(243, 240, 235, 0.92); /* --glass-float：g2 92% 玻璃（浅），与主界面下拉菜单同档 */
-        border-color: #e7e2da; /* --g3 */
-        box-shadow: 0 8px 28px rgba(15, 23, 42, 0.18);
+        background: rgba(242, 242, 242, 0.75); /* --glass-float：g2 75% 玻璃（浅），与主界面下拉菜单同档 */
+        border-color: #b8b8b8;
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
       }
       .card {
         position: absolute;
         display: none;
         min-width: 180px;
         padding: 4px;
-        background: rgba(38, 35, 32, 0.92); /* --glass-float：g2 92% 玻璃（暖黑），与主界面下拉菜单同档 */
-        border: 1px solid #332f2a; /* --g3 */
+        background: rgba(38, 38, 38, 0.75); /* --glass-float：g2 75% 玻璃（暗），与主界面下拉菜单同档 */
+        border: 1px solid #333333; /* --g3 */
         border-radius: 10px;
         box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
       }
@@ -51,7 +49,7 @@
         padding: 7px 10px;
         border: none;
         background: transparent;
-        color: #f3f1ec; /* --g7 */
+        color: #f3f3f3; /* --g7 */
         font-size: 12.5px;
         line-height: 1;
         border-radius: 7px;
@@ -59,29 +57,29 @@
         text-align: left;
       }
       .card button:hover {
-        background: #332f2a; /* --g3 */
+        background: #333333; /* --g3 */
       }
       .card button:disabled {
-        color: #6e695f;
+        color: #6e6e6e;
         cursor: default;
       }
       .card svg {
         width: 14px;
         height: 14px;
         flex: none;
-        color: #8a8478; /* --g5 */
+        color: #8a8a8a; /* --g5 */
       }
       html.light .card button {
-        color: #1f1d1a; /* --g7 浅 */
+        color: #1a1a1a; /* --g7 浅 */
       }
       html.light .card button:hover {
-        background: #e7e2da; /* --g3 浅 */
+        background: #e6e6e6; /* --g3 浅 */
       }
       html.light .card button:disabled {
-        color: #a9a49b;
+        color: #a9a9a9;
       }
       html.light .card svg {
-        color: #87827a; /* --g5 浅 */
+        color: #878787; /* --g5 浅 */
       }
       /* —— 本窗口自带的精简微调面板（2026-11-12）——
          本页是壳里的独立浮层 webview，宿主页面的微调（改宿主 CSS）够不到它，
@@ -92,11 +90,11 @@
         display: none;
         width: 236px;
         padding: 10px 10px 8px;
-        background: rgba(38, 35, 32, 0.92);
-        border: 1px solid #332f2a;
+        background: rgba(38, 38, 38, 0.75);
+        border: 1px solid #333333;
         border-radius: 10px;
         box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
-        color: #f3f1ec;
+        color: #f3f3f3;
         font-size: 12px;
         z-index: 10;
       }
@@ -104,17 +102,17 @@
         display: block;
       }
       html.light .mp {
-        background: rgba(243, 240, 235, 0.92);
-        border-color: #e7e2da;
-        color: #1f1d1a;
-        box-shadow: 0 8px 28px rgba(15, 23, 42, 0.18);
+        background: rgba(242, 242, 242, 0.75);
+        border-color: #b8b8b8;
+        color: #1a1a1a;
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
       }
       .mp .mp-title {
         font-weight: 650;
         margin-bottom: 8px;
       }
       .mp .mp-sel {
-        color: #8a8478;
+        color: #8a8a8a;
         font-weight: 400;
         font-size: 11px;
         margin-left: 6px;
@@ -128,31 +126,31 @@
       .mp .row label {
         width: 58px;
         flex: none;
-        color: #b8b3a9;
+        color: #b8b8b8;
       }
       html.light .mp .row label {
-        color: #56524b;
+        color: #565656;
       }
       .mp input[type='color'] {
         width: 36px;
         height: 22px;
         padding: 0;
-        border: 1px solid #454039;
+        border: 1px solid #454545;
         border-radius: 5px;
         background: transparent;
       }
       html.light .mp input[type='color'] {
-        border-color: #d9d3c9;
+        border-color: #d9d9d9;
       }
       .mp input[type='range'] {
         flex: 1;
         min-width: 0;
-        accent-color: #ba8a78;
+        accent-color: #8a8a8a;
       }
       .mp input[type='number'] {
         width: 56px;
         padding: 3px 6px;
-        border: 1px solid #454039;
+        border: 1px solid #454545;
         border-radius: 5px;
         background: transparent;
         color: inherit;
@@ -160,17 +158,17 @@
         font-family: inherit;
       }
       html.light .mp input[type='number'] {
-        border-color: #d9d3c9;
+        border-color: #d9d9d9;
       }
       .mp .val {
         width: 42px;
         flex: none;
         text-align: right;
-        color: #b8b3a9;
+        color: #b8b8b8;
         font-variant-numeric: tabular-nums;
       }
       html.light .mp .val {
-        color: #56524b;
+        color: #565656;
       }
       .mp .mp-acts {
         display: flex;
@@ -187,51 +185,51 @@
         flex: 1;
         height: 22px;
         border-radius: 6px;
-        border: 1px solid #454039;
+        border: 1px solid #454545;
         background: transparent;
-        color: #b8b3a9;
+        color: #b8b8b8;
         font-size: 11.5px;
         font-family: inherit;
         cursor: pointer;
       }
       .mp .seg button.on {
-        border-color: #ba8a78;
-        color: #c49c8d;
+        border-color: #8a8a8a;
+        color: #f3f3f3;
         font-weight: 650;
       }
       html.light .mp .seg button {
-        border-color: #d9d3c9;
-        color: #56524b;
+        border-color: #d9d9d9;
+        color: #565656;
       }
       html.light .mp .seg button.on {
-        border-color: #ba8a78;
-        color: #a46851;
+        border-color: #8a8a8a;
+        color: #1a1a1a;
       }
       .mp .mp-acts button {
         flex: 1;
         height: 26px;
         border-radius: 7px;
-        border: 1px solid #454039;
+        border: 1px solid #454545;
         background: transparent;
-        color: #f3f1ec;
+        color: #f3f3f3;
         font-size: 12px;
         font-family: inherit;
         cursor: pointer;
       }
       .mp .mp-acts button:hover {
-        border-color: #ba8a78;
+        border-color: #8a8a8a;
       }
       .mp .mp-acts button.primary {
-        border-color: #ba8a78;
-        color: #c49c8d;
+        border-color: #8a8a8a;
+        color: #f3f3f3;
       }
       html.light .mp .mp-acts button {
-        border-color: #d9d3c9;
-        color: #1f1d1a;
+        border-color: #d9d9d9;
+        color: #1a1a1a;
       }
       html.light .mp .mp-acts button.primary {
-        border-color: #ba8a78;
-        color: #a46851;
+        border-color: #8a8a8a;
+        color: #1a1a1a;
       }
     </style>
   </head>
@@ -271,7 +269,7 @@
       // 主题跟宿主 App：以壳随 URL 传入的为准（服务端从当前应用主题算出的权威值）；
       // URL 没带时回落 localStorage（App 存 theme 键），system 再按 OS 深浅色解析
       try {
-        const mode = params.get('theme') || localStorage.getItem('theme') || 'dark';
+        const mode = params.get('theme') || localStorage.getItem('theme') || 'light';
         const light = mode === 'light' || (mode === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
         document.documentElement.classList.toggle('light', light);
       } catch {}
@@ -396,7 +394,7 @@
         }
         const rules = loadRules();
         // 一次性修正（2026-11-12）：早前试面板存下的「菜单卡片 背景透明 0%」会让菜单全透明；
-        // 中间又一度被实底默认顶掉。定稿=和主界面下拉菜单同一档玻璃（g2 92%，样式默认），
+        // 中间又一度被实底默认顶掉。定稿=和主界面下拉菜单同一档玻璃（g2 75%，样式默认），
         // 存量里卡片那条只删背景字段（圆角/字号/描边保留），让默认玻璃生效。只跑一次。
         try {
           if (!localStorage.getItem('menuMicroGlassFix')) {

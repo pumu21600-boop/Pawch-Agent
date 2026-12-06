@@ -564,6 +564,33 @@ fn emit_notice(msgs: &mut Vec<Value>, on_event: &(impl Fn(AgentEvent) + Send + S
 const TRUNCATED_NOTICE: &str =
     "模型输出被截断（达到最大输出长度）。建议在设置里调大该模型的「最大输出长度」，或让它分多次写入。";
 
+/// 只有思考、没有正文时的收尾提示：正文替换成这句，思考留在思考块，不冒充回答。
+const REASONING_ONLY_NOTICE: &str =
+    "模型只输出了思考，没有给出正文。请重试，或发送「继续」让它接着答。";
+
+/// 决定最终正文。有正文用正文；只有思考时，正常 stop 用短提示替换，
+/// `finish_reason=length` 截断保持空正文（思考撞上限被掐断，不能当回答）。
+/// 返回 `(final_text, 可选日志文案)`。
+fn resolve_final_text(
+    content: &str,
+    reasoning: &str,
+    finish_reason: Option<&str>,
+) -> (String, Option<&'static str>) {
+    if !content.trim().is_empty() {
+        return (content.to_string(), None);
+    }
+    if reasoning.trim().is_empty() {
+        return (String::new(), None);
+    }
+    if finish_reason == Some("length") {
+        return (String::new(), None);
+    }
+    (
+        REASONING_ONLY_NOTICE.to_string(),
+        Some("模型未输出正文，仅展示思考；正文替换为提示"),
+    )
+}
+
 /// 测一次上下文占用并推给前端（唯一出口：圆环/构成/落盘全部读它）。
 /// `anchor = (实报 prompt, 那次请求发出时的本地估价)`；增量带符号，所以回复落地、
 /// 工具回填、追发消息会自动补上，裁剪/折叠会自动回落（见 `context::projected_tokens`）。
@@ -988,24 +1015,17 @@ pub async fn run_task(
 
         // 没有工具调用 → 纯文本即最终回答（已流式转发），终止
         if turn.tool_calls.is_empty() {
-            // 兜底：弱模型/免费模型常只给 reasoning 不给 content，避免前端空回答。
-            // 截断（finish_reason=length）时不兜底：思考撞上限被掐断、正文一个字
-            // 没有，思考内容流式里已按思考展示过，这里再转正文=把半截思考冒充
-            // 回答（真机 2026-11-06 实锤：29k 思考文本整段进了正文）。
-            let final_text = if turn.content.trim().is_empty() && !turn.reasoning.trim().is_empty() {
-                if turn.finish_reason.as_deref() == Some("length") {
-                    turn.content.clone()
-                } else {
-                    observability::event(
-                        EventType::Error,
-                        json!({ "message": "模型未输出正文，回退展示思考内容" }),
-                    );
-                    on_event(AgentEvent::Content(turn.reasoning.clone()));
-                    turn.reasoning.clone()
-                }
-            } else {
-                turn.content.clone()
-            };
+            // 只有思考、没有正文（弱模型/免费模型常见）时，不再把思考提成正文：
+            // 思考在流式阶段已按思考块展示，这里只回一条短提示，避免把内部推理
+            // 冒充回答、并把它写进会话污染下一轮上下文（2026-12-03 真机实锤：
+            // deepseek-v4.1-flash 只回 917 字 reasoning、finish_reason=stop，
+            // 旧兜底把整段思考当正文落盘，下一轮模型自己复述了这段草稿）。
+            // 截断（finish_reason=length）保持空正文：思考撞上限被掐断，不能当回答。
+            let (final_text, reasoning_only_log) =
+                resolve_final_text(&turn.content, &turn.reasoning, turn.finish_reason.as_deref());
+            if let Some(message) = reasoning_only_log {
+                observability::event(EventType::Error, json!({ "message": message }));
+            }
             // B3：Plan 档最终回答解析 ```plan 结构化计划 → 前端计划卡
             if plan_mode {
                 match parse_plan(&final_text) {
@@ -1580,6 +1600,28 @@ fn parallel_flags(flags: &[(bool, bool, bool, bool)]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-03 真机：模型只回 reasoning、finish_reason=stop，旧兜底把整段思考
+    /// 当正文落盘（917 字），下一轮模型自己复述了这段草稿。现在正常 stop 只回短提示；
+    /// length 截断保持空正文；有正文时原样返回。
+    #[test]
+    fn reasoning_only_stop_never_leaks_into_content() {
+        let (text, log) = resolve_final_text("", "内部推理", Some("stop"));
+        assert_eq!(text, REASONING_ONLY_NOTICE);
+        assert!(log.is_some(), "要记一条 error 方便排查");
+
+        let (text, log) = resolve_final_text("", "内部推理", Some("length"));
+        assert_eq!(text, "", "截断时不能把半截思考当回答");
+        assert!(log.is_none());
+
+        let (text, log) = resolve_final_text("正式回答", "内部推理", Some("stop"));
+        assert_eq!(text, "正式回答");
+        assert!(log.is_none());
+
+        let (text, log) = resolve_final_text("  ", "  ", Some("stop"));
+        assert_eq!(text, "");
+        assert!(log.is_none());
+    }
 
     /// 并行组判定：已批准的一律并行（含写类），只有没批/计划拦截/写冲突/同路径多写被排除。
     #[test]
@@ -2470,6 +2512,49 @@ mod tests {
         assert!(v.iter().any(|t| t == "step_reset"), "半截内容要先回滚: {v:?}");
         assert!(v.iter().any(|t| t.starts_with("notice:")), "重试期间要有临时提示: {v:?}");
         assert!(v.iter().any(|t| t.starts_with("notice_clear:")), "成功后要撤回提示: {v:?}");
+    }
+
+    /// `subagent_stop` 由核心循环拦截后必须递给派发器（不能落到普通工具注册表）。
+    struct StopProbe;
+    impl crate::core::subagent::SubagentRunner for StopProbe {
+        fn run(
+            &self,
+            _parent: &str,
+            _args: &str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + '_>> {
+            Box::pin(async { "spawned".into() })
+        }
+        fn stop(
+            &self,
+            parent: &str,
+            args: &str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + '_>> {
+            let out = format!("stop:{parent}:{args}");
+            Box::pin(async move { out })
+        }
+    }
+
+    #[tokio::test]
+    async fn subagent_stop_routes_to_runner() {
+        let cfg = ExecConfig {
+            sandbox: crate::config::SandboxConfig::default(),
+            max_chars: 8000,
+            unsandboxed: false,
+            fs_unconfined: false,
+            cpu_percent: 0,
+            workspace: std::env::temp_dir(),
+            cancel: None,
+            ask: None,
+        };
+        let runner: Arc<dyn crate::core::subagent::SubagentRunner> = Arc::new(StopProbe);
+        let out = exec_tool_call(&cfg, "subagent_stop", r#"{"label":"x"}"#, Some(&runner), "p1")
+            .await
+            .expect("stop 应成功");
+        assert_eq!(out, "stop:p1:{\"label\":\"x\"}", "stop 必须交给派发器");
+        let out = exec_tool_call(&cfg, "subagent_spawn", "{}", Some(&runner), "p1")
+            .await
+            .expect("spawn 应成功");
+        assert_eq!(out, "spawned", "spawn 分支不能被 stop 抢走");
     }
 }
 

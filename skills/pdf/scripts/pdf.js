@@ -38,21 +38,22 @@ function usage() {
   process.exit(1);
 }
 
-// 浏览器发现链与产品内置浏览器一致：AGENT_BROWSER_PATH → 标准路径 → WebView2 运行时
-function findBrowser() {
+// 浏览器发现链：AGENT_BROWSER_PATH → 完整 Edge → EdgeCore/EdgeWebKit 运行时 → Chrome。
+// Chrome 安装可能损坏（并行配置错误/权限拒绝），放在运行时之后；fromhtml 会逐个试，
+// 不再因为第一个“存在但起不来”的解释器把整条出片链路堵死。
+function findBrowsers() {
   const env = process.env.AGENT_PDF_BROWSER || process.env.AGENT_BROWSER_PATH;
   const pf = process.env.ProgramFiles || 'C:\\Program Files';
   const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
   const lf = process.env.LOCALAPPDATA || '';
-  const cands = [];
-  if (env) cands.push(env);
-  cands.push(
-    path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-    path.join(lf, 'Google', 'Chrome', 'Application', 'chrome.exe')
-  );
+  const out = [];
+  const add = (p) => {
+    if (p && fs.existsSync(p) && !out.includes(p)) out.push(p);
+  };
+  if (env) add(env);
+  add(path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+  add(path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+  // WebView2/EdgeCore 运行时：没装完整 Edge 时唯一可用的 Chromium
   for (const base of [pf86, pf]) {
     for (const prefix of ['Microsoft\\EdgeCore', 'Microsoft\\EdgeWebKit\\Application']) {
       const dir = path.join(base, prefix);
@@ -63,14 +64,14 @@ function findBrowser() {
         continue;
       }
       for (const e of entries) {
-        if (e.isDirectory() && /^\d/.test(e.name)) {
-          const exe = path.join(dir, e.name, 'msedge.exe');
-          if (fs.existsSync(exe)) cands.push(exe);
-        }
+        if (e.isDirectory() && /^\d/.test(e.name)) add(path.join(dir, e.name, 'msedge.exe'));
       }
     }
   }
-  return cands.find((p) => fs.existsSync(p));
+  add(path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+  add(path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+  add(path.join(lf, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+  return out;
 }
 
 // —— edit：pdf-lib 页面编排 + 盖章（不改已有文字——content stream 不可逆，见边界） ——
@@ -279,20 +280,35 @@ async function main() {
     const html = rest[0];
     const out = rest[1];
     if (!html || !out) usage();
-    const browser = findBrowser();
-    if (!browser) {
+    const browsers = findBrowsers();
+    if (!browsers.length) {
       console.error('no Edge/Chrome/WebView2 runtime found (set AGENT_BROWSER_PATH). Cannot convert HTML; report honestly.');
       process.exit(1);
     }
     const absHtml = path.resolve(html);
     const absOut = path.resolve(out);
-    execFileSync(
-      browser,
-      [`--headless=new`, '--disable-gpu', '--no-pdf-header-footer', `--print-to-pdf=${absOut}`, `file:///${absHtml.replace(/\\/g, '/')}`],
-      { stdio: 'ignore', timeout: 60000 }
-    );
-    if (!fs.existsSync(absOut)) {
-      console.error('browser ran but produced no PDF; check that the HTML renders. Report honestly.');
+    let browser = '';
+    let lastErr = '';
+    for (const candidate of browsers) {
+      try {
+        fs.rmSync(absOut, { force: true });
+        execFileSync(
+          candidate,
+          [`--headless=new`, '--disable-gpu', '--no-pdf-header-footer', `--print-to-pdf=${absOut}`, `file:///${absHtml.replace(/\\/g, '/')}`],
+          { stdio: 'ignore', timeout: 60000 }
+        );
+        if (fs.existsSync(absOut) && fs.statSync(absOut).size > 0) {
+          browser = candidate;
+          break;
+        }
+        lastErr = `${path.basename(candidate)} produced no PDF`;
+      } catch (e) {
+        lastErr = `${path.basename(candidate)}: ${e && e.message ? e.message : e}`;
+      }
+    }
+    if (!browser) {
+      fs.rmSync(absOut, { force: true });
+      console.error(`FAIL: no browser could render the HTML (${lastErr || 'no usable browser'}). Report honestly.`);
       process.exit(1);
     }
     console.log(`OK fromhtml ${out} (${fs.statSync(absOut).size} bytes, browser: ${path.basename(browser)})`);

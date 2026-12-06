@@ -144,7 +144,7 @@ pub fn post_breakdown(
 
 /// 压缩线（tokens）。窗口 0（模型没配上下文长度且全局默认为 0）= 不压。
 pub fn threshold_tokens(window: u64, percent: u8) -> u64 {
-    let p = percent.clamp(40, 85) as u64;
+    let p = percent.min(100) as u64;
     window.saturating_mul(p) / 100
 }
 
@@ -412,8 +412,9 @@ mod tests {
     #[test]
     fn threshold_clamps_percent() {
         assert_eq!(threshold_tokens(1_000_000, 85), 850_000);
-        assert_eq!(threshold_tokens(1_000_000, 200), 850_000, "超范围钳到 85");
-        assert_eq!(threshold_tokens(1_000_000, 10), 400_000, "低于 40 钳到 40");
+        assert_eq!(threshold_tokens(1_000_000, 200), 1_000_000, "超范围钳到 100");
+        assert_eq!(threshold_tokens(1_000_000, 10), 100_000, "10% 不再被抬到 40");
+        assert_eq!(threshold_tokens(1_000_000, 0), 0, "0% 是合法阈值");
         assert_eq!(threshold_tokens(0, 85), 0, "窗口未知 = 不压");
     }
 }

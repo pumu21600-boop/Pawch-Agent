@@ -1,8 +1,8 @@
 <script>
   // 输入栏工具条（2026-11-15 阶段 B，自 App.svelte 逐字平移）：左 = 加号/能力菜单、
-  // 附件选择、审批档位胶囊；右 = 上下文圆环卡（含压缩阈值输入）、模型快选、思考面板
+  // 附件选择、审批档位胶囊；右 = 上下文圆环卡、模型快选、思考面板
   // （档位滑杆 + 粒子）、发送/停止。菜单开合与互斥（closeBarMenus）留根——全局点外关闭、
-  // 发送与切会话都要收菜单，这里只渲染 + 上行事件；compactPercent 走 bind 双向。
+  // 发送与切会话都要收菜单，这里只渲染 + 上行事件。
   // 随面板内化：审批档图标/插件引用键（纯函数）、粒子动画机制（只喂滑杆视觉）。
   import { createEventDispatcher } from 'svelte';
   import { configLabel, cfgMediaBadge, fmtTok } from '../format.js';
@@ -34,7 +34,6 @@
   export let ctxPct = 0;
   export let ctxRows = [];
   export let apiTotals = { prompt: 0, cached: 0 };
-  export let compactPercent = 85; // bind 双向到根（阈值输入框）
   // —— 右侧：模型 / 思考 / 发送 ——
   export let modelMenuOpen = false;
   export let menuExpandedCfg = '';
@@ -52,6 +51,30 @@
   export let thinkProgress = 0;
 
   let fileInput; // 隐藏文件选择器引用（附件钮与 input 都在本面板，不再上行）
+
+  // 能力弹窗（2026-12-06）：从下拉菜单改成和添加上下文同款的弹窗。
+  let abilityTab = 'skill'; // skill | mcp | plugin
+  let abilityQuery = '';
+  let wasAbilityOpen = false;
+  $: if (abilityMenuOpen && !wasAbilityOpen) {
+    abilityTab = 'skill';
+    abilityQuery = '';
+  }
+  $: wasAbilityOpen = abilityMenuOpen;
+  $: abilityNeedle = abilityQuery.trim().toLowerCase();
+  // 搜索词必须作为参数传进 abMatch：Svelte 的响应式依赖分析看不进函数体，
+  // 只写 abMatch(x) 时 abilityNeedle 变化不会重算列表（2026-12-06 实测）。
+  function abMatch(s, needle) {
+    return !needle || String(s || '').toLowerCase().includes(needle);
+  }
+  $: skillRows = ownSkills.filter((sk) => abMatch(sk.name, abilityNeedle) || abMatch(sk.description, abilityNeedle));
+  $: mcpRows = mcpServers.filter(
+    (srv) => srv.online !== false && srv.tools && srv.tools.length && (abMatch(srv.name, abilityNeedle) || abMatch(srv.transport, abilityNeedle))
+  );
+  $: wasmRows = wasmPlugins.flatMap((w) =>
+    (w.tools || []).filter((t) => abMatch(t.name, abilityNeedle)).map((t) => ({ name: t.name, stem: w.stem }))
+  );
+  $: pluginRows = enabledExts.filter((e) => abMatch(e.title || e.name, abilityNeedle));
 
     const APPROVAL_LABELS = { 'read-only': '只读', auto: '自动', 'full-access': '完全访问' };
   // 审批档图标（收起态只显示图标；展开选择时才显示图标 + 名称）：
@@ -89,9 +112,9 @@
       return seed / 0x7fffffff;
     };
     const grain = (n, mk) => Array.from({ length: n }, mk);
-    // 粒子色板：色相变化交给带子底（夕烧渐变），粒子回归以白为主——
-    // 亮白在深火/琥珀上都压得住，掺少量米金和一颗「白热」冷白点缀
-    const TINTS = ['#ffffff', '#ffffff', '#ffffff', '#ffffff', '#fff8e6', '#fff3d0', '#ffdf8a', '#ffd76a', '#dff2ff'];
+    // 粒子色板：色相变化交给带子底（深海渐变），粒子以白为主——
+    // 亮白在深蓝/天蓝上都压得住，掺少量冰蓝和一颗「白热」冷白点缀（2026-12-06 橙转蓝）
+    const TINTS = ['#ffffff', '#ffffff', '#ffffff', '#ffffff', '#f2faff', '#e8f6ff', '#c7e7ff', '#bae1ff', '#dff2ff'];
     const tint = () => TINTS[Math.min(TINTS.length - 1, Math.floor(rnd() * TINTS.length))];
     return [
       // 细尘：1px 圆点，透明度压到最低（最远的那层，铺满整条带子）
@@ -135,60 +158,6 @@
                   <button class="bar-item" on:click={() => dispatch('openability')}>
                     <span class="menu-sym">/</span> 选择能力
                   </button>
-                </div>
-              {/if}
-              {#if abilityMenuOpen}
-                <!-- ①三类平铺，插件全列、不许展开；
-                     ②引用前缀统一用「/」（技能/MCP/插件都 /，不再用 $） -->
-                <div class="bar-dropdown">
-                  <div class="bar-group">技能</div>
-                  {#if ownSkills.length}
-                    {#each ownSkills as sk (sk.name)}
-                      <button class="bar-item" on:click={() => dispatch('insertref', `/${sk.name} `)}>
-                        <span class="menu-sym">/</span> {sk.name}
-                      </button>
-                    {/each}
-                  {:else if skillsLoading}
-                    <div class="bar-empty">技能清单加载中…</div>
-                  {/if}
-                  <div class="bar-group">MCP</div>
-                  <!-- MCP 只列服务本体，工具不逐条刷屏——
-                       插服务级引用，模型按本体名找到并用它下面的工具 -->
-                  {#each mcpServers as srv}
-                    {#if srv.online !== false && srv.tools && srv.tools.length}
-                      <button class="bar-item" on:click={() => dispatch('insertref', `/mcp__${srv.name} `)} title={srv.transport + ` · ${srv.tools.length} 个工具`}>
-                        <span class="menu-sym">/</span> {srv.name}<span class="menu-sub">{srv.tools.length} 工具</span>
-                      </button>
-                    {/if}
-                  {/each}
-                  {#each wasmPlugins as w}
-                    {#each w.tools || [] as t}
-                      <button class="bar-item" on:click={() => dispatch('insertref', `/wasm__${w.stem}__${t.name} `)}>
-                        <span class="menu-sym">/</span> {t.name}
-                      </button>
-                    {/each}
-                  {/each}
-                  {#if !mcpServers.some((s) => s.online !== false && s.tools && s.tools.length) && !wasmPlugins.some((w) => (w.tools || []).length) && mcpLoading}
-                    <div class="bar-empty">MCP 工具加载中…</div>
-                  {/if}
-                  <div class="bar-group">插件</div>
-                  <!-- 全部插件平铺（不展开）：点哪个都往输入框插一个 /引用——带技能的插件
-                       插它第一个技能名（模型按技能索引认得），纯面板插件插插件标题（模型按
-                       系统提示的「可用插件」索引认得）。面板不从这里开：右侧栏「+」菜单才是
-                       面板的家（同一能力只在一个管理面出现）。列表口径 = enabledExts（启用且
-                       清单合法），与应用插件目录一一对应，不筛子集 -->
-                  {#each enabledExts as e (e.name)}
-                    {@const sk = pluginSkillsOf(e.name)}
-                    {@const ref = sk.length ? sk[0].name : pluginRef(e)}
-                    <button
-                      class="bar-item"
-                      title={sk.length ? `${e.title || e.name}：插入技能引用 /${ref}` : `${e.title || e.name}：插入插件引用 /${ref}`}
-                      on:click={() => dispatch('insertref', `/${ref} `)}
-                    >
-                      <span class="menu-sym menu-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html menuExtIcon(e.name)}</svg></span>
-                      {e.title || e.name}
-                    </button>
-                  {/each}
                 </div>
               {/if}
             </div>
@@ -262,21 +231,6 @@
                   <div class="ctx-row cache-row">
                     <span class="ctx-label">平均缓存命中率</span>
                     <span class="ctx-val">{apiTotals.prompt ? ((apiTotals.cached / apiTotals.prompt) * 100).toFixed(1) + '%' : '—'}</span>
-                  </div>
-                  <div class="ctx-row cache-row compact-threshold-row">
-                    <span class="ctx-label">上下文压缩阈值</span>
-                    <span class="ctx-val threshold-val">
-                      <input
-                        class="compact-threshold-input"
-                        type="number"
-                        min="40"
-                        max="85"
-                        data-field="compactPercent"
-                        bind:value={compactPercent}
-                        title="上下文占到窗口这条线时，本轮结束后静默压缩；40–85，默认 85"
-                        on:change={() => dispatch('compactsaved')}
-                      /><span class="pct-suffix">%</span>
-                    </span>
                   </div>
                   <!-- 口径说清：分子是「下一次请求」的预估（渠道实报锚点 + 之后的上下文增减，
                        裁剪会让它当场回落）；构成行是估算值按圆环百分比分摊（加总 = 圆环） -->
@@ -420,6 +374,78 @@
           </div>
         </div>
 
+{#if abilityMenuOpen}
+  <!-- 添加能力弹窗（2026-12-06）：与「添加上下文」同款形态。分段页签只提亮文字/字重，
+       不加底色；列表统一大框 + 行间分隔线。点行往输入框插 /引用后关闭。 -->
+  <div class="modal-backdrop ability-modal" on:click={() => dispatch('closeability')}>
+    <div class="modal ability-picker" on:click|stopPropagation>
+      <div class="modal-head">
+        <b>添加能力</b>
+        <span class="flex-sp"></span>
+        <button class="btn ghost ability-x" title="关闭" aria-label="关闭" on:click={() => dispatch('closeability')}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="ability-tabs">
+        <button class="ability-tab" class:active={abilityTab === 'skill'} on:click={() => (abilityTab = 'skill')}>技能</button>
+        <button class="ability-tab" class:active={abilityTab === 'mcp'} on:click={() => (abilityTab = 'mcp')}>MCP</button>
+        <button class="ability-tab" class:active={abilityTab === 'plugin'} on:click={() => (abilityTab = 'plugin')}>插件</button>
+      </div>
+      <div class="ability-search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input class="ability-search" bind:value={abilityQuery} />
+      </div>
+      <div class="ability-list">
+        {#if abilityTab === 'skill'}
+          {#each skillRows as sk (sk.name)}
+            <button class="ability-row" title={sk.description || sk.name} on:click={() => dispatch('insertref', `/${sk.name} `)}>
+              <span class="ability-sym">/</span>
+              <span class="ability-name">{sk.name}</span>
+              {#if sk.description}<span class="ability-meta">{sk.description}</span>{/if}
+            </button>
+          {:else}
+            <div class="menu-empty">{abilityQuery ? '没有匹配的技能' : skillsLoading ? '技能清单加载中…' : '还没有可用的技能'}</div>
+          {/each}
+        {:else if abilityTab === 'mcp'}
+          {#each mcpRows as srv (srv.name)}
+            <button class="ability-row" title={srv.transport + ` · ${srv.tools.length} 个工具`} on:click={() => dispatch('insertref', `/mcp__${srv.name} `)}>
+              <span class="ability-sym">/</span>
+              <span class="ability-name">{srv.name}</span>
+              <span class="ability-meta">{srv.tools.length} 个工具</span>
+            </button>
+          {/each}
+          {#each wasmRows as t (t.stem + ':' + t.name)}
+            <button class="ability-row" title="WASM 工具" on:click={() => dispatch('insertref', `/wasm__${t.stem}__${t.name} `)}>
+              <span class="ability-sym">/</span>
+              <span class="ability-name">{t.name}</span>
+              <span class="ability-meta">WASM</span>
+            </button>
+          {/each}
+          {#if !mcpRows.length && !wasmRows.length}
+            <div class="menu-empty">{abilityQuery ? '没有匹配的 MCP 能力' : mcpLoading ? 'MCP 工具加载中…' : '还没有可用的 MCP 能力'}</div>
+          {/if}
+        {:else}
+          {#each pluginRows as e (e.name)}
+            {@const psk = pluginSkillsOf(e.name)}
+            {@const ref = psk.length ? psk[0].name : pluginRef(e)}
+            <button
+              class="ability-row"
+              title={psk.length ? `${e.title || e.name}：插入技能引用 /${ref}` : `${e.title || e.name}：插入插件引用 /${ref}`}
+              on:click={() => dispatch('insertref', `/${ref} `)}
+            >
+              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html menuExtIcon(e.name)}</svg></span>
+              <span class="ability-name">{e.title || e.name}</span>
+              {#if psk.length}<span class="ability-meta">{psk.length} 个技能</span>{/if}
+            </button>
+          {:else}
+            <div class="menu-empty">{abilityQuery ? '没有匹配的插件' : '还没有启用插件'}</div>
+          {/each}
+        {/if}
+      </div>
+    </div>
+  </div>
+{/if}
+
 <style>
   .ctx-wrap {
     position: relative;
@@ -526,46 +552,6 @@
     display: block;
     margin: auto;
   }
-  /* 上下文压缩阈值行：圆环卡片里缓存命中率下面的小输入框 */
-  .compact-threshold-row .ctx-label {
-    flex: 1;
-  }
-  .compact-threshold-input {
-    width: 46px;
-    padding: 1px 5px;
-    font-size: 12px;
-    /* 数字右对齐贴着 % 后缀，与上面几行的数字列对齐（同款等宽数字） */
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-    color: var(--g7);
-    background: transparent;
-    border: 1.5px solid var(--g3);
-    border-radius: 6px;
-    font-family: inherit;
-  }
-  .threshold-val {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-  }
-  .pct-suffix {
-    font-size: 12px;
-    color: var(--g5);
-  }
-  .compact-threshold-input:focus {
-    outline: none;
-    border-color: var(--g6);
-  }
-  /* 数字输入框右侧的步进按钮会顶住文字，隐藏后数字才真正贴右 */
-  .compact-threshold-input {
-    appearance: textfield;
-    -moz-appearance: textfield;
-  }
-  .compact-threshold-input::-webkit-outer-spin-button,
-  .compact-threshold-input::-webkit-inner-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-  }
   .bar-menu {
     position: relative;
     min-width: 0;
@@ -593,10 +579,9 @@
     color: var(--g7);
   }
   .pill.active {
-    /* 输入栏 chip（思考开）不走全局「背景高亮」口径：永远橙字、无底色
-       （2026-11-12 用户：背景高亮下这里也不要有背景色） */
+    /* 输入栏 chip（思考开）无底色；文字走 --think-accent（2026-12-06 橙转蓝） */
     background: transparent;
-    color: var(--brand-text);
+    color: var(--think-accent);
   }
   /* 完全访问档只留红字作静态警示：边框去掉（2026-10-07 真机实测「把红色框
      去掉」——整个输入栏就这一块挂红框太扎眼；档位含义有 title 与菜单说明讲）。 */
@@ -632,18 +617,24 @@
     font-family: Consolas, monospace;
   }
   .bar-dropdown {
+    box-sizing: border-box;
     position: absolute;
     left: 0;
     bottom: calc(100% + 8px);
-    min-width: 230px;
+    min-width: 220px;
+    max-width: 320px;
     max-height: 320px;
     overflow-y: auto;
-    background: color-mix(in srgb, var(--g2) 92%, transparent);
-    border: 1px solid var(--g3);
-    border-radius: 10px;
+    /* 2026-12-05 用户：所有弹出菜单对齐「使用统计→价格表」的渠道/模型菜单 */
+    background: var(--glass-float);
+    border: 1px solid var(--g4);
+    border-radius: 9px;
     padding: 4px;
     z-index: 40;
-    box-shadow: 0 8px 24px var(--overlay);
+    box-shadow: 0 10px 26px rgb(0 0 0 / 45%);
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
   .bar-dropdown.right {
     left: auto;
@@ -750,14 +741,14 @@
     bottom: 0;
     left: 0;
     border-radius: 999px;
-    /* 2026-11-08「整体颜色单一」：单色橙换成夕烧四段（余烬红→陶土→琥珀→浅金）。
-       低档填充窄时只露出左段（深火），档位越高色带越完整、越亮。
-       同日「左边颜色太深」：整条左端提亮一档（深酒红→灰玫瑰，深锈→中锈） */
-    background: linear-gradient(90deg, #b05a3c 0%, #c8734a 35%, #dfa06e 68%, #f0c795 100%);
+    /* 四段渐变：深海→宝蓝→天蓝→冰蓝（2026-11-08 由单色改渐变，2026-12-06 橙转蓝）。
+       低档填充窄时只露出左段（深海），档位越高色带越完整、越亮。
+       左端不要压太深（11-08「左边颜色太深」提亮过一档） */
+    background: linear-gradient(90deg, #4c72c5 0%, #618ade 35%, #81b2f6 68%, #aad3ff 100%);
     overflow: hidden;
     transition: width 120ms ease-out;
   }
-  /* 最高档渐变层：再加两档色相（左端压进酒红、右端推到浅金），比基础层更亮更有层次。
+  /* 最高档渐变层：再加两档（左端压进深靛、右端推到冰白），比基础层更亮更有层次。
      纯色与渐变无法直接插值，用常驻层透明度过渡（200ms），反向调档也不瞬切（ZCode 结构同款） */
   .ts-fill::before {
     content: '';
@@ -766,7 +757,7 @@
     border-radius: inherit;
     opacity: 0;
     transition: opacity 200ms ease-out;
-    background: linear-gradient(90deg, #8f4450 0%, #b2583f 18%, #d06f45 45%, #e89a63 72%, #f8dfa8 100%);
+    background: linear-gradient(90deg, #3d5c9f 0%, #4b72c7 18%, #5e89e9 45%, #7cb0ff 72%, #c7e6ff 100%);
   }
   .ts-fill.max::before {
     opacity: 1;
@@ -883,26 +874,27 @@
     gap: 12px;
     width: 100%;
     text-align: left;
-    padding: 7px 10px;
+    padding: 6px 8px;
     background: transparent;
     border: none;
-    border-radius: 7px;
-    color: var(--g7);
-    font-size: 13px;
+    border-radius: 6px;
+    color: var(--g6);
+    font-size: 12px;
     cursor: pointer;
     white-space: nowrap;
   }
   .bar-item:hover {
-    background: var(--veil);
+    background: transparent;
+    color: var(--g7);
   }
   /* 模型快选：配置分组头 + 子项 */
   .bar-item.group-head {
     font-weight: 650;
-    color: var(--g6);
+    color: var(--g5);
     align-items: center;
   }
   .bar-item.group-head.active {
-    color: var(--sel-fg);
+    color: var(--g7);
   }
   .bar-item.group-head .caret-ico {
     width: 13px;
@@ -914,7 +906,12 @@
     transform: rotate(90deg);
   }
   .bar-item.sub {
-    padding-left: 24px;
+    padding-left: 22px;
+  }
+  /* 模型快选：当前模型用模型高亮色（原金色，2026-12-06 改蓝） */
+  .bar-item.sub.active {
+    color: var(--model-cur);
+    font-weight: 650;
   }
   .menu-sym {
     display: inline-flex;
@@ -962,11 +959,10 @@
     width: 34px;
     height: 34px;
     border-radius: 10px;
-    border: none;
-    background: linear-gradient(180deg,
-      color-mix(in srgb, var(--brand) 72%, #fff),
-      color-mix(in srgb, var(--brand-deep) 64%, #fff));
-    color: var(--brand-ink);
+    /* 2026-12-04 用户：空输入时按钮偏灰；有内容时高对比，浅色=黑底白箭头、深色=白底黑箭头 */
+    border: 1px solid transparent;
+    background: var(--g3);
+    color: var(--g5);
     font-size: 16px;
     line-height: 1;
     cursor: pointer;
@@ -974,25 +970,43 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 2px 10px color-mix(in srgb, var(--brand) 14%, transparent);
-    transition: filter 0.15s ease, transform 0.15s ease;
+    box-shadow: none;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease,
+      transform 0.15s ease;
+  }
+  .send-btn:not(:disabled) {
+    background: #111111;
+    border-color: #111111;
+    color: #ffffff;
   }
   .send-btn:hover:not(:disabled) {
-    filter: brightness(1.04);
+    background: #000000;
+    border-color: #000000;
+    color: #ffffff;
     transform: translateY(-1px);
   }
+  :global([data-theme='dark']) .send-btn:not(:disabled) {
+    background: #f4f4f4;
+    border-color: #f4f4f4;
+    color: #111111;
+  }
+  :global([data-theme='dark']) .send-btn:hover:not(:disabled) {
+    background: #ffffff;
+    border-color: #ffffff;
+    color: #000000;
+  }
   .send-btn:disabled {
-    background: var(--g3);
-    color: var(--g5);
     cursor: default;
   }
-  .send-btn.stop {
+  .send-btn.stop:not(:disabled) {
+    border-color: color-mix(in srgb, var(--tint-red-fg) 16%, transparent);
     background: var(--tint-red-bg);
     color: var(--tint-red-fg);
   }
-  .send-btn.stop:hover {
+  .send-btn.stop:not(:disabled):hover {
     background: var(--tint-red-bg);
-    filter: brightness(1.12);
+    border-color: color-mix(in srgb, var(--tint-red-fg) 30%, transparent);
+    color: var(--tint-red-fg);
   }
   .icon-btn {
     width: 34px;
@@ -1008,7 +1022,7 @@
     flex: none;
   }
   .icon-btn:hover {
-    background: var(--g2);
+    background: transparent;
     color: var(--g7);
   }
   .icon-btn:disabled {
@@ -1039,7 +1053,7 @@
   /* 输入栏左侧两个图标钮（附件/加号）：悬浮回底色、不出描边（2026-11-14 用户圈选：
      这两个的悬浮态不要是边框）。描边口径只留给设置类图标钮 */
   .composer-left .icon-btn:hover {
-    background: var(--g2);
+    background: transparent;
     border-color: transparent;
     color: var(--g7);
   }
@@ -1076,6 +1090,156 @@
     color: var(--g5);
     font-size: 12px;
     padding: 8px 10px;
+  }
+  /* 添加能力弹窗（2026-12-06）：形态对齐「添加上下文」——70vh、黑描边（浅色）、
+     页签选中只提亮文字/字重、列表大框 + 行间分隔线。 */
+  .ability-picker {
+    width: min(600px, 92vw);
+    height: 70vh;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: hidden;
+    border-color: #1a1a1a;
+  }
+  :global([data-theme='dark']) .ability-picker {
+    border-color: var(--g4);
+  }
+  .ability-x {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    line-height: 0;
+  }
+  .ability-x svg {
+    width: 14px;
+    height: 14px;
+  }
+  .ability-tabs {
+    display: inline-flex;
+    align-self: flex-start;
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 7px;
+    overflow: hidden;
+  }
+  .ability-tab {
+    border: 0;
+    background: transparent;
+    color: var(--g5);
+    border-radius: 0;
+    padding: 4px 14px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .ability-tab + .ability-tab {
+    border-left: 1px solid var(--settings-nav-line);
+  }
+  .ability-tab.active {
+    background: transparent;
+    color: var(--g7);
+    font-weight: 600;
+  }
+  .ability-search-box {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 32px;
+    padding: 0 9px;
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 8px;
+    color: var(--g5);
+    flex: none;
+  }
+  .ability-search-box:focus-within {
+    border-color: var(--g6);
+  }
+  .ability-search-box svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+  .ability-search {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--g7);
+    font-size: 13px;
+    outline: none;
+  }
+  .ability-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 10px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  .ability-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 9px 12px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--g7);
+    text-align: left;
+    font-size: 13px;
+    line-height: 1.5;
+    cursor: pointer;
+    flex-shrink: 0;
+    position: relative;
+  }
+  .ability-row + .ability-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    height: 1px;
+    background: var(--settings-nav-line);
+  }
+  .ability-row:hover {
+    background: transparent;
+    color: var(--g7);
+  }
+  .ability-sym {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    flex: none;
+    color: var(--g5);
+    font-family: Consolas, monospace;
+  }
+  .ability-ico svg {
+    width: 14px;
+    height: 14px;
+  }
+  .ability-name {
+    flex: none;
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--g7);
+  }
+  .ability-meta {
+    margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--g5);
+    font-size: 11.5px;
   }
 </style>
 

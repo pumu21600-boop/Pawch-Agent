@@ -19,20 +19,8 @@ use serde_json::Value;
 use crate::memory::profile::{Entry, Section};
 use serde_json::json;
 
-/// 「记忆库」插件总闸：galaxy 关着时界面入口本就没了，agent 通道一并收回。
-/// 读 AppState.settings（生产里与全局 shared_settings 是同一个 Arc，见 main.rs），
-/// 不另摸一份全局句柄——测试用隔离 AppState 就能控闸，不必污染进程级状态。
-fn galaxy_gate(state: &crate::server::AppState) -> Result<(), String> {
-    let on = state
-        .settings
-        .read()
-        .map(|s| s.features.galaxy)
-        .unwrap_or(false);
-    if on {
-        return Ok(());
-    }
-    Err("「记忆库」插件没开，我查不了记忆。请到 设置→插件 找到「记忆库」一行把开关打开，然后再叫我查。".into())
-}
+// 2026-12-05：记忆库常驻，原「记忆库」插件总闸（features.galaxy）已撤；
+// state 仍用于检索/写入的子系统。
 
 /// RFC3339（UTC）→ 人话相对时间。索引里存的是 UTC，直接展示会和用户差 8 小时，
 /// 相对时间没有时区歧义，也不会把「刚刚」说成「昨天」。
@@ -100,7 +88,6 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
     let action = v.get("action").and_then(|x| x.as_str()).unwrap_or("");
     let state = crate::server::shared_state().ok_or("记忆库子系统尚未初始化")?;
-    galaxy_gate(&state)?;
 
     match action {
         // 关键词 + 语义混合检索（先有界同步，索引不新鲜会漏掉最近的会话）
@@ -633,12 +620,10 @@ mod tests {
             "隐私闸拒了就不落盘"
         );
 
-        // 闸：关掉「记忆库」插件 → 拒 + 指路（与浏览器插件同一套能力总闸语义；写通道一并收回）
+        // 2026-12-05：记忆库常驻——features.galaxy=false 也不再拦 agent 通道
         state.settings.write().unwrap().features.galaxy = false;
-        let err = call(r#"{"action":"recent"}"#).await.unwrap_err();
-        assert!(err.contains("记忆库") && err.contains("设置→插件"), "{err}");
-        let err = call(r#"{"action":"write","op":"add","section":"prefs","text":"x"}"#).await.unwrap_err();
-        assert!(err.contains("记忆库") && err.contains("设置→插件"), "写通道也归插件总闸: {err}");
+        let out = call(r#"{"action":"recent"}"#).await.unwrap();
+        assert!(!out.is_empty(), "记忆库常驻，galaxy=false 也应能读: {out}");
         state.settings.write().unwrap().features.galaxy = true;
 
         let _ = std::fs::remove_dir_all(&dir);

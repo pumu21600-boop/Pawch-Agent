@@ -345,7 +345,7 @@ export function deleteTargetsFromView(list, ids) {
 /// 新增「文件有、视图无行」的消息形态时，这里必须同步计入。
 export function fileUserIndexOf(list, id) {
   const at = list.findIndex((x) => x && x.id === id);
-  if (at < 0) return 0;
+  if (at < 0) return -1; // 目标已不在当前视图（页面过期/被重建）：调用方必须刷新，不能默认 0
   let n = 0;
   for (let k = 0; k < at; k++) {
     const x = list[k];

@@ -3,28 +3,26 @@
 //! 总架构 §7 的「双总线」后半：工具总线早已统一（内置 + mcp__ + wasm__），组件总线此前
 //! 只有设计留口。v0 交付**最小但真能用**的一档——静态 UI 扩展 + 受限数据桥。
 //!
-//! ## 扩展形态
+//! ## 扩展形态（2026-12-05 host 模式）
 //!
-//! `<root>/plugins/<name>/` 目录，内含 `manifest.json` + 静态资源（默认入口 `index.html`）：
+//! `<root>/plugins/<name>/` 目录，内含 `manifest.json` + host UI 文件：
 //!
 //! ```json
-//! { "title": "记忆看板", "description": "把记忆库按标签排开", "version": "0.1.0", "entry": "index.html" }
+//! { "title": "记忆看板", "description": "把记忆库按标签排开", "version": "0.1.0",
+//!   "ui": { "mount": "ui.js", "style": "ui.css", "install": "install.js" } }
 //! ```
 //!
-//! 两个来源，工作区同名覆盖内置：
-//! 1. 应用根 `plugins/`（随包携带的内置扩展）；
-//! 2. 当前工作区 `<workspace>/plugins/`（项目自带扩展）。
+//! 两个来源，数据目录同名覆盖内置：
+//! 1. 安装目录 `plugins/`（随包携带的内置扩展）；
+//! 2. 数据目录 `plugins/`（用户插件，长期资产；旧版本的工作区插件会自动迁到这里）。
 //!
-//! ## 隔离模型（本模块只负责发现与分发，隔离在前端）
+//! ## 信任模型
 //!
-//! - 前端用 `sandbox="allow-scripts"` 的 iframe 承载扩展：**不透明源**，拿不到宿主
-//!   DOM / localStorage / cookie，也不能读宿主的 API 响应；
-//! - 扩展与宿主的唯一通道是 postMessage 白名单（宿主侧实现，只放只读方法）；
-//! - 后端只做两件事：列清单 + 分发**扩展目录内**的静态文件（路径穿越硬拦，
-//!   canonicalize 后必须仍在扩展目录下，符号链接也逃不出去）。
-//!
-//! 信任模型：扩展目录里的文件由用户自己放置（本地可信代码，但仍在 iframe 沙箱里跑）；
-//! manifest 读不出来 / 目录不合规 → 列进清单但标 ok=false，界面显式报错，不静默忽略。
+//! 插件是用户自己的本地可信代码：前端直接 `import()` 插件的 `ui.mount` / `ui.install`，
+//! 与宿主同文档渲染，能访问页面 DOM 和同源 API；没有 iframe / postMessage / 权限白名单。
+//! 后端只做两件事：列清单 + 分发**插件目录内**的静态文件（路径穿越硬拦，canonicalize
+//! 后必须仍在插件目录下，符号链接也逃不出去）。manifest 读不出来 / 目录不合规 →
+//! 列进清单但标 ok=false，界面显式报错，不静默忽略。
 
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
@@ -68,8 +66,15 @@ pub struct UiExt {
     pub title: String,
     pub description: String,
     pub version: String,
-    /// 入口页（相对插件目录；纯工具插件为空串）
-    pub entry: String,
+    /// host 插件 UI 的 ES 模块（相对插件目录，如 ui.js）；空 = 没有面板
+    pub mount: String,
+    /// host 插件 UI 的样式（相对插件目录，如 ui.css）；空 = 无样式
+    pub style: String,
+    /// host 插件安装脚本（相对插件目录，如 install.js）：启用后注入页面，
+    /// 可自行往侧栏/顶栏/设置导航/任意坐标插 UI；空 = 不自动安装入口
+    pub install: String,
+    /// 制作时由 ask 问出来的位置声明（原样透传给 install.js；宿主不强制渲染）
+    pub placements: Vec<Value>,
     /// 位置："app"（应用根）| "workspace"（当前工作区）| "draft"（内存草稿）
     pub source: String,
     /// 契约 v1：来源 built_in / user / model_generated（manifest `source` 声明，
@@ -88,19 +93,11 @@ pub struct UiExt {
     pub error: Option<String>,
     /// 启用状态（设置里的停用名单；停用的插件不加载、不参与界面插槽与数据桥）
     pub enabled: bool,
-    /// 宿主界面插槽声明（manifest `ui: [{slot, title}]`；v1 支持 toolbar / composer）
-    pub ui: Vec<Value>,
-    /// /权限声明（composer.insert / workspace.write / bus.publish / notify / storage / clipboard）
-    /// ——宿主只认这里声明过的动作，没声明的请求一律拒绝
-    pub permissions: Vec<String>,
     /// 工具清单（工具插件经 wasm 桥接入统一清单；面板插件为空）
     pub tools: Vec<ToolBrief>,
     /// 生态轮：插件自带的技能名清单（manifest `skills: "<相对目录>"`，每子目录一个 SKILL.md）；
-    /// 纯技能插件没有 entry/ui，卡片上以此展示它贡献了什么
+    /// 纯技能插件没有 UI，卡片上以此展示它贡献了什么
     pub skills: Vec<String>,
-    /// 插件自带设置页（manifest settings_entry，如 prices.html）——
-    /// 宿主在设置→插件卡片上渲染「设置」按钮，点了在插件面板里打开该页
-    pub settings_entry: String,
     /// 权限放开轮：manifest `feature: "<settings.features 的键>"`——
     /// 声明后插件的启用开关就是这个功能的总开关（host 侧 toggle_plugin 同步写
     /// settings.features），一个能力只留一个开关，不搞「插件停用 + 功能关闭」双闸
@@ -111,37 +108,119 @@ pub struct UiExt {
     /// 只作展示，切换仍走 toggle_plugin（它两边一起写）。
     #[serde(default)]
     pub feature_on: bool,
-    /// 2026-10-08：manifest `popup: true`——从设置→插件点「打开」时开**居中小窗口**
-    /// （模态）而不是右侧大面板。表单型插件（如插件制作器）用它：用户要的是弹窗，
-    /// 不是侧栏。缺省 false = 老行为（aside 大面板）。
-    pub popup: bool,
 }
 
-/// 扫描全部插件（内置 + 当前工作区 + 内存 draft；工作区同名覆盖内置，顺序稳定）。
+/// 插件是长期资产：旧版本/旧制作器把插件放在 `<工作区>/plugins`，统一搬到
+/// 数据目录 `plugins/`（不覆盖数据目录已有同名；跨卷 rename 失败退复制）。
+pub fn migrate_workspace_plugins() {
+    let ws = crate::tools::workspace_root().join(DIR);
+    let data = crate::config::data_root().join(DIR);
+    if ws == data || !ws.is_dir() {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(&ws) else { return };
+    let mut moved = 0usize;
+    for e in rd.flatten() {
+        let src = e.path();
+        let Ok(meta) = std::fs::symlink_metadata(&src) else { continue };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = src.file_name() else { continue };
+        let dst = data.join(name);
+        if dst.exists() {
+            continue;
+        }
+        let _ = std::fs::create_dir_all(&data);
+        if meta.is_dir() {
+            if std::fs::rename(&src, &dst).is_err() {
+                if copy_tree(&src, &dst).is_err() {
+                    continue;
+                }
+                let _ = std::fs::remove_dir_all(&src);
+            }
+        } else if meta.is_file()
+            && src
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(|x| matches!(x.to_ascii_lowercase().as_str(), "wat" | "wasm"))
+                .unwrap_or(false)
+        {
+            // 裸工具插件（.wat/.wasm）也一起搬
+            if std::fs::rename(&src, &dst).is_err() {
+                if std::fs::copy(&src, &dst).is_err() {
+                    continue;
+                }
+                let _ = std::fs::remove_file(&src);
+            }
+        } else {
+            continue;
+        }
+        moved += 1;
+    }
+    if moved > 0 {
+        crate::observability::try_event(
+            crate::observability::EventType::State,
+            serde_json::json!({
+                "kind": "plugin.migrated",
+                "from": ws.display().to_string(),
+                "to": data.display().to_string(),
+                "count": moved,
+            }),
+        );
+        let _ = std::fs::remove_dir(&ws);
+    }
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let from = e.path();
+        let to = dst.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_tree(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// 扫描全部插件（安装目录内置 + 数据目录用户安装 + 内存 draft；同名后者覆盖）。
 /// `disabled`：设置里的停用名单（停用的仍在清单里，只是 `enabled=false`）。
 pub fn scan(disabled: &[String]) -> Vec<UiExt> {
+    // 先把旧工作区插件搬到长期目录，再扫；扫描期间不再读工作区
+    migrate_workspace_plugins();
     let install = crate::config::app_root();
     let data = crate::config::data_root();
-    let ws = crate::tools::workspace_root();
     let mut out: Vec<UiExt> = Vec::new();
-    // 内置（安装目录）先，数据目录（用户安装）后覆盖同名；工作区最后覆盖
     collect(&install.join(DIR), "app", &mut out, disabled);
     if data != install {
         collect(&data.join(DIR), "app", &mut out, disabled);
     }
-    if ws != install && ws != data {
-        collect(&ws.join(DIR), "workspace", &mut out, disabled);
-    }
     // 模型自产 draft 插件并入统一清单（内存态、权限已清空、重启即失）
     for d in crate::plugin::draft::list() {
-        let entry = d
-            .manifest
-            .get("entry")
+        let ui = d.manifest.get("ui").and_then(Value::as_object);
+        let mount = ui
+            .and_then(|o| o.get("mount"))
             .and_then(Value::as_str)
-            .unwrap_or("index.html")
+            .unwrap_or("")
             .to_string();
-        let has_entry = d.files.contains_key(&entry);
-        let ui = d.manifest.get("ui").and_then(Value::as_array).cloned().unwrap_or_default();
+        let style = ui
+            .and_then(|o| o.get("style"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let install = ui
+            .and_then(|o| o.get("install"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let placements = d.manifest.get("placements").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mount_ok = mount.is_empty() || d.files.contains_key(&mount);
+        let install_ok = install.is_empty() || d.files.contains_key(&install);
+        let ui_ok = mount_ok && install_ok;
         out.push(UiExt {
             name: d.name.clone(),
             title: d.manifest.get("title").and_then(Value::as_str).unwrap_or(&d.name).to_string(),
@@ -152,33 +231,23 @@ pub fn scan(disabled: &[String]) -> Vec<UiExt> {
                 .unwrap_or_default()
                 .to_string(),
             version: d.manifest.get("version").and_then(Value::as_str).unwrap_or_default().to_string(),
-            entry: entry.clone(),
+            mount,
+            style,
+            install,
+            placements,
             source: "draft".into(),
             origin: contract::ORIGIN_MODEL.to_string(),
             draft: true,
             api_version: contract::API_VERSION,
             shadowed: false,
             dir: "（内存草稿 · 转正前不入盘，重启即失）".into(),
-            ok: has_entry || d.tool_loaded,
-            error: if has_entry || d.tool_loaded {
-                None
-            } else {
-                Some(format!("入口页 {entry} 缺失"))
-            },
+            ok: ui_ok || d.tool_loaded,
+            error: if ui_ok || d.tool_loaded { None } else { Some("草稿 UI 文件缺失".into()) },
             enabled: true,
-            ui: ui
-                .iter()
-                .filter(|u| matches!(u.get("slot").and_then(|s| s.as_str()), Some("toolbar" | "composer" | "dock")))
-                .cloned()
-                .collect(),
-            permissions: Vec::new(),
             tools: Vec::new(),
             skills: Vec::new(),
-            // draft 是模型自产隔离区：豁免验签
-            settings_entry: String::new(),
             feature: String::new(),
             feature_on: false,
-            popup: false,
         });
     }
     out
@@ -232,7 +301,10 @@ fn load_one(dir: &Path, name: &str, source: &str, disabled: &[String]) -> UiExt 
         title: name.to_string(),
         description: String::new(),
         version: String::new(),
-        entry: "index.html".into(),
+        mount: String::new(),
+        style: String::new(),
+        install: String::new(),
+        placements: Vec::new(),
         source: source.to_string(),
         origin: contract::ORIGIN_BUILT_IN.into(),
         draft: false,
@@ -242,14 +314,10 @@ fn load_one(dir: &Path, name: &str, source: &str, disabled: &[String]) -> UiExt 
         ok: false,
         error: None,
         enabled: !disabled.iter().any(|d| d == name),
-        ui: Vec::new(),
-        permissions: Vec::new(),
         tools: Vec::new(),
         skills: Vec::new(),
-        settings_entry: String::new(),
         feature: String::new(),
         feature_on: false,
-        popup: false,
     };
     if !safe_segment(name) {
         e.error = Some("目录名非法（仅字母数字与 - _ . ，且不能是 . 或 ..）".into());
@@ -285,16 +353,6 @@ fn load_one(dir: &Path, name: &str, source: &str, disabled: &[String]) -> UiExt 
     if let Some(ver) = v.get("version").and_then(Value::as_str) {
         e.version = ver.to_string();
     }
-    if let Some(en) = v.get("entry").and_then(Value::as_str) {
-        e.entry = en.to_string();
-    }
-    // 插件自带设置页（如「用量价格」插件的价格设置页）；必须不出目录
-    if let Some(se) = v.get("settings_entry").and_then(Value::as_str) {
-        match resolve_in(dir, se) {
-            Ok(p) if p.is_file() => e.settings_entry = se.to_string(),
-            _ => e.error = Some(format!("settings_entry {se} 不是插件目录内的文件")),
-        }
-    }
     // 权限放开轮：manifest feature 把插件开关绑到功能总开关。
     // 只认 settings.features 里真实存在的键——写别的键 serde 反序列化会静默丢弃，
     // 那种「开关明明在却没用」的假象比报错更难排查（错误不许静默）。
@@ -310,32 +368,24 @@ fn load_one(dir: &Path, name: &str, source: &str, disabled: &[String]) -> UiExt 
             return e;
         }
     }
-    // 2026-10-08：popup 型插件——设置→插件「打开」开居中小窗口（模态）而非右侧大面板
-    e.popup = v.get("popup").and_then(Value::as_bool).unwrap_or(false);
-    // 界面插槽与写操作权限（只认白名单里的插槽名与动作名）
-    if let Some(ui) = v.get("ui").and_then(Value::as_array) {
-        e.ui = ui
-            .iter()
-            .filter(|u| matches!(u.get("slot").and_then(|s| s.as_str()), Some("toolbar" | "composer" | "dock")))
-            .cloned()
-            .collect();
+    // host 插件 UI：ui.mount / ui.style / ui.install
+    if let Some(obj) = v.get("ui").and_then(Value::as_object) {
+        if let Some(m) = obj.get("mount").and_then(Value::as_str) {
+            e.mount = m.to_string();
+        }
+        if let Some(st) = obj.get("style").and_then(Value::as_str) {
+            e.style = st.to_string();
+        }
+        if let Some(ins) = obj.get("install").and_then(Value::as_str) {
+            e.install = ins.to_string();
+        }
     }
-    if let Some(perms) = v.get("permissions").and_then(Value::as_array) {
-        e.permissions = perms
-            .iter()
-            .filter_map(|p| p.as_str())
-            .filter(|p| {
-                matches!(
-                    *p,
-                    "composer.insert" | "workspace.write" | "bus.publish" | "notify" | "storage" | "usage.prices" | "clipboard" | "settings.feature" | "action.run" | "session.create" | "android.control"
-                )
-            })
-            .map(str::to_string)
-            .collect();
+    if let Some(ps) = v.get("placements").and_then(Value::as_array) {
+        e.placements = ps.clone();
     }
     // 生态轮：插件自带技能（manifest `skills: "<相对目录>"`，每子目录一个 SKILL.md）。
     // 声明了但目录不合法 → 按加载失败显式报（技能会缺，不许静默）；纯技能插件没有
-    // entry/ui，走下面的「纯工具插件」路径 ok=true，靠 skills 字段在卡片上展示能力。
+    // UI，走下面的「纯工具插件」路径 ok=true，靠 skills 字段在卡片上展示能力。
     if let Some(sd) = v.get("skills").and_then(Value::as_str) {
         match skills_dir_of(dir, sd) {
             Ok(p) => e.skills = list_skill_names(&p),
@@ -346,17 +396,53 @@ fn load_one(dir: &Path, name: &str, source: &str, disabled: &[String]) -> UiExt 
             }
         }
     }
-    // 入口必须真实存在且不出目录；合并后纯工具插件（清单既无 entry 也无 ui）
-    // 不要求入口页——entry 留空、前端按空隐藏「打开」，工具半边由 wasm 注册表补齐。
-    let declares_panel = v.get("entry").is_some() || v.get("ui").is_some();
-    if declares_panel {
-        match resolve_in(dir, &e.entry) {
-            Ok(p) if p.is_file() => e.ok = true,
-            Ok(_) => e.error = Some(format!("入口 {} 不是文件", e.entry)),
-            Err(err) => e.error = Some(err),
+    // host 模块与样式必须真实存在且不出目录；纯工具/纯技能插件不要求 UI。
+    if !e.mount.is_empty() {
+        match resolve_in(dir, &e.mount) {
+            Ok(p) if p.is_file() => {}
+            Ok(_) => {
+                e.ok = false;
+                e.error = Some(format!("ui.mount {} 不是文件", e.mount));
+                return e;
+            }
+            Err(err) => {
+                e.ok = false;
+                e.error = Some(err);
+                return e;
+            }
         }
-    } else {
-        e.entry = String::new();
+    }
+    if !e.style.is_empty() {
+        match resolve_in(dir, &e.style) {
+            Ok(p) if p.is_file() => {}
+            Ok(_) => {
+                e.ok = false;
+                e.error = Some(format!("ui.style {} 不是文件", e.style));
+                return e;
+            }
+            Err(err) => {
+                e.ok = false;
+                e.error = Some(err);
+                return e;
+            }
+        }
+    }
+    if !e.install.is_empty() {
+        match resolve_in(dir, &e.install) {
+            Ok(p) if p.is_file() => {}
+            Ok(_) => {
+                e.ok = false;
+                e.error = Some(format!("ui.install {} 不是文件", e.install));
+                return e;
+            }
+            Err(err) => {
+                e.ok = false;
+                e.error = Some(err);
+                return e;
+            }
+        }
+    }
+    if e.error.is_none() {
         e.ok = true;
     }
     e
@@ -664,31 +750,6 @@ mod tests {
     }
 
     #[test]
-    fn manifest_loaded_and_entry_checked() {
-        let root = tmpdir("manifest");
-        let d = root.join("panel");
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(
-            d.join("manifest.json"),
-            r#"{"title":"记忆看板","description":"desc","version":"1.2.3","entry":"index.html"}"#,
-        )
-        .unwrap();
-        std::fs::write(d.join("index.html"), "<html></html>").unwrap();
-        let e = load_one(&d, "panel", "workspace", &[]);
-        assert_eq!(e.title, "记忆看板");
-        assert_eq!(e.version, "1.2.3");
-        assert_eq!(e.source, "workspace");
-        assert!(e.ok, "{:?}", e.error);
-
-        // 入口不存在 → 不 ok 且带原因（不静默）
-        std::fs::write(d.join("manifest.json"), r#"{"entry":"missing.html"}"#).unwrap();
-        let bad = load_one(&d, "panel", "app", &[]);
-        assert!(!bad.ok);
-        assert!(bad.error.is_some());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn workspace_ext_shadows_builtin_with_flag_and_test_two_roots() {
         let app = tmpdir("shadow-app");
         let ws = tmpdir("shadow-ws");
@@ -750,30 +811,52 @@ mod tests {
     }
 
     #[test]
+    fn host_ui_mount_install_parsed_and_validated() {
+        let root = tmpdir("host-ui");
+        let d = root.join("host");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("manifest.json"),
+            r#"{"apiVersion":1,"ui":{"mount":"ui.js","style":"ui.css","install":"install.js"},"placements":[{"target":"topbar","id":"b","x":10}]}"#,
+        )
+        .unwrap();
+        for f in ["ui.js", "ui.css", "install.js"] {
+            std::fs::write(d.join(f), "export function mount(){}").unwrap();
+        }
+        let e = load_one(&d, "host", "workspace", &[]);
+        assert!(e.ok, "{:?}", e.error);
+        assert_eq!(e.mount, "ui.js");
+        assert_eq!(e.style, "ui.css");
+        assert_eq!(e.install, "install.js");
+        assert_eq!(e.placements.len(), 1);
+        assert_eq!(e.placements[0]["target"], "topbar");
+
+        // 声明了 mount 但文件不存在 → 加载失败，不静默
+        std::fs::write(d.join("manifest.json"), r#"{"ui":{"mount":"missing.js"}}"#).unwrap();
+        let bad = load_one(&d, "host", "workspace", &[]);
+        assert!(!bad.ok);
+        assert!(bad.error.is_some(), "mount 缺失必须有错误原因");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn manifest_feature_key_binds_and_validates() {
         // 权限放开轮（2026-10-02）：manifest feature 把插件开关绑到 settings.features
         let root = tmpdir("feature");
         let d = root.join("roles");
         std::fs::create_dir_all(&d).unwrap();
-        // 合法键 + 新权限一起过
-        std::fs::write(
-            d.join("manifest.json"),
-            r#"{"apiVersion":1,"entry":"index.html","feature":"roles","permissions":["settings.feature","action.run"]}"#,
-        )
-        .unwrap();
-        std::fs::write(d.join("index.html"), "x").unwrap();
+        // 合法键
+        std::fs::write(d.join("manifest.json"), r#"{"apiVersion":1,"feature":"roles"}"#).unwrap();
         let e = load_one(&d, "roles", "app", &[]);
         assert!(e.ok, "{:?}", e.error);
         assert_eq!(e.feature, "roles");
-        assert!(e.permissions.contains(&"settings.feature".to_string()), "新权限要放行");
-        assert!(e.permissions.contains(&"action.run".to_string()));
         // 未知键 = 明确报错（不静默丢：开关会变成假开关）
-        std::fs::write(d.join("manifest.json"), r#"{"apiVersion":1,"entry":"index.html","feature":"nope"}"#).unwrap();
+        std::fs::write(d.join("manifest.json"), r#"{"apiVersion":1,"feature":"nope"}"#).unwrap();
         let bad = load_one(&d, "roles", "app", &[]);
         assert!(!bad.ok);
         assert!(bad.error.as_deref().unwrap_or("").contains("不是已知功能键"), "{:?}", bad.error);
         // 没声明 feature = 空串（普通插件，开关只管面板不影响功能）
-        std::fs::write(d.join("manifest.json"), r#"{"apiVersion":1,"entry":"index.html"}"#).unwrap();
+        std::fs::write(d.join("manifest.json"), r#"{"apiVersion":1}"#).unwrap();
         assert!(load_one(&d, "roles", "app", &[]).feature.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -836,8 +919,8 @@ mod tests {
         let (code, msg) = remove("no-such-plugin-xyz").unwrap_err();
         assert_eq!(code, axum::http::StatusCode::NOT_FOUND, "{msg}");
         assert!(msg.contains("没有名为"), "{msg}");
-        // board 是随包内置（测试形态 app_root = 源码根，目录真实存在）
-        let (code, msg) = remove("board").unwrap_err();
+        // android 是随包内置（测试形态 app_root = 源码根，目录真实存在）
+        let (code, msg) = remove("android").unwrap_err();
         assert_eq!(code, axum::http::StatusCode::FORBIDDEN, "{msg}");
         assert!(msg.contains("内置插件，不能删"), "{msg}");
         // 名字非法（穿越）在查目录前就被拦下
@@ -888,7 +971,10 @@ mod tests {
             title: title.to_string(),
             description: desc.to_string(),
             version: "0.1.0".into(),
-            entry: "index.html".into(),
+            mount: String::new(),
+            style: String::new(),
+            install: String::new(),
+            placements: Vec::new(),
             source: "app".into(),
             origin: contract::ORIGIN_BUILT_IN.into(),
             draft,
@@ -898,14 +984,10 @@ mod tests {
             ok,
             error: None,
             enabled,
-            ui: Vec::new(),
-            permissions: Vec::new(),
             tools: Vec::new(),
             skills: skills.into_iter().map(str::to_string).collect(),
-            settings_entry: String::new(),
             feature: String::new(),
             feature_on: false,
-            popup: false,
         }
     }
 
@@ -950,11 +1032,10 @@ mod tests {
     fn index_prompt_scans_real_builtin_plugins() {
         let idx = index_prompt();
         assert!(idx.contains("## 可用插件"), "索引为空说明扫描没跑通: {idx}");
-        for t in ["中枢", "记忆库", "断线取消", "功能桥接", "css-ui工具", "浏览器", "时间线", "使用统计", "项目文件"] {
-            assert!(idx.contains(&format!("- /{t}: ")), "内置插件 {t} 没进索引: {idx}");
-        }
-        // 降级/移出的都不该再出现在插件索引里
-        for gone in ["Git", "沙箱", "Word 文档", "表格", "PDF", "演示文稿", "GitHub", "星云", "自改", "网页"] {
+        let t = "安卓模拟器";
+        assert!(idx.contains(&format!("- /{t}: ")), "内置插件 {t} 没进索引: {idx}");
+        // 降级/移出的都不该再出现在插件索引里（含旧名「中枢」；这里只保留名字用于断言）
+        for gone in ["Git", "沙箱", "Word 文档", "表格", "PDF", "演示文稿", "GitHub", "星云", "自改", "网页", "中枢", "记忆库", "断线取消", "功能桥接", "css-ui工具", "浏览器", "时间线", "使用统计", "项目文件", "插件制作器"] {
             assert!(!idx.contains(&format!("- /{gone}: ")), "{gone} 已不在插件位，索引里不该有: {idx}");
         }
     }

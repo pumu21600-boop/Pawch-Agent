@@ -117,6 +117,8 @@ fn mark_agent_touched() {
 #[derive(Debug, Clone)]
 pub(crate) struct Resolved {
     pub sdk: PathBuf,
+    /// SDK 是哪条发现链找到的（显式配置 / 环境变量 / 常见路径），设置页展示用
+    pub source: &'static str,
     pub adb: PathBuf,
     pub emulator: PathBuf,
     pub avd: Option<String>,
@@ -137,7 +139,7 @@ fn android_settings() -> crate::config::settings::AndroidSettings {
 /// 都找不到时给人话报错（引导安装/设置，不自动下载）。
 pub(crate) fn resolve() -> Result<Resolved, String> {
     let cfg = android_settings();
-    let sdk = find_sdk(&cfg)?;
+    let (sdk, source) = find_sdk(&cfg)?;
     let adb = sdk.join("platform-tools").join("adb.exe");
     let emulator = sdk.join("emulator").join("emulator.exe");
     for p in [&adb, &emulator] {
@@ -150,6 +152,7 @@ pub(crate) fn resolve() -> Result<Resolved, String> {
     }
     Ok(Resolved {
         sdk,
+        source,
         adb,
         emulator,
         avd: cfg.avd.clone(),
@@ -161,13 +164,13 @@ pub(crate) fn resolve() -> Result<Resolved, String> {
     })
 }
 
-fn find_sdk(cfg: &crate::config::settings::AndroidSettings) -> Result<PathBuf, String> {
+fn find_sdk(cfg: &crate::config::settings::AndroidSettings) -> Result<(PathBuf, &'static str), String> {
     // 显式配置优先且**不静默回落**：用户指定的路径不存在/不完整要明说，
     // 悄悄换兜底路径会让「配了没生效」变成悬案
     if let Some(p) = cfg.sdk_path.as_deref().filter(|s| !s.trim().is_empty()) {
         let c = PathBuf::from(p.trim());
         return if c.join("emulator").join("emulator.exe").exists() {
-            Ok(c)
+            Ok((c, "android.sdk_path（显式配置）"))
         } else {
             Err(format!(
                 "android.sdk_path 指向的目录不可用：{}（缺 emulator\\emulator.exe）。确认这是 SDK 根目录，或清空该项改走自动探测",
@@ -175,23 +178,27 @@ fn find_sdk(cfg: &crate::config::settings::AndroidSettings) -> Result<PathBuf, S
             ))
         };
     }
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    for key in ["PAWCH_AGENT_ANDROID_SDK", "ANDROID_SDK_ROOT", "ANDROID_HOME"] {
+    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
+    for (key, source) in [
+        ("PAWCH_AGENT_ANDROID_SDK", "环境变量 PAWCH_AGENT_ANDROID_SDK"),
+        ("ANDROID_SDK_ROOT", "环境变量 ANDROID_SDK_ROOT"),
+        ("ANDROID_HOME", "环境变量 ANDROID_HOME"),
+    ] {
         if let Ok(v) = std::env::var(key)
             && !v.trim().is_empty()
         {
-            candidates.push(PathBuf::from(v));
+            candidates.push((PathBuf::from(v), source));
         }
     }
     if let Ok(l) = std::env::var("LOCALAPPDATA") {
-        candidates.push(PathBuf::from(l).join("Android").join("Sdk"));
+        candidates.push((PathBuf::from(l).join("Android").join("Sdk"), "默认安装路径 %LOCALAPPDATA%\\Android\\Sdk"));
     }
     for p in ["D:\\Android\\sdk", "C:\\Android\\sdk"] {
-        candidates.push(PathBuf::from(p));
+        candidates.push((PathBuf::from(p), "常见安装路径"));
     }
-    for c in &candidates {
+    for (c, source) in &candidates {
         if c.join("emulator").join("emulator.exe").exists() {
-            return Ok(c.clone());
+            return Ok((c.clone(), source));
         }
     }
     // 只说原因；怎么装/怎么配的引导在面板空态的引导行（单一出处，别两头重复）
@@ -200,7 +207,11 @@ fn find_sdk(cfg: &crate::config::settings::AndroidSettings) -> Result<PathBuf, S
 
 /// 列出可用 AVD（emulator -list-avds）。
 pub(crate) fn list_avds(r: &Resolved) -> Result<Vec<String>, String> {
-    let out = adb::run(&r.emulator, None, &["-list-avds"], Duration::from_secs(20))?;
+    list_avds_with(r, Duration::from_secs(20))
+}
+
+fn list_avds_with(r: &Resolved, timeout: Duration) -> Result<Vec<String>, String> {
+    let out = adb::run(&r.emulator, None, &["-list-avds"], timeout)?;
     Ok(out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
 }
 
@@ -273,6 +284,32 @@ pub(crate) fn status_json() -> serde_json::Value {
         "frame_seq": frame.as_ref().map(|f| f.seq).unwrap_or(0),
         "agent_touched_ms": agent_touched_ms(),
     })
+}
+
+/// 探测模拟器本体（设置→插件「宿主能力」的安卓行）：解析 SDK / emulator.exe /
+/// adb.exe 的来源，跑一次 `emulator -version` 和 `-list-avds`；**不启动模拟器**。
+pub(crate) fn probe_json() -> serde_json::Value {
+    match resolve() {
+        Ok(r) => {
+            let version = adb::run(&r.emulator, None, &["-version"], Duration::from_secs(5))
+                .ok()
+                .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string))
+                .unwrap_or_default();
+            let avds = list_avds_with(&r, Duration::from_secs(5));
+            serde_json::json!({
+                "ok": true,
+                "sdk": r.sdk.display().to_string(),
+                "source": r.source,
+                "emulator": r.emulator.display().to_string(),
+                "adb": r.adb.display().to_string(),
+                "version": version,
+                "avds": avds.clone().unwrap_or_default(),
+                "avds_error": avds.as_ref().err().cloned(),
+                "running": running(),
+            })
+        }
+        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+    }
 }
 
 /// 启动模拟器（wait_boot=true 时等 boot 完成，最多 180s；超时报错但进程继续跑）。

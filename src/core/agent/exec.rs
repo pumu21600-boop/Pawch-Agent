@@ -14,6 +14,12 @@ pub(crate) async fn exec_tool_call(
     if let Some(msg) = tool_args_guard(name, args) {
         return Err(msg);
     }
+    if name == "subagent_stop" {
+        return match subagents {
+            Some(runner) => Ok(runner.stop(parent_session, args).await),
+            None => Err("子代理停止未启用（本任务没有派发器）".to_string()),
+        };
+    }
     if name == "subagent_spawn" {
         return match subagents {
             Some(runner) => {

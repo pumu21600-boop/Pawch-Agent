@@ -257,14 +257,14 @@
         let legacy = r#"{
             "active_profile_id": "p1",
             "profiles": [{"id":"p1","name":"老配置","provider_id":"deepseek","base_url":"https://api.deepseek.com","model":"deepseek-chat"}],
-            "disabled_extensions": ["usage"],
+            "disabled_extensions": ["demo-plugin"],
             "trusted_plugins": {"ui-ext:demo":"abc123"}
         }"#;
         let s = settings_from_text(legacy).expect("老版文本应可解析");
         assert_eq!(s.configs.len(), 1, "旧 profiles 应迁成 configs");
         assert_eq!(s.configs[0].name, "老配置");
         assert_eq!(s.active_config_id.as_deref(), Some("p1"), "旧 active_profile_id 应迁成激活项");
-        assert_eq!(s.disabled_plugins, vec!["usage".to_string()], "旧 disabled_extensions 应迁名");
+        assert_eq!(s.disabled_plugins, vec!["demo-plugin".to_string()], "旧 disabled_extensions 应迁名");
     }
 
     /// 空/坏 JSON 一律解析失败——外部监听据此「保持内存现状」，绝不拿半截文件覆盖

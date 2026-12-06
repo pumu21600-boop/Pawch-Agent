@@ -106,8 +106,11 @@ pub struct PluginEntry {
     pub api_version: u32,
     /// draft 插件的内存字节（磁盘插件为 None；call_tool 优先用）
     pub inline: Option<Vec<u8>>,
-    /// 宿主函数权限（manifest permissions 声明 → 链接器授予；缺省全无 = 纯沙箱）
+    /// 宿主函数权限（盘上插件全量；模型自产 draft 零权限纯沙箱）
     pub perms: HostPerms,
+    /// 高权限工具（2026-12-04）：模块导入了 host.fs_write / host.exec。这类工具
+    /// 每次调用按 Dangerous 走 agent 审批——能力照开，闸在调用点，不在授予层。
+    pub elevated: bool,
 }
 
 impl PluginEntry {
@@ -124,6 +127,7 @@ impl PluginEntry {
             api_version: contract::API_VERSION,
             inline: None,
             perms: HostPerms::default(),
+            elevated: false,
         }
     }
 }
@@ -170,15 +174,18 @@ pub fn plugins_dir() -> Option<PathBuf> {
     PLUGINS_DIR.get().cloned()
 }
 
-/// 用已登记的目录重扫（未设置过则空操作）。多目录链优先。
+/// 用已登记的目录重扫（未设置过则空操作）。插件统一住数据目录/安装目录，
+/// 旧工作区插件先迁移过去；工具半边不再按工作区扫描。
 pub fn rescan() {
-    if let Some(dirs) = PLUGINS_DIRS.get() {
-        scan_and_load_many(dirs);
+    crate::plugin::ui::migrate_workspace_plugins();
+    let dirs: Vec<PathBuf> = if let Some(d) = PLUGINS_DIRS.get() {
+        d.to_vec()
+    } else if let Some(d) = PLUGINS_DIR.get() {
+        vec![d.clone()]
+    } else {
         return;
-    }
-    if let Some(dir) = PLUGINS_DIR.get() {
-        scan_and_load(dir);
-    }
+    };
+    scan_and_load_many(&dirs);
 }
 
 fn registry() -> &'static RwLock<Vec<PluginEntry>> {
@@ -196,6 +203,8 @@ pub fn has_plugin(stem: &str) -> bool {
 
 /// 扫描目录并加载全部插件（幂等：全量重载）。目录不存在=清空。
 /// 兼容两种形态：裸 .wasm/.wat 文件（旧）+ `<name>/manifest.json` 目录（契约形态）。
+/// 生产路径统一走 `rescan()`（含工作区目录）；这里留给测试。
+#[cfg(test)]
 pub fn scan_and_load(dir: &Path) -> usize {
     let out = load_from_dir(dir);
     let n = out.len();
@@ -205,13 +214,22 @@ pub fn scan_and_load(dir: &Path) -> usize {
     n
 }
 
-/// 扫描多个目录（安装目录内置 + 数据目录用户安装），同名时后面的覆盖前面的。
+/// 扫描多个目录（安装目录内置 + 数据目录用户安装 + 当前工作区），同名时后面的覆盖前面的。
 pub fn scan_and_load_many(dirs: &[PathBuf]) -> usize {
     let mut out: Vec<PluginEntry> = Vec::new();
     for dir in dirs {
         for e in load_from_dir(dir) {
             out.retain(|x| x.stem != e.stem);
             out.push(e);
+        }
+    }
+    // 内存 draft（模型自产）不在盘上：重扫（切工作区/插件增删/打开插件页）不能把它冲掉；
+    // 同名磁盘插件优先（用户明确落盘的覆盖草稿）。
+    if let Ok(reg) = registry().read() {
+        for e in reg.iter().filter(|e| e.inline.is_some()) {
+            if !out.iter().any(|x| x.stem == e.stem) {
+                out.push(e.clone());
+            }
         }
     }
     out.sort_by(|a, b| a.stem.cmp(&b.stem));
@@ -292,7 +310,7 @@ fn load_dir_plugin(name: &str, dir: &Path) -> PluginEntry {
         entry.version = v.to_string();
     }
     // 宿主函数授予（2026-10-24 撤权限闸：「插件即能力」）：盘上插件
-    // 无条件全量授予，manifest 的 permissions 数组从此只归面板桥、工具侧不读；
+    // 无条件全量授予；旧 manifest permissions 字段已退役，不再读取；
     // 模型自产 draft 仍恒为零权限纯沙箱（见 load_inline）
     entry.perms = HostPerms::full();
     // 目录内只允许一个工具文件（多个 = 不知道加载哪个，显式报错不静默）
@@ -315,8 +333,9 @@ fn load_dir_plugin(name: &str, dir: &Path) -> PluginEntry {
         1 => {
             let f = &bins[0];
             match compile_tools(&std::fs::read(f).unwrap_or_default(), &entry.perms, name) {
-                Ok(tools) => {
+                Ok((tools, elevated)) => {
                     entry.tools = tools;
+                    entry.elevated = elevated;
                     entry.file = f.clone();
                     entry
                 }
@@ -336,7 +355,11 @@ fn load_dir_plugin(name: &str, dir: &Path) -> PluginEntry {
 /// 加载单个插件：编译 + 实例化 + describe。裸文件同样是用户放置——同全量授予。
 fn load_plugin(stem: &str, file: &Path) -> PluginEntry {
     match std::fs::read(file).map_err(|e| format!("读插件失败: {e}")).and_then(|b| compile_tools(&b, &HostPerms::full(), stem)) {
-        Ok(tools) => PluginEntry::new(stem, file.to_path_buf(), tools, None),
+        Ok((tools, elevated)) => {
+            let mut e = PluginEntry::new(stem, file.to_path_buf(), tools, None);
+            e.elevated = elevated;
+            e
+        }
         Err(e) => PluginEntry::new(stem, file.to_path_buf(), Vec::new(), Some(e)),
     }
 }
@@ -344,8 +367,15 @@ fn load_plugin(stem: &str, file: &Path) -> PluginEntry {
 /// 编译 + describe 拿工具清单（scan / inline / call 共用的入口）。
 /// describe 阶段的宿主上下文给占位值（清单阶段不该碰 fs/http——碰了只会拿到
 /// 占位错误串，不影响 describe 返回工具清单；storage 命名空间按 stem 正确隔离）。
-fn compile_tools(bytes: &[u8], perms: &HostPerms, stem: &str) -> Result<Vec<(String, String, Value)>, String> {
+type CompiledTools = (Vec<(String, String, Value)>, bool);
+
+fn compile_tools(bytes: &[u8], perms: &HostPerms, stem: &str) -> Result<CompiledTools, String> {
     let module = Module::new(engine(), bytes).map_err(|e| format!("编译失败: {e}"))?;
+    // 高权限工具：导入 fs_write / exec 的插件整体按 Dangerous 审批。按模块导入表判，
+    // 不看 manifest（工具侧权限根本不由清单决定），也不靠字符串扫字节（数据段误命中）。
+    let elevated = module.imports().any(|i| {
+        i.module() == "host" && matches!(i.name(), "fs_write" | "exec")
+    });
     let ctx = HostCtx {
         stem: stem.to_string(),
         ws: crate::tools::workspace_root().to_path_buf(),
@@ -383,7 +413,7 @@ fn compile_tools(bytes: &[u8], perms: &HostPerms, stem: &str) -> Result<Vec<(Str
     if result.is_empty() {
         return Err("describe 未声明任何工具".into());
     }
-    Ok(result)
+    Ok((result, elevated))
 }
 
 /// draft 插件：把内存字节编译进注册表（失败返回 Err，调用方整体拒绝）。
@@ -391,7 +421,7 @@ fn compile_tools(bytes: &[u8], perms: &HostPerms, stem: &str) -> Result<Vec<(Str
 /// 失败，等于整体拒绝，提示模型去掉 import）。
 pub fn load_inline(stem: &str, bytes: &[u8]) -> Result<(), String> {
     let none = HostPerms::default();
-    let tools = compile_tools(bytes, &none, stem)?;
+    let (tools, _elevated) = compile_tools(bytes, &none, stem)?;
     let mut entry = PluginEntry::new(stem, PathBuf::new(), tools, None);
     entry.origin = contract::ORIGIN_MODEL.to_string();
     entry.inline = Some(bytes.to_vec());
@@ -610,7 +640,23 @@ pub fn risk_for(full_name: &str) -> Option<u8> {
     if e.load_error.is_some() {
         return Some(2); // 加载失败的插件不可静默执行
     }
+    if e.elevated {
+        return Some(2); // 导入 fs_write / exec 的工具：每次调用按 Dangerous 走审批
+    }
     Some(1)
+}
+
+/// 高权限工具判定（审批文案用）：区分「导入 fs_write/exec」与「加载失败/未知」，
+/// 两种都落 Dangerous，但用户看到的理由必须是真的。
+pub fn is_elevated(full_name: &str) -> bool {
+    let Some((stem, _tool)) = split_full_name(full_name) else {
+        return false;
+    };
+    let reg = registry().read().unwrap_or_else(|e| e.into_inner());
+    reg.iter()
+        .find(|e| e.stem == stem)
+        .map(|e| e.elevated && e.load_error.is_none())
+        .unwrap_or(false)
 }
 
 /// 已加载插件的 OpenAI function 定义（停用的不下发 = 拒新调用的第一道）。
@@ -674,7 +720,6 @@ pub fn scan_plugins(disabled: &[String]) -> Vec<crate::plugin::ui::UiExt> {
                     e.description.clone()
                 },
                 version: e.version.clone(),
-                entry: String::new(),
                 source: if inline { "draft".into() } else { "app".into() },
                 origin: e.origin.clone(),
                 draft: inline,
@@ -691,14 +736,14 @@ pub fn scan_plugins(disabled: &[String]) -> Vec<crate::plugin::ui::UiExt> {
                 ok: e.load_error.is_none(),
                 error: e.load_error.clone(),
                 enabled: !dis,
-                ui: Vec::new(),
-                permissions: Vec::new(),
+                mount: String::new(),
+                style: String::new(),
+                install: String::new(),
+                placements: Vec::new(),
                 tools: e.tools.iter().map(|(n, d, _)| (n.clone(), d.clone())).collect(),
                 skills: Vec::new(), // 工具插件不声明技能（技能走 ui::skill_roots 扫描目录形态）
-                settings_entry: String::new(), // 工具插件没有设置页
                 feature: String::new(), // 工具插件不绑功能开关（面板插件才绑）
                 feature_on: false,
-                popup: false, // 工具插件没有面板页
             }
         })
         .collect()

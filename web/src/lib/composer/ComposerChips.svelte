@@ -190,13 +190,13 @@
   .att-del:hover {
     color: var(--tint-red-fg);
   }
-  /* 引用对话/回答的 chip：文字与图标跟随品牌橙（2026-11-30 用户：对话文字
-     要是橙色的，不是蓝色的）——与输入框里的 /引用、@引用 强调色同一口径 */
+  /* 引用对话/回答的 chip：文字与图标走 --ref-fg，与输入框里的 /引用、@引用 同一口径
+     （2026-12-06 橙转蓝） */
   .conv-chip {
-    color: var(--brand-text);
+    color: var(--ref-fg);
   }
   .conv-chip .att-ico {
-    color: var(--brand-text);
+    color: var(--ref-fg);
   }
   .conv-chip .att-name {
     max-width: 200px;

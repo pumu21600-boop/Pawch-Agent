@@ -93,7 +93,7 @@
   }
   .todo-x:hover {
     color: var(--g7);
-    background: var(--g3);
+    background: transparent;
   }
   .todo-dock .todo-body {
     max-height: min(32vh, 260px);

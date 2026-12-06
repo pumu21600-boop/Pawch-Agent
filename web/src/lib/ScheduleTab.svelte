@@ -1,14 +1,11 @@
 <script>
   import Select from '../Select.svelte';
   import ScheduleCronPicker from '../ScheduleCronPicker.svelte';
-  import { createEventDispatcher, onDestroy } from 'svelte';
-
-  // 「去查看」：交给宿主 App 打开对应会话（组件内拿不到会话切换逻辑）
-  const dispatch = createEventDispatcher();
 
   export let tab = '';
   export let workspace = '';
   export let recentWorkspaces = [];
+  export let language = 'zh';
 
   // —— 定时任务（cron 到点唤醒无头会话；完成状态直接落卡片）——
   let schedulesData = [];
@@ -23,18 +20,16 @@
     });
   }
   let schedLoading = false;
+  let schedSaving = false;
   // 渠道配置候选（执行模型选择；GET /api/settings 的 configs，含 id/label/model/models）
   let schedConfigs = [];
   // 编辑器：null = 关；isNew = 新建（id 空）。档位三档语义见 SCHED_MODES
   let schedEditor = null;
-  // 高级选项（会话/审批/超时）默认折叠；编辑老任务时若与默认不同则自动展开，不藏已配置的东西
-  let schedAdvOpen = false;
-  let schedReloadTimer = null;
-  // 2026-10-08 修：编辑中/点了「立即运行」后立刻关设置弹窗，组件已销毁但定时器
-  // 到点仍会对已销毁实例发 fetch 并写状态（Svelte4 不报错，纯浪费）。
-  onDestroy(() => {
-    clearTimeout(schedReloadTimer);
-  });
+  // 列表里展开详情的任务 id（同一时间只展开一条）
+  let schedOpenId = null;
+  function toggleSchedDetail(id) {
+    schedOpenId = schedOpenId === id ? null : id;
+  }
   // 三档（2026-11-08 与「高危」下拉合并成一个：无人值守没有人点允许，高危策略由
   // 档位推导——只读/自动命中审批一律拒绝并回喂，完全访问全免审，
   // 后端 schedule::unattended_on_approval；标签不带括号说明）
@@ -51,16 +46,9 @@
     if (s === 'read-only' || s === 'auto' || s === 'full-access') return s;
     return 'auto';
   }
-  function schedAdvNonDefault(t) {
-    const n = (v, d) => (v == null || v === '' ? d : v);
-    return (
-      n(t.session_mode, 'new') !== 'new' ||
-      !!(t.session_id && t.session_id.trim()) ||
-      normApprovalMode(t.approval_mode) !== 'auto' ||
-      !!(t.config_id && t.config_id.trim()) ||
-      !!(t.model && t.model.trim()) ||
-      (Number(t.timeout_secs) || 1800) !== 1800
-    );
+  function schedModeText(t) {
+    const m = normApprovalMode(t.approval_mode);
+    return (SCHED_MODES.find((x) => x.value === m) || SCHED_MODES[1]).label;
   }
   // 工作区：默认跟随触发时的当前工作区；下拉里给最近项目（去重）
   function wsLabel(w) {
@@ -78,7 +66,7 @@
     return (c.models && c.models.length ? c.models : [c.model]).filter(Boolean);
   }
   // 编辑回显：config_id+model → 复合值。老任务只存了配置 id 的规范成「id::该配置
-  // 当前模型」（RolesTab normValue 同款），否则会跟分组里同一条模型各显示一遍
+  // 当前模型」（与功能桥接的取值规范化同款），否则会跟分组里同一条模型各显示一遍
   function schedModelValue(e) {
     if (!e || !e.config_id) return '';
     const c = schedConfigs.find((x) => x.id === e.config_id);
@@ -141,8 +129,8 @@
   }
   function newSchedule() {
     schedMsg = '';
-    schedAdvOpen = false;
-    // 输入框一律留空不预填：cron/回顾天数/超时都有占位提示，留空走默认（天数缺省 3、超时缺省 1800）
+    schedOpenId = null;
+    // 输入框一律留空不预填：cron/超时都有占位提示，留空走默认（超时缺省 1800）
     schedEditor = {
       id: '',
       name: '',
@@ -161,24 +149,41 @@
       config_id: '',
       model: '',
       isNew: true,
+      next_run_ts: 0,
     };
   }
   function editSchedule(t) {
     // 已完成的单次任务：打开编辑即重新启用，保存后回到「待运行」（时间要改到将来）
     const revive = t.once_ts > 0 && t.last_status === 'done' && t.enabled === false;
     schedMsg = revive ? '已完成的单次任务：保存会重新启用，请把时间改到将来' : '';
-    schedAdvOpen = schedAdvNonDefault(t);
+    // 任务类型已统一为「发消息」：老记忆提醒任务编辑时把回顾指令落成普通消息正文
+    const isMemory = (t.kind || 'message') === 'memory';
+    const message = isMemory ? `回顾最近 ${t.memory_days || 3} 天的对话，找出要跟进的事项。` : t.message || '';
     // 超时回显为空 + 占位符，不显示突兀的 0；保存时留空按 1800 发（见 saveSchedule）
-    schedEditor = { ...t, enabled: revive ? true : t.enabled !== false, isNew: false, timeout_secs: Number(t.timeout_secs) || '', memory_days: t.memory_days || '', budget_tokens: t.budget_tokens ? Number(t.budget_tokens) : '', approval_mode: normApprovalMode(t.approval_mode), config_id: t.config_id || '', model: t.model || '' };
+    schedEditor = {
+      ...t,
+      kind: 'message',
+      message,
+      enabled: revive ? true : t.enabled !== false,
+      isNew: false,
+      timeout_secs: Number(t.timeout_secs) || '',
+      memory_days: t.memory_days || '',
+      budget_tokens: t.budget_tokens ? Number(t.budget_tokens) : '',
+      approval_mode: normApprovalMode(t.approval_mode),
+      config_id: t.config_id || '',
+      model: t.model || '',
+      next_run_ts: revive ? 0 : Number(t.next_run_ts) || 0,
+    };
+    schedOpenId = null;
   }
   async function saveSchedule() {
     const e = schedEditor;
-    if (!e) return;
+    if (!e || schedSaving) return;
     // body 先组装：fetch 调用点往后 16 行内必须出现 .json()（scripts/check_fetch_json.mjs 硬体检）
     const body = {
       id: e.id || '',
       name: e.name,
-      kind: e.kind || 'message',
+      kind: 'message',
       cron: e.cron,
       once_ts: Number(e.once_ts) || 0,
       message: e.message,
@@ -195,6 +200,14 @@
       config_id: e.config_id || '',
       model: e.model || '',
     };
+    if (!String(body.name || '').trim()) {
+      schedMsg = '任务名称不能为空';
+      return;
+    }
+    if (!String(body.message || '').trim()) {
+      schedMsg = '唤醒消息不能为空';
+      return;
+    }
     // 单次模式没选时间（或周期模式没产出 cron）：本地拦下，不发请求
     if (!String(body.cron || '').trim() && !body.once_ts) {
       schedMsg = '还没选执行时间';
@@ -205,6 +218,7 @@
       schedMsg = '单次任务的时间要设在将来';
       return;
     }
+    schedSaving = true;
     try {
       const r = await fetch('/api/schedules', {
         method: 'POST',
@@ -213,6 +227,7 @@
       }).then((r) => r.json());
       if (r.ok) {
         schedEditor = null;
+        schedOpenId = null;
         await loadSchedules();
         schedMsg = '已保存'; // 放在加载之后：loadSchedules 会清提示，顺序反了就被抹掉
       } else {
@@ -225,6 +240,8 @@
       }
     } catch (err) {
       schedMsg = `保存失败: ${err.message || err}`;
+    } finally {
+      schedSaving = false;
     }
   }
   async function deleteSchedule(id) {
@@ -232,6 +249,7 @@
     try {
       const r = await fetch(`/api/schedules?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).then((r) => r.json());
       if (r.ok) {
+        if (schedOpenId === id) schedOpenId = null;
         await loadSchedules();
         schedMsg = '已删除';
       } else {
@@ -241,22 +259,85 @@
       schedMsg = `删除失败: ${e.message || e}`;
     }
   }
-  // 「立即运行」防连点（F6）：跑着的任务按钮置灰，响应回来才恢复
-  let runningIds = {};
-  async function runScheduleNow(id) {
-    if (runningIds[id]) return;
-    runningIds = { ...runningIds, [id]: true };
+  // 列表里的启停开关：保存接口是整条覆盖，按任务原字段组 body 只翻 enabled
+  let togglingIds = {};
+  function scheduleBody(t, enabled) {
+    return {
+      id: t.id,
+      name: t.name,
+      kind: t.kind || 'message',
+      cron: t.cron || '',
+      once_ts: Number(t.once_ts) || 0,
+      message: t.message || '',
+      memory_days: Number(t.memory_days) || 3,
+      session_mode: t.session_mode || 'new',
+      session_id: t.session_id || '',
+      workspace: t.workspace || '',
+      approval_mode: normApprovalMode(t.approval_mode),
+      enabled,
+      timeout_secs: Number(t.timeout_secs) || 1800,
+      budget_tokens: Number(t.budget_tokens) || 0,
+      config_id: t.config_id || '',
+      model: t.model || '',
+    };
+  }
+  async function toggleSchedule(t) {
+    if (togglingIds[t.id]) return;
+    const turnOn = t.enabled === false;
+    if (turnOn && Number(t.once_ts) > 0 && Number(t.once_ts) <= Math.floor(Date.now() / 1000)) {
+      schedMsg = '已完成的单次任务请点编辑，把时间改到将来后再启用';
+      return;
+    }
+    togglingIds = { ...togglingIds, [t.id]: true };
     try {
-      const r = await fetch(`/api/schedules/run?id=${encodeURIComponent(id)}`, { method: 'POST' }).then((r) => r.json());
-      schedMsg = r.ok ? '已触发，完成后卡片状态会更新' : `触发失败: ${r.error}`;
-      clearTimeout(schedReloadTimer);
-      schedReloadTimer = setTimeout(loadSchedules, 1500);
+      const r = await fetch('/api/schedules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(scheduleBody(t, turnOn)),
+      }).then((r) => r.json());
+      if (r.ok) {
+        await loadSchedules();
+        schedMsg = turnOn ? '已启用' : '已停用';
+      } else {
+        schedMsg = `操作失败: ${r.error}`;
+      }
     } catch (e) {
-      schedMsg = `触发失败: ${e.message || e}`;
+      schedMsg = `操作失败: ${e.message || e}`;
     } finally {
-      runningIds = { ...runningIds, [id]: false };
+      togglingIds = { ...togglingIds, [t.id]: false };
     }
   }
+  function schedLastTs(t) {
+    return Math.max(Number(t.last_run_ts) || 0, Number(t.last_manual_ts) || 0);
+  }
+  function schedMessageText(t) {
+    if ((t.kind || 'message') === 'memory') {
+      return `到点回顾最近 ${t.memory_days || 3} 天的对话，找出要跟进的事项。`;
+    }
+    return t.message || '';
+  }
+  function schedConfigText(t) {
+    if (!t.config_id) return '跟随当前激活配置';
+    const cfg = schedConfigs.find((c) => c.id === t.config_id);
+    const name = cfg?.name || String(t.config_id).slice(0, 8);
+    return t.model ? `${name} · ${t.model}` : name;
+  }
+  function schedSessionText(t) {
+    return t.session_mode === 'fixed' ? '固定会话' : '每轮新会话';
+  }
+  function schedBudgetText(t) {
+    return t.budget_tokens ? `${Number(t.budget_tokens).toLocaleString()} tokens` : '跟随全局/渠道';
+  }
+  // 列表分组：周期任务 / 单次任务；组内保持原始位置，不按启停或时间重新沉底
+  $: schedGroups = (() => {
+    const recurring = [];
+    const once = [];
+    for (const t of schedulesData) (Number(t.once_ts) > 0 ? once : recurring).push(t);
+    return [
+      { title: '周期任务', items: recurring },
+      { title: '单次任务', items: once },
+    ].filter((g) => g.items.length);
+  })();
   // unix 秒 → 本地时间字符串（定时任务的运行时间展示）
   function fmtTs(ts) {
     if (!ts) return '—';
@@ -264,25 +345,17 @@
     const p = (n) => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
-  /// 卡片状态：完成/失败/停用直接上卡片，不再单独堆一层「完成记录」。
   function fmtShortTs(ts) {
     const s = fmtTs(ts);
     return s === '—' ? '' : s.slice(5);
   }
   function schedState(t) {
-    const st = t.last_status || '';
-    const at = fmtShortTs(Math.max(t.last_run_ts || 0, t.last_manual_ts || 0));
-    const tail = at ? ` · ${at}` : '';
+    // 状态位只表示「当前」：启用的任务一律待运行；上次结果和时间在摘要/详情里，
+    // 不再把「上次完成/上次出错」顶成状态（2026-12-06 用户）。
     if (t.enabled === false) {
-      // 单次任务跑完会自动停用：这里显示「已完成」而不是「已停用」
-      if (t.once_ts > 0 && st === 'done') return { cls: 'done', text: `已完成${tail}` };
-      return { cls: 'off', text: '已停用' };
+      if (Number(t.once_ts) > 0 && (t.last_status || '') === 'done') return { cls: 'done', text: '已完成' };
+      return { cls: '', text: '' };
     }
-    if (st === 'done') return { cls: 'done', text: `上次完成${tail}` };
-    if (st === 'timeout') return { cls: 'warn', text: `上次超时${tail}` };
-    if (st === 'cancelled') return { cls: 'warn', text: `上次取消${tail}` };
-    if (st === 'skipped') return { cls: 'off', text: `上次跳过${tail}` };
-    if (st === 'error') return { cls: 'err', text: `上次出错${tail}` };
     return { cls: 'run', text: '待运行' };
   }
   // 组件化回归修复（审计 02）：响应式声明必须在 <script> 顶层——原先缩进在 fmtTs
@@ -302,357 +375,501 @@
           <span class="hint">{schedMsg}</span>
         </div>
         {#if schedEditor}
-          <div class="field">
-            <label>{schedEditor.isNew ? '新建定时任务' : `编辑：${schedEditor.name}`}</label>
-            <div class="sub-row">
-              <input placeholder="名称" bind:value={schedEditor.name} style="max-width:220px" />
-              <Select
-                value={schedEditor.kind || 'message'}
-                title="任务类型"
-                options={[
-                  { value: 'message', label: '固定消息' },
-                  { value: 'memory', label: '记忆提醒（回顾最近对话）' },
-                ]}
-                on:change={(e) => (schedEditor.kind = e.detail)}
-              />
-              <label class="mcp-risk-label"><input type="checkbox" bind:checked={schedEditor.enabled} /> 启用</label>
+          <div class="sched-form">
+            <div class="g-sec">
+              <div class="g-sec-title">基本信息</div>
+              <div class="g-box">
+                <div class="f-row">
+                  <span class="f-label">名称</span>
+                  <div class="f-ctrl"><input class="inp" bind:value={schedEditor.name} /></div>
+                </div>
+              </div>
             </div>
-            <div class="sub-row sched-time-row">
-              <!-- 行尾的 cron 人话预览已去掉（2026-11-12 用户：说明多余）——
-                   频率行自己的控件就是完整表达；旧格式提示由选择器内的 cp-hint 负责 -->
-              <ScheduleCronPicker bind:cron={schedEditor.cron} bind:onceTs={schedEditor.once_ts} />
-              {#if (schedEditor.kind || 'message') === 'memory'}
-                <input placeholder="回顾天数" type="number" bind:value={schedEditor.memory_days} style="max-width:110px" />
-              {/if}
+
+            <div class="g-sec">
+              <div class="g-sec-title">
+                <span>执行时间</span>
+                {#if schedEditor.enabled !== false && schedEditor.next_run_ts}<span class="sec-side">下次运行 {fmtShortTs(schedEditor.next_run_ts)}</span>{/if}
+              </div>
+              <div class="g-box">
+                <ScheduleCronPicker bind:cron={schedEditor.cron} bind:onceTs={schedEditor.once_ts} {language} />
+              </div>
             </div>
-            {#if (schedEditor.kind || 'message') === 'message'}
-              <textarea
-                class="agents-editor"
-                rows="4"
-                spellcheck="false"
-                placeholder="到点时唤醒 agent 的消息"
-                bind:value={schedEditor.message}
-              ></textarea>
-            {:else}
-              <div class="mcp-cmd">到点先检索最近 {schedEditor.memory_days || 3} 天的对话，让 agent 找出要跟进的事项</div>
-            {/if}
-            <div class="field">
-              <label>工作区选择</label>
-              <Select
-                value={schedEditor.workspace || ''}
-                title="工作区"
-                options={wsOpts}
-                on:change={(e) => (schedEditor.workspace = e.detail)}
-              />
+
+            <div class="g-sec">
+              <div class="g-sec-title">消息</div>
+              <div class="g-box">
+                <div class="g-editor">
+                  <textarea class="ta" spellcheck="false" bind:value={schedEditor.message}></textarea>
+                </div>
+              </div>
             </div>
-            <div class="field">
-              <label>模型</label>
-              <!-- 与功能桥接同款二级菜单：点渠道展开模型；值 = 配置id::模型，拆回两字段存 -->
-              <Select
-                value={schedModelCur}
-                title="执行模型：留空跟随当前激活配置；点渠道名展开后选模型"
-                options={schedModelOpts}
-                on:change={(e) => {
-                  const v = String(e.detail || '');
-                  const i = v.indexOf('::');
-                  schedEditor.config_id = i < 0 ? v : v.slice(0, i);
-                  schedEditor.model = i < 0 ? '' : v.slice(i + 2);
-                }}
-              />
-            </div>
-            <div class="sub-row">
-              <button class="btn ghost" on:click={() => (schedAdvOpen = !schedAdvOpen)}>{schedAdvOpen ? '收起高级选项' : '高级选项'}</button>
-            </div>
-            {#if schedAdvOpen}
-              <div class="sub-row">
-                <Select
-                  value={schedEditor.session_mode}
-                  title="会话模式"
-                  options={[
-                    { value: 'new', label: '每轮新会话' },
-                    { value: 'fixed', label: '固定会话' },
-                  ]}
-                  on:change={(e) => (schedEditor.session_mode = e.detail)}
-                />
+
+            <div class="g-sec">
+              <div class="g-sec-title">执行设置</div>
+              <div class="g-box">
+                <div class="f-row">
+                  <span class="f-label">工作区</span>
+                  <div class="f-ctrl">
+                    <Select
+                      value={schedEditor.workspace || ''}
+                      title="工作区"
+                      options={wsOpts}
+                      on:change={(e) => (schedEditor.workspace = e.detail)}
+                    />
+                  </div>
+                </div>
+                <div class="f-row">
+                  <span class="f-label">模型</span>
+                  <div class="f-ctrl">
+                    <!-- 与功能桥接同款二级菜单：点渠道展开模型；值 = 配置id::模型，拆回两字段存 -->
+                    <Select
+                      accentSelected
+                      value={schedModelCur}
+                      title="执行模型：留空跟随当前激活配置；点渠道名展开后选模型"
+                      options={schedModelOpts}
+                      on:change={(e) => {
+                        const v = String(e.detail || '');
+                        const i = v.indexOf('::');
+                        schedEditor.config_id = i < 0 ? v : v.slice(0, i);
+                        schedEditor.model = i < 0 ? '' : v.slice(i + 2);
+                      }}
+                    />
+                  </div>
+                </div>
+                <div class="f-row">
+                  <span class="f-label">会话模式</span>
+                  <div class="f-ctrl">
+                    <Select
+                      value={schedEditor.session_mode}
+                      title="会话模式"
+                      options={[
+                        { value: 'new', label: '每轮新会话' },
+                        { value: 'fixed', label: '固定会话' },
+                      ]}
+                      on:change={(e) => (schedEditor.session_mode = e.detail)}
+                    />
+                  </div>
+                </div>
                 {#if schedEditor.session_mode === 'fixed'}
-                  <input placeholder="会话 id" bind:value={schedEditor.session_id} style="max-width:260px" />
+                  <div class="f-row">
+                    <span class="f-label">会话 ID</span>
+                    <div class="f-ctrl"><input class="inp" bind:value={schedEditor.session_id} /></div>
+                  </div>
                 {/if}
+                <div class="f-row">
+                  <span class="f-label">审批档位</span>
+                  <div class="f-ctrl">
+                    <!-- 高危策略由档位推导——只读/自动命中审批拒绝、完全访问全免审 -->
+                    <Select
+                      value={schedEditor.approval_mode}
+                      title="审批档位"
+                      options={SCHED_MODES}
+                      on:change={(e) => (schedEditor.approval_mode = e.detail)}
+                    />
+                  </div>
+                </div>
+                <div class="f-row">
+                  <span class="f-label">超时上限</span>
+                  <div class="f-ctrl">
+                    <div class="ctrl-num">
+                      <input class="inp" type="number" min="0" bind:value={schedEditor.timeout_secs} />
+                      <span class="unit">秒</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="f-row">
+                  <span class="f-label">上下文上限</span>
+                  <div class="f-ctrl">
+                    <div class="ctrl-num">
+                      <input
+                        class="inp"
+                        type="number"
+                        min="0"
+                        bind:value={schedEditor.budget_tokens}
+                        title="本任务的上下文 token 预算。留空=跟全局设置或渠道的 context_length；要读更多历史、不想被过早裁剪就填大值。超过模型真实窗口会报错，按你渠道的量力填。"
+                      />
+                      <span class="unit">tokens</span>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div class="sub-row">
-                <!-- 高危策略不再单独选（2026-11-08 合并）：由档位推导——只读/自动命中审批拒绝、完全访问全免审 -->
-                <Select
-                  value={schedEditor.approval_mode}
-                  title="审批档位"
-                  options={SCHED_MODES}
-                  on:change={(e) => (schedEditor.approval_mode = e.detail)}
-                />
-                <input placeholder="超时（秒）" type="number" min="0" bind:value={schedEditor.timeout_secs} style="max-width:110px" />
-                <input
-                  placeholder="上下文上限"
-                  type="number"
-                  min="0"
-                  bind:value={schedEditor.budget_tokens}
-                  style="max-width:150px"
-                  title="本任务的上下文 token 预算。留空=跟全局设置或渠道的 context_length；要读更多历史、不想被过早裁剪就填大值。超过模型真实窗口会报错，按你渠道的量力填。"
-                />
-              </div>
-            {/if}
-            <div class="sub-row">
-              <button class="btn primary" on:click={saveSchedule}>保存</button>
+            </div>
+
+            <div class="form-actions">
               <button class="btn" on:click={() => (schedEditor = null)}>取消</button>
+              <button class="btn primary" on:click={saveSchedule} disabled={schedSaving}>{schedSaving ? '保存中…' : '保存'}</button>
             </div>
           </div>
         <!-- 与技能页同款：编辑器开着只留编辑器，列表让位（2026-10-05 真机实测回归：
              编辑时该任务还挂在下面） -->
         {:else if schedLoading && !schedulesData.length}
           <div class="trace-empty">加载中…</div>
-        {:else}
-          {#each schedulesData as t (t.id)}
-            {@const st = schedState(t)}
-            {@const ws = t.workspace || workspace}
-            {@const cfg = t.config_id ? schedConfigs.find((c) => c.id === t.config_id) : null}
-            <div class="sched-card" class:done={st.cls === 'done'} class:err={st.cls === 'err'} class:off={st.cls === 'off'}>
-              <div class="sched-head">
-                <span class="sched-state {st.cls}"><span class="sched-dot"></span>{st.text}</span>
-                <b class="sched-name" title={t.name}>{t.name}</b>
-                {#if t.kind === 'memory'}<span class="sched-tag">记忆 · {t.memory_days || 3} 天</span>{/if}
-                <div class="sched-actions">
-                  <button class="sched-act" disabled={runningIds[t.id]} on:click={() => runScheduleNow(t.id)} title="立即运行" aria-label="立即运行">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 5 11 7-11 7Z"/></svg>
-                  </button>
-                  <button class="sched-act" on:click={() => editSchedule(t)} title="编辑" aria-label="编辑">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
-                  </button>
-                  {#if t.last_session_id}
-                    <button class="sched-act" on:click={() => dispatch('open-session', { id: t.last_session_id })} title="去查看（上次运行的会话）" aria-label="去查看">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg>
-                    </button>
-                  {/if}
-                  <button class="sched-act del" on:click={() => deleteSchedule(t.id)} title="删除" aria-label="删除">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
-                  </button>
+        {:else if schedGroups.length}
+          <div class="sched-groups">
+            {#each schedGroups as g (g.title)}
+              <section class="g-sec">
+                <div class="g-sec-title">{g.title}</div>
+                <div class="g-box">
+                  {#each g.items as t (t.id)}
+                    {@const st = schedState(t)}
+                    {@const open = schedOpenId === t.id}
+                    {@const last = schedLastTs(t)}
+                    {@const next = Number(t.next_run_ts) || 0}
+                    <div class="s-card" class:off={t.enabled === false}>
+                      <div class="s-head">
+                        <div class="s-task">
+                          <div class="s-ico">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+                          </div>
+                          <div class="s-meta">
+                            <span class="s-name" title={t.name}>{t.name}</span>
+                            {#if last || (next && t.enabled !== false)}
+                              <div class="s-summary">
+                                {#if last}<span>上次 {fmtShortTs(last)}</span>{/if}
+                                {#if next && t.enabled !== false}<span>下次 {fmtShortTs(next)}</span>{/if}
+                              </div>
+                            {/if}
+                          </div>
+                        </div>
+                        {#if st.text}<span class="s-state {st.cls}"><span class="s-dot"></span>{st.text}</span>{/if}
+                        <div class="s-ctrl">
+                          <button
+                            class="switch"
+                            class:on={t.enabled !== false}
+                            role="switch"
+                            aria-checked={t.enabled !== false}
+                            aria-label={t.enabled !== false ? '停用' : '启用'}
+                            disabled={togglingIds[t.id]}
+                            on:click={() => toggleSchedule(t)}
+                          >
+                            <span class="knob"></span>
+                          </button>
+                          <button class="s-act" title="编辑" aria-label="编辑" on:click={() => editSchedule(t)}>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
+                          </button>
+                          <button class="s-act del" title="删除" aria-label="删除" on:click={() => deleteSchedule(t.id)}>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+                          </button>
+                          <svg
+                            class="s-caret"
+                            class:open
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            on:click={() => toggleSchedDetail(t.id)}
+                          ><path d="m6 9 6 6 6-6"/></svg>
+                        </div>
+                      </div>
+                      {#if open}
+                        <div class="s-detail">
+                          <div class="s-kv"><span class="s-k">任务内容</span><span class="s-v">{schedMessageText(t)}</span></div>
+                          <div class="s-kv"><span class="s-k">执行频率</span><span class="s-v">{t.cron_text}</span></div>
+                          <div class="s-kv"><span class="s-k">工作区</span><span class="s-v">{t.workspace ? wsLabel(t.workspace) : '跟随当前工作区'}</span></div>
+                          <div class="s-kv"><span class="s-k">执行模型</span><span class="s-v">{schedConfigText(t)}</span></div>
+                          <div class="s-kv"><span class="s-k">审批档位</span><span class="s-v">{schedModeText(t)}</span></div>
+                          <div class="s-kv"><span class="s-k">会话模式</span><span class="s-v">{schedSessionText(t)}</span></div>
+                          <div class="s-kv"><span class="s-k">超时上限</span><span class="s-v">{Number(t.timeout_secs) || 1800} 秒</span></div>
+                          <div class="s-kv"><span class="s-k">上下文上限</span><span class="s-v">{schedBudgetText(t)}</span></div>
+                          {#if t.last_error}<div class="s-kv"><span class="s-k">上次错误</span><span class="s-v">{t.last_error}</span></div>{/if}
+                        </div>
+                      {/if}
+                    </div>
+                  {/each}
                 </div>
-              </div>
-              <div class="sched-line" title={t.kind === 'memory' ? `到点回顾最近 ${t.memory_days || 3} 天的对话` : t.message}>
-                {#if t.kind === 'memory'}到点回顾最近 {t.memory_days || 3} 天的对话，找出要跟进的事项{:else}{t.message}{/if}
-              </div>
-              <div class="sched-meta">
-                <span>{t.cron_text}</span>
-                {#if ws}<span title={ws}>@ {wsLabel(ws)}</span>{/if}
-                {#if cfg || t.config_id}<span title={`用配置 ${cfg?.name || t.config_id.slice(0, 8)} 跑${t.model ? `（${t.model}）` : ''}`}>◆ {cfg?.name || t.config_id.slice(0, 8)}{t.model ? ` · ${t.model}` : ''}</span>{/if}
-                {#if t.budget_tokens}<span title={`本任务上下文上限 ${Number(t.budget_tokens).toLocaleString()} tokens`}>⛨ {Number(t.budget_tokens).toLocaleString()} tokens</span>{/if}
-                {#if t.enabled !== false && t.next_run_ts}<span class="sched-next">下次 {fmtTs(t.next_run_ts)}</span>{/if}
-              </div>
-              {#if t.last_error}
-                <div class="sched-err" title={t.last_error}>{t.last_error}</div>
-              {/if}
-            </div>
-          {/each}
+              </section>
+            {/each}
+          </div>
         {/if}
       {/if}
 
       {#if confirmModal}
         <div class="modal-backdrop" on:click={() => { const r = confirmModal.resolve; confirmModal = null; r(false); }}>
           <div class="modal confirm-modal" on:click|stopPropagation>
-            <div class="modal-head"><b>确认</b></div>
+            <div class="modal-head">
+              <b>确认删除</b>
+              <span class="flex-sp"></span>
+              <button class="btn ghost confirm-x" title="关闭" aria-label="关闭" on:click={() => { const r = confirmModal.resolve; confirmModal = null; r(false); }}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+              </button>
+            </div>
             <div class="confirm-text">{confirmModal.text}</div>
             <div class="confirm-actions">
               <button class="btn" on:click={() => { const r = confirmModal.resolve; confirmModal = null; r(false); }}>取消</button>
-              <button class="btn primary" on:click={() => { const r = confirmModal.resolve; confirmModal = null; r(true); }}>确定</button>
+              <button class="btn strong danger" on:click={() => { const r = confirmModal.resolve; confirmModal = null; r(true); }}>删除</button>
             </div>
           </div>
         </div>
       {/if}
 
 <style>
-  /* 时间行：时间选择器下方可能带一行提示（选将来日期/勾星期），把行撑高后
-     center 对齐会让旁边的「回顾天数」视觉偏下（2026-11-10 真机反馈）。
-     该行改顶部对齐，时长输入框与日期/时间框顶部对齐。 */
-  .sched-time-row {
-    align-items: flex-start;
-  }
   .confirm-modal {
-    min-width: 380px;
-    max-width: 520px;
+    width: min(420px, 92vw);
+  }
+  .confirm-modal .modal-head {
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--settings-nav-line);
+  }
+  .confirm-x {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .confirm-x svg {
+    width: 14px;
+    height: 14px;
   }
   .confirm-text {
     white-space: pre-line;
-    font-size: 14px;
-    line-height: 1.6;
-    color: var(--g6);
+    font-size: 13px;
+    line-height: 1.75;
+    color: var(--g7);
   }
   .confirm-actions {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
-    margin-top: 16px;
+    margin-top: 12px;
   }
-  .menu-empty {
-    color: var(--g5);
-    font-size: 12px;
-    padding: 8px 10px;
-  }
-  .agents-editor {
-    width: 100%;
-    box-sizing: border-box;
-    font-family: Consolas, 'Courier New', monospace;
-    font-size: 12.5px;
-    line-height: 1.7;
-    background: transparent; /* 描边无底色（2026-11-11 设置统一样式） */
-    color: var(--g7);
-    border: 1px solid var(--g3);
-    border-radius: 8px;
-    padding: 12px 14px;
-    resize: vertical;
-  }
-  .agents-editor:focus {
-    outline: none;
-    border-color: var(--g4);
-  }
-  /* 任务卡片：状态在卡片上，操作收成图标行，正文/元信息各一行 */
-  .sched-card {
+
+  /* —— 编辑表单：无标题，分区 + 大框，左侧标题、右侧等宽控件 —— */
+  .sched-form {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    border: 1px solid var(--g3);
-    border-radius: 10px;
-    padding: 10px 12px;
+    gap: 14px;
+    margin-top: 0;
   }
-  .sched-card.done {
-    border-color: color-mix(in srgb, var(--tint-green-fg) 30%, var(--g3));
-  }
-  .sched-card.err {
-    border-color: color-mix(in srgb, var(--tint-red-fg) 35%, var(--g3));
-  }
-  .sched-card.off {
-    opacity: 0.82;
-  }
-  .sched-head {
+  .g-sec { display: flex; flex-direction: column; gap: 8px; }
+  .g-sec-title {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--g6);
+  }
+  .sec-side {
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--g5);
+  }
+  .g-box {
+    border: 1.5px solid var(--g3);
+    border-radius: 10px;
+    padding: 0 12px;
+    background: transparent;
+  }
+  .f-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 0;
+  }
+  .f-row + .f-row { border-top: 1px solid var(--settings-nav-line); }
+  .f-label {
+    flex: none;
+    width: 72px;
+    font-size: 13px;
+    color: var(--g7);
+  }
+  .f-ctrl {
+    flex: none;
+    width: 200px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
     gap: 8px;
+  }
+  .f-ctrl :global(.csel-label) {
+    flex: 1;
+    text-align: center;
+  }
+  .inp {
+    width: 100%;
+    height: 32px;
+    box-sizing: border-box;
+    padding: 0 10px;
+    border: 1.5px solid var(--g3);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--g7);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: center;
+    outline: none;
+  }
+  .inp::placeholder { color: var(--g5); }
+  .inp:focus { border-color: var(--g5); }
+  .ctrl-num { display: flex; align-items: center; gap: 8px; width: 100%; }
+  .ctrl-num .inp { flex: 1; width: auto; min-width: 0; }
+  .ctrl-num .unit {
+    flex: none;
+    width: 40px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--g5);
+  }
+  .g-editor { padding: 10px 0 12px; }
+  .ta {
+    display: block;
+    width: 100%;
+    height: 120px;
+    resize: vertical;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--g6);
+    font: 12.5px/1.7 Consolas, 'Courier New', monospace;
+    outline: none;
+  }
+  .ta::placeholder { color: var(--g5); }
+  .form-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 2px;
+    padding-top: 4px;
+  }
+
+  /* —— 列表：图标 + 标题 / 中间状态 / 右侧操作 —— */
+  .sched-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  /* 首个分组贴近「新建任务」，和插件页的首块对齐（父级 settings-content 有 20px flex gap） */
+  .sub-row + .sched-groups {
+    margin-top: -10px;
+  }
+  .s-card { padding: 9px 0; }
+  .s-card + .s-card { border-top: 1px solid var(--settings-nav-line); }
+  .s-card.off .s-name,
+  .s-card.off .s-summary,
+  .s-card.off .s-ico { opacity: 0.65; }
+  .s-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: 14px;
     min-width: 0;
   }
-  .sched-state {
+  .s-task { grid-column: 1; display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .s-ico {
+    width: 34px;
+    height: 34px;
     flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: 9px;
+    background: var(--veil);
+    color: var(--g6);
+  }
+  .s-ico svg { width: 18px; height: 18px; }
+  .s-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .s-name {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--g7);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .s-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 10px;
+    font-size: 11.5px;
+    color: var(--g5);
+  }
+  .s-state {
+    grid-column: 2;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 2px 8px;
-    border-radius: 999px;
+    justify-self: center;
     font-size: 11px;
     line-height: 1.4;
     white-space: nowrap;
   }
-  .sched-state.done {
-    color: var(--tint-green-fg);
-    background: var(--tint-green-bg);
-  }
-  .sched-state.err {
-    color: var(--tint-red-fg);
-    background: var(--tint-red-bg);
-  }
-  .sched-state.warn {
-    color: var(--tint-orange-fg);
-    background: var(--tint-orange-bg);
-  }
-  .sched-state.off {
-    color: var(--g5);
-    background: var(--g2);
-  }
-  .sched-state.run {
-    color: var(--brand-text);
-    background: color-mix(in srgb, var(--brand) 12%, transparent);
-  }
-  .sched-dot {
+  .s-state.run { color: var(--g7); }
+  .s-state.done { color: var(--tint-green-fg); }
+  .s-state.warn { color: var(--tint-orange-fg); }
+  .s-state.err { color: var(--tint-red-fg); }
+  .s-state.off { color: var(--g5); }
+  .s-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: currentColor;
-    flex: none;
+    animation: s-breathe 2.2s ease-in-out infinite;
   }
-  .sched-name {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--g7);
+  @keyframes s-breathe {
+    0%, 100% { opacity: 0.5; transform: scale(0.85); }
+    50% { opacity: 1; transform: scale(1.15); }
   }
-  .sched-tag {
-    flex: none;
-    font-size: 11px;
-    color: var(--g5);
-  }
-  .sched-actions {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    margin-left: auto;
-  }
-  .sched-act {
+  .s-ctrl { grid-column: 3; display: flex; align-items: center; justify-self: end; gap: 4px; }
+  .s-act {
     display: grid;
     place-items: center;
-    width: 28px;
-    height: 28px;
+    width: 26px;
+    height: 26px;
     padding: 0;
     border: 0;
-    border-radius: 7px;
+    border-radius: 6px;
     background: transparent;
     color: var(--g5);
     cursor: pointer;
   }
-  .sched-act svg {
-    width: 15px;
-    height: 15px;
+  .s-act svg { width: 14px; height: 14px; }
+  .s-act:hover { background: transparent; color: var(--g7); }
+  .s-act.del { color: var(--tint-red-fg); }
+  .s-act.del:hover { background: transparent; color: var(--tint-red-fg); }
+  .s-caret {
+    width: 13px;
+    height: 13px;
+    flex: none;
+    color: var(--g5);
+    cursor: pointer;
+    transition: transform 0.12s;
   }
-  .sched-act:hover {
-    background: var(--g2);
-    color: var(--g7);
+  .s-caret.open { transform: rotate(180deg); }
+  .s-detail {
+    margin-top: 10px;
+    padding-top: 2px;
+    border-top: 1px solid var(--settings-nav-line);
   }
-  .sched-act:disabled {
-    opacity: 0.45;
-    cursor: default;
-    background: transparent;
-  }
-  .sched-act.del:hover {
-    background: var(--tint-red-bg);
-    color: var(--tint-red-fg);
-  }
-  .sched-line {
-    font-size: 12px;
-    color: var(--g6);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .sched-meta {
+  .s-kv {
     display: flex;
-    flex-wrap: wrap;
-    gap: 3px 10px;
-    font-size: 11px;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 24px;
+    padding: 7px 0;
+  }
+  .s-kv + .s-kv { border-top: 1px solid var(--settings-nav-line); }
+  .s-k {
+    flex: none;
+    width: 72px;
+    font-size: 13px;
     color: var(--g5);
   }
-  .sched-meta .sched-next {
+  .s-v {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
     color: var(--g6);
-  }
-  .sched-err {
-    font-size: 11.5px;
-    color: var(--tint-red-fg);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .mcp-cmd {
-    font-family: Consolas, monospace;
-    font-size: 11px;
-    color: var(--g5);
-    margin: 6px 0;
-    word-break: break-all;
-  }
-  .mcp-risk-label {
-    font-size: 12px;
-    color: var(--g6);
+    text-align: right;
+    overflow-wrap: anywhere;
   }
 </style>

@@ -72,14 +72,14 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    background: #141210;
-    color: #d9d5cd;
+    background: #141414;
+    color: #d9d9d9;
     border-top: 1px solid var(--g3);
     font-family: Consolas, 'Cascadia Mono', monospace;
     font-size: 12.5px;
   }
   :global(body.has-wallpaper) .term-panel {
-    background: color-mix(in srgb, #141210 82%, transparent);
+    background: color-mix(in srgb, #141414 82%, transparent);
   }
   .term-resize {
     position: absolute;
@@ -101,15 +101,15 @@
     padding: 6px 12px;
     background: rgba(255, 255, 255, 0.04);
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    color: #8a8478;
+    color: #8a8a8a;
   }
   .term-title {
     font-weight: 650;
-    color: #d9d5cd;
+    color: #d9d9d9;
   }
   .term-hint {
     font-size: 11px;
-    color: #6e695f;
+    color: #6e6e6e;
   }
   .term-sp {
     flex: 1;
@@ -118,7 +118,7 @@
   .term-close {
     background: transparent;
     border: none;
-    color: #8a8478;
+    color: #8a8a8a;
     cursor: pointer;
     font-size: 12px;
     padding: 2px 6px;
@@ -126,7 +126,7 @@
   }
   .term-clear:hover,
   .term-close:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: transparent;
     color: #f3f1ec;
   }
   .term-close {
@@ -142,10 +142,10 @@
   .term-line {
     white-space: pre-wrap;
     word-break: break-all;
-    color: #d9d5cd;
+    color: #d9d9d9;
   }
   .term-line.dim {
-    color: #6e695f;
+    color: #6e6e6e;
   }
   .term-block.err .term-text {
     color: #ff9b9b;
@@ -173,7 +173,7 @@
     background: transparent;
     border: none;
     outline: none;
-    color: #d9d5cd;
+    color: #d9d9d9;
     font-family: inherit;
     font-size: 12.5px;
   }

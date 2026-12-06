@@ -54,8 +54,8 @@ const KNOWN_TOOLS: &[&str] = &[
     "edit_file", "shell", "git",
     // 浏览器内核：统一 browser 工具（method 判别；逐方法分级见 evaluate_risk）
     "browser",
-    // 子代理派发（核心循环拦截，实现见 server/subagent.rs）
-    "subagent_spawn",
+    // 子代理派发/停止（核心循环拦截，实现见 server/subagent.rs）
+    "subagent_spawn", "subagent_stop",
     // 2026-10-03 agent 自改设置（get/set；分级与红线见 risk_settings / red_line_hold）
     "settings",
     // 2026-10-03 操作本应用界面（开/关侧栏面板标签；无持久副作用）
@@ -197,6 +197,10 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
     // 未确认/禁用/未知 → Dangerous（总架构 §7 tool poisoning 防线）；确认后 Normal/Dangerous。
     if let Some(rest) = tool_name.strip_prefix(crate::plugin::wasm::PREFIX) {
         return match crate::plugin::wasm::risk_for(tool_name) {
+            Some(2) if crate::plugin::wasm::is_elevated(tool_name) => (
+                RiskLevel::Dangerous,
+                format!("WASM 插件工具（可写文件/执行命令）: {rest}"),
+            ),
             Some(2) => (RiskLevel::Dangerous, format!("WASM 插件工具（加载失败/未知）: {rest}")),
             Some(_) => (RiskLevel::Normal, format!("WASM 插件工具（本地可信目录）: {rest}")),
             None => (RiskLevel::Dangerous, format!("未知 WASM 插件工具: {tool_name}")),
@@ -297,6 +301,8 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
         // 子代理派发：自身只发起一次独立会话（花销与隔离由服务层并发度/审批策略管），
         // 按常规处理；子代理自己那轮的工具有它自己的审批门（无人值守默认拒绝高危）
         "subagent_spawn" => (RiskLevel::Normal, "派发子代理任务".into()),
+        // 停止子代理：只取消本次任务派出的子代理，无持久副作用，恒定 Safe
+        "subagent_stop" => (RiskLevel::Safe, "停止子代理".into()),
 
         // 2026-10-03 agent 自改设置：get 只读；set 按补丁键分级（红线键见 SETTINGS_REDLINE_KEYS）
         "settings" => risk_settings(args),

@@ -284,72 +284,79 @@
 </script>
 
 {#if tab === 'data'}
-  <div class="data-card">
-    <div class="path-field">
-      <label for="install-dir">安装目录</label>
-      <div class="path-input">
+  <div class="group-label">数据目录</div>
+  <div class="list-box">
+    <div class="data-row">
+      <label class="data-k" for="install-dir">安装目录</label>
+      <div class="path-ctl">
         <input id="install-dir" bind:value={installInput} spellcheck="false" placeholder="D:\Pawch Agent" />
         <button class="icon-btn" title="选择目录" aria-label="选择目录" on:click={() => pick('install')}>
-          <svg class="ic" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.6l2 2h8.4A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5v-10z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg>
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.6l2 2h8.4A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5v-10z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg>
         </button>
         <button class="icon-btn" title="打开目录" aria-label="打开目录" on:click={() => openDir('install')}>
-          <svg class="ic" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg>
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg>
         </button>
       </div>
     </div>
 
-    <div class="path-field">
-      <label for="data-dir">数据目录</label>
-      <div class="path-input">
+    <div class="data-row">
+      <label class="data-k" for="data-dir">数据目录</label>
+      <div class="path-ctl">
         <input id="data-dir" bind:value={dataInput} spellcheck="false" placeholder="D:\pawch-data" />
         <button class="icon-btn" title="选择目录" aria-label="选择目录" on:click={() => pick('data')}>
-          <svg class="ic" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.6l2 2h8.4A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5v-10z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg>
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.6l2 2h8.4A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5v-10z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg>
         </button>
         <button class="icon-btn" title="打开目录" aria-label="打开目录" on:click={() => openDir('data')}>
-          <svg class="ic" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg>
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg>
         </button>
       </div>
     </div>
 
-    {#if info && info.pointer_exists === false}
-      <div class="pointer-warn">
-        未找到数据目录指针（可能被误删）。如果数据在别的目录，先
-        <button class="link-btn" on:click={adoptExisting}>使用已有数据目录</button>
-        切换过去。
-      </div>
-    {/if}
-
-    <div class="data-actions">
-      <button class="btn primary" disabled={!canMigrate} on:click={doMigrate}>
+    <div class="data-row">
+      <span class="size-note">
+        {#if info}数据 {fmtBytes(info.data_bytes)} · 缓存 {fmtBytes(info.cache_bytes)}{:else}正在读取目录信息…{/if}
+      </span>
+      <button class="btn" disabled={!canMigrate} on:click={doMigrate}>
         {busy === 'migrate' ? '迁移中…' : '迁移'}
       </button>
-      {#if info}
-        <span class="size-note">数据 {fmtBytes(info.data_bytes)} · 缓存 {fmtBytes(info.cache_bytes)}</span>
-      {/if}
     </div>
-    {#if busy === 'migrate'}
-      <div class="param-hint">正在复制目录，完成后会自动重启后端…</div>
-    {/if}
   </div>
 
-  <div class="data-card">
-    <div class="field-title">导出 / 导入</div>
-    <div class="data-actions">
-      <button class="btn" disabled={!!busy} on:click={doExport}>
-        {busy === 'export' ? '导出中…' : '导出数据 zip'}
-      </button>
-      <button class="btn" disabled={!!busy} on:click={doImport}>
-        {busy === 'import' ? `导入中… ${pct}%` : '从 zip 导入'}
-      </button>
+  {#if busy === 'migrate'}
+    <div class="param-hint">正在复制目录，完成后会自动重启后端…</div>
+  {/if}
+
+  {#if info && info.pointer_exists === false}
+    <div class="pointer-warn">
+      未找到数据目录指针（可能被误删）。如果数据在别的目录，先
+      <button class="link-btn" on:click={adoptExisting}>使用已有数据目录</button>
+      切换过去。
+    </div>
+  {/if}
+
+  <div class="group-label">数据备份</div>
+  <div class="list-box">
+    <div class="data-row">
+      <span class="data-k">备份操作</span>
+      <div class="data-actions">
+        <button class="btn" disabled={!!busy} on:click={doExport}>
+          {busy === 'export' ? '导出中…' : '导出数据 zip'}
+        </button>
+        <button class="btn" disabled={!!busy} on:click={doImport}>
+          {busy === 'import' ? `导入中… ${pct}%` : '从 zip 导入'}
+        </button>
+      </div>
     </div>
     {#if busy === 'import'}
-      <div class="prog"><div class="prog-fill" style={`width:${pct}%`}></div></div>
-      <div class="param-hint">
-        已解压 {fmtBytes(progress?.bytes || 0)} / {fmtBytes(progress?.total_bytes || 0)}（{progress?.files || 0} / {progress?.total_files || 0} 个文件）
+      <div class="data-progress">
+        <div class="prog"><div class="prog-fill" style={`width:${pct}%`}></div></div>
+        <div class="param-hint">
+          已解压 {fmtBytes(progress?.bytes || 0)} / {fmtBytes(progress?.total_bytes || 0)}（{progress?.files || 0} / {progress?.total_files || 0} 个文件）
+        </div>
       </div>
     {/if}
-    <div class="param-hint">跨版本备份：先导入备份再升级；先升级再导出备份。</div>
   </div>
+  <div class="param-hint">跨版本备份：先导入备份再升级；先升级再导出备份。</div>
 
   {#if msg}<div class="data-msg">{msg}</div>{/if}
   {#if err}<div class="data-err">{err}</div>{/if}
@@ -357,18 +364,34 @@
   {#if cleanup}
     <div class="modal-backdrop" on:click|self={() => finishCleanup(false)}>
       <div class="modal cleanup-modal" on:click|stopPropagation>
-        <div class="modal-head"><b>{cleanup.kind === 'import' ? '导入完成' : '迁移完成'}</b></div>
-        <div class="cleanup-text">
-          {cleanup.kind === 'import' ? '旧数据已备份到：' : '旧目录：'}
-          {#if cleanup.install}<div class="old-path">旧安装目录：{cleanup.install}</div>{/if}
-          {#if cleanup.data}
-            <div class="old-path">{cleanup.kind === 'import' ? '旧数据备份：' : '旧数据目录：'}{cleanup.data}</div>
-          {/if}
-          <div class="cleanup-note">点「删除」会立刻删；正被程序占用的文件会在应用自动重启后删掉。</div>
+        <div class="modal-head">
+          <b>{cleanup.kind === 'import' ? '导入完成' : '迁移完成'}</b>
+          <span class="flex-sp"></span>
+          <button class="btn ghost cleanup-x" title="关闭" aria-label="关闭" on:click={() => finishCleanup(false)}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
         </div>
+        <div class="cleanup-text">
+          {cleanup.kind === 'import' ? '旧数据已备份到以下位置。' : '旧目录已不再使用。'}
+        </div>
+        <div class="cleanup-list">
+          {#if cleanup.install}
+            <div class="cleanup-row">
+              <span class="cleanup-k">旧安装目录</span>
+              <span class="cleanup-v">{cleanup.install}</span>
+            </div>
+          {/if}
+          {#if cleanup.data}
+            <div class="cleanup-row">
+              <span class="cleanup-k">{cleanup.kind === 'import' ? '旧数据备份' : '旧数据目录'}</span>
+              <span class="cleanup-v">{cleanup.data}</span>
+            </div>
+          {/if}
+        </div>
+        <div class="cleanup-note">点「删除旧数据」会立刻删；正被程序占用的文件会在应用自动重启后删掉。</div>
         <div class="cleanup-actions">
-          <button class="btn" on:click={() => finishCleanup(false)}>我自己删</button>
-          <button class="btn primary" on:click={() => finishCleanup(true)}>删除</button>
+          <button class="btn" on:click={() => finishCleanup(false)}>保留</button>
+          <button class="btn danger" on:click={() => finishCleanup(true)}>删除旧数据</button>
         </div>
       </div>
     </div>
@@ -376,80 +399,85 @@
 {/if}
 
 <style>
-  .data-card {
-    padding: 14px 16px;
-    margin-bottom: 14px;
-    /* 不描边（2026-11-12 用户：页面只加目录行两个框，别的不框） */
-  }
-  .path-field {
-    margin-bottom: 12px;
-  }
-  .path-field label {
-    display: block;
-    font-size: 13px;
-    color: var(--g5);
-    margin-bottom: 6px;
-  }
-  .path-input {
-    /* 行级框（2026-11-12 用户标注）：一行一个框，输入框+两个图标一起框住，
-       图标不单独带框；数值=技能页 plug-row 同款（1.5px --g3、圆角 10px） */
+  .data-row {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 9px 12px;
-    border: 1.5px solid var(--g3);
-    border-radius: 10px;
-    background: transparent;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    min-width: 0;
   }
-  .path-input input {
+  .data-k {
+    flex: none;
+    width: 64px;
+    font-size: 13px;
+    color: var(--g7);
+  }
+  .path-ctl {
     flex: 1;
     min-width: 0;
-    height: 24px;
-    padding: 0 4px;
-    font-size: 13px;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 3px 0 10px;
+    border: 1.5px solid var(--g3);
+    border-radius: 7px;
+  }
+  /* 浅色下 --g3 几乎和白底融在一起；但也不能用纯黑（2026-12-06 用户：描边不能太深）。
+     用设置页分隔线那档灰，和旁边的分隔线同色。 */
+  :global([data-theme='light']) .path-ctl {
+    border-color: var(--settings-nav-line);
+  }
+  .path-ctl input {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    padding: 0;
+    font-size: 12.5px;
     color: var(--g6);
     background: transparent;
     border: none;
     outline: none;
   }
   .icon-btn {
-    width: 30px;
-    height: 30px;
+    width: 28px;
+    height: 28px;
     flex: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 15px;
     color: var(--g5);
     background: transparent;
     border: none;
-    border-radius: 8px;
+    border-radius: 6px;
     cursor: pointer;
   }
   .icon-btn .ic {
     display: block;
+    width: 15px;
+    height: 15px;
   }
   .icon-btn:hover {
-    /* 无框：hover 只提亮（品牌橙不进设置弹窗，v2 口径） */
     color: var(--g7);
-  }
-  .field-title {
-    font-size: 13px;
-    color: var(--g5);
-    margin-bottom: 10px;
   }
   .data-actions {
     display: flex;
     align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
+    gap: 8px;
+    flex: none;
   }
   .size-note {
+    flex: 1;
+    min-width: 0;
     font-size: 12px;
     color: var(--g4);
   }
+  .data-progress {
+    padding: 10px 12px;
+  }
   .prog {
-    margin-top: 10px;
+    margin: 0;
     height: 6px;
     border-radius: 4px;
     background: var(--g2);
@@ -474,32 +502,77 @@
     color: var(--danger, #d9534f);
     overflow-wrap: anywhere;
   }
+  /* 导入/迁移完成弹窗（2026-12-06）：与确认弹窗同款头部（标题 + 描边叉号），
+     路径用大框列表 + 行间分隔线，动作 = 保留 / 红「删除旧数据」。 */
   .cleanup-modal {
-    min-width: 420px;
-    max-width: 560px;
+    width: min(560px, 92vw);
+  }
+  .cleanup-modal .modal-head {
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--settings-nav-line);
+  }
+  .cleanup-x {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .cleanup-x svg {
+    width: 14px;
+    height: 14px;
   }
   .cleanup-text {
-    font-size: 13.5px;
+    font-size: 13px;
     line-height: 1.7;
-    color: var(--g6);
+    color: var(--g7);
   }
-  .old-path {
-    margin-top: 6px;
-    padding: 6px 8px;
-    border-radius: 6px;
-    background: var(--g2);
+  .cleanup-list {
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 10px;
+  }
+  .cleanup-row {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 9px 12px;
+    position: relative;
+  }
+  .cleanup-row + .cleanup-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    height: 1px;
+    background: var(--settings-nav-line);
+  }
+  .cleanup-k {
+    flex: none;
+    width: 76px;
+    font-size: 13px;
+    color: var(--g7);
+  }
+  .cleanup-v {
+    flex: 1;
+    min-width: 0;
+    font-family: Consolas, monospace;
+    font-size: 12.5px;
+    color: var(--g7);
     overflow-wrap: anywhere;
   }
   .cleanup-note {
-    margin-top: 10px;
     font-size: 12px;
-    color: var(--g4);
+    line-height: 1.6;
+    color: var(--g5);
   }
   .cleanup-actions {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
-    margin-top: 16px;
+    margin-top: 4px;
   }
   .pointer-warn {
     margin-top: 10px;

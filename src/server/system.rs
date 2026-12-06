@@ -4,7 +4,15 @@ use super::*;
 
 /// GET /api/skills —— 技能列表（项目级 + 全局，含全文供编辑器回显）
 pub(super) async fn list_skills() -> Json<Value> {
-    Json(json!({ "skills": crate::skills::list_ui() })) // list_ui：带启用位（设置页行内 switch）
+    // roots：设置页底部要标技能目录（项目 / 全局 / 内置）——运行时按数据目录/安装目录解析
+    let roots: Vec<Value> = crate::skills::roots()
+        .into_iter()
+        .map(|(p, source)| json!({ "path": p.display().to_string(), "source": source }))
+        .collect();
+    Json(json!({
+        "skills": crate::skills::list_ui(),
+        "roots": roots,
+    })) // list_ui：带启用位（设置页行内 switch）
 }
 
 #[derive(Deserialize)]
@@ -12,6 +20,8 @@ pub struct SkillReq {
     /// "save" | "delete" | "read" | "toggle"
     pub action: String,
     pub name: Option<String>,
+    /// save：编辑时的原技能名（改名用；空=不改名/新建）
+    pub original_name: Option<String>,
     pub description: Option<String>,
     pub content: Option<String>,
     /// toggle：目标启用位（true=启用 / false=停用）
@@ -27,9 +37,30 @@ pub(super) async fn post_skills(
     match req.action.as_str() {
         "save" => {
             let name = req.name.clone().unwrap_or_default();
-            match crate::skills::save(&name, req.description.as_deref().unwrap_or(""), req.content.as_deref().unwrap_or(""))
+            let original = req.original_name.clone().unwrap_or_default().trim().to_string();
+            let renamed = if original.is_empty() || original == name { None } else { Some(original) };
+            match crate::skills::save_as(&name, renamed.as_deref(), req.description.as_deref().unwrap_or(""), req.content.as_deref().unwrap_or(""))
             {
-                Ok(dir) => Ok(Json(json!({ "ok": true, "dir": dir }))),
+                Ok(dir) => {
+                    // 改名时把停用名单里的旧名换成新名（启用状态跟着技能走）
+                    if let Some(old) = renamed {
+                        let now = {
+                            let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
+                            let was_disabled = s.disabled_skills.iter().any(|n| n == &old);
+                            s.disabled_skills.retain(|n| n != &old && n != &name);
+                            if was_disabled {
+                                s.disabled_skills.push(name.clone());
+                            }
+                            if let Err(e) = s.save() {
+                                return Err(err(e.to_string()));
+                            }
+                            s.disabled_skills.clone()
+                        };
+                        crate::skills::set_disabled(&now);
+                    }
+                    Ok(Json(json!({ "ok": true, "dir": dir })))
+                }
                 Err(e) => Err(err(e)),
             }
         }

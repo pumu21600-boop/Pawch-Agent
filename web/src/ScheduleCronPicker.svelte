@@ -9,6 +9,7 @@
 
   export let cron = '';
   export let onceTs = 0;
+  export let language = 'zh';
   const dispatch = createEventDispatcher();
 
   let mode = 'daily'; // once | daily | weekly | interval | monthly | legacy（仅兜底，不在选项里）
@@ -20,21 +21,22 @@
   let monthDay = 1;
 
   const MODES = [
-    { value: 'once', label: '单次', hint: '跑一次就停' },
+    { value: 'once', label: '单次' },
     { value: 'daily', label: '每天' },
     { value: 'weekly', label: '每周' },
     { value: 'interval', label: '每 N 分钟' },
     { value: 'monthly', label: '每月' },
   ];
   const WD = [
-    { v: 1, l: '一' },
-    { v: 2, l: '二' },
-    { v: 3, l: '三' },
-    { v: 4, l: '四' },
-    { v: 5, l: '五' },
-    { v: 6, l: '六' },
-    { v: 0, l: '日' },
+    { v: 1, l: '一', en: 'Mon' },
+    { v: 2, l: '二', en: 'Tue' },
+    { v: 3, l: '三', en: 'Wed' },
+    { v: 4, l: '四', en: 'Thu' },
+    { v: 5, l: '五', en: 'Fri' },
+    { v: 6, l: '六', en: 'Sat' },
+    { v: 0, l: '日', en: 'Sun' },
   ];
+  $: wdLabel = (w) => (language === 'en' ? w.en : w.l);
   // 注意分钟必须有捕获组——buildCron 依赖 m[2]，丢了就是 NaN
   const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -166,30 +168,61 @@
 
 <div class="cron-picker">
   <div class="cp-row">
-    <Select bind:value={mode} title="重复频率" options={MODES} on:change={emit} />
-    {#if mode === 'once'}
-      <input type="date" bind:value={onceDate} on:input={emit} />
-      <input type="time" bind:value={onceTime} on:input={emit} />
-    {:else if mode === 'daily'}
-      <input type="time" bind:value={time} on:input={emit} />
-    {:else if mode === 'weekly'}
-      <div class="wd-row">
-        {#each WD as w (w.v)}
-          <button type="button" class="wd" class:on={weekdays.includes(w.v)} on:click={() => toggleWd(w.v)}>{w.l}</button>
-        {/each}
-      </div>
-      <input type="time" bind:value={time} on:input={emit} />
-    {:else if mode === 'interval'}
-      <span class="lab">每</span>
-      <input type="number" min="1" max="59" bind:value={intervalMin} on:input={emit} class="cp-num" />
-      <span class="lab">分钟</span>
-    {:else if mode === 'monthly'}
-      <span class="lab">每月</span>
-      <input type="number" min="1" max="31" bind:value={monthDay} on:input={emit} class="cp-num" />
-      <span class="lab">日</span>
-      <input type="time" bind:value={time} on:input={emit} />
-    {/if}
+    <span class="cp-label">频率</span>
+    <div class="cp-ctrl">
+      <Select bind:value={mode} title="重复频率" options={MODES} on:change={emit} />
+    </div>
   </div>
+  {#if mode === 'once'}
+    <div class="cp-row">
+      <span class="cp-label">日期</span>
+      <div class="cp-ctrl"><input type="date" bind:value={onceDate} on:input={emit} /></div>
+    </div>
+    <div class="cp-row">
+      <span class="cp-label">时间</span>
+      <div class="cp-ctrl"><input type="time" bind:value={onceTime} on:input={emit} /></div>
+    </div>
+  {:else if mode === 'daily'}
+    <div class="cp-row">
+      <span class="cp-label">时间</span>
+      <div class="cp-ctrl"><input type="time" bind:value={time} on:input={emit} /></div>
+    </div>
+  {:else if mode === 'weekly'}
+    <div class="cp-row">
+      <span class="cp-label">时间</span>
+      <div class="cp-ctrl"><input type="time" bind:value={time} on:input={emit} /></div>
+    </div>
+    <div class="cp-row">
+      <span class="cp-label">星期</span>
+      <div class="cp-ctrl">
+        <div class="wd-row">
+          {#each WD as w (w.v)}
+            <button type="button" class="wd" class:on={weekdays.includes(w.v)} on:click={() => toggleWd(w.v)}>{wdLabel(w)}</button>
+          {/each}
+        </div>
+      </div>
+    </div>
+  {:else if mode === 'interval'}
+    <div class="cp-row">
+      <span class="cp-label">间隔</span>
+      <div class="cp-ctrl">
+        <input type="number" min="1" max="59" bind:value={intervalMin} on:input={emit} class="cp-num" />
+        <span class="lab">分钟</span>
+      </div>
+    </div>
+  {:else if mode === 'monthly'}
+    <div class="cp-row">
+      <span class="cp-label">日期</span>
+      <div class="cp-ctrl">
+        <input type="number" min="1" max="31" bind:value={monthDay} on:input={emit} class="cp-num" />
+        <span class="lab">日</span>
+      </div>
+    </div>
+    <div class="cp-row">
+      <span class="cp-label">时间</span>
+      <div class="cp-ctrl"><input type="time" bind:value={time} on:input={emit} /></div>
+    </div>
+  {/if}
   {#if mode === 'legacy'}
     <div class="cp-hint">这条任务的时间是旧格式（见下方人话），重新选择后会覆盖它</div>
   {:else if mode === 'once' && !onceEpochVal}
@@ -206,43 +239,92 @@
 </div>
 
 <style>
+  .cron-picker { width: 100%; }
+  /* 频率 / 日期 / 时间 / 星期 逐行排，行间横分隔线 */
   .cp-row {
     display: flex;
-    gap: 10px;
     align-items: center;
-    flex-wrap: wrap;
-    flex: 1 1 auto;
-    min-width: 0;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 0;
   }
-  .cron-picker :global(.csel-wrap) {
-    width: 150px;
+  .cp-row + .cp-row {
+    border-top: 1px solid var(--settings-nav-line);
+  }
+  .cp-label {
     flex: none;
+    width: 72px;
+    font-size: 13px;
+    color: var(--g7);
   }
+  .cp-ctrl {
+    flex: none;
+    width: 200px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .cp-ctrl :global(.csel-wrap) { width: 100%; flex: none; }
+  .cp-ctrl :global(.csel-label) { flex: 1; text-align: center; }
   .lab {
     color: var(--g6);
-    font-size: 13px;
+    font-size: 12.5px;
     white-space: nowrap;
   }
   .cp-num {
-    max-width: 90px;
+    flex: 1;
+    min-width: 0;
+    max-width: none;
+    height: 32px;
+    box-sizing: border-box;
+    padding: 0 6px;
+    border: 1.5px solid var(--g3);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--g7);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: center;
+    outline: none;
   }
+  .cp-num:focus { border-color: var(--g5); }
+  /* 原生时间/日期框：透明底 + 和其他输入框一致的描边，不显示系统实色底 */
   input[type='time'],
   input[type='date'] {
-    max-width: 150px;
+    width: 100%;
+    max-width: none;
+    height: 32px;
+    box-sizing: border-box;
+    padding: 0 8px;
+    border: 1.5px solid var(--g3);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--g7);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: center;
+    outline: none;
   }
+  input[type='time']:focus,
+  input[type='date']:focus { border-color: var(--g5); }
   .wd-row {
     display: flex;
     gap: 4px;
+    width: 100%;
   }
   .wd {
-    min-width: 30px;
-    padding: 5px 7px;
+    flex: 1;
+    min-width: 0;
+    padding: 5px 0;
     border-radius: 7px;
     border: 1px solid var(--g3);
     background: var(--g1);
     color: var(--g6);
     font-size: 12.5px;
     font-family: inherit;
+    text-align: center;
     cursor: pointer;
   }
   .wd:hover {
@@ -254,7 +336,7 @@
     font-weight: 600;
   }
   .cp-hint {
-    margin-top: 4px;
+    margin: 4px 0 10px;
     color: var(--tint-orange-fg);
     font-size: 12px;
   }

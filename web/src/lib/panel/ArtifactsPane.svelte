@@ -1,7 +1,10 @@
 <script>
   // 右侧面板「产物」标签（2026-11-14 阶段 A 第一片，自 App.svelte 逐字平移）。
-  // 数据与动作留根：文件清单/选中态由根加载与持有，这里只渲染 + 上行事件。
+  // 数据与动作留根：文件清单/选中态/预览缓存在根，这里只渲染 + 上行事件。
+  // 2026-12-06：改成时间线同款「大框 + 条目分隔线」，行可展开内联预览。
   import { createEventDispatcher } from 'svelte';
+  import PreviewPane from './PreviewPane.svelte';
+  import { previewKind } from './preview.js';
   const dispatch = createEventDispatcher();
 
   export let loading = false;
@@ -9,6 +12,7 @@
   export let note = ''; // 空态文案（读取失败/无产物原因）
   export let backfilled = false; // 旧会话回溯提示
   export let selPath = ''; // 选中行（选中态归根：右键菜单动作要拿它）
+  export let previewCache = {}; // 根上的 rpPreviewCache（展开时读同一份缓存）
 
   // 渲染上限：账本里躺几千条时逐行 <button> 会拖死右栏。噪声路径（venv 等）已在
   // 后端账本侧过滤，这里兜底正当的大批量产物：只渲染最新 400 条，头上给一句总数。
@@ -16,6 +20,22 @@
   const RP_MAX_RENDER = 400;
   $: shown = files.length > RP_MAX_RENDER ? files.slice(-RP_MAX_RENDER) : files;
   $: overflow = files.length - shown.length;
+
+  let expanded = '';
+  // 切会话/产物刷新后，展开的那条可能已经不在了
+  $: if (expanded && !shown.some((f) => f.path === expanded)) expanded = '';
+  const TALL_KINDS = ['image', 'pdf', 'docx', 'xlsx', 'pptx', 'media'];
+
+  function toggle(path) {
+    dispatch('select', path);
+    if (expanded === path) {
+      expanded = '';
+      return;
+    }
+    expanded = path;
+    // 预览内容由根加载（复用文件预览的同一份缓存，不在面板里另拉一份）
+    dispatch('expandpreview', path);
+  }
 
   function rowContext(e, path) {
     // 拦下冒泡：根上的微调右键（onMicroContext）不能再抢这个事件
@@ -37,24 +57,34 @@
   {#if overflow > 0}
     <div class="rp-note">共 {files.length} 个产物，只显示最新 {shown.length} 个</div>
   {/if}
-  {#each shown as f (f.path)}
-    <!-- 单击只选中、双击才预览、右键出菜单（2026-11-12 用户：和项目文件树同款交互） -->
-    <button
-      class="rp-file"
-      class:sel={f.path === selPath}
-      title={f.path}
-      on:click={() => dispatch('select', f.path)}
-      on:dblclick={() => dispatch('preview', f.path)}
-      on:contextmenu={(e) => rowContext(e, f.path)}
-    >
-      {f.path}
-    </button>
-  {/each}
+  <div class="af-list">
+    {#each shown as f (f.path)}
+      <!-- 单击展开/收起内联预览，双击仍在预览标签中打开（右键菜单保留） -->
+      <div class="af-row">
+        <button
+          class="af-head"
+          class:sel={f.path === selPath}
+          title={f.path}
+          on:click={() => toggle(f.path)}
+          on:dblclick={() => dispatch('preview', f.path)}
+          on:contextmenu={(e) => rowContext(e, f.path)}
+        >
+          <span class="af-path">{f.path}</span>
+          <svg class="caret" class:open={expanded === f.path} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><path d="m9 6 6 6-6 6" /></svg>
+        </button>
+        {#if expanded === f.path}
+          <div class="af-prev" class:tall={TALL_KINDS.includes(previewKind(f.path))}>
+            <PreviewPane path={f.path} entry={previewCache[f.path] || { loading: true }} embedded />
+          </div>
+        {/if}
+      </div>
+    {/each}
+  </div>
 {/if}
 
 <style>
   /* 与 App.svelte 同名类保持同步：.trace-empty/.rp-empty 是 git/ext 等面板共用类，
-     那边原件还在；.rp-note/.rp-file 家族为本面板特有，已从 App 迁入此处。 */
+     那边原件还在；.rp-note 家族为本面板特有，已从 App 迁入此处。 */
   .trace-empty {
     margin: auto;
     text-align: center;
@@ -83,35 +113,84 @@
     color: var(--g5);
     font-size: 11.5px;
     padding: 4px 10px 6px;
+    background: transparent;
     border-bottom: 1px solid var(--g2);
     margin-bottom: 4px;
   }
-  .rp-file {
-    text-align: left;
-    padding: 7px 10px;
-    border: none;
-    border-radius: 6px;
+  /* 产物列表：一个大框，文件之间用分隔线（和时间线/设置页同口径） */
+  .af-list {
+    border: 1.5px solid var(--g3);
+    border-radius: 10px;
+    overflow: hidden;
+    flex: none;
+  }
+  .af-row {
+    position: relative;
+    flex: none;
+  }
+  .af-row + .af-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    height: 1px;
+    background: var(--settings-nav-line);
+    pointer-events: none;
+  }
+  .af-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 12px;
+    border: 0;
     background: transparent;
-    color: var(--g6);
+    color: var(--g7);
     font-family: Consolas, monospace;
-    font-size: 12.5px;
+    font-size: 13px;
     cursor: pointer;
+    text-align: left;
+  }
+  .af-head:hover {
+    background: transparent;
+    color: var(--g7);
+  }
+  .af-head.sel {
+    /* 选中只提亮文字，不铺背景 */
+    background: transparent;
+    color: var(--sel-fg);
+    font-weight: 600;
+  }
+  .af-path {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    /* 禁止 flex 收缩：.rp-pane 是 flex 纵列，行是 overflow:hidden 的子项——
-       内容一多整列的行被均匀压成横切片（每行只露半截字），就是「产物太多就这样」
-       的渲染侧根因（2026-11-14 修）。flex:none 让行保持自然高、撑出滚动。 */
-    flex: none;
   }
-  .rp-file:hover {
-    background: var(--g2);
+  .af-head .caret {
+    flex: none;
+    color: var(--g5);
+    transition: transform 0.15s;
+  }
+  .af-head .caret.open {
+    transform: rotate(90deg);
     color: var(--g7);
   }
-  .rp-file.sel {
-    /* 产物行选中：橙色高亮无底色（2026-11-12 统一口径；底色模式铺 --sel-bg） */
-    background: var(--sel-bg);
-    color: var(--sel-fg);
-    font-weight: 600;
+  /* 内联预览：文本高度自适应（上限 280px），图片/PDF/Office 给固定高度让渲染器铺满 */
+  .af-prev {
+    margin: 0 12px;
+    border-top: 1px solid var(--settings-nav-line);
+    padding: 6px 0 10px;
+    max-height: 280px;
+    overflow: auto;
+  }
+  .af-prev.tall {
+    height: 320px;
+    max-height: 320px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 </style>

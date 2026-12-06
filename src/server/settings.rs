@@ -69,12 +69,21 @@ pub struct SettingsUpdate {
     /// 角色路由映射（摘要/标题/多模态旁路/降级链）
     #[serde(default)]
     pub roles: Option<crate::config::settings::RolesSettings>,
-    /// 内置功能开关（功能桥接/css-ui工具/记忆库）。Some = 整体替换
+    /// 内置功能开关（功能桥接/界面微调/记忆库）。Some = 整体替换
     #[serde(default)]
     pub features: Option<crate::config::settings::FeatureSettings>,
-    /// 上下文压缩线（% 窗口，40–85；0=清除恢复默认 85）
+    /// 上下文压缩线（% 窗口，0–100；缺省 85）
     #[serde(default)]
     pub compact_percent: Option<u8>,
+    /// 自动压缩总开关（缺省开）
+    #[serde(default)]
+    pub compact_enabled: Option<bool>,
+    /// ask 提问是否一直等待（缺省 true）
+    #[serde(default)]
+    pub ask_wait_forever: Option<bool>,
+    /// ask 提问超时秒数（10–86400；仅 ask_wait_forever=false 生效）
+    #[serde(default)]
+    pub ask_timeout_secs: Option<u64>,
 }
 
 /// 供应商预设列表（数据驱动自 providers.json）。
@@ -131,13 +140,12 @@ pub(crate) fn apply_settings_update(s: &mut Settings, req: &SettingsUpdate) -> R
     }
 
     if let Some(v) = req.compact_percent {
-        // 40–85 之外一律拒：压缩线是用户把控节奏的阀，静默钳制会让「设了没生效」变成悬案
-        if v == 0 {
-            s.compact_percent = None;
-        } else if (40..=85).contains(&v) {
+        // 0–100 之外一律拒：压缩线是用户把控节奏的阀，静默钳制会让「设了没生效」变成悬案。
+        // 0 是合法阈值（本轮收尾即压），不再当「清除回默认」——自动压缩有独立开关。
+        if v <= 100 {
             s.compact_percent = Some(v);
         } else {
-            let msg = format!("compact_percent={v} 不在 40–85（0 = 清除回默认）");
+            let msg = format!("compact_percent={v} 不在 0–100");
             crate::observability::event(
                 crate::observability::EventType::Error,
                 serde_json::json!({ "message": msg }),
@@ -146,6 +154,18 @@ pub(crate) fn apply_settings_update(s: &mut Settings, req: &SettingsUpdate) -> R
             // 全部不生效，端点却照样 200——「设了没生效」成了悬案（2026-11-08 审计）
             return Err(msg);
         }
+    }
+    if let Some(v) = req.compact_enabled {
+        s.compact_enabled = Some(v);
+    }
+    if let Some(v) = req.ask_wait_forever {
+        s.ask_wait_forever = Some(v);
+    }
+    if let Some(v) = req.ask_timeout_secs {
+        if !(10..=86400).contains(&v) {
+            return Err(format!("ask_timeout_secs={v} 不在 10–86400"));
+        }
+        s.ask_timeout_secs = Some(v);
     }
     let mut result = (false, "deepseek".to_string(), "deepseek-chat".to_string());
     if let Some(c) = s.active_mut() {
@@ -634,6 +654,9 @@ fn config_state_json(s: &Settings, global_budget: u64) -> Value {
         "android": s.android,
         // 压缩线回传给前端（漏了它 applyState 会把输入框弹回默认 85）
         "compact_percent": s.compact_percent,
+        "compact_enabled": s.compact_enabled,
+        "ask_wait_forever": s.ask_wait_forever,
+        "ask_timeout_secs": s.ask_timeout_secs,
     })
 }
 

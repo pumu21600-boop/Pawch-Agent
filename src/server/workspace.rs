@@ -518,6 +518,8 @@ pub(super) fn same_workspace(a: &str, b: &str) -> bool {
 /// → settings 持久化 + 最近列表 → MCP 同步 → 事件。调用方负责校验目录存在。
 pub(crate) fn apply_workspace(state: &AppState, canon: &std::path::Path) -> Result<(), String> {
     let old = crate::tools::set_workspace_root(canon);
+    // 工具插件注册表跟着工作区换：<新工作区>/plugins 的工具插件即刻可用，旧工作区的退场
+    crate::plugin::wasm::rescan();
     // 记忆层重开：新项目的双层存储/index 登记/AGENTS.md 模板
     let new_mem = Arc::new(crate::memory::Memory::open(canon, &state.mem_cfg));
     new_mem.ensure_agents_template(canon);

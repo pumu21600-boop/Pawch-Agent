@@ -17,6 +17,16 @@ pub trait SubagentRunner: Send + Sync {
         args_json: &str,
     ) -> Pin<Box<dyn Future<Output = String> + Send + '_>>;
 
+    /// 停止本父任务派发出去的子代理（工具 `subagent_stop`）。
+    /// 默认不支持——不实现派发能力的实现不受影响。
+    fn stop(
+        &self,
+        _parent_session: &str,
+        _args_json: &str,
+    ) -> Pin<Box<dyn Future<Output = String> + Send + '_>> {
+        Box::pin(async { "当前任务不支持停止子代理。".to_string() })
+    }
+
     /// 父轮的 run future 被提前丢弃（停止/「立即发送」打断）时级联取消该父会话
     /// 派发出去的子代理。默认无操作——不实现派发/取消能力的实现不受影响。
     /// （2026-11-02 审计：打断路径原先只丢 future，子代理会继续跑到 30 分钟上限。）

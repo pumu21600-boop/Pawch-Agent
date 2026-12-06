@@ -173,7 +173,7 @@ mod tests {
             .unwrap_err()
             .contains("嵌套"));
         // 花销/任意命令类一律不进批
-        for t in ["shell", "git", "settings", "subagent_spawn", "memory", "plugin"] {
+        for t in ["shell", "git", "settings", "subagent_spawn", "subagent_stop", "memory", "plugin"] {
             let err = plan_steps(&json!({"steps": [{"tool": t, "args": {}}]})).unwrap_err();
             assert!(err.contains("不能进 batch"), "{t} 应被拒：{err}");
         }

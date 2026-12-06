@@ -25,7 +25,9 @@ fn validate(v: &Value) -> Result<Vec<u8>, String> {
             "wallpaper" if val.is_string() => {}
             "wallpaperKind" if val.is_string() => {}
             "wallpaperOpacity" if val.is_number() => {}
-            "microTweaks" | "customCss" | "wallpaper" | "wallpaperKind" | "wallpaperOpacity" => {
+            // 2026-12-05：界面语言选择（目前只持久化，英文文案后续接入）
+            "uiLanguage" if val.is_string() => {}
+            "microTweaks" | "customCss" | "wallpaper" | "wallpaperKind" | "wallpaperOpacity" | "uiLanguage" => {
                 return Err(format!("{k} 类型不对"));
             }
             other => return Err(format!("未知字段: {other}")),
@@ -40,7 +42,12 @@ fn validate(v: &Value) -> Result<Vec<u8>, String> {
 
 pub(super) async fn get_ui_prefs() -> Json<Value> {
     let text = std::fs::read_to_string(prefs_path()).unwrap_or_default();
-    Json(serde_json::from_str(&text).unwrap_or_else(|_| json!({})))
+    let mut v = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = v.as_object_mut() {
+        // 只读回显：设置页要标规则文件路径；PUT 的 validate 不接受这个键，不会被写回
+        obj.insert("path".into(), json!(prefs_path().display().to_string()));
+    }
+    Json(v)
 }
 
 pub(super) async fn put_ui_prefs(

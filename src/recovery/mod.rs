@@ -179,6 +179,8 @@ pub(crate) fn stats_excluded(path: &str) -> bool {
     match name.rsplit_once('.') {
         Some((_, ext)) => matches!(
             ext,
+            // Office/PDF 是二进制文档，不参与代码改动统计（2026-12-06 用户拍板：
+            // xlsx/docx 这类就是不能算进去；图片同样排除，避免截图/图标刷屏）。
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "svg"
                 | "pdf" | "docx" | "xlsx" | "pptx"
                 | "exe" | "dll" | "so" | "dylib" | "a" | "o" | "class" | "pyc"
@@ -1290,7 +1292,7 @@ pub fn recent_restored_paths(ws: &Path) -> Vec<String> {
 }
 
 /// git 面板总览。`task_baseline` 是前端解析出的本任务起点（空=还没有任务基线）。
-pub fn overview(ws: &Path, task_baseline: &str) -> anyhow::Result<GitOverview> {
+pub fn overview(ws: &Path, task_baseline: &str, task_end: &str) -> anyhow::Result<GitOverview> {
     let st = status(ws);
     // status 的未跟踪是「目录折叠」形态（`?? android/`），面板要逐文件归属与计数：
     // 用 list_untracked 展开成文件清单（同一套排除/上限规则）。
@@ -1349,13 +1351,23 @@ pub fn overview(ws: &Path, task_baseline: &str) -> anyhow::Result<GitOverview> {
     // （2026-12-02 用户确认；此前按 dirty 过滤，Agent 提交完任务卡变 0，看着像
     // 改动丢了）。删除态暂不列，与前端既有口径一致。
     if !task_baseline.trim().is_empty() {
-        match changed_files(ws, RepoOrigin::Shadow, task_baseline) {
+        // 任务已收尾（有结束快照）→ 两个快照树之间；跑动中/没有结束快照 → 起点到工作区
+        let end = task_end.trim();
+        let range = !end.is_empty();
+        let res = if range {
+            changed_files_between(ws, task_baseline, end)
+        } else {
+            changed_files(ws, RepoOrigin::Shadow, task_baseline)
+        };
+        match res {
             Ok(files) => {
                 let mut files: Vec<ChangedFile> = files
                     .into_iter()
                     .filter(|f| f.status != 'D' && !stats_excluded(&f.path))
                     .collect();
-                fill_untracked_adds(ws, &mut files, 2000);
+                if !range {
+                    fill_untracked_adds(ws, &mut files, 2000);
+                }
                 ov.task = summary_of(task_baseline, &files);
             }
             Err(e) => warnings.push(format!("本任务改动读取失败：{e}")),
@@ -1608,6 +1620,43 @@ pub fn diff_text(
     }
 }
 
+/// 两个检查点之间的 diff（已完成任务「本任务改动」展开用）：
+/// 不碰当前工作区，所以任务结束后别的会话再改文件也不会混进来。
+pub fn diff_text_between(
+    ws: &Path,
+    start: &str,
+    end: &str,
+    path: Option<&str>,
+) -> anyhow::Result<String> {
+    RepoOrigin::Shadow.check_baseline(start)?;
+    RepoOrigin::Shadow.check_baseline(end)?;
+    let bin = git_bin()?;
+    let gitdir = shadow_gitdir(ws);
+    if !gitdir.exists() {
+        bail!("影子仓库不存在");
+    }
+    let mut args = vec!["diff".to_string(), start.trim().to_string(), end.trim().to_string()];
+    if let Some(p) = path {
+        let p = p.trim();
+        if p.is_empty() || Path::new(p).is_absolute() || p.contains(':') || p.split(['/', '\\']).any(|s| s == "..") {
+            bail!("非法路径: {p}");
+        }
+        args.push("--".to_string());
+        args.push(p.replace('\\', "/"));
+    }
+    let out = git_ok(&bin, Some(&gitdir), ws, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    const MAX: usize = 512 * 1024;
+    if out.len() > MAX {
+        let mut cut = MAX;
+        while cut > 0 && !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        Ok(format!("{}…（diff 超过 512KB 已截断）", &out[..cut]))
+    } else {
+        Ok(out)
+    }
+}
+
 /// 改动统计（保留原样）：工作树相对基线 commit 的 (文件数, 增行, 删行)。
 /// 用 `diff --numstat`（覆盖暂存+未暂存，即当前工作树全量相对基线）。
 pub fn diff_stat(ws: &Path, baseline: &str) -> anyhow::Result<(usize, u64, u64)> {
@@ -1691,7 +1740,31 @@ pub fn changed_files(
     origin: RepoOrigin,
     baseline: &str,
 ) -> anyhow::Result<Vec<ChangedFile>> {
+    changed_files_range(ws, origin, baseline, None)
+}
+
+/// 两个检查点之间的改动：「本任务改动」在任务已收尾时的正确口径。
+/// 两个快照树都是影子仓库的提交，diff 不碰当前工作区，所以之后别的会话再改
+/// 工作区也不会污染这条任务的数字。
+pub fn changed_files_between(
+    ws: &Path,
+    start: &str,
+    end: &str,
+) -> anyhow::Result<Vec<ChangedFile>> {
+    changed_files_range(ws, RepoOrigin::Shadow, start, Some(end))
+}
+
+fn changed_files_range(
+    ws: &Path,
+    origin: RepoOrigin,
+    baseline: &str,
+    end: Option<&str>,
+) -> anyhow::Result<Vec<ChangedFile>> {
     origin.check_baseline(baseline)?;
+    if let Some(e) = end {
+        origin.check_baseline(e)?;
+    }
+    let end = end.map(str::trim).filter(|s| !s.is_empty());
     let bin = git_bin()?;
     let gitdir = origin.gitdir(ws);
     match (&origin, &gitdir) {
@@ -1707,10 +1780,18 @@ pub fn changed_files(
         _ => {}
     }
     let base = baseline.trim().to_string();
-    // numstat：每行 "adds\tdels\tpath"
-    let numstat = git_ok(&bin, gitdir.as_deref(), ws, &["diff", "--numstat", &base])?;
+    // numstat：每行 "adds\tdels\tpath"；传了 end 就是两个快照树之间
+    let mut numstat_args = vec!["diff".to_string(), "--numstat".to_string(), base.clone()];
+    if let Some(e) = end {
+        numstat_args.push(e.to_string());
+    }
+    let numstat = git_ok(&bin, gitdir.as_deref(), ws, &numstat_args.iter().map(String::as_str).collect::<Vec<_>>())?;
     // name-status：每行 "M\tpath"（未跟踪不在此列）
-    let status = git_ok(&bin, gitdir.as_deref(), ws, &["diff", "--name-status", &base])?;
+    let mut status_args = vec!["diff".to_string(), "--name-status".to_string(), base.clone()];
+    if let Some(e) = end {
+        status_args.push(e.to_string());
+    }
+    let status = git_ok(&bin, gitdir.as_deref(), ws, &status_args.iter().map(String::as_str).collect::<Vec<_>>())?;
     let mut status_of = std::collections::HashMap::new();
     for line in status.lines() {
         let mut it = line.splitn(2, '\t');
@@ -1798,7 +1879,7 @@ pub fn changed_files(
     let mut seen: std::collections::HashSet<String> = out.iter().map(|f| f.path.clone()).collect();
     // branch 档（全部分支更改，ZCode 同款）只算已提交改动：`git diff <上游>...HEAD`
     // 本来就不含未跟踪文件，这里也不追加，保持口径一致
-    if origin != RepoOrigin::Branch {
+    if origin != RepoOrigin::Branch && end.is_none() {
         for rel in list_untracked(&bin, gitdir.as_deref(), ws)? {
             if origin == RepoOrigin::Shadow {
                 let keep = match &base_tree {
@@ -2189,6 +2270,38 @@ mod tests {
         let mine: Vec<_> = list.iter().filter(|c| c.session == "sess-aaa").collect();
         assert_eq!(mine.len(), 1);
         assert_eq!(mine[0].reason, "会话甲的第一步");
+    }
+
+    /// 「本任务改动」的闭区间口径：起点→结束快照之间的 diff 不能混入任务结束后
+    /// 别的会话继续写进工作区的改动（2026-12-04 用户报两个老会话都显示 14203 行）。
+    #[test]
+    fn changed_files_between_is_scoped_to_task_range() {
+        if !git_have() {
+            return;
+        }
+        let ws = temp_ws("task-range");
+        let w = ws.path();
+        ws.git(&["init", "--quiet"]);
+        std::fs::write(w.join("a.txt"), "v1\n").unwrap();
+        ws.git(&["add", "a.txt"]);
+        ws.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "base"]);
+
+        let start = checkpoint(w, "任务起点", "sess-range").unwrap().expect("任务起点");
+        std::fs::write(w.join("a.txt"), "v2\n").unwrap();
+        std::fs::write(w.join("b.txt"), "new\n").unwrap();
+        let end = checkpoint(w, "任务结束快照", "sess-range").unwrap().expect("任务结束快照");
+
+        // 任务收尾后，别的会话继续改工作区
+        std::fs::write(w.join("a.txt"), "v3\n").unwrap();
+        std::fs::write(w.join("c.txt"), "later\n").unwrap();
+
+        let files = changed_files_between(w, &start.id, &end.id).unwrap();
+        assert!(files.iter().any(|f| f.path == "a.txt"), "任务内改动要列出: {files:?}");
+        assert!(files.iter().any(|f| f.path == "b.txt"), "任务内新文件要列出: {files:?}");
+        assert!(!files.iter().any(|f| f.path == "c.txt"), "任务后的改动不能算进范围: {files:?}");
+
+        let d = diff_text_between(w, &start.id, &end.id, Some("a.txt")).unwrap();
+        assert!(d.contains("+v2") && !d.contains("+v3"), "展开 diff 也要停在任务结束快照: {d}");
     }
 
     #[test]
@@ -2760,7 +2873,7 @@ mod tests {
         std::fs::write(w.join("staged.txt"), "s\n").unwrap();
         ws.git(&["add", "staged.txt"]);
 
-        let ov = overview(w, &cp.id).unwrap();
+        let ov = overview(w, &cp.id, "").unwrap();
         assert_eq!(ov.staged, 1, "暂存区一个新增文件: {ov:?}");
         assert_eq!(ov.unstaged, 1, "工作区一个修改: {ov:?}");
         assert_eq!(ov.untracked, 1, "一个未跟踪文件: {ov:?}");
@@ -2852,7 +2965,7 @@ mod tests {
         std::fs::write(w.join("Cargo.lock"), "lock\nmore\n").unwrap();
         std::fs::write(w.join("logo.png"), [0u8, 1, 2]).unwrap();
 
-        let ov = overview(w, &cp.id).unwrap();
+        let ov = overview(w, &cp.id, "").unwrap();
         assert_eq!(ov.task.files, 1, "lock/png 不进任务卡: {ov:?}");
         assert_eq!(ov.uncommitted.files, 1, "未提交卡也不含 lock/png: {ov:?}");
         assert_eq!(ov.untracked, 0, "未跟踪计数不含 png: {ov:?}");
@@ -2928,7 +3041,7 @@ mod tests {
         // 仍显示这批改动（徽标已提交），不清零（2026-12-02 用户确认）。
         let task = changed_files(w, RepoOrigin::Shadow, &cp.id).unwrap();
         assert!(task.iter().any(|f| f.path == "src/a.txt"), "任务档过滤前仍有该文件: {task:?}");
-        let ov = overview(w, &cp.id).unwrap();
+        let ov = overview(w, &cp.id, "").unwrap();
         assert_eq!(ov.task.files, 1, "提交后任务卡不能清空: {ov:?}");
         assert_eq!((ov.task.adds, ov.task.dels), (1, 0), "任务卡保留真实增删: {ov:?}");
     }

@@ -51,8 +51,9 @@
   .rename-input {
     width: 100%;
     box-sizing: border-box;
-    background: var(--g1);
-    border: 1px solid var(--g2);
+    /* 2026-12-03 用户要求：输入框去背景、只留边框 */
+    background: transparent;
+    border: 1px solid var(--g4);
     border-radius: 10px;
     color: var(--g7);
     font-size: 14px;
@@ -60,7 +61,7 @@
     outline: none;
   }
   .rename-input:focus {
-    border-color: var(--g3);
+    border-color: var(--g6);
   }
   .rename-actions {
     display: flex;
