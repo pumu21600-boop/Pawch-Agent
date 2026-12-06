@@ -35,3 +35,6 @@ target-smoke/
 
 # computer 工具的运行期截图（用户/面板看，不入库）
 /screenshots/
+
+# 界面设计稿与走查截图（预览页，不入库）
+/preview-ui/

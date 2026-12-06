@@ -630,6 +630,33 @@ fn purge(args: &Args) {
     }
 }
 
+/// 安装包自带的目录整体归安装器管：覆盖安装前先把旧目录整个删掉，再解压新的。
+/// 不删的话旧版本带走的东西会一直留着——旧前端产物（每次构建文件名都不同，只增不减）、
+/// 已退役的内置插件目录（扫描器见目录就列，插件页会把它们全显示出来）。
+/// 只在安装包里确实带着同名目录时才删，免得缺东西的包把装好的目录删了却补不回来。
+fn clean_packaged_dirs(payload: &[u8], install_dir: &Path) {
+    for dir in ["web/dist", "plugins", "skills", "prompts", "ui-ext"] {
+        let old = install_dir.join(dir);
+        if !old.is_dir() || !payload_has(payload, dir) {
+            continue;
+        }
+        // 删不掉（被占用/权限）不阻断安装：退回原来的覆盖式解压
+        if let Err(e) = remove_dir_all_retry(&old, 3, std::time::Duration::from_millis(400)) {
+            eprintln!("[install] 旧目录没删掉，改为覆盖安装: {} ({e})", old.display());
+        }
+    }
+}
+
+/// zip 里的文件名不压缩，直接在包的字节里找 `<目录>` 加路径分隔符（不为列目录引一个 zip 库）。
+/// PowerShell 5.1 的 Compress-Archive 写反斜杠，别的打包工具写正斜杠，两种都认。
+fn payload_has(payload: &[u8], dir: &str) -> bool {
+    let posix = format!("{dir}/").into_bytes();
+    let win = format!("{}\\", dir.replace('/', "\\")).into_bytes();
+    [posix, win]
+        .iter()
+        .any(|needle| payload.windows(needle.len()).any(|w| w == needle.as_slice()))
+}
+
 fn install(payload: &Path, install_dir: &Path, data_dir: &Path, shortcuts: bool) -> Result<(), String> {
     // 升级：先停服务和壳，否则覆盖运行中的 exe 会失败。
     // 全新目录没有 exe，不碰机器上别的实例。
@@ -653,6 +680,12 @@ fn install(payload: &Path, install_dir: &Path, data_dir: &Path, shortcuts: bool)
         )
     })?;
     let _ = std::fs::remove_file(&probe);
+
+    // 覆盖安装：安装包自带的目录先删旧再解压（旧前端产物、已退役的内置插件不许留着）
+    match std::fs::read(payload) {
+        Ok(bytes) => clean_packaged_dirs(&bytes, install_dir),
+        Err(e) => eprintln!("[install] 读不了安装包，改为覆盖安装: {e}"),
+    }
 
     run_ps(&format!(
         "Expand-Archive -LiteralPath {} -DestinationPath {} -Force",
@@ -844,6 +877,38 @@ mod tests {
     fn missing_option_value_stays_none() {
         let a = args(&["--install-dir"]);
         assert!(a.install_dir.is_none());
+    }
+
+    #[test]
+    fn payload_dir_detection_needs_dir_prefix() {
+        // 正斜杠（通用打包工具）与反斜杠（PowerShell Compress-Archive，官方安装包就是它打的）都要认
+        let posix = b"PK\x03\x04web/dist/index.html\x00\x00plugins/android/manifest.json\x00end";
+        let win = b"PK\x03\x04web\\dist\\index.html\x00\x00plugins\\android\\manifest.json\x00end";
+        for zip in [posix.as_slice(), win.as_slice()] {
+            assert!(payload_has(zip, "web/dist"), "包里带着 web/dist 却没认出来");
+            assert!(payload_has(zip, "plugins"), "包里带着 plugins 却没认出来");
+            assert!(!payload_has(zip, "skills"), "包里没有的目录不许认成有");
+        }
+        assert!(!payload_has(b"", "plugins"));
+        assert!(!payload_has(b"web/distiller/index.html", "web/dist"), "目录名后面必须紧跟分隔符");
+    }
+
+    #[test]
+    fn clean_packaged_dirs_removes_stale_only_when_payload_ships_the_dir() {
+        let base = std::env::temp_dir().join(format!("pawch-setup-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dist = base.join("web").join("dist").join("assets");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("index-old.js"), "old").unwrap();
+        let untouched = base.join("plugins").join("mine");
+        std::fs::create_dir_all(&untouched).unwrap();
+        std::fs::write(untouched.join("manifest.json"), "{}").unwrap();
+
+        // 包里只带 web/dist（官方包的反斜杠写法）：旧前端产物清掉；没带的目录原样留着
+        clean_packaged_dirs(b"PKweb\\dist\\index.html", &base);
+        assert!(!base.join("web").join("dist").exists(), "包里带着的目录要先删旧");
+        assert!(untouched.join("manifest.json").is_file(), "包里没带的目录不许动");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
