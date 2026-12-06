@@ -50,12 +50,20 @@ pub fn roots() -> Vec<(PathBuf, &'static str)> {
 
 /// 技能是长期资产：旧版本的 `<工作区>/skills` 统一搬到数据目录，不再按工作区扫描。
 pub fn migrate_workspace_skills() {
-    let ws = crate::tools::workspace_root().join("skills");
-    let data = global_skills_root();
-    if ws == data || !ws.is_dir() {
+    migrate_skills_from(
+        &crate::tools::workspace_root().join("skills"),
+        &global_skills_root(),
+    );
+}
+
+/// 把 `from`（旧工作区 skills 目录）下的技能目录搬到 `to`（用户根）。
+/// 路径由调用方给出：工作区根是进程级全局，测试里别的用例会并发切换，
+/// 迁移逻辑本身按显式路径验证。
+fn migrate_skills_from(from: &std::path::Path, to: &std::path::Path) {
+    if from == to || !from.is_dir() {
         return;
     }
-    let Ok(rd) = fs::read_dir(&ws) else { return };
+    let Ok(rd) = fs::read_dir(from) else { return };
     let mut moved = 0usize;
     for e in rd.flatten() {
         let src = e.path();
@@ -64,11 +72,11 @@ pub fn migrate_workspace_skills() {
             continue;
         }
         let Some(name) = src.file_name() else { continue };
-        let dst = data.join(name);
+        let dst = to.join(name);
         if dst.exists() {
             continue;
         }
-        let _ = fs::create_dir_all(&data);
+        let _ = fs::create_dir_all(to);
         if fs::rename(&src, &dst).is_err() {
             migrate_skill_dir(&src, &dst);
             let _ = fs::remove_dir_all(&src);
@@ -80,12 +88,12 @@ pub fn migrate_workspace_skills() {
             crate::observability::EventType::State,
             serde_json::json!({
                 "kind": "skill.migrated",
-                "from": ws.display().to_string(),
-                "to": data.display().to_string(),
+                "from": from.display().to_string(),
+                "to": to.display().to_string(),
                 "count": moved,
             }),
         );
-        let _ = fs::remove_dir(&ws);
+        let _ = fs::remove_dir(from);
     }
 }
 
@@ -1017,28 +1025,44 @@ mod tests {
     }
 
     /// 技能只有用户/内置两个长期根：旧工作区技能迁到用户根，不再按项目扫描。
+    /// 工作区根是进程级全局，别的用例会并发切换（CI 上撞过）——按显式路径验证迁移逻辑。
     #[test]
     fn workspace_skill_migrates_to_user_root() {
         let name = format!("zz-migrate-{}", std::process::id());
-        let ws = crate::tools::workspace_root().join("skills").join(&name);
-        let user = global_skills_root().join(&name);
-        let _ = fs::remove_dir_all(&ws);
-        let _ = fs::remove_dir_all(&user);
+        let base = std::env::temp_dir().join(format!("agent-skill-migrate-{name}"));
+        let ws_skills = base.join("ws").join("skills");
+        let ws = ws_skills.join(&name);
+        let user = base.join("data").join("skills");
+        let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&ws).unwrap();
         fs::write(
             ws.join("SKILL.md"),
             format!("---\nname: {name}\ndescription: 工作区版\n---\n工作区正文"),
         )
         .unwrap();
-        let hit = list()
-            .into_iter()
-            .find(|s| s.name == name)
-            .expect("迁移后的技能应列出");
-        assert_eq!(hit.source, "global", "工作区技能应迁成用户技能");
-        assert!(read(&name).unwrap().contains("工作区正文"));
-        assert!(user.join("SKILL.md").exists(), "文件应落到用户目录");
+        // 用户根已有同名技能：不许被工作区版覆盖，旧目录原地留着
+        let keep = format!("{name}-keep");
+        fs::create_dir_all(ws_skills.join(&keep)).unwrap();
+        fs::write(ws_skills.join(&keep).join("SKILL.md"), "---\n工作区版\n").unwrap();
+        fs::create_dir_all(user.join(&keep)).unwrap();
+        fs::write(user.join(&keep).join("SKILL.md"), "---\n用户版\n").unwrap();
+
+        migrate_skills_from(&ws_skills, &user);
+
+        let moved = user.join(&name).join("SKILL.md");
+        assert!(moved.is_file(), "文件应落到用户目录");
+        assert!(
+            fs::read_to_string(&moved).unwrap().contains("工作区正文"),
+            "正文应原样搬过去"
+        );
         assert!(!ws.exists(), "旧工作区目录应迁走");
-        let _ = fs::remove_dir_all(&user);
+        assert!(
+            fs::read_to_string(user.join(&keep).join("SKILL.md"))
+                .unwrap()
+                .contains("用户版"),
+            "用户已有的同名技能不许被覆盖"
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// 2026-11-10（真机反馈）：编辑内置技能后数据目录留了覆盖副本，界面必须仍显示
