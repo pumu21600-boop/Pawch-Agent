@@ -38,3 +38,6 @@ target-smoke/
 
 # 界面设计稿与走查截图（预览页，不入库）
 /preview-ui/
+
+# wrangler 本地缓存
+/.wrangler/

@@ -750,7 +750,11 @@
     if (typeof ResizeObserver !== 'undefined' && chatInputEl) {
       const fitChatBottom = () => {
         if (!chatBody) return;
-        chatBody.style.paddingBottom = `${Math.max(170, (chatInputEl.offsetHeight || 0) + 24)}px`;
+        const footerH = chatInputEl.offsetHeight || 0;
+        chatBody.style.paddingBottom = `${Math.max(170, footerH + 24)}px`;
+        // 淡出 mask 按 footer 高度算；挂在 chat-main 上，.chat-body 和「回到底部」
+        // 箭头都继承同一份（箭头要贴着输入框上沿）
+        (chatBody.parentElement || chatBody).style.setProperty('--chat-footer-h', `${footerH}px`);
       };
       dockRo = new ResizeObserver(fitChatBottom);
       dockRo.observe(chatInputEl);
@@ -9419,7 +9423,9 @@
     </div>
 
     {#if !chatPinned && jumpBottomVisible}
-      <button class="jump-bottom" on:click={scrollToBottom} title="回到底部">回到底部</button>
+      <button class="jump-bottom" on:click={scrollToBottom} title="回到底部" aria-label="回到底部">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v13"/><path d="m6 12 6 6 6-6"/></svg>
+      </button>
     {/if}
 
     <footer class="chat-input" class:ability-open={abilityMenuOpen} bind:this={chatInputEl}>
@@ -10427,7 +10433,8 @@
     background: transparent;
   }
   :global(body.has-wallpaper) .chat-head {
-    background: color-mix(in srgb, var(--g1) 80%, transparent);
+    /* 顶栏不铺底（2026-12-07 与左侧边栏同一口径）：背景声明只留 .chat-head 一处，
+       否则微调改背景会被这条更高优先级的规则盖掉、看起来“改了没区别” */
     border-bottom-color: color-mix(in srgb, var(--g4) 30%, transparent);
   }
   /* 消息流内的深色面全部转半透明：88% 实色在壁纸上就是一块黑，用户 CSS 想盖也因为
@@ -10448,10 +10455,8 @@
     background: color-mix(in srgb, var(--g0) 80%, transparent);
     border-left-color: color-mix(in srgb, var(--g4) 30%, transparent);
   }
-  :global(body.has-wallpaper) :global(.rp-preview) {
-    background: color-mix(in srgb, var(--g1) 80%, transparent);
-    border-color: color-mix(in srgb, var(--g3) 50%, transparent);
-  }
+  /* 预览内容不铺底（2026-12-08）：壁纸模式下也不再给 .rp-preview 补 80% 底，
+     文字/代码直接落在面板玻璃上，与对话里的代码块同一口径 */
   /* 侧栏收起时展开按钮浮在左上角，标题要让位，否则两者叠在一起 */
   .chat.side-collapsed .chat-head {
     padding-left: 60px;
@@ -10503,23 +10508,31 @@
     font-size: 15px;
     pointer-events: none;
   }
+  /* 2026-12-08 用户：改成输入框右上方的小圆箭头——无底色、圆形描边 */
   .jump-bottom {
     position: absolute;
-    bottom: 130px; /* 悬浮输入框上方 */
-    left: 50%;
-    transform: translateX(-50%);
+    bottom: calc(var(--chat-footer-h, 118px) + 10px);
+    right: 40px;
     z-index: 6;
-    padding: 6px 14px;
-    border-radius: 16px;
-    border: 1px solid var(--g3);
-    background: var(--g1);
-    color: var(--tint-orange-fg);
-    font-size: 12px;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    border: 1px solid var(--settings-nav-line);
+    background: transparent;
+    color: var(--g6);
     cursor: pointer;
-    box-shadow: 0 4px 12px var(--overlay);
   }
   .jump-bottom:hover {
-    border-color: var(--g4);
+    border-color: var(--g5);
+    color: var(--g7);
+  }
+  .jump-bottom svg {
+    width: 16px;
+    height: 16px;
   }
   .ctx-card-foot {
     margin-top: 10px;
@@ -10535,7 +10548,8 @@
     gap: 12px;
     padding: 12px 20px;
     border-bottom: 1px solid var(--g3);
-    background: var(--glass-chrome);
+    /* 2026-12-07 用户：顶栏改全透明，壁纸/页面底色直接透出 */
+    background: transparent;
     /* 无边框壳：头部空白处可拖拽移动窗口（data-tauri-drag-region 已加） */
     -webkit-app-region: drag;
   }
@@ -11177,6 +11191,30 @@
        被 content-visibility 跳过的消息会按 0 高度占位，滚动条直接废掉。改 block 布局，
        gap 用相邻 margin 补；空态（没有消息）才临时切回 flex 居中。 */
     display: block;
+    /* 输入框保持透明时，滚到底的消息要「自己」消失，而不是靠一层页面底色盖住
+       （2026-12-07：后者在浅色壁纸下是一整条白带，且伪元素没法被微调选中）。
+       用 mask 让文字在输入框上方淡出：
+       - 起点 = 底部内容留白（休息态最后一条完全不受影响）
+       - 终点 = 输入框顶边（footer 高 − 12px 顶内边距）
+       - 最右 24px 竖条保持不透明，否则滚动条会跟着一起淡掉（两层 mask 取并集）
+       高度变量由 fitChatBottom 挂在 .chat-main 上（本元素继承；未跑脚本时用 128px 兜底）。 */
+    -webkit-mask-image: linear-gradient(
+        to bottom,
+        #000 0,
+        #000 calc(100% - max(170px, var(--chat-footer-h, 128px) + 24px)),
+        transparent calc(100% - var(--chat-footer-h, 128px) + 12px),
+        transparent 100%
+      ),
+      linear-gradient(to right, transparent calc(100% - 24px), #000 calc(100% - 24px));
+    mask-image: linear-gradient(
+        to bottom,
+        #000 0,
+        #000 calc(100% - max(170px, var(--chat-footer-h, 128px) + 24px)),
+        transparent calc(100% - var(--chat-footer-h, 128px) + 12px),
+        transparent 100%
+      ),
+      linear-gradient(to right, transparent calc(100% - 24px), #000 calc(100% - 24px));
+    mask-composite: add;
   }
   .chat-body > :global(*) + :global(*) {
     margin-top: 14px; /* 原 flex gap: 14px 的等价物 */
@@ -12781,27 +12819,11 @@
   .chat-input.ability-open {
     z-index: 30;
   }
-  /* 2026-12-04 用户：输入框保持透明，但上滑的消息不能直接透到框里和文字叠在一起。
-     在输入区背后垫一层「向上淡出」的页面底色（浅色白/深色 #1b），消息滚到底部先淡掉。 */
-  .chat-input::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: -36px;
-    bottom: 0;
-    pointer-events: none;
-    background: linear-gradient(
-      to top,
-      var(--g1) 0%,
-      var(--g1) 68%,
-      color-mix(in srgb, var(--g1) 70%, transparent) 86%,
-      transparent 100%
-    );
-  }
+  /* 2026-12-07：输入框保持透明，但上滑的消息不能直接透到框里和文字叠在一起。
+     遮挡层（::before 页面底色渐变）已撤——浅色壁纸下它是一条白带，且伪元素不能被
+     微调选中；改为给 .chat-body 加 mask，让消息文字自己在输入框上方淡出（见 .chat-body）。 */
   .chat-input > * {
     pointer-events: auto;
-    /* 压在底部淡出层之上（否则淡出层会盖住输入框里的字） */
     position: relative;
     z-index: 1;
     width: 100%;

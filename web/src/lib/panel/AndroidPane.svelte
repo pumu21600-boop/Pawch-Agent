@@ -242,7 +242,8 @@
     cursor: crosshair;
     user-select: none;
     -webkit-user-drag: none;
-    background: var(--g1);
+    /* 2026-12-08 内容区不铺实底（与产物/网页预览一致） */
+    background: transparent;
     border: 1px solid var(--g3);
   }
   .empty {
@@ -264,7 +265,7 @@
     display: inline-block;
     text-align: left;
     max-width: 92%;
-    background: var(--g1);
+    background: transparent;
     border: 1px solid var(--g3);
     border-radius: 8px;
     padding: 8px 10px;

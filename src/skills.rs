@@ -1,5 +1,5 @@
 //! 传统 Skill（SKILL.md）机制：目录约定 + frontmatter 解析 + 索引注入 + 读写。
-//! 目录：`<workspace>/skills/`（项目级）与 `<app_root>/skills/`（全局），每个技能一个文件夹，内含 SKILL.md。
+//! 目录：`<数据目录>/skills/`（用户）与 `<app_root>/skills/`（内置），每个技能一个文件夹，内含 SKILL.md。
 //! SKILL.md 支持 `---` 围栏 frontmatter，字段 name / description；缺省 name 用文件夹名。
 //! 注入策略：system 提示只注入「名字 + 一句话描述」的索引，模型按需用 read_skill 工具拉全文。
 //! 加固：①符号链接三级拒绝（技能目录 / SKILL.md / references 内文件）——
@@ -48,12 +48,25 @@ pub fn roots() -> Vec<(PathBuf, &'static str)> {
     v
 }
 
-/// 技能是长期资产：旧版本的 `<工作区>/skills` 统一搬到数据目录，不再按工作区扫描。
+/// 路径是否同一个目录（Windows 大小写/短名差异用 canonicalize 兜底）。
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// 技能是长期资产：旧版本把技能放在默认工作区 `<数据目录>/workspace/skills`，
+/// 升级后统一搬到数据目录。
+///
+/// 只处理**旧默认工作区**：用户临时把任意项目加为工作区（比如想用它预览仓库文件）时，
+/// 绝不能把这个项目的 `skills/` 搬走——那不是我们的技能目录。
 pub fn migrate_workspace_skills() {
-    migrate_skills_from(
-        &crate::tools::workspace_root().join("skills"),
-        &global_skills_root(),
-    );
+    let root = crate::tools::workspace_root();
+    if !same_dir(&root, &crate::tools::default_workspace()) {
+        return;
+    }
+    migrate_skills_from(&root.join("skills"), &global_skills_root());
 }
 
 /// 把 `from`（旧工作区 skills 目录）下的技能目录搬到 `to`（用户根）。
@@ -534,8 +547,18 @@ fn migrate_skill_dir(from: &std::path::Path, to: &std::path::Path) {
         let file_name = e.file_name();
         let dst = to.join(&file_name);
         if file_name == "SKILL.md" {
-            // 新的全局版刚写好，旧副本不覆盖它
-            let _ = fs::remove_file(&src);
+            // 目标已有新版：以新版为准，旧副本文档丢弃；
+            // 目标没有（跨卷搬目录、目标残缺）：把旧文件搬过去，绝不能凭空删掉。
+            if dst.exists() {
+                // 以目标里的新版为准，旧副本文档丢弃
+                let _ = fs::remove_file(&src);
+            } else {
+                // 目标没有：搬过去（跨卷 rename 失败时复制兜底），成功才删源
+                let moved = fs::rename(&src, &dst).is_ok() || fs::copy(&src, &dst).is_ok();
+                if moved {
+                    let _ = fs::remove_file(&src);
+                }
+            }
             continue;
         }
         if src.is_dir() {
@@ -796,6 +819,31 @@ mod tests {
         assert_eq!(std::fs::read_to_string(to.join("SKILL.md")).unwrap(), "新版", "新 SKILL.md 不被旧版覆盖");
         assert_eq!(std::fs::read_to_string(to.join("references/guide.md")).unwrap(), "指南", "资产必须搬过去");
         assert!(!from.exists(), "源目录搬空后应清掉空壳");
+        let _ = std::fs::remove_dir_all(&from);
+        let _ = std::fs::remove_dir_all(&to);
+    }
+
+    /// 2026-12-07 修：跨卷搬目录（rename 失败走复制）时，目标没有 SKILL.md，
+    /// 绝不能把源 SKILL.md 删掉——否则用户把项目目录临时加为工作区，再删工作区，
+    /// 项目里的技能文件就被搬走且源文件消失。
+    #[test]
+    fn migrate_skill_dir_keeps_skill_md_when_target_missing() {
+        let from = std::env::temp_dir().join(format!("agent-skill-keepfrom-{}", std::process::id()));
+        let to = std::env::temp_dir().join(format!("agent-skill-keepto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&from);
+        let _ = std::fs::remove_dir_all(&to);
+        std::fs::create_dir_all(from.join("scripts")).unwrap();
+        std::fs::create_dir_all(to.join("scripts")).unwrap();
+        std::fs::write(from.join("SKILL.md"), "源版").unwrap();
+        std::fs::write(from.join("scripts/run.py"), "print(1)").unwrap();
+        std::fs::write(to.join("scripts/run.py"), "print(1)").unwrap();
+        migrate_skill_dir(&from, &to);
+        assert_eq!(
+            std::fs::read_to_string(to.join("SKILL.md")).unwrap(),
+            "源版",
+            "目标缺 SKILL.md 时必须搬过去，不能只删源文件"
+        );
+        assert!(!from.join("SKILL.md").exists(), "源文件搬走后不应留在原处");
         let _ = std::fs::remove_dir_all(&from);
         let _ = std::fs::remove_dir_all(&to);
     }

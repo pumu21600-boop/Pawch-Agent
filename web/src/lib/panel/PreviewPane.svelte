@@ -118,7 +118,7 @@
   {#if entry.loading}
     <pre class="rp-preview">渲染中…</pre>
   {:else if entry.error}
-    <pre class="rp-preview">{`渲染失败: ${entry.error}`}</pre>
+    <pre class="rp-preview fail">{`渲染失败: ${entry.error}`}</pre>
   {:else}
     {#key entry.rev || 0}<div class="rp-doc-paper rp-doc-shadow" style:zoom={zoom} use:docxPreview={path}></div>{/key}
   {/if}
@@ -132,7 +132,7 @@
   {#if entry.loading}
     <pre class="rp-preview">读取中…</pre>
   {:else if entry.error}
-    <pre class="rp-preview">{`渲染失败: ${entry.error}`}</pre>
+    <pre class="rp-preview fail">{`渲染失败: ${entry.error}`}</pre>
   {:else}
     <div class="rp-media-wrap" style:zoom={zoom}>
       {#if MEDIA_VIDEO.includes(extOf(path))}
@@ -147,7 +147,7 @@
 {:else if entry.loading}
   <pre class="rp-preview">读取中…</pre>
 {:else if entry.error}
-  <pre class="rp-preview">{`读取失败: ${entry.error}`}</pre>
+  <pre class="rp-preview fail">{`读取失败: ${entry.error}`}</pre>
 {:else}
   {#if previewKind(path) === 'doc'}
     <div class="rp-note">文档类预览：这里是抽取出来的文本（排版与图表不在其中），不提供编辑</div>
@@ -301,7 +301,7 @@
     padding: 8px;
     border: 1px solid var(--g3);
     border-radius: 8px;
-    background: var(--g1);
+    background: transparent;
     color: var(--g6);
     font: 12.5px/1.55 Consolas, "Cascadia Code", monospace;
     resize: none;
@@ -323,7 +323,7 @@
     max-width: 100%;
     max-height: 100%;
     border-radius: 6px;
-    background: var(--g1);
+    background: transparent;
   }
   /* PDF 内嵌查看器与音视频播放器 */
   .rp-pdf-scroll {
@@ -332,7 +332,7 @@
     min-width: 0;
     overflow: auto;
     padding: 8px;
-    background: var(--g1);
+    background: transparent;
   }
   :global(.rp-pdf-page) {
     display: block;
@@ -364,7 +364,7 @@
     min-height: 0;
     min-width: 0;
     overflow: auto;
-    background: var(--g1);
+    background: transparent;
   }
   .rp-doc-shadow :global(.docx-wrapper) { background: transparent; padding: 8px; }
   .rp-doc-shadow :global(.docx) {
@@ -379,7 +379,7 @@
     min-width: 0;
     overflow: auto;
     padding: 12px;
-    background: var(--g1);
+    background: transparent;
   }
   .rp-xlsx-host {
     flex: 1;
@@ -401,7 +401,8 @@
   .rp-preview {
     margin: 0;
     padding: 8px;
-    background: var(--g1);
+    /* 2026-12-08 用户：内容不再铺实底，和对话里的代码块同一口径（透明+描边） */
+    background: transparent;
     border: 1px solid var(--g3);
     border-radius: 8px;
     color: var(--g6);
@@ -412,6 +413,13 @@
     word-break: normal;
     overflow-wrap: break-word;
     tab-size: 4;
+  }
+  /* 读取/渲染失败是提示，不是内容：不铺背景块，只留文字（2026-12-07 用户圈选）。
+     壁纸模式那条全局规则（body.has-wallpaper .rp-preview 铺 80% 底）也一并盖掉。 */
+  .rp-preview.fail,
+  :global(body.has-wallpaper) .rp-preview.fail {
+    background: transparent;
+    border-color: transparent;
   }
   /* xlsx 表格渲染区 */
   .rp-xlsx-sheet { padding: 12px 16px 20px; }  .rp-media-wrap {
@@ -426,7 +434,7 @@
     max-width: 100%;
     max-height: 100%;
     border-radius: 8px;
-    background: var(--g1);
+    background: transparent;
   }
   .rp-audio {
     width: 100%;

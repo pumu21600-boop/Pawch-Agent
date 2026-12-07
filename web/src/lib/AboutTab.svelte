@@ -18,6 +18,7 @@
   let selectedLine = '';
 
   const GITHUB_URL = 'https://github.com/pumu21600-boop/Pawch-Agent';
+  const WEBSITE_URL = 'https://pawchagent.top';
 
   // 壳里走系统默认浏览器（webview 自己的新窗口会被 on_new_window 拒掉）；
   // 普通浏览器打开时保留 target=_blank 的原生行为。
@@ -155,13 +156,27 @@
       <div class="g-box">
         <a
           class="g-item url-row"
+          href={WEBSITE_URL}
+          target="_blank"
+          rel="noreferrer"
+          title="在默认浏览器中打开"
+          on:click={(e) => openExternal(e, WEBSITE_URL)}
+        >
+          <span class="g-label">官网</span>
+          <span class="url-link">
+            <span class="url-text">{WEBSITE_URL}</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-8.5 8.5"/><path d="M18 13.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5.5"/></svg>
+          </span>
+        </a>
+        <a
+          class="g-item url-row"
           href={GITHUB_URL}
           target="_blank"
           rel="noreferrer"
           title="在默认浏览器中打开"
           on:click={(e) => openExternal(e, GITHUB_URL)}
         >
-          <span class="g-label">GitHub 仓库</span>
+          <span class="g-label">GitHub</span>
           <span class="url-link">
             <span class="url-text">{GITHUB_URL}</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-8.5 8.5"/><path d="M18 13.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5.5"/></svg>

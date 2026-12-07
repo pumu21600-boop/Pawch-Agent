@@ -345,17 +345,17 @@
 </aside>
 
 <style>
-  /* 壁纸模式下侧栏玻璃化：壁纸透出，文字仍有底（与 App 内其余面板同一批规则） */
+  /* 壁纸模式下侧栏不铺底：整窗共用一张壁纸（与对话区一致），只留一道浅分隔线。
+     背景不再在这里写——否则会盖掉 .sidebar 的声明，微调改背景也「看起来没变化」。 */
   :global(body.has-wallpaper) .sidebar {
-    background: color-mix(in srgb, var(--g1) 80%, transparent);
     border-right-color: color-mix(in srgb, var(--g4) 30%, transparent);
   }
   .sidebar {
     width: 280px;
     box-sizing: border-box; /*  修复：宽=sidebarW 语义对齐（渲染宽不再多出 padding+border 25px，拖拽手柄贴手指） */
     flex: none;
-    /* 2026-12-04 用户：和对话区同色（g1；浅色=白），不再用 g0 的浅灰面板 */
-    background: var(--glass-chrome);
+    /* 2026-12-07 用户：左侧边栏改全透明，壁纸/页面底色直接透出 */
+    background: transparent;
     border-right: 1px solid var(--g3);
     display: flex;
     flex-direction: column;
@@ -461,7 +461,9 @@
     width: 100%;
     height: 40px;
     border-radius: 10px;
-    border: 1.5px solid var(--g3);
+    /* 浅色下 --g3(#e6e6e6) 在玻璃侧栏上近白，描边看起来像消失了；
+       控件描边走统一变量 --settings-nav-line（浅 #b8b8b8 / 深 #454545） */
+    border: 1.5px solid var(--settings-nav-line);
     background: transparent;
     color: var(--g7);
     font-size: 13.5px;

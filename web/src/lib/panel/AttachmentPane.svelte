@@ -160,7 +160,8 @@
     justify-content: center;
     gap: 10px;
     overflow: auto;
-    background: var(--g1);
+    /* 2026-12-08 内容区不铺实底（与产物/网页预览一致） */
+    background: transparent;
     border: 1px solid var(--g3);
     border-radius: 8px;
     padding: 12px;
@@ -223,7 +224,7 @@
   }
   .att-pptx {
     padding: 10px;
-    background: var(--g1);
+    background: transparent;
   }
   .att-xlsx {
     padding: 0;
@@ -248,7 +249,7 @@
   }
   .att-pdf {
     padding: 8px;
-    background: var(--g1);
+    background: transparent;
   }
   .att-pdf :global(.att-pdf-page) {
     display: block;

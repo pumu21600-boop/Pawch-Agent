@@ -113,7 +113,16 @@ pub struct UiExt {
 /// 插件是长期资产：旧版本/旧制作器把插件放在 `<工作区>/plugins`，统一搬到
 /// 数据目录 `plugins/`（不覆盖数据目录已有同名；跨卷 rename 失败退复制）。
 pub fn migrate_workspace_plugins() {
-    let ws = crate::tools::workspace_root().join(DIR);
+    let root = crate::tools::workspace_root();
+    // 只迁移旧默认工作区（<数据目录>/workspace）；用户临时加的项目目录原样不动
+    let same = match (std::fs::canonicalize(&root), std::fs::canonicalize(crate::tools::default_workspace())) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => root == crate::tools::default_workspace(),
+    };
+    if !same {
+        return;
+    }
+    let ws = root.join(DIR);
     let data = crate::config::data_root().join(DIR);
     if ws == data || !ws.is_dir() {
         return;

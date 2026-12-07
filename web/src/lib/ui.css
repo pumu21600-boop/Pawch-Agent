@@ -118,6 +118,20 @@
   --settings-nav-line: #b8b8b8;
 }
 
+/* 2026-12-07：浅色主题 + 壁纸时，中性色阶（描边/分隔线/次要文字）改用「半透明黑」。
+   浅色的 --g2(#f2f2f2)/--g3(#e6e6e6)/--g4(#d9d9d9)/--g5(#878787)/--g6(#565656) 和
+   --settings-nav-line(#b8b8b8) 都是给纯白面调的实色，壁纸透上来后它们本身不会变，
+   衬在壁纸上就显得发白（用户：「原本是黑色的描边被照成浅色」）。换成等价半透明黑：
+   白底上颜色完全不变，壁纸越亮线/字越深，黑色始终是黑色。 */
+[data-theme='light'] body.has-wallpaper {
+  --g2: rgba(0, 0, 0, 0.05);
+  --g3: rgba(0, 0, 0, 0.1);
+  --g4: rgba(0, 0, 0, 0.15);
+  --g5: rgba(0, 0, 0, 0.47);
+  --g6: rgba(0, 0, 0, 0.66);
+  --settings-nav-line: rgba(0, 0, 0, 0.28);
+}
+
 /* 点击瞬间的灰蓝高亮是 WebView2 的 tap-highlight（默认 rgba(0,0,0,.18)），
    跟描边风格不搭——全局关掉（2026-11-12 用户圈选「点击瞬间还有底色」） */
 * {
@@ -712,7 +726,7 @@ select option:checked {
   .ws-current, .ws-chip, .theme-opt,
   .cfg-del, .plug-row, .path-input, .url-row, .exp-badge, .list-box
 ) {
-  border-color: #b8b8b8 !important;
+  border-color: var(--settings-nav-line) !important;
   border-width: 1px !important;
 }
 /* 2026-12-03 深色下同口径：控件/菜单/卡片描边也收成 1px（不再 1.5px 显粗） */
@@ -724,17 +738,17 @@ select option:checked {
   .ws-current, .ws-chip, .theme-opt,
   .cfg-del, .plug-row, .path-input, .url-row, .exp-badge, .list-box
 ) {
-  border-color: #454545 !important;
+  border-color: var(--settings-nav-line) !important;
   border-width: 1px !important;
 }
 
 /* 插件列表的只读徽章（内置/待审等）：默认描边也统一；warn/ok 保留语义色 */
 [data-theme='light'] .settings-modal :is(.plug-chip:not(.warn):not(.ok)) {
-  border-color: #b8b8b8 !important;
+  border-color: var(--settings-nav-line) !important;
   border-width: 1px !important;
 }
 [data-theme='dark'] .settings-modal :is(.plug-chip:not(.warn):not(.ok)) {
-  border-color: #454545 !important;
+  border-color: var(--settings-nav-line) !important;
   border-width: 1px !important;
 }
 

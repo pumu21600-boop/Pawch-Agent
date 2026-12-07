@@ -214,7 +214,7 @@
     padding: 6px 8px;
     border: 1px solid var(--g3);
     border-radius: 6px;
-    background: var(--g1);
+    background: transparent;
     font-size: 12px;
   }
   .web-dialog-msg {
@@ -269,7 +269,8 @@
     padding: 3px 6px;
     border: 1px solid var(--g3);
     border-radius: 7px;
-    background: var(--g1);
+    /* 2026-12-08 用户：面板内容区不再铺实底 */
+    background: transparent;
     color: var(--g6);
     font-size: 12px;
     cursor: pointer;
@@ -308,7 +309,8 @@
     height: 22px;
     border: 1px solid var(--g3);
     border-radius: 7px;
-    background: var(--g1);
+    /* 2026-12-08 用户：加号不要实底块，和地址栏同一块玻璃 */
+    background: transparent;
     color: var(--g6);
     font-size: 15px;
     line-height: 1;
@@ -399,7 +401,8 @@
     padding: 5px 10px;
     border: 1px solid var(--g3);
     border-radius: 8px;
-    background: var(--g1);
+    /* 2026-12-07 用户：地址栏不要刷实底块，跟面板同一块玻璃 */
+    background: transparent;
     color: var(--g7);
     font-size: 12.5px;
     outline: none;
@@ -412,7 +415,9 @@
     min-height: 0;
     position: relative;
     overflow: auto;
-    background: var(--g1);
+    /* 2026-12-07 用户：初始空页面不要自己刷 --g1 实底（#000000 全透明），
+       让右侧面板的玻璃/壁纸透出来；真实网页由截图 img 覆盖 */
+    background: transparent;
     display: flex;
     align-items: flex-start;
     justify-content: center;
@@ -476,7 +481,7 @@
     right: 10px;
     font-size: 11px;
     color: var(--g6);
-    background: var(--g2);
+    background: transparent;
     border: 1px solid var(--g3);
     border-radius: 6px;
     padding: 2px 8px;
