@@ -33,6 +33,11 @@
 - 上下文接近上限时在任务收尾整卷压缩，摘要与完整历史都落盘，不打断进行中的任务
 - 「停止」只停当前轮，会话其余部分不动
 
+### 界面与设置
+
+- 深色、浅色、跟随系统，壁纸与不透明度随手调；界面微调能解剖到单个元素并写回 CSS
+- 设置 → 通用：界面语言（简体中文 / English）、允许 Pawch 调整自身界面和设置、允许操控电脑、自动压缩与阈值
+
 ### 内置浏览器
 
 - 桌面壳里是 WebView2 child webview：右侧面板的网页可以直接点、滚、填表、开 DevTools，agent 的 browser 工具操作的是同一个实例
@@ -63,14 +68,15 @@
 
 ## 扩展生态
 
-对外只有四个词：**Skill / MCP / 插件 / 沙箱**。
+扩展方式三样：**Skill / MCP / 插件**。
 
 | 扩展方式 | 一句话 |
 |---|---|
 | **Skill** | 一个 `SKILL.md` 就是一个技能；系统提示只带名字和一句话，模型按需拉全文 |
 | **MCP** | stdio / Streamable HTTP / SSE 三种 transport，支持 OAuth 授权 |
-| **插件** | 一个目录 + 一份 manifest.json；面板跑在沙箱 iframe 里经白名单桥取数，manifest 没声明的权限一律拒绝 |
-| **插件制作器** | 内置工具：说清需求就自动搭一个能用的插件，首次动用它的能力前先经你确认 |
+| **插件** | 一个目录 + 一份 manifest.json；面板是宿主页面里的 ES 模块，工具走 WASM，技能随包声明 |
+
+插件不用手写：**设置 → 插件 → 新建插件**，说清要做什么就会生成目录、manifest 和页面骨架。
 
 ---
 
@@ -173,7 +179,7 @@ docs/         HTTP/SSE 接口、日志格式、插件契约
 
 - [HTTP/SSE 接口](docs/api.md) —— 全部端点、方法与参数
 - [会话与日志格式](docs/jsonl-schema.md) —— JSONL 事件 schema
-- [插件契约 v1](docs/plugin-contract-v1.md) —— manifest 字段与桥接权限
+- [插件契约 v1](docs/plugin-contract-v1.md) —— manifest 字段与插件 API
 - [更新日志](CHANGELOG.md)
 
 发现问题欢迎提 [Issue](https://github.com/pumu21600-boop/Pawch-Agent/issues)，最好附上 `logs/agent.jsonl` 的相关行（注意先脱敏）。
