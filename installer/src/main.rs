@@ -73,6 +73,79 @@ fn home() -> PathBuf {
         .unwrap_or_else(exe_dir)
 }
 
+/// 系统里 PowerShell 的绝对路径。
+///
+/// 不能只写 `Command::new("powershell.exe")`：CreateProcess 的系统目录搜索只到
+/// `System32` 本层，`powershell.exe` 在下一层 `System32\WindowsPowerShell\v1.0`，
+/// 只能靠 PATH 命中。系统被精简过、或 PATH 被优化工具改过的机器上这条不在 PATH 里，
+/// 启动直接报 "program not found"（2026-12-08 学生机实机报告：安装向导启动失败）。
+fn ps_exe() -> Option<&'static Path> {
+    static CACHE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(find_ps_exe).as_deref()
+}
+
+fn find_ps_exe() -> Option<PathBuf> {
+    let root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("windir"))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    for p in ps_candidates(&root, std::env::var_os("ProgramFiles").as_deref()) {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    // 最后才手动扫 PATH（能同时认 powershell.exe / pwsh.exe 两个名字）；空项跳过，
+    // 免得把当前目录当搜索路径（可被同名文件劫持）
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for dir in std::env::split_paths(&path) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for name in ["powershell.exe", "pwsh.exe"] {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// PowerShell 候选路径（按优先顺序）。拆出来便于单测：顺序错了会在装了 PS7 的机器上
+/// 优先跑 pwsh，而 WinForms 向导只保证在 Windows PowerShell 5.1 下行为一致。
+fn ps_candidates(root: &Path, program_files: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let mut out = vec![
+        root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        // 32 位进程在 64 位系统上：System32 会重定向到 SysWOW64（同样带 PS）；
+        // Sysnative 是 32 位进程访问真实 System32 的别名
+        root.join(r"Sysnative\WindowsPowerShell\v1.0\powershell.exe"),
+        root.join(r"SysWOW64\WindowsPowerShell\v1.0\powershell.exe"),
+    ];
+    // PS5 被精简掉时，装过 PowerShell 7 也能跑这些脚本
+    if let Some(pf) = program_files.filter(|s| !s.is_empty()) {
+        let pf = PathBuf::from(pf);
+        out.push(pf.join(r"PowerShell\7\pwsh.exe"));
+        out.push(pf.join(r"PowerShell\7-preview\pwsh.exe"));
+    }
+    out
+}
+
+/// 找不到 PowerShell 时给用户的补救步骤（向导窗口用）。
+const PS_MISSING_HINT: &str = "\
+系统里找不到 Windows PowerShell，安装向导无法启动。
+
+请先确认这个文件是否存在：
+C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe
+
+① 如果文件存在：是系统的 PATH 环境变量少了这个目录。
+   按 Win+R 输入 cmd 回车，在打开的窗口里执行：
+   set \"PATH=%PATH%;%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\"
+   然后输入安装包的完整路径回车。
+
+② 如果文件不存在：系统精简掉了 PowerShell，
+   请改用绿色版（解压后直接运行，不用安装器）。";
+
 fn msg(title: &str, text: impl Into<String>) {
     rfd::MessageDialog::new()
         .set_title(title)
@@ -170,7 +243,8 @@ fn wizard(payload: &Path) -> Option<(PathBuf, PathBuf)> {
 /// 已安装的目录（升级判定）：读注册表卸载项的 InstallLocation，且目录里有服务 exe。
 fn existing_install_dir() -> Option<PathBuf> {
     use std::os::windows::process::CommandExt;
-    let out = Command::new("powershell.exe")
+    let ps = ps_exe()?;
+    let out = Command::new(ps)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -316,7 +390,16 @@ fn ask_dirs_form(install_default: &Path, data_default: &Path) -> Option<(PathBuf
     }
     let status = {
         use std::os::windows::process::CommandExt;
-        Command::new("powershell.exe")
+        let ps = match ps_exe() {
+            Some(p) => p,
+            None => {
+                let _ = std::fs::remove_file(&script);
+                let _ = std::fs::remove_file(&out);
+                msg("安装向导启动失败", PS_MISSING_HINT);
+                return None;
+            }
+        };
+        Command::new(ps)
             .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&script)
             .arg(&out)
@@ -378,7 +461,8 @@ fn ps_str(s: &str) -> String {
 
 fn run_ps(script: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let out = Command::new("powershell.exe")
+    let ps = ps_exe().ok_or_else(|| "系统里找不到 PowerShell，无法继续安装。".to_string())?;
+    let out = Command::new(ps)
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
         .creation_flags(0x0800_0000)
         .output()
@@ -620,20 +704,22 @@ fn purge(args: &Args) {
             let mut bytes = vec![0xEF, 0xBB, 0xBF]; // BOM：PS 5.1 读中文路径要 UTF-8 BOM
             bytes.extend_from_slice(body.as_bytes());
             if std::fs::write(&script, bytes).is_ok() {
-                let _ = Command::new("powershell")
-                    .args([
-                        "-NoProfile",
-                        "-NoLogo",
-                        "-NonInteractive",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-WindowStyle",
-                        "Hidden",
-                        "-File",
-                    ])
-                    .arg(&script)
-                    .creation_flags(0x0800_0000) // CREATE_NO_WINDOW，别闪黑框
-                    .spawn();
+                if let Some(ps) = ps_exe() {
+                    let _ = Command::new(ps)
+                        .args([
+                            "-NoProfile",
+                            "-NoLogo",
+                            "-NonInteractive",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-WindowStyle",
+                            "Hidden",
+                            "-File",
+                        ])
+                        .arg(&script)
+                        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW，别闪黑框
+                        .spawn();
+                }
             }
         }
     }
@@ -948,6 +1034,29 @@ mod tests {
         assert!(looks_like_uninstaller(Path::new("d:\\x\\UNINSTALL.EXE")));
         assert!(!looks_like_uninstaller(Path::new("D:\\dist\\Pawch Agent Setup.exe")));
         assert!(!looks_like_uninstaller(Path::new("payload.zip")));
+    }
+
+    #[test]
+    fn powershell_candidates_try_system32_ps5_first() {
+        let c = ps_candidates(
+            Path::new(r"C:\Windows"),
+            Some(std::ffi::OsStr::new(r"C:\Program Files")),
+        );
+        assert_eq!(
+            c[0],
+            PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            "必须先用系统自带的 PS 5.1（WinForms 向导只在它下面验证过）"
+        );
+        // 系统盘不在 C: 时跟着 SystemRoot 走
+        let d = ps_candidates(Path::new(r"D:\WinNT"), None);
+        assert_eq!(
+            d[0],
+            PathBuf::from(r"D:\WinNT\System32\WindowsPowerShell\v1.0\powershell.exe")
+        );
+        // 没有 ProgramFiles 就不出 PS7 候选；有也必须排在 PS5 之后
+        assert!(!d.iter().any(|p| p.ends_with("pwsh.exe")));
+        assert!(c.iter().any(|p| p.ends_with("pwsh.exe")));
+        assert!(c.iter().position(|p| p.ends_with("pwsh.exe")).unwrap() > 2);
     }
 
     #[test]
