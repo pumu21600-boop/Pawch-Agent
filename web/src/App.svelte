@@ -773,6 +773,7 @@
       clearInterval(runT);
       clearTimeout(rzT);
       dockRo?.disconnect();
+      syncGalaxyMicroStamps(false);
       window.removeEventListener('resize', onRz);
       window.removeEventListener('agentwinready', adoptWinApi);
       document.removeEventListener('click', closeMenusOnOutside);
@@ -3945,6 +3946,34 @@
   function unstampAll() {
     for (const el of document.querySelectorAll('#app [data-mt]')) el.removeAttribute('data-mt');
   }
+
+  // 记忆库是条件渲染的全屏层：关闭/重开或内容异步渲染后，Svelte 会重建节点，
+  // data-mt 标记随之丢失——单元素微调规则还在，但匹配不到元素，表现就是
+  // 「数值保存了、效果反弹」。星图打开期间用 MutationObserver 盯新增节点，
+  // 按存下的路径补盖标记；关闭时停掉（平时聊天区由 flushChat 每帧补盖，不用常开）。
+  let gxStampObs = null;
+  let gxStampRaf = 0;
+  function syncGalaxyMicroStamps(on) {
+    if (on && !gxStampObs && typeof MutationObserver !== 'undefined') {
+      stampMicroUids();
+      gxStampObs = new MutationObserver(() => {
+        if (gxStampRaf) return;
+        gxStampRaf = requestAnimationFrame(() => {
+          gxStampRaf = 0;
+          stampMicroUids();
+        });
+      });
+      gxStampObs.observe(document.body, { childList: true, subtree: true });
+    } else if (!on) {
+      gxStampObs?.disconnect();
+      gxStampObs = null;
+      if (gxStampRaf) {
+        cancelAnimationFrame(gxStampRaf);
+        gxStampRaf = 0;
+      }
+    }
+  }
+  $: syncGalaxyMicroStamps(galaxyOpen);
 
   function onMicroContext(e) {
     if (!editMode) return;
@@ -10141,7 +10170,7 @@
       />
 
       <ScheduleTab tab={settingsTab} workspace={workspace} recentWorkspaces={recentWorkspaces} language={uiLanguage} on:open-session={(e) => openScheduleSession(e.detail.id)} />
-      <DataTab tab={settingsTab} confirm={confirmAsk} />
+      <DataTab tab={settingsTab} />
       <AboutTab tab={settingsTab} version={appVersion?.version || ''} />
 
         </div>
@@ -11003,7 +11032,8 @@
     left: 50%;
     bottom: 30px;
     transform: translateX(-50%);
-    z-index: 260;
+    /* 记忆星图是 z-300 的全屏层：微调回执要能浮在它上面 */
+    z-index: 390;
     padding: 7px 14px;
     border-radius: 8px;
     background: var(--g2);
@@ -11016,7 +11046,8 @@
   }
   .micro-panel {
     position: fixed;
-    z-index: 200; /* 盖过设置弹窗（z-20）等一切浮层 */
+    /* 盖过设置弹窗、微调回执与记忆星图（z-300）等一切浮层 */
+    z-index: 400;
     width: 270px;
     box-sizing: border-box; /* max-height 必须把 padding/border 一起算进去，否则底部会溢出视口 */
     background: color-mix(in srgb, var(--g2) 80%, transparent);
@@ -11149,22 +11180,29 @@
     line-height: 1.5;
   }
   .scope-opts {
-    display: flex;
-    gap: 4px;
+    /* 2026-12-08 用户：改用使用统计「费用 / Token」同款分段控件（一整个外框 + 中间分隔） */
+    display: inline-flex;
     flex: 1;
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 7px;
+    overflow: hidden;
   }
   .scope-opt {
     flex: 1;
-    padding: 4px 6px;
-    border-radius: 7px;
-    border: 1.5px solid var(--g3);
+    height: 24px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 0;
     background: transparent;
-    color: var(--g6);
+    color: var(--g5);
+    font: inherit;
     font-size: 11.5px;
     cursor: pointer;
   }
+  .scope-opt + .scope-opt {
+    border-left: 1px solid var(--settings-nav-line);
+  }
   .scope-opt:hover {
-    border-color: var(--g4);
     color: var(--g7);
   }
   .scope-opt:disabled {
@@ -11173,11 +11211,10 @@
     cursor: default;
   }
   .scope-opt.active {
-    /* 选中口径（2026-12-02）：文字高亮=橙字+浅橙描边无底色；底色模式描边置空铺 --sel-bg */
+    /* 选中口径：与使用统计分段控件一致（换文字色/字重，不铺底） */
     background: var(--sel-bg);
-    border-color: var(--sel-line);
     color: var(--sel-fg);
-    font-weight: 650;
+    font-weight: 600;
   }
   .chat-body {
     flex: 1;
@@ -12856,13 +12893,26 @@
     padding: 2px 2px 6px;
     font-size: 12px;
     color: var(--brand-text);
+    position: relative;
+  }
+  /* 编辑提示下面一条分隔线：左右各缩进，长度不及两侧（同设置页分隔线口径） */
+  .composer-edit-bar::after {
+    content: "";
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 0;
+    height: 1px;
+    background: var(--settings-nav-line);
   }
   .composer-edit-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--brand-text);
+    /* 2026-12-08 用户：黑点改蓝色呼吸灯（与过程进行中的点同一只蓝） */
+    background: #7aa6ff;
     flex: none;
+    animation: live-pulse 1.6s ease-out infinite;
   }
   .composer-edit-text {
     flex: 1;

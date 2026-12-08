@@ -264,7 +264,6 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/data/pick", post(data_admin::data_pick))
         .route("/api/data/move", post(data_admin::data_move))
         .route("/api/data/migrate", post(data_admin::data_migrate))
-        .route("/api/data/adopt", post(data_admin::data_adopt))
         .route("/api/data/cleanup_old", post(data_admin::data_cleanup_old))
         .route("/api/data/forget_old", post(data_admin::data_forget_old))
         .route("/api/data/restart_app", post(data_admin::data_restart_app))

@@ -516,7 +516,8 @@
     color: var(--g6);
   }
   .g-box {
-    border: 1.5px solid var(--g3);
+    /* 2026-12-08 用户：浅色下白框 → 统一控件口径 1px --settings-nav-line */
+    border: 1px solid var(--settings-nav-line);
     border-radius: 10px;
     padding: 0 12px;
     background: transparent;
@@ -555,7 +556,7 @@
     height: 32px;
     box-sizing: border-box;
     padding: 0 10px;
-    border: 1.5px solid var(--g3);
+    border: 1px solid var(--settings-nav-line);
     border-radius: 7px;
     background: transparent;
     color: var(--g7);

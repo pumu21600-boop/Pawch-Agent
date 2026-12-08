@@ -111,38 +111,16 @@ pub(super) struct OpenReq {
     pub which: String,
 }
 
-fn ptr_path() -> PathBuf {
-    crate::config::data_dir_pointer()
-}
-
-fn write_pointer(dir: &Path) -> Result<(), String> {
-    let p = ptr_path();
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("建指针目录失败: {e}"))?;
-    }
-    std::fs::write(&p, dir.display().to_string()).map_err(|e| format!("写数据目录指针失败: {e}"))?;
-    hide_pointer();
-    Ok(())
-}
-
-/// 指针目录/文件设隐藏：用户在资源管理器里默认看不到，不会顺手删。
-fn hide_pointer() {
-    use std::os::windows::process::CommandExt;
-    let p = ptr_path();
-    if let Some(parent) = p.parent() {
-        let _ = std::process::Command::new("attrib")
-            .args(["+h"])
-            .arg(parent)
-            .creation_flags(0x0800_0000)
-            .status();
-    }
-    if p.exists() {
-        let _ = std::process::Command::new("attrib")
-            .args(["+h"])
-            .arg(&p)
-            .creation_flags(0x0800_0000)
-            .status();
-    }
+/// 主锚点：把数据目录写进当前安装目录的 config.toml `[paths].data_dir`。
+/// 迁移/导入换路径时都要写；新版本不再写 %LOCALAPPDATA% 指针文件。
+fn write_config_data_dir(dir: &Path) -> Result<(), String> {
+    crate::config::set_config_key_at(
+        &crate::config::app_root().join("config.toml"),
+        "paths.data_dir",
+        &serde_json::Value::String(dir.display().to_string()),
+    )
+    .map(|_| ())
+    .map_err(|e| format!("写 config.toml 失败: {e}"))
 }
 
 fn dir_size(path: &Path) -> u64 {
@@ -332,7 +310,6 @@ fn try_cleanup(old: &OldDirs) -> (Vec<String>, Vec<String>, Vec<String>) {
 pub(crate) fn start_cleanup_worker() {
     // 旧版壁纸在 cache 里（不会被导出/迁移）：启动时先挪到数据目录根
     migrate_wallpaper_from_cache();
-    hide_pointer();
     std::thread::spawn(|| {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(5));
@@ -555,49 +532,10 @@ pub(super) async fn data_info() -> Json<Value> {
         "install_dir": install.display().to_string(),
         "data_dir": data.display().to_string(),
         "cache_dir": cache.display().to_string(),
-        "pointer": ptr_path().display().to_string(),
-        "pointer_exists": ptr_path().is_file(),
         "data_bytes": data_bytes,
         "cache_bytes": cache_bytes,
         "started_at": started_at(),
     }))
-}
-
-/// POST /api/data/adopt —— 指针丢了 / 想用已有数据目录：只写指针并重启，不复制、不覆盖。
-#[derive(Debug, Deserialize)]
-pub(super) struct AdoptReq {
-    pub data_dir: String,
-}
-
-pub(super) async fn data_adopt(
-    Json(req): Json<AdoptReq>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let target = PathBuf::from(req.data_dir.trim());
-    if !target.is_absolute() {
-        return Err(err_json("数据目录要填完整路径"));
-    }
-    if !target.is_dir() {
-        return Err(err_json(format!("目录不存在：{}", target.display())));
-    }
-    let looks_like_data = target.join("settings.json").is_file()
-        || target.join("index.json").is_file()
-        || target.join("logs").is_dir();
-    if !looks_like_data {
-        return Err(err_json(format!(
-            "这个目录不像 Pawch 数据目录：{}",
-            target.display()
-        )));
-    }
-    // 接管前清掉外来迁移记录（清理线程会按它删目录，审计 A5）
-    drop_inherited_migration_record(&target);
-    write_pointer(&target).map_err(err_json)?;
-    let exe = std::env::current_exe().map_err(|e| err_json(format!("取服务路径失败: {e}")))?;
-    let restarting = spawn_service_restart(&exe, &exe, &target).is_ok();
-    Ok(Json(json!({
-        "ok": true,
-        "data_dir": target.display().to_string(),
-        "restarting": restarting,
-    })))
 }
 
 /// POST /api/data/pick —— 原生目录/文件选择框（服务进程弹窗，与工作区选择同一套）。
@@ -653,7 +591,7 @@ pub(super) async fn data_pick(Json(req): Json<PickReq>) -> Result<Json<Value>, (
     Ok(Json(json!({ "ok": true, "path": picked })))
 }
 
-/// POST /api/data/move —— 全量迁移到新数据目录（只复制、不删旧；写指针，重启生效）。
+/// POST /api/data/move —— 全量迁移到新数据目录（只复制、不删旧；写 config，重启生效）。
 pub(super) async fn data_move(Json(req): Json<MoveReq>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let target = PathBuf::from(req.target.trim());
     let current = crate::config::data_root();
@@ -677,7 +615,7 @@ pub(super) async fn data_move(Json(req): Json<MoveReq>) -> Result<Json<Value>, (
             let mut st = CopyStats::default();
             let skip: &[&str] = if include_cache { &[] } else { &["cache"] };
             copy_tree(&current, &target, skip, &mut st)?;
-            write_pointer(&target)?;
+            write_config_data_dir(&target)?;
             Ok(st)
         }
     })
@@ -775,7 +713,7 @@ pub(super) async fn data_migrate(Json(req): Json<MigrateReq>) -> Result<Json<Val
     let data_dst = new_data.clone();
     let include_cache = false; // 迁移固定不复制 cache：可再生，且 WebView2 锁文件会打断迁移
     let _ = req.include_cache; // 字段保留兼容旧前端，实际忽略
-    let res = tokio::task::spawn_blocking(move || -> Result<(CopyStats, CopyStats), String> {
+    let res = tokio::task::spawn_blocking(move || -> Result<(CopyStats, CopyStats, bool), String> {
         let _guard = DATA_OP.lock().unwrap_or_else(|e| e.into_inner());
         let mut st_install = CopyStats::default();
         let mut st_data = CopyStats::default();
@@ -789,17 +727,28 @@ pub(super) async fn data_migrate(Json(req): Json<MigrateReq>) -> Result<Json<Val
                 return Err("复制完的新安装目录里没有 pawch-agent.exe（安装目录可能不完整）".to_string());
             }
         }
-        // 指针与快捷方式最后写：前面任何一步失败都不让系统指向半成品
+        // 快捷方式先写（可失败）：失败时整体回滚，不能让系统指向半成品。
         if install_changed {
             update_shortcuts_registry(&install_dst)?;
         }
+        // 唯一记录：新数据目录写进 config.toml [paths].data_dir。
+        // 没有指针兜底了，写失败就整笔回滚（否则重启后找不到新目录）。
+        let mut config_updated = false;
         if data_changed {
-            write_pointer(&data_dst)?;
+            let cfg_dir = if install_changed { &install_dst } else { &install_src };
+            match crate::config::set_config_key_at(
+                &cfg_dir.join("config.toml"),
+                "paths.data_dir",
+                &serde_json::Value::String(data_dst.display().to_string()),
+            ) {
+                Ok(_) => config_updated = true,
+                Err(e) => return Err(format!("写 config.toml 失败（迁移未生效）：{e}")),
+            }
         }
-        Ok((st_install, st_data))
+        Ok((st_install, st_data, config_updated))
     })
     .await;
-    let (st_install, st_data) = match res {
+    let (st_install, st_data, config_updated) = match res {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
             // 失败时收掉本次复制出来的半成品，否则重试会被「目标不是空目录」拦住
@@ -838,6 +787,7 @@ pub(super) async fn data_migrate(Json(req): Json<MigrateReq>) -> Result<Json<Val
             "bytes_data": st_data.bytes,
             "skipped": st_data.skipped.len(),
             "include_cache": include_cache,
+            "config_updated": config_updated,
         }),
     );
 
@@ -862,11 +812,12 @@ pub(super) async fn data_migrate(Json(req): Json<MigrateReq>) -> Result<Json<Val
         "files_data": st_data.files,
         "bytes_data": st_data.bytes,
         "skipped": st_data.skipped.len(),
+        "config_updated": config_updated,
         "restarting": restarting,
     })))
 }
 
-/// POST /api/data/cleanup_old —— 删除最近一次迁移的旧目录（只认 LAST_OLD_DIRS，
+/// POST /api/data/cleanup_old —— 删除最近一次迁移/导入留下的旧目录（只认 LAST_OLD_DIRS，
 /// 绝不接受前端传任意路径）。删不掉（壳还开着旧 exe/缓存）的排队，退出后自动删。
 pub(super) async fn data_cleanup_old() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let mut old = load_old_dirs().or_else(|| {
@@ -1225,7 +1176,11 @@ pub(super) async fn data_import(Json(req): Json<ImportReq>) -> Result<Json<Value
             // 替换模式下 swap helper 之后会覆写这份记录，这里先清一道更稳。
             drop_inherited_migration_record(&target);
             if !replace {
-                write_pointer(&target)?;
+                // config 是主锚点（优先级高于指针），导入到新目录时两处都要写
+                write_config_data_dir(&target)?;
+            } else {
+                // 替换模式路径不变，但把主锚点对齐到当前数据目录（防止旧 config 指到别处）
+                write_config_data_dir(&crate::config::data_root())?;
             }
             Ok(())
         }

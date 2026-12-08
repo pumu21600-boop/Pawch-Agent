@@ -20,6 +20,7 @@ mod git;
 mod memory;
 mod plugin;
 mod search;
+mod self_status;
 mod session;
 mod settings;
 mod shell;
@@ -478,6 +479,12 @@ fn builtin_tools() -> Vec<ToolSpec> {
             danger_level: 0,
         },
         ToolSpec {
+            name: "self_status",
+            description: "读本应用自身的状态（只读）：版本、安装/数据/配置/设置路径、当前任务工作区、端口、功能开关、压缩设置、技能/插件/MCP/定时任务数量、沙箱参数、系统与 Git 环境、当前时间。用户问「数据在哪 / 装在哪 / 什么版本 / 开了哪些功能 / 环境怎样 / 现在几点」时**先调它一次拿全**，不要翻目录、读源码或反复扫盘。",
+            parameters: json!({ "type": "object", "properties": {} }),
+            danger_level: 0,
+        },
+        ToolSpec {
             name: "auto",
             description: "操作本应用自己的界面。语义铁律：「打开/展开」=让目标显示，「收起/关闭/隐藏」=让目标隐藏——是状态设置不是切换语义；指令含糊（没说哪个/没说方向）先问用户，猜错方向比多问一句严重。各 method 的参数配套见参数 schema。补充：面板插件停用着打不开（指路 settings 开插件）；终端与右侧面板互斥；inject_css 与设置页 CSS 注入框同路、不依赖「界面微调」开关、重开也在（clear=true 清空、append=true 追加、默认覆盖，保留原规则先 state 读 custom_css）；open_memory 入口常驻；state/list_panels 读界面状态、面板启用态与界面自报 ops 清单（kind/title/risk/args），state 里的 context={projected,window,percent} 就是当前上下文占用——回答上下文/用量问题直接读它，不要开使用统计面板；fire_event（event.kind 必填）准入=白名单∪ops 清单 safe/normal 项，投前先 state 读 ops，破坏类永远不收必须走具名方法，未登记 kind 被拒并回带可用清单——能用具名方法就用具名方法；undo_checkpoint 回滚任务改动，不可逆、任何档位必问。除 list_panels/state 外受「允许Pawch调整自身界面和设置」开关闸（见系统提示「自我管理与探索纪律」）。会话管理用 session 工具。",
             parameters: json!({
@@ -745,6 +752,8 @@ pub(crate) async fn execute_one(cfg: &ExecConfig, name: &str, args: &str) -> Res
             }
             crate::computer::execute(args, cfg.max_chars).await
         }
+        // 本应用自身状态（只读）：路径/版本/功能开关/数量/环境，一次拿全
+        "self_status" => self_status::run(cfg),
         // 2026-10-03 agent 自改设置：读/改 settings.json（分级与红线见 core/rules.rs）
         "settings" => settings::run(args).await,
         // 2026-10-04 放开权限轮：第三方插件信任交给 agent（先审后装，force 必问）

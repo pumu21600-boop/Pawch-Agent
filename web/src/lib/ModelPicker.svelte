@@ -83,11 +83,9 @@
     height: 28px;
     /* 左 12px = 清单 6px padding + 行 6px padding，放大镜与 checkbox 左缘对齐 */
     padding: 0 9px 0 12px;
-    border: 1.5px solid #1a1a1a;
+    /* 2026-12-08 用户：浅色下搜索框描边太重 → 统一控件口径 1px --settings-nav-line */
+    border: 1px solid var(--settings-nav-line);
     border-radius: 6px;
-  }
-  :global([data-theme='dark']) .mf-box {
-    border-color: var(--g4);
   }
   .mf-box:focus-within {
     border-color: var(--g6);

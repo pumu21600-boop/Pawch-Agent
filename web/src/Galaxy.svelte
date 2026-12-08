@@ -936,7 +936,12 @@
         on:keydown={(e) => e.key === 'Enter' && doSearch()}
         spellcheck="false"
       />
-      <button class="gx-btn" on:click={doSearch} disabled={searching}>{searching ? '检索中…' : '搜索'}</button>
+      <button class="gx-btn gx-search-btn" on:click={doSearch} disabled={searching} title={searching ? '检索中…' : '搜索'} aria-label="搜索">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="M20 20l-3.6-3.6" />
+        </svg>
+      </button>
       {#if searched}
         <button class="gx-btn ghost" on:click={clearSearch}>清除</button>
       {/if}
@@ -1009,11 +1014,22 @@
             <button class="gx-hit" class:active={selected?.id === r.id} on:click={() => focusResult(r)} on:dblclick={() => n && openNode(n)}>
               <span class="gx-rank">{i + 1}</span>
               <span class="gx-hit-main">
-                <span class="gx-hit-title">{n ? n.title : r.id}</span>
-                <span class="gx-hit-snip">{r.snippet}</span>
-                <span class="gx-hit-meta">{n ? `${n.project} · ${relTime(n.updated_at)}` : ''}</span>
+                <span class="gx-hit-top">
+                  <span class="gx-hit-title">{n ? n.title : r.id}</span>
+                  <span class="gx-score" title={`综合 ${r.score.toFixed(2)} · 向量 ${r.vector.toFixed(2)} · 词元 ${r.lexical.toFixed(2)}`}>{Math.round(r.score * 100)}</span>
+                </span>
+                {#if n}
+                  <span class="gx-hit-meta">
+                    <span class="gx-hit-ws">{n.project}</span>
+                    <span class="gx-hit-sep">·</span>
+                    <span>{relTime(n.updated_at)}</span>
+                    {#if n.count}<span class="gx-hit-sep">·</span><span>{n.count} 条消息</span>{/if}
+                  </span>
+                {/if}
+                {#if r.snippet && (!n || r.snippet.trim() !== String(n.title || '').trim())}
+                  <span class="gx-hit-snip">{r.snippet}</span>
+                {/if}
               </span>
-              <span class="gx-score" title={`综合 ${r.score.toFixed(2)} · 向量 ${r.vector.toFixed(2)} · 词元 ${r.lexical.toFixed(2)}`}>{Math.round(r.score * 100)}</span>
             </button>
           {:else}
             <div class="gx-empty">没有匹配的会话</div>
@@ -1026,17 +1042,30 @@
       <aside class="gx-card">
         <div class="gx-card-title">{selected.title}</div>
         {#if selected.auto}
-          <div class="gx-card-meta">
-            {selected.section}{#if selected.src} · {selected.src}{/if}{#if selected.date} · {selected.date}{/if} · 命中 {selected.hits} 次{#if selected.status} · {selected.status}{/if}
+          <div class="gx-kv">
+            <div class="gx-kv-row"><span class="gx-kv-k">分区</span><span class="gx-kv-v">{selected.section}</span></div>
+            {#if selected.src}<div class="gx-kv-row"><span class="gx-kv-k">来源</span><span class="gx-kv-v">{selected.src}</span></div>{/if}
+            {#if selected.date}<div class="gx-kv-row"><span class="gx-kv-k">日期</span><span class="gx-kv-v">{selected.date}</span></div>{/if}
+            <div class="gx-kv-row"><span class="gx-kv-k">命中</span><span class="gx-kv-v">{selected.hits} 次</span></div>
+            {#if selected.status}<div class="gx-kv-row"><span class="gx-kv-k">状态</span><span class="gx-kv-v">{selected.status}</span></div>{/if}
           </div>
           <div class="gx-card-actions">
             <button class="gx-btn ghost" on:click={() => (selected = null)}>关闭</button>
           </div>
         {:else}
-          <div class="gx-card-meta">
-            {selected.project} · {relTime(selected.updated_at)} · {selected.count} 条消息{#if selected.archived} · 已归档{/if}
+          <div class="gx-kv">
+            <div class="gx-kv-row"><span class="gx-kv-k">工作区</span><span class="gx-kv-v">{selected.project}</span></div>
+            <div class="gx-kv-row"><span class="gx-kv-k">更新时间</span><span class="gx-kv-v">{relTime(selected.updated_at)}</span></div>
+            <div class="gx-kv-row"><span class="gx-kv-k">消息数</span><span class="gx-kv-v">{selected.count} 条</span></div>
+            {#if selected.archived}<div class="gx-kv-row"><span class="gx-kv-k">状态</span><span class="gx-kv-v">已归档</span></div>{/if}
           </div>
-          <div class="gx-card-snip">{selected.snippet || '（这条会话还没有摘要）'}</div>
+          {#if selected.snippet && selected.snippet.trim() !== selected.title.trim()}
+            <div class="gx-card-sec">摘要</div>
+            <div class="gx-card-snip">{selected.snippet}</div>
+          {:else if !selected.snippet}
+            <div class="gx-card-sec">摘要</div>
+            <div class="gx-card-snip gx-card-snip-empty">（这条会话还没有摘要）</div>
+          {/if}
           <div class="gx-card-actions">
             <button class="gx-btn primary" on:click={() => openNode(selected)}>打开会话</button>
             <button class="gx-btn" on:click={doSimilar} disabled={searching} title="用向量找和这条会话相近的记忆">相似会话</button>
@@ -1067,9 +1096,9 @@
     --gx-line-strong: rgba(200, 220, 255, 0.2);
     --gx-panel: rgba(12, 12, 12, 0.75);
     --gx-panel-solid: #121212;
-    --gx-accent: #5f9df0;
-    --gx-accent-soft: rgba(95, 157, 240, 0.14);
-    --gx-accent-line: rgba(95, 157, 240, 0.36);
+    --gx-accent: #7aa6ff;
+    --gx-accent-soft: rgba(122, 166, 255, 0.14);
+    --gx-accent-line: rgba(122, 166, 255, 0.36);
     position: fixed;
     inset: 0;
     z-index: 300;
@@ -1106,7 +1135,8 @@
     align-items: center;
     gap: 14px;
     padding: 0 18px;
-    background: linear-gradient(180deg, rgba(13, 11, 9, 0.94), rgba(13, 11, 9, 0.55) 70%, rgba(13, 11, 9, 0));
+    /* 2026-12-08 用户：顶栏不铺深色渐变，星图直接透上来 */
+    background: transparent;
     z-index: 4;
   }
   .gx-title {
@@ -1154,14 +1184,14 @@
     min-width: 0;
     height: 30px;
     padding: 0 10px;
-    background: var(--gx-panel);
+    /* 2026-12-08 用户：输入框/按钮去实底，只留描边（星图背景透出） */
+    background: transparent;
     border: 1px solid var(--gx-line);
     border-radius: 8px;
     color: var(--gx-ink);
     font-family: inherit;
     font-size: 12.5px;
     outline: none;
-    backdrop-filter: blur(10px);
     transition: border-color 0.15s;
   }
   .gx-search input::placeholder {
@@ -1176,18 +1206,28 @@
     gap: 8px;
     margin-left: auto;
   }
+  .gx-btn.gx-search-btn {
+    /* 2026-12-08 用户：搜索按钮改方框放大镜图标（与输入框同高，纯图标） */
+    flex: none;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+  }
   .gx-btn {
     height: 28px;
     padding: 0 10px;
     border-radius: 7px;
     border: 1px solid var(--gx-line);
-    background: var(--gx-panel);
+    background: transparent;
     color: var(--gx-dim);
     font-family: inherit;
     font-size: 12px;
     cursor: pointer;
-    backdrop-filter: blur(10px);
-    transition: color 0.15s, border-color 0.15s, background 0.15s;
+    transition: color 0.15s, border-color 0.15s;
   }
   .gx-btn:hover:not(:disabled) {
     color: var(--gx-ink);
@@ -1205,9 +1245,10 @@
     background: transparent;
   }
   .gx-btn.primary {
-    background: var(--gx-accent-soft);
+    /* 文字高亮口径：蓝字 + 浅蓝描边，不铺底（同应用内选中态） */
+    background: transparent;
     border-color: var(--gx-accent-line);
-    color: var(--gx-ink);
+    color: var(--gx-accent);
   }
 
   .gx-rail {
@@ -1220,9 +1261,9 @@
     flex-direction: column;
     padding: 10px 8px;
     border-radius: 12px;
-    background: var(--gx-panel);
+    /* 2026-12-08 用户：面板不铺深色底，只留描边；背景模糊按用户要求归零 */
+    background: transparent;
     border: 1px solid var(--gx-line);
-    backdrop-filter: blur(14px);
     z-index: 3;
   }
   .gx-rail-head {
@@ -1349,10 +1390,10 @@
   .gx-results,
   .gx-card {
     pointer-events: auto;
-    background: var(--gx-panel);
+    background: transparent;
     border: 1px solid var(--gx-line);
     border-radius: 14px;
-    backdrop-filter: blur(14px);
+    /* 2026-12-08 用户：卡片背景模糊归零 */
     box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
     min-height: 0;
   }
@@ -1378,7 +1419,8 @@
   }
   .gx-results-body {
     overflow: auto;
-    padding: 6px;
+    /* 2026-12-08 用户：条目不再各自套圆角框，改成整列行式清单（分隔线在条目内做内缩） */
+    padding: 2px 0;
   }
   .gx-empty {
     padding: 16px 10px;
@@ -1387,26 +1429,40 @@
     color: var(--gx-faint);
   }
   .gx-hit {
+    position: relative;
     display: flex;
     gap: 9px;
     width: 100%;
-    padding: 8px 9px;
-    border: 1px solid transparent;
-    border-radius: 10px;
+    padding: 10px 13px;
+    border: 0;
+    border-radius: 0;
     background: transparent;
     color: inherit;
     text-align: left;
     cursor: pointer;
   }
+  .gx-hit + .gx-hit::before {
+    content: '';
+    position: absolute;
+    left: 13px;
+    right: 13px;
+    top: 0;
+    height: 1px;
+    background: var(--gx-line);
+  }
   .gx-hit:hover,
   .gx-hit.active {
     background: transparent;
-    border-color: var(--gx-accent-line);
+  }
+  .gx-hit.active .gx-hit-title,
+  .gx-hit.active .gx-rank,
+  .gx-hit.active .gx-score {
+    color: var(--gx-accent);
   }
   .gx-rank {
     flex: none;
     width: 18px;
-    padding-top: 2px;
+    padding-top: 3px;
     color: var(--gx-faint);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
@@ -1416,14 +1472,37 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
+  }
+  .gx-hit-top {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
   }
   .gx-hit-title {
+    flex: 1;
+    min-width: 0;
     color: var(--gx-ink);
-    font-size: 12.5px;
+    font-size: 13px;
+    font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .gx-hit-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    color: var(--gx-faint);
+    font-size: 10.5px;
+    line-height: 1.4;
+  }
+  .gx-hit-ws {
+    color: var(--gx-dim);
+  }
+  .gx-hit-sep {
+    color: var(--gx-faint);
   }
   .gx-hit-snip {
     color: var(--gx-dim);
@@ -1434,13 +1513,8 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
-  .gx-hit-meta {
-    color: var(--gx-faint);
-    font-size: 10.5px;
-  }
   .gx-score {
     flex: none;
-    padding-top: 1px;
     color: var(--gx-accent);
     font-size: 11.5px;
   }
@@ -1456,24 +1530,61 @@
     font-weight: 500;
     line-height: 1.5;
   }
-  .gx-card-meta {
-    margin-top: 5px;
-    font-size: 11px;
+  /* 2026-12-08 用户：详情卡改成逐行 kv（工作区/更新时间/消息数…），行间内缩分隔线 */
+  .gx-kv {
+    margin-top: 10px;
+  }
+  .gx-kv-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 0;
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+  .gx-kv-row + .gx-kv-row {
+    border-top: 1px solid var(--gx-line);
+  }
+  .gx-kv-k {
+    flex: none;
+    width: 52px;
     color: var(--gx-faint);
   }
+  .gx-kv-v {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+    color: var(--gx-dim);
+  }
+  .gx-card-sec {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--gx-line);
+    color: var(--gx-faint);
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+  }
   .gx-card-snip {
-    margin-top: 10px;
+    margin-top: 5px;
     font-size: 11.8px;
     line-height: 1.7;
     color: var(--gx-dim);
     max-height: 132px;
     overflow: auto;
   }
+  .gx-card-snip-empty {
+    color: var(--gx-faint);
+  }
   .gx-card-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
     margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--gx-line);
   }
 
   .gx-center {

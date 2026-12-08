@@ -155,10 +155,10 @@ fn wizard(payload: &Path) -> Option<(PathBuf, PathBuf)> {
         );
         return None;
     }
-    // 升级：注册表里已有安装目录 → 不再问目录，原地覆盖；数据目录沿用当前指针。
+    // 升级：注册表里已有安装目录 → 不再问目录，原地覆盖；数据目录沿用 config.toml。
     // 这样手动点 Setup 下一步也不会被重置回默认的 C 盘路径。
     if let Some(install) = existing_install_dir() {
-        return Some((install, current_data_dir()));
+        return Some((install.clone(), current_data_dir(&install)));
     }
     // 全新安装：一个窗口里两行地址直接填/粘贴。
     // 向导不创建任何目录（用户自己建）；只有用户点「开始安装」的路径才会被使用。
@@ -390,16 +390,38 @@ fn run_ps(script: &str) -> Result<(), String> {
     }
 }
 
-/// 当前数据目录：指针 > 默认（卸载时用来提示保留/删除）。
-fn current_data_dir() -> PathBuf {
-    let ptr = local_appdata().join("Pawch Agent").join(".data-dir");
-    if let Ok(t) = std::fs::read_to_string(&ptr) {
-        let p = t.trim();
-        if !p.is_empty() {
-            return PathBuf::from(p);
+/// 当前数据目录：读安装目录 config.toml 的 [paths].data_dir（升级/卸载用）。
+fn current_data_dir(install_dir: &Path) -> PathBuf {
+    let cfg = install_dir.join("config.toml");
+    if let Ok(text) = std::fs::read_to_string(&cfg) {
+        if let Ok(doc) = text.parse::<toml_edit::DocumentMut>() {
+            if let Some(d) = doc
+                .get("paths")
+                .and_then(|i| i.get("data_dir"))
+                .and_then(|v| v.as_str())
+            {
+                let p = d.trim();
+                if !p.is_empty() {
+                    return PathBuf::from(p);
+                }
+            }
         }
     }
     home().join(".pawch-agent")
+}
+
+/// 把数据目录写进 config.toml（主记录，不再写 %LOCALAPPDATA% 指针）。保留其它配置与注释。
+fn set_config_data_dir(install_dir: &Path, data_dir: &Path) -> Result<(), String> {
+    let path = install_dir.join("config.toml");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("config.toml 不是合法 TOML：{e}"))?;
+    if !doc.contains_key("paths") {
+        doc["paths"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    doc["paths"]["data_dir"] = toml_edit::value(data_dir.display().to_string());
+    std::fs::write(&path, doc.to_string()).map_err(|e| format!("写 config.toml 失败：{e}"))
 }
 
 fn stop_app(install_dir: &Path) {
@@ -415,15 +437,6 @@ fn stop_app(install_dir: &Path) {
             .status();
     }
     std::thread::sleep(std::time::Duration::from_millis(800));
-}
-
-fn hide_path(p: &Path) {
-    use std::os::windows::process::CommandExt;
-    let _ = Command::new("attrib")
-        .args(["+h"])
-        .arg(p)
-        .creation_flags(0x0800_0000)
-        .status();
 }
 
 fn remove_shortcuts() {
@@ -456,7 +469,7 @@ fn uninstall(args: &Args) {
         }
         return;
     }
-    let data_dir = current_data_dir();
+    let data_dir = current_data_dir(&install_dir);
     let mut delete_data = args.delete_data;
     if !args.silent {
         if !ask(
@@ -545,6 +558,12 @@ fn purge(args: &Args) {
         .map(PathBuf::from)
         .unwrap_or_else(exe_dir);
     let mut err: Option<String> = None;
+    // 必须在删安装目录前读 config.toml（数据目录记录在这里）
+    let data_dir = if args.delete_data {
+        Some(current_data_dir(&install_dir))
+    } else {
+        None
+    };
     if install_dir.is_dir() {
         if let Err(e) = remove_dir_all_retry(&install_dir, 6, std::time::Duration::from_secs(2)) {
             err = Some(format!(
@@ -553,14 +572,13 @@ fn purge(args: &Args) {
             ));
         }
     }
-    if args.delete_data {
-        let data = current_data_dir();
+    if let Some(data) = data_dir {
         if data.is_dir() {
             if let Err(e) = remove_dir_all_retry(&data, 6, std::time::Duration::from_secs(2)) {
                 err = Some(format!("删除数据目录失败（{}）：{e}", data.display()));
             }
         }
-        // 指针文件删掉后，把空的指针目录也带走（remove_dir 只删空目录，不会误删）
+        // 旧版指针文件清理（新版本不再写；老安装可能残留）
         let ptr_dir = local_appdata().join("Pawch Agent");
         let _ = std::fs::remove_file(ptr_dir.join(".data-dir"));
         let _ = std::fs::remove_dir(&ptr_dir);
@@ -681,6 +699,10 @@ fn install(payload: &Path, install_dir: &Path, data_dir: &Path, shortcuts: bool)
     })?;
     let _ = std::fs::remove_file(&probe);
 
+    // 升级：保留用户已有的 config.toml。迁移后 [paths].data_dir 写在这里，手工改的
+    // 端口/日志等也在里面，不能被安装包里的默认模板冲掉。首次安装没有旧文件才用包里的。
+    let prev_config = std::fs::read(install_dir.join("config.toml")).ok();
+
     // 覆盖安装：安装包自带的目录先删旧再解压（旧前端产物、已退役的内置插件不许留着）
     match std::fs::read(payload) {
         Ok(bytes) => clean_packaged_dirs(&bytes, install_dir),
@@ -692,6 +714,10 @@ fn install(payload: &Path, install_dir: &Path, data_dir: &Path, shortcuts: bool)
         ps_quote(payload),
         ps_quote(install_dir)
     ))?;
+    if let Some(bytes) = prev_config {
+        std::fs::write(install_dir.join("config.toml"), &bytes)
+            .map_err(|e| format!("恢复 config.toml 失败：{e}"))?;
+    }
     if !install_dir.join("pawch-agent.exe").is_file() {
         return Err("解压后没有找到 pawch-agent.exe，安装包可能不完整".into());
     }
@@ -699,13 +725,12 @@ fn install(payload: &Path, install_dir: &Path, data_dir: &Path, shortcuts: bool)
     std::fs::create_dir_all(data_dir).map_err(|e| {
         format!("建数据目录失败（{}）：{e}", data_dir.display())
     })?;
+    // 数据目录写进 config.toml [paths].data_dir（主记录，不再写指针文件）
+    set_config_data_dir(install_dir, data_dir)?;
+    // 老版本留下的指针文件清掉（新版本只认 config）
     let ptr_dir = local_appdata().join("Pawch Agent");
-    std::fs::create_dir_all(&ptr_dir).map_err(|e| format!("建指针目录失败（{}）：{e}", ptr_dir.display()))?;
-    std::fs::write(ptr_dir.join(".data-dir"), data_dir.display().to_string())
-        .map_err(|e| format!("写数据目录指针失败: {e}"))?;
-    // 指针别让用户顺手删：目录和文件都设隐藏
-    hide_path(&ptr_dir);
-    hide_path(&ptr_dir.join(".data-dir"));
+    let _ = std::fs::remove_file(ptr_dir.join(".data-dir"));
+    let _ = std::fs::remove_dir(&ptr_dir);
 
     if shortcuts {
         let target = if install_dir.join("Pawch Agent.exe").is_file() {

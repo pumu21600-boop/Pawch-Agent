@@ -280,7 +280,7 @@
     height: 32px;
     box-sizing: border-box;
     padding: 0 6px;
-    border: 1.5px solid var(--g3);
+    border: 1px solid var(--settings-nav-line);
     border-radius: 7px;
     background: transparent;
     color: var(--g7);
@@ -298,7 +298,8 @@
     height: 32px;
     box-sizing: border-box;
     padding: 0 8px;
-    border: 1.5px solid var(--g3);
+    /* 2026-12-08 用户：原生时间/日期框 1.5px --g3 在浅色下就是白框，统一 1px 控件描边 */
+    border: 1px solid var(--settings-nav-line);
     border-radius: 7px;
     background: transparent;
     color: var(--g7);
@@ -319,8 +320,9 @@
     min-width: 0;
     padding: 5px 0;
     border-radius: 7px;
-    border: 1px solid var(--g3);
-    background: var(--g1);
+    /* 2026-12-08 用户：星期按钮原来铺 --g1 实白底 + --g3 近白描边 = 一排白框，改透明底 */
+    border: 1px solid var(--settings-nav-line);
+    background: transparent;
     color: var(--g6);
     font-size: 12.5px;
     font-family: inherit;
@@ -328,7 +330,7 @@
     cursor: pointer;
   }
   .wd:hover {
-    border-color: var(--g4);
+    border-color: var(--g5);
   }
   .wd.on {
     border-color: var(--brand);

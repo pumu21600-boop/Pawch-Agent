@@ -101,7 +101,7 @@
 
 ![对话与 Git 面板](docs/assets/ui-chat-v3.jpg)
 
-![记忆库星图](docs/assets/ui-galaxy-v3.jpg)
+![记忆库星图](docs/assets/ui-galaxy-v4.jpg)
 
 ![使用统计](docs/assets/ui-usage-v4.png)
 

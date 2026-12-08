@@ -696,7 +696,12 @@ export function microCss(tweaks, inFrame = false) {
       else decls.push(`box-shadow: none${imp}`);
     } else if (t.border) decls.push(`border-style: solid${imp}`, `border-width: ${t.border}${imp}`);
     if (!(t.ring != null && String(t.ring) !== '') && t.borderColor) decls.push(`border-color: ${t.borderColor}${imp}`);
-    if (t.blur != null && String(t.blur) !== '' && (parseInt(t.blur, 10) || 0) !== 0) decls.push(`backdrop-filter: blur(${parseInt(t.blur, 10) || 0}px)${imp}`);
+    // 模糊：0 也要输出（backdrop-filter: none）——原元素自带 blur 时，不写这条
+    // 原样式会盖回来，用户看到的就是「拖到 0 一应用又弹回模糊」（2026-12-08 实测）
+    if (t.blur != null && String(t.blur) !== '') {
+      const b = parseInt(t.blur, 10) || 0;
+      decls.push(b > 0 ? `backdrop-filter: blur(${b}px)${imp}` : `backdrop-filter: none${imp}`);
+    }
     if (t.radius) decls.push(`border-radius: ${t.radius}${imp}`);
     if (t.fontSize) decls.push(`font-size: ${t.fontSize}${imp}`);
     if (!decls.length) continue;

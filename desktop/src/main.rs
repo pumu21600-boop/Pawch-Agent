@@ -1049,9 +1049,8 @@ fn read_data_dir(path: &Path) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
-/// 首次选择的持久化指针（与服务 data_dir_pointer 同路径）：
-/// `%LOCALAPPDATA%\Pawch Agent\.data-dir`。不写 config.toml——开发仓库里那是受版本
-/// 管理的文件，写进本机绝对路径会弄脏它；安装目录只读时指针也照样能记住。
+/// 旧版（1.9.x 及更早）的首次选择指针：`%LOCALAPPDATA%\Pawch Agent\.data-dir`。
+/// 新版本不再写它；读到旧指针时一次性搬进 config.toml 并删掉。
 fn data_dir_pointer() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .filter(|s| !s.is_empty())
@@ -1066,15 +1065,21 @@ fn read_data_dir_pointer() -> Option<PathBuf> {
     (!p.is_empty()).then(|| PathBuf::from(p))
 }
 
-fn write_data_dir_pointer(dir: &Path) -> Result<(), String> {
-    let p = data_dir_pointer();
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+/// 把数据目录写进 config.toml `[paths].data_dir`（主记录，不再依赖指针文件）。
+fn write_data_dir_config(dir: &Path) -> Result<(), String> {
+    let path = config_path().ok_or_else(|| "找不到安装目录的 config.toml".to_string())?;
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("config.toml 不是合法 TOML: {e}"))?;
+    if !doc.contains_key("paths") {
+        doc["paths"] = toml_edit::Item::Table(toml_edit::Table::new());
     }
-    std::fs::write(p, dir.display().to_string()).map_err(|e| e.to_string())
+    doc["paths"]["data_dir"] = toml_edit::value(dir.display().to_string());
+    std::fs::write(&path, doc.to_string()).map_err(|e| e.to_string())
 }
 
-/// 数据目录解析：环境变量 > config.toml [paths].data_dir（手工覆盖）> 首次选择指针
+/// 数据目录解析：环境变量 > config.toml [paths].data_dir（主记录）> 旧版指针
 /// > 首次启动让用户选（默认建议 `%USERPROFILE%\.pawch-agent`）。
 fn resolve_data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("PAWCH_AGENT_DATA_DIR") {
@@ -1089,6 +1094,10 @@ fn resolve_data_dir() -> PathBuf {
         }
     }
     if let Some(p) = read_data_dir_pointer() {
+        // 旧版指针一次性迁移到 config.toml，然后删掉指针（之后只认 config）
+        if write_data_dir_config(&p).is_ok() {
+            let _ = std::fs::remove_file(data_dir_pointer());
+        }
         return p;
     }
     let default = default_data_dir();
@@ -1098,8 +1107,8 @@ fn resolve_data_dir() -> PathBuf {
         .set_directory(default.parent().unwrap_or(&default))
         .pick_folder()
         .unwrap_or_else(|| default.clone());
-    if let Err(e) = write_data_dir_pointer(&picked) {
-        slog(&format!("写数据目录指针失败（{e}），本次目录下次启动会再问一次"));
+    if let Err(e) = write_data_dir_config(&picked) {
+        slog(&format!("写数据目录到 config.toml 失败（{e}），本次目录下次启动会再问一次"));
     }
     picked
 }

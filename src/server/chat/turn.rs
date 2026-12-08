@@ -191,6 +191,20 @@ pub(crate) async fn turn_system_prompt(
     );
     let skills_index = crate::skills::index_prompt();
     let ui_index = crate::plugin::ui::index_prompt();
+    // 本机位置常驻：用户问「数据在哪/装在哪/什么版本」时模型直接答，不再满盘搜。
+    // 这些路径只随迁移/重启变化，属于稳定段；放在 skills 之前不破坏缓存前缀。
+    let location_hint = format!(
+        "\n【本机位置】Pawch Agent v{}；安装目录：{}；数据目录：{}。\n\
+         用户问「数据在哪 / 装在哪 / 什么版本 / 配置在哪」时直接用这里的事实回答，\
+         不要满盘搜索、也不要读应用源码找。配置文件：安装目录下的 config.toml；\
+         设置文件：数据目录下的 settings.json。\n\
+         数据目录里还有：logs/（agent.jsonl 日志）、exports/（导出备份）、skills/、plugins/、\
+         cache/、workspace/（默认工作区；当前会话的工作区见上一段）。\
+         功能开关、数量、环境、时间这些运行状态用 self_status 工具一次读全，不要翻设置文件。\n",
+        env!("CARGO_PKG_VERSION"),
+        crate::config::app_root().display(),
+        crate::config::data_root().display()
+    );
     // 2026-10-27 身份定稿（彻查）：这里**不再注入任何渠道/模型/产品身份**。
     // 真机矩阵实证：只给「用中文简洁回答」+ 19 个工具时，step 端点会随机答
     // Step/Kimi/Claude/Kiro（模型把 agent 工具集当成别家系统提示的指纹，属于
@@ -217,7 +231,7 @@ pub(crate) async fn turn_system_prompt(
     // 曾插在中段，任何一条变化都把「它之后」的 workspace/skills/tools 稳定区
     // 全部作废（真机实测：长会话前段命中率爬得慢、成本压不下去）。垫尾后变化
     // 只作废它自己那一小段；system 的稳定前缀从第一轮起就跨会话可命中。
-    format!("{prompt}{workspace_hint}{skills_index}{ui_index}{selfop}{memory_md}{identity_fact}")
+    format!("{prompt}{workspace_hint}{location_hint}{skills_index}{ui_index}{selfop}{memory_md}{identity_fact}")
 }
 
 /// 新会话第一轮的「项目现状」brief（上一条同项目会话 + 工作区未提交改动）。

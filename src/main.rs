@@ -64,6 +64,8 @@ async fn main() -> anyhow::Result<()> {
     // `%USERPROFILE%\.pawch-agent`。settings/logs(会话/用量)/记忆/插件/插件数据/
     // MCP token/技能/cache 都落这里；安装目录只留程序本体与 config.toml 等只读资源。
     let data_root = config::resolve_data_root(&config);
+    // 旧版指针一次性搬进 config.toml（之后不再依赖 %LOCALAPPDATA% 的 .data-dir）
+    config::adopt_legacy_pointer(&config, &data_root);
     config::init_data_root(&data_root);
 
     // —— 服务自管理（前置）：start/stop/status/--install/双击智能启动——

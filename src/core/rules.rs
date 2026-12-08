@@ -58,6 +58,8 @@ const KNOWN_TOOLS: &[&str] = &[
     "subagent_spawn", "subagent_stop",
     // 2026-10-03 agent 自改设置（get/set；分级与红线见 risk_settings / red_line_hold）
     "settings",
+    // 2026-12-08 读本应用自身状态（只读快照）
+    "self_status",
     // 2026-10-03 操作本应用界面（开/关侧栏面板标签；无持久副作用）
     // 改名：工具名 ui → auto
     "auto",
@@ -306,6 +308,9 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
 
         // 2026-10-03 agent 自改设置：get 只读；set 按补丁键分级（红线键见 SETTINGS_REDLINE_KEYS）
         "settings" => risk_settings(args),
+
+        // 读本应用自身状态：纯只读快照，恒定 Safe
+        "self_status" => (RiskLevel::Safe, "读取本应用自身状态（只读）".into()),
 
         // 2026-10-03 操作本应用界面：开/关侧栏面板标签，无持久副作用，恒定 Safe
         // 2026-10-03 操作本应用界面：panel/sidebar/terminal/settings/theme/tab/css/

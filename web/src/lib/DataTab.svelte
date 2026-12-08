@@ -3,7 +3,6 @@
   // 安装目录 / 数据目录都是可编辑输入框（📂 选目录或直接填），改了才能点「迁移」；
   // 迁移只复制不删旧，完成后自动重启后端，再弹窗问旧目录「删除 / 我自己删」。
   export let tab = '';
-  export let confirm = async () => true;
 
   let info = null;
   let loading = false;
@@ -19,6 +18,8 @@
   let dataInput = '';
   // 迁移/导入完成后的旧目录清理弹窗：{ install, data, kind: 'migrate'|'import' }
   let cleanup = null;
+  // 迁移前确认弹窗（大框列表排版）：{ installFrom, installTo, dataFrom, dataTo, changedInstall, changedData }
+  let migrateAsk = null;
   // 导入进度（后端解压时目录在增长，前端 400ms 轮询）
   let progress = null;
   let pct = 0;
@@ -106,17 +107,27 @@
     if (!canMigrate) return;
     msg = '';
     err = '';
-    const lines = [];
-    lines.push(`安装：${info.install_dir}${changedInstall ? `\n      → ${installInput.trim()}` : '（不变）'}`);
-    lines.push(`数据：${info.data_dir}${changedData ? `\n      → ${dataInput.trim()}` : '（不变）'}`);
-    const ok = await confirm(`迁移目录：\n${lines.join('\n')}\n\n目标目录不存在会自动创建；缓存不复制（可再生）；只复制、不删旧目录；完成后会自动重启后端。继续？`);
-    if (!ok) return;
+    // 确认弹窗改成大框列表（安装/数据各一行，旧 → 新；描边 + 行间分隔线）
+    migrateAsk = {
+      installFrom: info.install_dir,
+      installTo: installInput.trim(),
+      dataFrom: info.data_dir,
+      dataTo: dataInput.trim(),
+      changedInstall,
+      changedData,
+    };
+  }
+
+  async function runMigrate() {
+    const m = migrateAsk;
+    if (!m) return;
+    migrateAsk = null;
     const started0 = (info && info.started_at) || 0;
     busy = 'migrate';
     try {
       const r = await api('/api/data/migrate', {
-        install_dir: installInput.trim(),
-        data_dir: dataInput.trim(),
+        install_dir: m.installTo,
+        data_dir: m.dataTo,
         // 缓存不迁移（2026-11-12）：cache 可再生，且运行中的 WebView2 文件会被锁住；
         // 微调规则/自定义 CSS 已改存数据目录的 ui-prefs.json，不再依赖 Local Storage。
       });
@@ -133,35 +144,6 @@
       msg = '';
       if (r.old_install || r.old_data) {
         cleanup = { install: r.old_install, data: r.old_data, kind: 'migrate' };
-        return;
-      }
-      location.reload();
-    } catch (e) {
-      err = e.message || String(e);
-    } finally {
-      busy = '';
-    }
-  }
-
-  // 指针丢了 / 想用已有数据目录：只写指针并重启，不复制、不覆盖
-  async function adoptExisting() {
-    msg = '';
-    err = '';
-    try {
-      const p = await api('/api/data/pick', { kind: 'data' });
-      if (!p.path) return;
-      const ok = await confirm(`把数据目录切换到这个已有目录？\n${p.path}\n\n只写指针并重启，不复制、不覆盖文件。`);
-      if (!ok) return;
-      const started0 = (info && info.started_at) || 0;
-      busy = 'migrate';
-      const r = await api('/api/data/adopt', { data_dir: p.path });
-      if (!r.restarting) {
-        msg = '已记住目录，但自动重启失败，请手动重启 Pawch 后生效。';
-        return;
-      }
-      msg = '已切换数据目录，正在重启后端…';
-      if (!(await waitForRestart(started0))) {
-        err = '后端 60 秒内没有恢复，请手动重启 Pawch。';
         return;
       }
       location.reload();
@@ -326,14 +308,6 @@
     <div class="param-hint">正在复制目录，完成后会自动重启后端…</div>
   {/if}
 
-  {#if info && info.pointer_exists === false}
-    <div class="pointer-warn">
-      未找到数据目录指针（可能被误删）。如果数据在别的目录，先
-      <button class="link-btn" on:click={adoptExisting}>使用已有数据目录</button>
-      切换过去。
-    </div>
-  {/if}
-
   <div class="group-label">数据备份</div>
   <div class="list-box">
     <div class="data-row">
@@ -360,6 +334,49 @@
 
   {#if msg}<div class="data-msg">{msg}</div>{/if}
   {#if err}<div class="data-err">{err}</div>{/if}
+
+  {#if migrateAsk}
+    <div class="modal-backdrop" on:click|self={() => (migrateAsk = null)}>
+      <div class="modal cleanup-modal" on:click|stopPropagation>
+        <div class="modal-head">
+          <b>迁移目录</b>
+          <span class="flex-sp"></span>
+          <button class="btn ghost cleanup-x" title="关闭" aria-label="关闭" on:click={() => (migrateAsk = null)}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="cleanup-list">
+          <div class="cleanup-row">
+            <span class="cleanup-k">安装目录</span>
+            <div class="mig-paths">
+              <span class="mig-old">{migrateAsk.installFrom}</span>
+              {#if migrateAsk.changedInstall}
+                <span class="mig-new">→ {migrateAsk.installTo}</span>
+              {:else}
+                <span class="mig-same">不变</span>
+              {/if}
+            </div>
+          </div>
+          <div class="cleanup-row">
+            <span class="cleanup-k">数据目录</span>
+            <div class="mig-paths">
+              <span class="mig-old">{migrateAsk.dataFrom}</span>
+              {#if migrateAsk.changedData}
+                <span class="mig-new">→ {migrateAsk.dataTo}</span>
+              {:else}
+                <span class="mig-same">不变</span>
+              {/if}
+            </div>
+          </div>
+        </div>
+        <div class="cleanup-note">目标目录不存在会自动创建；缓存不复制（可再生）；只复制、不删旧目录；完成后会自动重启后端。</div>
+        <div class="cleanup-actions">
+          <button class="btn" on:click={() => (migrateAsk = null)}>取消</button>
+          <button class="btn primary strong" on:click={runMigrate}>确定</button>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   {#if cleanup}
     <div class="modal-backdrop" on:click|self={() => finishCleanup(false)}>
@@ -388,10 +405,10 @@
             </div>
           {/if}
         </div>
-        <div class="cleanup-note">点「删除旧数据」会立刻删；正被程序占用的文件会在应用自动重启后删掉。</div>
+        <div class="cleanup-note">点「删除」会立刻删；正被程序占用的文件会在应用自动重启后删掉。</div>
         <div class="cleanup-actions">
           <button class="btn" on:click={() => finishCleanup(false)}>保留</button>
-          <button class="btn danger" on:click={() => finishCleanup(true)}>删除旧数据</button>
+          <button class="btn danger" on:click={() => finishCleanup(true)}>删除</button>
         </div>
       </div>
     </div>
@@ -562,6 +579,26 @@
     font-size: 12.5px;
     color: var(--g7);
     overflow-wrap: anywhere;
+  }
+  /* 迁移确认：一行两项，旧路径灰、换到的新路径亮，长路径自动换行 */
+  .mig-paths {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-family: Consolas, monospace;
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+  }
+  .mig-old {
+    color: var(--g5);
+  }
+  .mig-new {
+    color: var(--g7);
+  }
+  .mig-same {
+    color: var(--g5);
   }
   .cleanup-note {
     font-size: 12px;

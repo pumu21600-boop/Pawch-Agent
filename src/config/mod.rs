@@ -61,8 +61,8 @@ pub fn default_data_root() -> std::path::PathBuf {
     app_root().join(".pawch-agent")
 }
 
-/// 首次启动选择的持久化指针（不写进受版本管理的 config.toml；安装目录只读也能记住）：
-/// `%LOCALAPPDATA%\Pawch Agent\.data-dir`（一行路径）。
+/// 旧版（1.9.x 及更早）的首次选择指针：`%LOCALAPPDATA%\Pawch Agent\.data-dir`（一行路径）。
+/// 新版本不再写它，只保留读取用于一次性迁移到 config.toml。
 pub fn data_dir_pointer() -> std::path::PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .filter(|s| !s.is_empty())
@@ -77,7 +77,8 @@ pub fn read_data_dir_pointer() -> Option<String> {
     (!p.is_empty()).then_some(p)
 }
 
-/// 解析数据目录：环境变量 > config.toml [paths].data_dir（手工覆盖）> 首次选择指针 > 默认。
+/// 解析数据目录：环境变量 > config.toml [paths].data_dir > 旧版指针 > 默认。
+/// 指针只用于兼容旧安装，启动时会由 [`adopt_legacy_pointer`] 搬进 config 并删掉。
 pub fn resolve_data_root(cfg: &Config) -> std::path::PathBuf {
     if let Some(p) = env_pawch("DATA_DIR")
         && !p.is_empty()
@@ -92,6 +93,26 @@ pub fn resolve_data_root(cfg: &Config) -> std::path::PathBuf {
         return std::path::PathBuf::from(p);
     }
     default_data_root()
+}
+
+/// 旧版一次性迁移：config.toml 里没有 data_dir、而解析确实用了旧指针时，
+/// 把指针值写进 config 并删掉指针文件。之后所有启动都只认 config（不再依赖指针）。
+pub fn adopt_legacy_pointer(cfg: &Config, resolved: &Path) {
+    if !cfg.paths.data_dir.trim().is_empty() {
+        return;
+    }
+    if let Some(p) = env_pawch("DATA_DIR")
+        && !p.is_empty()
+    {
+        return; // 环境变量优先，临时覆盖不写死进 config
+    }
+    let Some(pointer) = read_data_dir_pointer() else { return };
+    if Path::new(pointer.trim()) != resolved {
+        return;
+    }
+    if set_config_key("paths.data_dir", &serde_json::Value::String(pointer.clone())).is_ok() {
+        let _ = std::fs::remove_file(data_dir_pointer());
+    }
 }
 
 /// 启动时调用一次（main，config 加载后、任何数据读写之前）。
