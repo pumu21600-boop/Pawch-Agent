@@ -490,7 +490,7 @@
     margin-top: 5px;
   }
   .mcp-tool-item code {
-    background: var(--g2);
+    background: transparent;
     border: 1px solid var(--g3);
     border-radius: 4px;
     padding: 0 4px;

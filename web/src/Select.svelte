@@ -136,6 +136,8 @@
 
   function closeOnViewportChange(e) {
     if (!open) return;
+    // 菜单自身内部滚动（选项多时滚轮翻页）不能把菜单关掉
+    if (e && e.type === 'scroll' && menuEl && (e.target === menuEl || (e.target && menuEl.contains && menuEl.contains(e.target)))) return;
     // 微调面板开着时，实时预览会改动样式/布局并触发滚动，此时不能把菜单收掉；
     // 其余情况下滚动/缩放照旧关闭，避免菜单脱离按钮漂在半空
     if (typeof document !== 'undefined' && document.querySelector('.micro-panel')) return;

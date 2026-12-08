@@ -244,13 +244,13 @@
                 </svg>
               </div>
             {/if}
-            <div class="bar-menu">
+            <div class="bar-menu model-menu">
               <button
                 class="pill model-pill"
                 on:click={() => dispatch('togglemodel')}
                 title="切换模型（按配置分组）"
               >
-                {model || '未选模型'}
+                <span class="model-label">{model || '未选模型'}</span>
                 <svg class="caret-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
               </button>
               {#if modelMenuOpen}
@@ -286,7 +286,7 @@
                 </div>
               {/if}
             </div>
-            <div class="bar-menu">
+            <div class="bar-menu think-menu">
               <button
                 class="pill think-pill"
                 class:active={thinkingOn}
@@ -314,7 +314,6 @@
                       <div class="ts-head">
                         <span class="ts-label">思考强度</span>
                         <span class="ts-value">{thinkLevels[thinkLevelIdx].label}</span>
-                        <span class="ts-kbd">Ctrl+T</span>
                       </div>
                       <div class="ts-slider">
                         <div class="ts-vis" aria-hidden="true">
@@ -555,6 +554,20 @@
   .bar-menu {
     position: relative;
     min-width: 0;
+    flex: 0 0 auto;
+  }
+  .model-menu {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .model-pill {
+    max-width: 100%;
+  }
+  .model-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .pill {
     display: inline-flex;
@@ -644,7 +657,8 @@
   .think-states {
     display: flex;
     gap: 4px;
-    background: var(--g1);
+    background: transparent;
+    border: 1px solid var(--g3);
     border-radius: 9px;
     padding: 3px;
   }
@@ -698,15 +712,6 @@
   .ts-value {
     font-size: 13.5px;
     color: var(--g7);
-  }
-  .ts-kbd {
-    margin-left: auto;
-    font-size: 11px;
-    line-height: 1;
-    color: color-mix(in srgb, var(--g7) 55%, transparent);
-    background: color-mix(in srgb, var(--g7) 8%, transparent);
-    border-radius: 6px;
-    padding: 4px 8px;
   }
   .ts-slider {
     position: relative;
@@ -921,7 +926,7 @@
     height: 20px;
     flex: none;
     border-radius: 5px;
-    background: var(--g3);
+    background: transparent;
     font-size: 12px;
     font-weight: 650;
     margin-right: 8px;
@@ -974,26 +979,42 @@
     transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease,
       transform 0.15s ease;
   }
+  /* 发送键取官网 hero「下载安装包」按钮的玻璃蓝：渐变底 + 半透明描边 +
+     顶部内高光 + 蓝色外发光（2026-12-09 用户指定）。浅色用深一档的蓝，
+     深色用官网原值（rgba(143,183,255) 系）。 */
   .send-btn:not(:disabled) {
-    background: #111111;
-    border-color: #111111;
-    color: #ffffff;
+    background: linear-gradient(180deg, rgba(47, 95, 208, 0.14), rgba(47, 95, 208, 0.05));
+    border-color: rgba(47, 95, 208, 0.42);
+    color: #2456c8;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.6),
+      0 12px 30px -20px rgba(47, 95, 208, 0.55);
   }
   .send-btn:hover:not(:disabled) {
-    background: #000000;
-    border-color: #000000;
-    color: #ffffff;
+    background: linear-gradient(180deg, rgba(47, 95, 208, 0.22), rgba(47, 95, 208, 0.09));
+    border-color: rgba(47, 95, 208, 0.60);
+    color: #1d4ed8;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.7),
+      0 16px 36px -20px rgba(47, 95, 208, 0.7);
     transform: translateY(-1px);
   }
   :global([data-theme='dark']) .send-btn:not(:disabled) {
-    background: #f4f4f4;
-    border-color: #f4f4f4;
-    color: #111111;
+    background: linear-gradient(180deg, rgba(143, 183, 255, 0.24), rgba(143, 183, 255, 0.10));
+    border-color: rgba(143, 183, 255, 0.44);
+    color: #f3f7ff;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 14px 36px -22px rgba(86, 140, 255, 0.6);
   }
   :global([data-theme='dark']) .send-btn:hover:not(:disabled) {
-    background: #ffffff;
-    border-color: #ffffff;
-    color: #000000;
+    background: linear-gradient(180deg, rgba(143, 183, 255, 0.32), rgba(143, 183, 255, 0.15));
+    border-color: rgba(143, 183, 255, 0.64);
+    color: #ffffff;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.2),
+      0 18px 44px -22px rgba(86, 140, 255, 0.8);
+    transform: translateY(-1px) scale(1.015);
   }
   .send-btn:disabled {
     cursor: default;
@@ -1068,13 +1089,46 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    container-type: inline-size;
+    container-name: composer-bar;
   }
-  .composer-left,
-  .composer-right {
+  .composer-left {
     display: flex;
     align-items: center;
     gap: 6px;
+    flex: 0 0 auto;
+  }
+  .composer-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    flex: 1 1 auto;
     min-width: 0;
+  }
+  .ctx-wrap,
+  .send-btn {
+    flex-shrink: 0;
+  }
+  @container composer-bar (max-width: 440px) {
+    .pill-label {
+      display: none;
+    }
+    .composer-right {
+      gap: 4px;
+    }
+    .pill {
+      padding: 4px 6px;
+    }
+  }
+  @container composer-bar (max-width: 340px) {
+    .composer-bar {
+      flex-wrap: wrap;
+      row-gap: 6px;
+    }
+    .composer-right {
+      flex: 1 1 100%;
+    }
   }
   .menu-sep {
     height: 1px;

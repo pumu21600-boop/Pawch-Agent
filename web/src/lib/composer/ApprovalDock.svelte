@@ -192,10 +192,9 @@
     border-color: var(--g5);
   }
   .ask-tab.active {
-    /* 选中：文字高亮口径 = 橙字 + 浅橙描边、无底色；背景高亮口径由 --sel-line
-       变成 transparent，只剩 --sel-bg 浅底（2026-12-02 用户两态口径） */
+    /* 去背景留描边 */
     border-color: var(--sel-line);
-    background: var(--sel-bg);
+    background: transparent;
     color: var(--sel-fg);
     font-weight: 650;
   }
@@ -206,13 +205,15 @@
     width: 16px;
     height: 16px;
     border-radius: 50%;
-    background: var(--g2);
+    background: transparent;
+    border: 1px solid var(--g3);
     color: var(--g6);
     font-size: 10.5px;
     font-weight: 600;
   }
   .ask-tab.active .ask-tab-n {
-    background: color-mix(in srgb, var(--sel-fg) 18%, transparent);
+    background: transparent;
+    border-color: currentColor;
     color: var(--sel-fg);
   }
   .ask-tab-label {
@@ -234,7 +235,8 @@
   .ask-multi-tag {
     padding: 1px 6px;
     border-radius: 4px;
-    background: var(--tint-purple-bg);
+    background: transparent;
+    border: 1px solid color-mix(in srgb, var(--tint-purple-fg) 45%, transparent);
     color: var(--tint-purple-fg);
     font-size: 11px;
   }
@@ -261,10 +263,8 @@
     border-color: var(--g5);
   }
   .ask-opt.sel {
-    /* 选中：文字高亮口径 = 橙字 + 浅橙描边、无底色；背景高亮口径由 --sel-line
-       变成 transparent，只剩 --sel-bg 浅底（2026-12-02 用户两态口径） */
     border-color: var(--sel-line);
-    background: var(--sel-bg);
+    background: transparent;
     color: var(--sel-fg);
     font-weight: 650;
   }
@@ -312,7 +312,8 @@
     display: inline-block;
     padding: 1px 6px;
     border-radius: 4px;
-    background: var(--g2);
+    background: transparent;
+    border: 1px solid var(--g3);
     color: var(--g6);
     font-size: 11px;
   }
@@ -348,7 +349,7 @@
   }
   /* 审批卡（2026-11-03 重塑：跟随柔和主题，不再红框警示——严重度由档位徽章自己说话） */
   .approval-box {
-    background: color-mix(in srgb, var(--g1) 80%, transparent);
+    background: transparent;
     border: 1px solid var(--g3);
     border-radius: 10px;
     padding: 10px 12px;
@@ -366,19 +367,20 @@
     display: inline-block;
     padding: 1px 6px;
     border-radius: 4px;
+    border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
     font-size: 11px;
     font-weight: 600;
   }
   .approval-risk.risk-0 {
-    background: var(--tint-green-bg);
+    background: transparent;
     color: var(--tint-green-fg);
   }
   .approval-risk.risk-1 {
-    background: var(--tint-blue-bg);
+    background: transparent;
     color: var(--tint-blue-fg);
   }
   .approval-risk.risk-2 {
-    background: var(--tint-red-bg);
+    background: transparent;
     color: var(--tint-red-fg);
   }
 </style>

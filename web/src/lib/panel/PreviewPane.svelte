@@ -136,7 +136,17 @@
   {:else}
     <div class="rp-media-wrap" style:zoom={zoom}>
       {#if MEDIA_VIDEO.includes(extOf(path))}
-        <video class="rp-media" controls autoplay={false} src={rawSrc(path)} on:error={() => dispatch('mediaerror', path)}>
+        <video
+          class="rp-media"
+          controls
+          autoplay={false}
+          src={rawSrc(path)}
+          on:loadedmetadata={(e) => {
+            const v = e.currentTarget;
+            if (v && v.videoWidth === 0) dispatch('mediaerror', path);
+          }}
+          on:error={() => dispatch('mediaerror', path)}
+        >
           <track kind="captions" />
         </video>
       {:else}

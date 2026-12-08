@@ -597,7 +597,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    background: var(--g1);
+    background: transparent;
     border: 1px solid var(--g2);
     color: var(--g6);
     font-size: 12.5px;

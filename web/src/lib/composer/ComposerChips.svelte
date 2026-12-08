@@ -108,8 +108,9 @@
     padding: 3px 10px;
     border-radius: 10px;
     font-size: 12px;
-    color: var(--accent, #4a9);
-    background: color-mix(in srgb, var(--accent, #4a9) 10%, transparent);
+    color: var(--ref-fg);
+    background: transparent;
+    border: 1px solid var(--ref-fg);
   }
   .guided-chip > svg {
     width: 12px;
@@ -132,7 +133,7 @@
   }
   .guided-x:hover {
     opacity: 1;
-    background: color-mix(in srgb, var(--accent, #4a9) 16%, transparent);
+    background: transparent;
   }
   .guided-x svg {
     width: 10px;
@@ -150,7 +151,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    background: var(--g2);
+    background: transparent;
     border: 1px solid var(--g3);
     border-radius: 6px;
     padding: 3px 8px;

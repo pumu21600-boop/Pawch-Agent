@@ -5,6 +5,8 @@
   export let tab = '';
   export let workspace = '';
   export let recentWorkspaces = [];
+  export let sessions = [];
+  export let currentSessionId = '';
   export let language = 'zh';
 
   // —— 定时任务（cron 到点唤醒无头会话；完成状态直接落卡片）——
@@ -59,6 +61,50 @@
   // 真机实测：列表还在加载时开编辑器，供应商下拉永远只有「跟随当前激活配置」一项。
   // 改走响应式声明：$: 语句跟踪函数体依赖，源数据一换选项就重算。
   $: wsOpts = wsOptions();
+  function normWs(p) {
+    return String(p || '').trim().replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
+  }
+  function newFixedSessionId() {
+    return typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `sched-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+  function defaultFixedSessionId(list, curId, targetWs) {
+    const wsKey = normWs(targetWs);
+    const arr = Array.isArray(list) ? list : [];
+    const matchWs = (s) => !wsKey || (s && normWs(s.workspace) === wsKey);
+    const cur = curId ? arr.find((s) => s && s.id === curId) : null;
+    if (cur && matchWs(cur)) return cur.id;
+    const first = arr.find(matchWs);
+    if (first) return first.id;
+    return newFixedSessionId();
+  }
+  function fixedSessionOptions(list, curId, selectedId, targetWs) {
+    const opts = [];
+    const seen = new Set();
+    const wsKey = normWs(targetWs);
+    const arr = Array.isArray(list) ? list : [];
+    const matchWs = (s) => !wsKey || (s && normWs(s.workspace) === wsKey);
+    const cur = curId ? arr.find((s) => s && s.id === curId) : null;
+    if (cur && matchWs(cur)) {
+      seen.add(cur.id);
+      const t = (cur.title || '').trim() || cur.id.slice(0, 8);
+      opts.push({ value: cur.id, label: `当前对话 · ${t}`, hint: cur.id.slice(0, 8) });
+    }
+    for (const s of arr) {
+      if (!s || !s.id || seen.has(s.id) || !matchWs(s)) continue;
+      seen.add(s.id);
+      const title = (s.title || '').trim() || s.id.slice(0, 8);
+      opts.push({ value: s.id, label: title, hint: s.id.slice(0, 8) });
+    }
+    const sel = String(selectedId || '').trim();
+    if (sel && !seen.has(sel)) {
+      opts.push({ value: sel, label: `指定会话 · ${sel.slice(0, 12)}`, hint: '未开过' });
+    }
+    return opts;
+  }
+  $: effectiveSchedWs = (schedEditor && schedEditor.workspace) || workspace;
+  $: fixedSessOpts = fixedSessionOptions(sessions, currentSessionId, schedEditor && schedEditor.session_id, effectiveSchedWs);
   // —— 模型二级菜单（与功能桥接同款）：首项跟随当前激活配置，下面按渠道分组、
   // 点渠道展开它名下的模型。值编码成 "配置id::模型"，选中时拆回 config_id/model
   // 两个字段存（后端字段不动，落库值与旧任务一致）。
@@ -206,6 +252,10 @@
     }
     if (!String(body.message || '').trim()) {
       schedMsg = '唤醒消息不能为空';
+      return;
+    }
+    if (body.session_mode === 'fixed' && !String(body.session_id || '').trim()) {
+      schedMsg = '请选择目标会话';
       return;
     }
     // 单次模式没选时间（或周期模式没产出 cron）：本地拦下，不发请求
@@ -415,7 +465,16 @@
                       value={schedEditor.workspace || ''}
                       title="工作区"
                       options={wsOpts}
-                      on:change={(e) => (schedEditor.workspace = e.detail)}
+                      on:change={(e) => {
+                        schedEditor.workspace = e.detail;
+                        if (schedEditor.session_mode === 'fixed') {
+                          const wsKey = normWs(e.detail || workspace);
+                          const cur = sessions.find((s) => s && s.id === schedEditor.session_id);
+                          if (cur && wsKey && normWs(cur.workspace) !== wsKey) {
+                            schedEditor.session_id = defaultFixedSessionId(sessions, currentSessionId, e.detail || workspace);
+                          }
+                        }
+                      }}
                     />
                   </div>
                 </div>
@@ -447,14 +506,28 @@
                         { value: 'new', label: '每轮新会话' },
                         { value: 'fixed', label: '固定会话' },
                       ]}
-                      on:change={(e) => (schedEditor.session_mode = e.detail)}
+                      on:change={(e) => {
+                        schedEditor.session_mode = e.detail;
+                        if (e.detail === 'fixed' && !String(schedEditor.session_id || '').trim()) {
+                          schedEditor.session_id = defaultFixedSessionId(sessions, currentSessionId, schedEditor.workspace || workspace);
+                        }
+                      }}
                     />
                   </div>
                 </div>
                 {#if schedEditor.session_mode === 'fixed'}
                   <div class="f-row">
-                    <span class="f-label">会话 ID</span>
-                    <div class="f-ctrl"><input class="inp" bind:value={schedEditor.session_id} /></div>
+                    <span class="f-label">目标会话</span>
+                    <div class="f-ctrl">
+                      <Select
+                        value={schedEditor.session_id}
+                        title="目标会话"
+                        options={fixedSessOpts}
+                        on:change={(e) => {
+                          schedEditor.session_id = e.detail;
+                        }}
+                      />
+                    </div>
                   </div>
                 {/if}
                 <div class="f-row">

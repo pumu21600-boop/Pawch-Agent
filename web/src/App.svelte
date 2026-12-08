@@ -7181,6 +7181,17 @@
     wallpaperMsg = '';
     saveUiPrefs(true);
   }
+  function onWallpaperVideoMeta(e) {
+    const v = e && e.currentTarget;
+    if (v && v.videoWidth > 0) {
+      if (wallpaperMsg.startsWith('该视频编码本机无法预览')) wallpaperMsg = '';
+      return;
+    }
+    wallpaperMsg = '该视频编码本机无法预览画面（常见为 H.265/HEVC），请转为 H.264 后重试';
+  }
+  function onWallpaperVideoError() {
+    wallpaperMsg = '视频壁纸加载或解码失败，请转为 H.264 编码的 MP4 后重试';
+  }
 
   // —— 设置分区（左侧导航）——
   // 'params' 页签已并入「模型配置」；旧 localStorage 值回退到 model
@@ -9279,7 +9290,17 @@
     <!-- 视频背景：静音自动循环，定位与遮罩口径同图片壁纸。
          不透明度滑杆两主题同权（2026-11-12 用户：浅色拉满还泛白——
          旧「浅色淡出到 1/4」的保读法上限撤掉，浅色下壁纸也能全强度显示） -->
-    <video class="wallpaper wallpaper-video" src={wallpaper} autoplay muted loop playsinline style="opacity:{wallpaperOpacity / 100}"></video>
+    <video
+      class="wallpaper wallpaper-video"
+      src={wallpaper}
+      autoplay
+      muted
+      loop
+      playsinline
+      style="opacity:{wallpaperOpacity / 100}"
+      on:loadedmetadata={onWallpaperVideoMeta}
+      on:error={onWallpaperVideoError}
+    ></video>
   {:else}
     <div class="wallpaper" style="background-image:url('{wallpaper}'); opacity:{wallpaperOpacity / 100}"></div>
   {/if}
@@ -9848,7 +9869,7 @@
                   on:refresh={(e) => loadPreview(e.detail, true)}
                   on:draft={(e) => rpSet(t.path, { draft: e.detail })}
                   on:mediaerror={() =>
-                    rpSet(t.path, { error: '浏览器解不了这个音视频（编码不支持或文件已损坏）；可转成 mp3 / m4a 再预览' })}
+                    rpSet(t.path, { error: '浏览器解不了这个音视频（编码不支持或文件已损坏；视频可转为 H.264，音频可转为 mp3 / m4a 再预览）' })}
                 />
               {:else if t.kind === 'attachment'}
                 <!-- 输入栏附件统一在右栏预览（2026-12-06 去掉附件预览弹窗） -->
@@ -10169,7 +10190,7 @@
         {openMaker}
       />
 
-      <ScheduleTab tab={settingsTab} workspace={workspace} recentWorkspaces={recentWorkspaces} language={uiLanguage} on:open-session={(e) => openScheduleSession(e.detail.id)} />
+      <ScheduleTab tab={settingsTab} workspace={workspace} recentWorkspaces={recentWorkspaces} sessions={sessions} currentSessionId={currentSessionId || ''} language={uiLanguage} on:open-session={(e) => openScheduleSession(e.detail.id)} />
       <DataTab tab={settingsTab} />
       <AboutTab tab={settingsTab} version={appVersion?.version || ''} />
 
@@ -10472,9 +10493,9 @@
     background: color-mix(in srgb, var(--g1) 80%, transparent);
     border-color: color-mix(in srgb, var(--g2) 50%, transparent);
   }
-  /* 壁纸下只有审批卡保留半透明底；过程块/工具详情走无背景口径，不在这里刷底 */
+  /* 审批卡也走无背景留描边口径 */
   :global(body.has-wallpaper) :global(.approval-box) {
-    background: color-mix(in srgb, var(--g1) 80%, transparent);
+    background: transparent;
     border-color: color-mix(in srgb, var(--g3) 50%, transparent);
   }
   /* 上下文明细卡是浮层，跟模型/思考下拉同一块浮层底（--glass-float 80%）：
@@ -10501,13 +10522,17 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--g1);
-    border: 1px solid var(--g2);
+    background: transparent;
+    border: none;
     color: var(--g6);
     cursor: pointer;
   }
   .sidebar-restore:hover {
     color: var(--g7);
+    background: transparent;
+  }
+  .sidebar-restore:active {
+    color: var(--sel-fg);
     background: transparent;
   }
   .sidebar-restore svg {
@@ -11384,19 +11409,20 @@
     opacity: 0.75;
   }
   :global(.queued-badge.steered) {
-    color: var(--accent, #4a9);
+    color: var(--ref-fg);
   }
   :global(.queued-send) {
     font-size: 12px;
     padding: 2px 10px;
     border-radius: 999px;
-    border: 1px solid var(--accent, #4a9);
-    color: var(--accent, #4a9);
+    border: 1px solid var(--ref-fg);
+    color: var(--ref-fg);
     background: transparent;
     cursor: pointer;
   }
-  :global(.queued-send:hover) {
-    background: color-mix(in srgb, var(--accent, #4a9) 14%, transparent);
+  :global(.queued-send:hover),
+  :global(.queued-send:active) {
+    background: transparent;
   }
   /* 引导消息的静默轻量行（历史回放）：不占气泡位，居中小字 */
   :global(.steer-line) {
@@ -11415,8 +11441,9 @@
     flex: none;
     padding: 1px 8px;
     border-radius: 8px;
-    background: color-mix(in srgb, var(--accent, #4a9) 10%, transparent);
-    color: var(--accent, #4a9);
+    background: transparent;
+    border: 1px solid var(--ref-fg);
+    color: var(--ref-fg);
   }
   :global(.steer-line-text) {
     overflow: hidden;
@@ -12111,7 +12138,7 @@
     padding: 0;
     border-radius: 50%;
     border: 1px solid var(--g4);
-    background: var(--g2);
+    background: transparent;
     color: var(--g7);
     cursor: pointer;
     box-shadow: 0 4px 12px rgb(0 0 0 / 28%);
@@ -12154,7 +12181,7 @@
     height: 22px;
     flex: none;
     border-radius: 6px;
-    background: color-mix(in srgb, var(--g1) 80%, transparent);
+    background: transparent;
     border: 1px solid color-mix(in srgb, var(--g3) 60%, transparent);
     color: var(--g5);
   }
@@ -12339,7 +12366,7 @@
   }
   /* 审批卡（2026-11-03 重塑：跟随柔和主题，不再红框警示——严重度由档位徽章自己说话） */
   :global(.approval-box) {
-    background: color-mix(in srgb, var(--g1) 80%, transparent);
+    background: transparent;
     border: 1px solid var(--g3);
     border-left: 2px solid var(--g5);
     border-radius: 10px;
@@ -12358,19 +12385,20 @@
     display: inline-block;
     padding: 1px 6px;
     border-radius: 4px;
+    border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
     font-size: 11px;
     font-weight: 600;
   }
   :global(.approval-risk.risk-0) {
-    background: var(--tint-green-bg);
+    background: transparent;
     color: var(--tint-green-fg);
   }
   :global(.approval-risk.risk-1) {
-    background: var(--tint-blue-bg);
+    background: transparent;
     color: var(--tint-blue-fg);
   }
   :global(.approval-risk.risk-2) {
-    background: var(--tint-red-bg);
+    background: transparent;
     color: var(--tint-red-fg);
   }
   :global(.approval-state) {

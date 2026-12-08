@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,8 +47,6 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
  --remote-debugging-port=9223 --remote-debugging-address=127.0.0.1";
 /// 服务端 webview 控制通道（pawch-agent.exe 监听，壳来连）
 const CTL_ADDR: (&str, u16) = ("127.0.0.1", 9225);
-/// 单实例守卫端口（第二个壳直接退出，不抢 CDP 端口）
-const GUARD_PORT: u16 = 9224;
 /// child webview 弹窗防护：window.open 直接掐掉（on_new_window 再兜一层）
 const POPUP_GUARD_JS: &str = "window.open = function () { return null; };";
 /// 网页面板帧率封顶 60fps（2026-11-09）：child webview 默认跟着显示器刷新率跑，
@@ -418,12 +416,13 @@ fn install_logger() {
     log::set_max_level(log::LevelFilter::Warn);
 }
 
-/// 单实例守卫：占住环回端口即视为本机唯一壳。
-/// 端口被占时读 PID 锁判断「占用者是不是另一个壳」：是 → 本实例退出（两个壳会抢
-/// 9223 CDP 端口，第二个的 webview 不可见也不可驱动）；不是（锁是死的/根本没有锁，
-/// 9224 被无关程序占了）→ **放弃守卫继续启动**——不能因为一个无关端口把壳拦死。
-/// 返回的 listener 必须保活（drop 即释放）。
-/// 主窗口句柄（setup 时登记）：单实例守卫生效时，第二个壳靠它把已有窗口顶到前面。
+/// 单实例守卫：命名互斥体，进程退出由内核自动释放。
+/// 不用 TCP 端口：强杀壳后端口可能被已退出进程的残留句柄占住（2026-12-08 真机：
+/// 9224 被 exit code -1 的旧壳占着），守卫绑不上就只能「放弃守卫继续启动」，
+/// 于是每次双击都再起一个实例抢同一份 WebView2 数据目录（0x800700AA「资源在
+/// 使用中」），窗口建不出来——用户看到的就是「说打开了但一直没有窗口」。
+/// 返回的句柄必须保活到进程结束（handle 关掉互斥体就没了）。
+/// 主窗口句柄（setup 时登记）：托盘与「第二个壳」路径靠它把已有窗口顶到前面。
 static APP_HANDLE: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
 
 /// 显示并聚焦主窗口（托盘左键/菜单「打开主窗口」与「第二个壳敲守卫端口」共用）。
@@ -450,52 +449,72 @@ fn cleanup_shell_files() {
     let _ = std::fs::remove_file(std::env::temp_dir().join("pawch-agent-shell.log"));
 }
 
-fn instance_guard() -> Option<TcpListener> {
-    let lock = std::env::temp_dir().join("pawch-agent-shell.lock");
-    // 先读后写：写在自己 bind 成功之后，否则第二个壳会把第一个的 PID 覆盖掉、把自己
-    // 误判成"没有别的壳在跑"
-    let other_pid = std::fs::read_to_string(&lock)
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|p| *p != std::process::id());
-    let addr = ("127.0.0.1", GUARD_PORT);
-    if let Ok(l) = TcpListener::bind(addr) {
-        let _ = std::fs::write(&lock, std::process::id().to_string());
-        // 守卫端口同时当「打开主窗口」的接收端：第二个壳连上来就是一句「把窗口顶出来」。
-        // 没有这一段，用户双击桌面图标时第二个壳静默 exit(0)——窗口藏在托盘/被别的
-        // 窗口盖住，看着就是「点不开」（2026-11-01 真机实测）。
-        if let Ok(acc) = l.try_clone() {
-            thread::spawn(move || {
-                for _ in acc.incoming() {
-                    show_main_window();
-                }
-            });
-        }
-        return Some(l);
+fn instance_guard() -> Option<isize> {
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    let name: Vec<u16> = "Local\\Pawch-Agent-Shell\0".encode_utf16().collect();
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if handle == 0 {
+        slog("单实例互斥体创建失败，本次无守卫启动");
+        return None;
     }
-    if other_pid.map(pid_alive).unwrap_or(false) {
-        // 已有壳在跑：先请求它显示窗口，再退出——用户点图标 = 打开窗口，不是没反应
-        if let Ok(mut s) = TcpStream::connect(addr) {
-            let _ = s.write_all(b"show\n");
-            let _ = s.flush();
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // 已有壳在跑：把它的主窗口顶到前台。它可能刚启动、窗口还没建好，最多等 3 秒。
+        for _ in 0..15 {
+            if let Some(win) = find_main_window() {
+                force_foreground(win);
+                slog("另一个 Pawch Agent 壳已在运行，已把它的主窗口顶到前台，本实例退出");
+                println!("[desktop] 另一个 Pawch Agent 壳已在运行（已把窗口顶到前台）");
+                std::process::exit(0);
+            }
+            thread::sleep(Duration::from_millis(200));
         }
-        slog("另一个 Pawch Agent 壳已在运行，已请求它显示窗口，本实例退出");
-        println!("[desktop] 另一个 Pawch Agent 壳已在运行（已请求显示窗口）");
+        // 锁被占但找不到窗口：宁可退出也不并列第二个实例——两个壳抢 9223/WebView2
+        // 数据目录会把两边的 webview 都搞坏。
+        slog("另一个壳占用着单实例锁但找不到它的窗口，本实例退出");
         std::process::exit(0);
     }
-    slog(&format!("单实例端口 {GUARD_PORT} 被非本程序占用，放弃守卫继续启动"));
-    TcpListener::bind(addr).ok()
+    Some(handle)
 }
 
-/// PID 是否活着（tasklist 探活；只在第二个壳启动的罕见路径上跑）。
-fn pid_alive(pid: u32) -> bool {
-    use std::os::windows::process::CommandExt;
-    Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-        .creation_flags(0x0800_0000)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
-        .unwrap_or(true)
+/// 查找本机已在运行的壳主窗口（Tauri 默认类名 + tauri.conf.json 里的窗口标题）。
+fn find_main_window() -> Option<isize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let class: Vec<u16> = "Tauri Window\0".encode_utf16().collect();
+    let title: Vec<u16> = "Pawch Agent\0".encode_utf16().collect();
+    let h = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
+    if h == 0 { None } else { Some(h) }
+}
+
+/// 把窗口强制顶到前台。从 explorer/终端拉起的进程没有前台权限，单纯
+/// `ShowWindow + SetForegroundWindow` 会被 Windows 拒绝——窗口留在全屏编辑器
+/// 后面，用户看到的就是「说打开了但一直没有窗口」（2026-12-08 真机实锤：截图
+/// 证明窗口 visible=true 且尺寸正常，只是被最大化的 ZCode 完全挡住）。
+/// AttachThreadInput 临时借用当前前台线程的输入状态再置前。
+fn force_foreground(hwnd: isize) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SW_RESTORE,
+        SetForegroundWindow, ShowWindow,
+    };
+    unsafe {
+        let fg = GetForegroundWindow();
+        let fg_thread = if fg != 0 {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let me = GetCurrentThreadId();
+        let attached =
+            fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
+        ShowWindow(hwnd, SW_RESTORE);
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        if attached {
+            AttachThreadInput(me, fg_thread, 0);
+        }
+    }
 }
 
 /// child webview 注册表（label → webview 句柄）。
@@ -1169,6 +1188,14 @@ fn main() {
                 // main_window_on_screen 注释）。
                 if let Ok(hwnd) = win.hwnd() {
                     let main = hwnd.0 as isize;
+                    // 启动即置前：没有这一步，从终端/explorer 拉起的壳会被全屏编辑器
+                    // 压在后面，用户以为没打开。延迟再补一次，盖过 Tauri 首帧后的
+                    // 焦点回落。
+                    force_foreground(main);
+                    std::thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(400));
+                        force_foreground(main);
+                    });
                     std::thread::spawn(move || {
                         let mut last: Option<bool> = None;
                         loop {
@@ -1190,6 +1217,23 @@ fn main() {
                     let _ = marker.eval(WIN_CTRL_JS);
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 });
+            } else {
+                // 主窗口（含 WebView2）没建出来——典型是用户数据目录被另一个壳占着
+                // （0x800700AA「请求的资源在使用中」）。绝不能让进程以「无窗口但占着
+                // 单实例锁」的形态活着：用户看到的就是「说打开了但一直没有窗口」。
+                // 直接弹框告诉用户，然后退出，把互斥体让出来。
+                slog("主窗口没建出来（WebView2 环境不可用），退出并提示");
+                unsafe {
+                    use windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW;
+                    let text: Vec<u16> = "Pawch Agent 窗口创建失败：WebView2 环境被占用。\n\
+                        请先退出托盘里的旧实例，再重新打开。\0"
+                        .encode_utf16()
+                        .collect();
+                    let cap: Vec<u16> = "Pawch Agent\0".encode_utf16().collect();
+                    MessageBoxW(0, text.as_ptr(), cap.as_ptr(), 0x0000_0010);
+                }
+                cleanup_shell_files();
+                std::process::exit(1);
             }
             use tauri::menu::{Menu, MenuItem};
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
