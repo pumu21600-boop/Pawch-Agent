@@ -111,7 +111,7 @@
 
 ### 方式一：安装包（推荐）
 
-从 [**Releases**](https://github.com/pumu21600-boop/Pawch-Agent/releases) 下载 `Pawch-Agent-Setup-<版本>.exe`，双击安装，无需管理员权限（需要 Windows 10 / 11，WebView2 系统自带）。数据默认落 `%USERPROFILE%\.pawch-agent`，工作区在 `<数据目录>\workspace`。
+从 [**Releases**](https://github.com/pumu21600-boop/Pawch-Agent/releases) 下载 `Pawch-Agent-Setup-<版本>.exe`，双击安装，无需管理员权限（需要 Windows 10 / 11）。Windows 11 自带 WebView2；Windows 10 绝大多数设备已有，极少数缺失时先装 Microsoft Edge WebView2 Runtime。数据默认落 `%USERPROFILE%\.pawch-agent`，工作区在 `<数据目录>\workspace`。
 
 ### 方式二：源码构建
 
