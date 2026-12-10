@@ -479,14 +479,15 @@
     width: 34px;
     height: 34px;
     flex: none;
-    padding: 0;
+    padding: 0 !important;
     border-radius: 8px;
-    color: var(--tint-red-fg);
+    color: var(--tint-red-fg) !important;
     cursor: pointer;
   }
   .cfg-del svg {
     width: 15px;
     height: 15px;
+    flex: none;
   }
   .cfg-del:hover:not(:disabled) {
     color: var(--tint-red-fg);
