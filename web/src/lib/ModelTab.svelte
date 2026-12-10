@@ -195,7 +195,7 @@
         on:change={(e) => manageConfig('apply', e.detail)}
       />
       <button
-        class="cfg-del"
+        class="btn cfg-del"
         title={configs.length <= 1 ? '至少保留一套配置' : '删除当前配置'}
         disabled={configs.length <= 1}
         on:click={deleteConfig}
@@ -481,8 +481,6 @@
     flex: none;
     padding: 0;
     border-radius: 8px;
-    border: 1.5px solid var(--g3);
-    background: transparent; /* 描边无底色（2026-11-11 设置统一样式） */
     color: var(--tint-red-fg);
     cursor: pointer;
   }
@@ -490,10 +488,8 @@
     width: 15px;
     height: 15px;
   }
-  .cfg-del:hover {
+  .cfg-del:hover:not(:disabled) {
     color: var(--tint-red-fg);
-    border-color: transparent;
-    background: transparent;
   }
   .cfg-del:disabled {
     opacity: 0.4;

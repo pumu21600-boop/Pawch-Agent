@@ -1651,12 +1651,6 @@ select option:checked {
 [data-theme='dark'] #app :is(.g-box, .list-box, .git-box):has(:is(.ta, .code, .mem-code, .commit-msg):focus) {
   border-color: rgba(168, 202, 255, 0.45) !important;
 }
-/* 图标删除按钮保持干净扁平描边 */
-[data-theme='light'] #app .cfg-del,
-[data-theme='dark'] #app .cfg-del {
-  border-color: var(--settings-nav-line) !important;
-  border-width: 1px !important;
-}
 
 /* —— 全局共享平移蓝标（分段切换 / 页签切换，零背景块、无边框分隔，顶部基准导轨线） —— */
 .glide-tabs {
