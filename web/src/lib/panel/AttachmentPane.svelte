@@ -69,6 +69,8 @@
 
   let zoom = 1;
   let zoomAtt = null;
+  let imgWrapW = 0;
+  let imgWrapH = 0;
   $: if (att !== zoomAtt) {
     zoomAtt = att;
     zoom = 1;
@@ -138,8 +140,15 @@
     </div>
     <div class="att-body">
       {#if isImg}
-        <div class="att-image-wrap">
-          <img class="att-image" src={att.data} alt={att.name} style:zoom={zoom} />
+        <div class="att-image-wrap" bind:clientWidth={imgWrapW} bind:clientHeight={imgWrapH}>
+          <div
+            class="att-image-stage"
+            style:width={imgWrapW ? `${imgWrapW}px` : '100%'}
+            style:height={imgWrapH ? `${imgWrapH}px` : '100%'}
+            style:zoom={zoom}
+          >
+            <img class="att-image" src={att.data} alt={att.name} />
+          </div>
         </div>
       {:else if isVid}
         <div class="att-media-wrap">
@@ -152,15 +161,21 @@
           <audio class="att-media att-audio" src={att.data} controls autoplay></audio>
         </div>
       {:else if isDocx}
-        <div class="att-docx" style:zoom={zoom} use:docxDataPreview={att.data}></div>
+        <div class="att-scroll">
+          <div class="att-docx" style:zoom={zoom} use:docxDataPreview={att.data}></div>
+        </div>
       {:else if isPptx}
-        <div class="att-pptx" style:zoom={zoom} use:pptxDataPreview={att.data}></div>
+        <div class="att-scroll">
+          <div class="att-pptx" style:zoom={zoom} use:pptxDataPreview={att.data}></div>
+        </div>
       {:else if isXlsx}
-        <div class="att-xlsx" style:zoom={zoom} use:xlsxDataPreview={att.data}></div>
+        <div class="att-scroll xlsx">
+          <div class="att-xlsx" style:zoom={zoom} use:xlsxDataPreview={att.data}></div>
+        </div>
       {:else if isPdf}
         <div class="att-pdf" style={`--pdf-zoom:${zoom}`} use:pdfDataPreview={att.data}></div>
       {:else if isText}
-        <pre class="att-text" style:zoom={zoom}>{textContent || '（空文件）'}</pre>
+        <pre class="att-text" style={`--text-zoom:${zoom}`}>{textContent || '（空文件）'}</pre>
       {:else}
         <div class="att-doc">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
@@ -281,10 +296,17 @@
     flex: 1;
     min-height: 0;
     min-width: 0;
-    display: grid;
-    place-items: center;
+    display: flex;
     overflow: auto;
+  }
+  .att-image-stage {
+    flex: none;
+    margin: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     padding: 12px;
+    box-sizing: border-box;
   }
   .att-image {
     max-width: 100%;
@@ -320,7 +342,7 @@
     border-radius: 0;
     color: var(--g6);
     font-family: Consolas, "Cascadia Code", monospace;
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--text-zoom, 1));
     line-height: 1.6;
     white-space: pre-wrap;
     word-break: normal;
@@ -329,9 +351,7 @@
     overflow-x: hidden;
     tab-size: 4;
   }
-  .att-docx,
-  .att-pptx,
-  .att-xlsx,
+  .att-scroll,
   .att-pdf {
     flex: 1;
     min-height: 0;
@@ -339,6 +359,10 @@
     overflow: auto;
     color: var(--g5);
     font-size: 12px;
+  }
+  .att-scroll.xlsx {
+    background: #fff;
+    color: #24292f;
   }
   .att-docx {
     padding: 12px;

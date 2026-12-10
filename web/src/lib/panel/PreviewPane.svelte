@@ -66,6 +66,8 @@
   // 预览缩放：50%–250%，10% 步进；切文件回到 100%
   let zoom = 1;
   let zoomPath = '';
+  let imgWrapW = 0;
+  let imgWrapH = 0;
   $: if (path !== zoomPath) {
     zoomPath = path;
     zoom = 1;
@@ -175,8 +177,15 @@
         on:input={(e) => dispatch('draft', e.currentTarget.value)}
       ></textarea>
     {:else if previewKind(path) === 'image'}
-      <div class="rp-image-wrap">
-        <img class="rp-image" style:zoom={zoom} src={rawSrc(path)} alt={path} />
+      <div class="rp-image-wrap" bind:clientWidth={imgWrapW} bind:clientHeight={imgWrapH}>
+        <div
+          class="rp-image-stage"
+          style:width={imgWrapW ? `${imgWrapW}px` : '100%'}
+          style:height={imgWrapH ? `${imgWrapH}px` : '100%'}
+          style:zoom={zoom}
+        >
+          <img class="rp-image" src={rawSrc(path)} alt={path} />
+        </div>
       </div>
     {:else if previewKind(path) === 'pdf'}
       <!-- PDF.js canvas：纯预览，不用 iframe -->
@@ -535,10 +544,17 @@
     flex: 1;
     min-height: 0;
     min-width: 0;
-    display: grid;
-    place-items: center;
+    display: flex;
     overflow: auto;
+  }
+  .rp-image-stage {
+    flex: none;
+    margin: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     padding: 12px;
+    box-sizing: border-box;
   }
   .rp-image {
     max-width: 100%;
