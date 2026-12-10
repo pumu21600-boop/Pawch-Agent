@@ -822,7 +822,6 @@
   .git-kinds-line .lit,
   .git-kinds-line .lit b {
     color: var(--g7);
-    font-weight: 600;
   }
   /* 三档改动范围：单选行（替代原三张卡） */
   .git-src {
