@@ -1,5 +1,6 @@
 <script>
   import { onMount, afterUpdate, onDestroy, tick } from 'svelte';
+  import { glideIndicator } from './lib/glide.js';
   import Galaxy from './Galaxy.svelte';
   // Office 预览（2026-12-05 对齐 ZCode）：docx-preview / pptx-renderer / SheetJS canvas，
   // 全部在 PreviewPane 里按文件类型动态 import；首包不带这些大依赖。
@@ -249,6 +250,7 @@
   let msgSelectMode = false;
   let msgSelected = []; // 选中的消息 id
   let statsModal = null; // 信息卡：正在展示的那条 assistant 消息
+  let statsTab = 'source'; // 输出数据弹窗横滑页签：source | tokens | other
 
   const curKey = () => currentSessionId || '@new';
   // 刷新「当前会话」的三个镜像变量（切会话、流开始/结束时调用）
@@ -883,6 +885,7 @@
   // —— 工作区切换 ——
   async function applyWorkspace(path) {
     try {
+      const prevWs = workspace;
       const r = await fetch('/api/workspace', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -890,6 +893,18 @@
       });
       const d = await r.json();
       if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+      // 每次切换工作区后重置审批档位为默认「自动」，且清除完全访问确认记录（新工作区点完全访问时重弹确认）
+      approvalMode = 'auto';
+      approvalBySession = { ...approvalBySession, '@new': 'auto' };
+      localStorage.setItem('approvalMode', 'auto');
+      localStorage.removeItem('fullAccessAcked');
+      fetch('/api/approval-mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'auto', session: '' }),
+      })
+        .then((r) => r.json())
+        .catch(() => {});
       setCurSession(null);
       // 工作区变了：会话/消息/圆环重置，重新拉列表。
       // **例外：还在跑的会话原样留着**（流 + 缓冲 + 排队 + 账本）——切工作区只是换视图，
@@ -1174,7 +1189,7 @@
   // 占用极少时百分比仍为 0，但弧保底 2%（实色弧可见，圆环"活"着）
   $: ctxArcPct = ctxUsage.projected > 0 && ctxPct === 0 ? 2 : ctxPct;
   $: ctxPctText = ctxUsage.projected > 0 && ctxPct === 0 ? '<1%' : ctxPct + '%';
-  $: ctxCirc = 2 * Math.PI * 12.5;
+  $: ctxCirc = 2 * Math.PI * 11.5;
   // 常态浅灰（同参考样式）；占用高时转警示色
   $: ctxColor = ctxPct >= 85 ? 'var(--tint-red-fg)' : ctxPct >= 60 ? 'var(--tint-yellow-fg)' : 'var(--g6)';
   // 构成行：估算构成**按圆环的百分比分摊**（DSH 同一根环的画法）——各行加起来正好是
@@ -1250,9 +1265,13 @@
   function pickThinkOn() {
     if (!thinkingOn) pickThinking('on', true);
   }
-  // 药丸显示：显式档位用该渠道自己的档位名（GLM 官方用词「最高」、DeepSeek「最大」）
+  // 药丸显示：显式档位用该渠道自己的档位名（GLM 官方用词「最高」、DeepSeek「最大」）；
+  // 若底层存的是 'on' 且该渠道有档位表，与面板滑杆默认停靠档位一致，显示具体档位名而非「开」
   $: pillThinkLabel =
-    (thinkLevels && thinkLevels.find((l) => l.v === thinking))?.label || THINK_LABELS[thinking] || '默认';
+    (thinkLevels && thinkLevels.find((l) => l.v === thinking))?.label ||
+    (thinking === 'on' && thinkLevels && thinkLevels.length ? thinkLevels[thinkLevelIdx].label : null) ||
+    THINK_LABELS[thinking] ||
+    '默认';
   // Ctrl+T：思考三态轮换 关→默认→开→关（ZCode 同款快捷键，滑杆面板角上有提示）
   function thinkHotkey(e) {
     if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
@@ -2105,31 +2124,118 @@
   let manualBaseline = '';
   // 打开 git 面板并把某个文件展开（产物行「审查」按钮用；变更条撤了，入口只剩产物行）。
   // 审查不是另开的 diff 标签，就是面板里那一行展开。
-  async function openReviewDiff(path, baseline) {
+  let rvFocusPath = '';
+  let rvFocusSeq = 0;
+  let rvFocusTool = null;
+  function normRelPath(p) {
+    return String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  }
+  async function openReviewDiff(rawPath, baseline, fallbackTool = null) {
+    const path = normRelPath(rawPath);
     if (!path) return;
     if (!rpTabs.some((t) => t.kind === 'git')) {
       rpTabs = [...rpTabs, { kind: 'git', key: 'git', title: 'git' }];
     }
     rightPanelOpen = true;
     terminalOpen = false;
-    // 产物审查入口：不管当前停在哪张卡，都切回本任务卡并按显式基线重拉
-    const needReload = baseline && (rvSource !== 'task' || baseline !== rvBaseline);
-    if (needReload) {
-      // 带来的基线与面板当前用的不是同一个 → 换基线重拉，别拿旧的冒充
+    activateRpTab('git', false);
+
+    const matchFile = () => rvFiles.find((x) => normRelPath(x.path) === path);
+    if (baseline && (rvSource !== 'task' || baseline !== rvBaseline)) {
       rvSource = 'task';
       rvBaseline = baseline;
       rvTaskEnd = await resolveTaskEnd(baseline);
       rvFiles = [];
       rvOpen = { [path]: true };
-      loadReview(true); // 显式带来的基线（产物审查入口）不许被重解析顶掉
       const reqEnd = taskRunning() ? '' : (rvTaskEnd || baseline);
-      loadGitOverview(rvBaseline, reqEnd); // 总览的任务卡也要跟上这条显式基线
-    } else {
-      rvOpen = { ...rvOpen, [path]: true };
-      const f = rvFiles.find((x) => x.path === path);
-      if (f) loadRvDiff(f);
+      loadGitOverview(rvBaseline, reqEnd);
+      await loadReview(true);
+    } else if (!rvFiles.length && !rvLoading) {
+      await loadReview(false);
     }
-    activateRpTab('git', false);
+
+    // 若当前范围（如「本任务改动」只含最后一轮）找不到该文件，自动切到「未提交改动('work')」或「累计改动('cum')」查找
+    if (!matchFile()) {
+      for (const nextSrc of ['work', 'cum']) {
+        if (rvSource === nextSrc) continue;
+        rvSource = nextSrc;
+        rvFiles = [];
+        await loadReview(true);
+        if (matchFile()) break;
+      }
+    }
+
+    const hit = matchFile();
+    if (hit) {
+      rvOpen = { [hit.path]: true };
+      rvFocusPath = hit.path;
+      rvFocusTool = fallbackTool || null;
+      rvFocusSeq += 1;
+      loadRvDiff(hit);
+      return;
+    }
+
+    if (fallbackTool) {
+      rpSet(path, { diffTool: fallbackTool });
+      toast('该文件相对当前 git 基线已无改动，已打开文件预览');
+      openPreviewTab(path, true);
+    } else {
+      toast('该文件相对当前 git 基线已无改动');
+    }
+  }
+  async function openToolDiff(detail) {
+    const path = typeof detail === 'string' ? detail : detail && detail.path;
+    if (!path) return;
+    const normPath = normRelPath(path);
+    const diffTool =
+      typeof detail === 'object' && detail
+        ? {
+            name: detail.name,
+            args: detail.args,
+            adds: detail.adds,
+            dels: detail.dels,
+            diffId: detail.diffId || null,
+            seq: Date.now(),
+          }
+        : null;
+    // 点击某条工具行的 +A -D：一律在右侧栏直接展示「这一次工具调用自己」的单步红绿 diff（不依赖 git，也避免与最终汇总 diff 混淆）
+    rpSet(normPath, { diffTool });
+    openPreviewTab(normPath, true);
+    if (!diffTool) return;
+
+    // 1) 优先拉取后端落盘的该步真实 unified diff（零 git 依赖，write_file / edit_file 全覆盖）
+    if (diffTool.diffId) {
+      try {
+        const r = await fetch(`/api/tool-diff?id=${encodeURIComponent(diffTool.diffId)}`).then((x) => x.json());
+        if (r && r.diff && rpPreviewCache[normPath] && rpPreviewCache[normPath].diffTool && rpPreviewCache[normPath].diffTool.seq === diffTool.seq) {
+          rpSet(normPath, { diffTool: { ...diffTool, unifiedDiff: r.diff } });
+          return;
+        }
+      } catch {}
+    }
+
+    // 2) 兼容历史旧消息（落盘前产生、无 diffId）：edit_file 本地按 old_string/new_string 标红绿；
+    //    write_file 覆写（dels > 0）若本机有 git 则回落拉一次影子仓库 diff 补红绿
+    if (diffTool.name === 'write_file' && Number(diffTool.dels) > 0 && !gitMissing) {
+      try {
+        let base = dockCp ? dockCp.id : '';
+        let end = '';
+        if (!base) {
+          const rb = await resolveBaseline();
+          base = rb && rb.id ? rb.id : '';
+          end = rb && rb.end ? rb.end : '';
+        } else {
+          end = await resolveTaskEnd(base);
+        }
+        if (base) {
+          const endQ = !taskRunning() && end ? `&end=${encodeURIComponent(end)}` : '';
+          const r = await gitFetchJson(`/api/review/diff?baseline=${encodeURIComponent(base)}&path=${encodeURIComponent(normPath)}&origin=shadow${endQ}`);
+          if (r && r.diff && rpPreviewCache[normPath] && rpPreviewCache[normPath].diffTool && rpPreviewCache[normPath].diffTool.seq === diffTool.seq) {
+            rpSet(normPath, { diffTool: { ...diffTool, unifiedDiff: r.diff } });
+          }
+        }
+      } catch {}
+    }
   }
   // git 面板文件清单（两张卡：task=本任务改动 / cum=累计改动）：
   // 卡片切换时重拉；cum 档的基线由 /api/git/overview 算好（上游分叉点/HEAD）。
@@ -2221,9 +2327,6 @@
           rvError = r.error;
         } else {
           rvFiles = r.files || [];
-          // 基线过期气泡已撤（「点了没用/一直留着」）：
-          // 删除类条目对「这个任务改了什么」没意义，静默过滤，不再打扰用户确认。
-          rvFiles = rvFiles.filter((f) => f.status !== 'D');
           initCommitSel(rvFiles, rvOverview);
           rvWarn = '';
           rvStale = false;
@@ -2775,10 +2878,18 @@
   // 右侧面板宽度（左缘拖拽可调，320–820）
   let rpWidth = Number(localStorage.getItem('rpWidth')) || 420;
   let rpResizing = false;
+  // 2026-12-10：壳模式下拖动右侧栏宽度的单合成器快照态。
+  // 子 WebView2 是独立 Win32 HWND + 独立 GPU 合成器，拖动期间逐帧 set_bounds 与主 WebView2
+  // 的 VSync 天然异步（表现为画面提前挪或慢半拍）。复用弹窗让位思路：按下手柄立即切单帧 DOM 快照、
+  // 把子 webview 暂移到屏幕外 (-4000,-4000)，拖动全程由主页面单合成器 100% 同步重绘，松手后
+  // 原子 set_bounds 归位再撤快照，彻底消除错位与跟手延迟。
+  let rpWebDragSnap = false;
+  let rpDragSeq = 0;
   function startRpResize(e) {
     if (e.button !== 0) return;
     e.preventDefault();
     rpResizing = true;
+    const seq = ++rpDragSeq;
     const handle = e.currentTarget;
     try {
       handle.setPointerCapture(e.pointerId);
@@ -2787,13 +2898,42 @@
     }
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
+
+    const dragLabel =
+      webNative && webActive && webShowShot && rpTab === 'web' && rightPanelOpen && !shellModalLive && webActive.shell_label && winApi?.setWebRect
+        ? webActive.shell_label
+        : '';
+    if (dragLabel) {
+      const r0 = webBodyEl ? webBodyEl.getBoundingClientRect() : null;
+      const parkW = r0 ? Math.max(200, Math.min(1600, Math.round(r0.width))) : 420;
+      const parkH = r0 ? Math.max(200, Math.min(2400, Math.round(r0.height))) : 600;
+      rpWebDragSnap = true;
+      webShotT += 1;
+      let parked = false;
+      const park = () => {
+        if (parked || seq !== rpDragSeq || !rpWebDragSnap || !rpResizing) return;
+        parked = true;
+        winApi.setWebRect(dragLabel, -4000, -4000, parkW, parkH).catch(() => {});
+      };
+      tick().then(() => {
+        const img = webBodyEl && webBodyEl.querySelector('img.web-shot');
+        if (!img || img.complete) return park();
+        img.addEventListener('load', park, { once: true });
+        img.addEventListener('error', park, { once: true });
+        setTimeout(park, 120);
+      });
+    }
+
     // 合帧：一帧最多写一次宽度（pointermove 本身就可能一帧多次）。写宽度会触发整个
     // 聊天列重排，直接按事件写会让拖拽掉帧、面板跟手也发涩。
     let latestX = 0;
     let rafId = 0;
     const apply = () => {
       rafId = 0;
-      rpWidth = Math.min(820, Math.max(320, Math.round(window.innerWidth - latestX)));
+      rpWidth = Math.min(Math.max(820, Math.round(window.innerWidth - 340)), Math.max(320, Math.round(window.innerWidth - latestX)));
+      if (!rpWebDragSnap && webNative && rpTab === 'web' && rightPanelOpen) {
+        tick().then(() => webSyncViewport(true));
+      }
     };
     const move = (ev) => {
       latestX = ev.clientX;
@@ -2809,12 +2949,36 @@
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       localStorage.setItem('rpWidth', String(rpWidth));
-      // 无头模式的视口同步在拖动期被压掉（见 webSyncViewport），停手补发最后一次；
-      // 壳模式拖动中就一直跟着发，这里只是把落定的矩形再确认一遍（去重键挡重复）
-      webQueueViewport();
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', up);
       handle.removeEventListener('pointercancel', up);
+      if (dragLabel) {
+        tick().then(() => {
+          if (seq !== rpDragSeq) return;
+          const el = webBodyEl;
+          if (el && !shellModalLive && rpTab === 'web' && rightPanelOpen) {
+            const r = el.getBoundingClientRect();
+            const w = Math.max(200, Math.min(1600, Math.round(r.width)));
+            const h = Math.max(200, Math.min(2400, Math.round(r.height)));
+            const x = Math.round(r.left);
+            const y = Math.round(r.top);
+            if (w && h) {
+              winApi.setWebRect(dragLabel, x, y, w, h).catch(() => {});
+            }
+          }
+          // 同步落盘后端 last_rect，并等待 child webview 重绘后再撤去底层快照防闪烁
+          webViewportKey = '';
+          webSyncViewport(false, true);
+          setTimeout(() => {
+            if (seq !== rpDragSeq) return;
+            rpWebDragSnap = false;
+          }, 60);
+        });
+      } else {
+        // 拖动结束：清去重键并走 HTTP 补发最后一次，落盘后端 last_rect 与无头视口
+        webViewportKey = '';
+        webSyncViewport(false);
+      }
     };
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);
@@ -3052,6 +3216,11 @@
   // 100ms 节流仍能看出台阶，压到 16ms（≈每帧一次）：首变化立即发，拖动期间至多每
   // 16ms 一发，停手补最后一发。
   function webQueueViewport() {
+    if (rpWebDragSnap) return;
+    if (rpResizing && webNative && winApi?.setWebRect) {
+      webSyncViewport(true);
+      return;
+    }
     const now = Date.now();
     const wait = 16 - (now - webViewportLast);
     if (wait <= 0) {
@@ -3104,8 +3273,9 @@
     clearInterval(webSyncHeartbeat);
     webSyncHeartbeat = null;
   }
-  function webSyncViewport() {
+  function webSyncViewport(direct = false, force = false) {
     if (!webActive || rpTab !== 'web') return;
+    if (rpWebDragSnap && !force) return;
     // 拖右面板手柄期间：**壳模式照常同步**（那只是把矩形经控制通道发过去挪 child
     // webview，一个本地写，很便宜）。2026-10-07 曾为治「拖侧栏巨卡」整段 return，
     // 结果壳里网页整个拖拽过程都不跟手、松手才跳一下——
@@ -3119,8 +3289,8 @@
     const el = webBodyEl;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    const w = Math.max(320, Math.min(1600, Math.round(r.width)));
-    const h = Math.max(400, Math.min(2400, Math.round(r.height)));
+    const w = Math.max(200, Math.min(1600, Math.round(r.width)));
+    const h = Math.max(200, Math.min(2400, Math.round(r.height)));
     if (!w || !h) return;
     const x = Math.round(r.left);
     const y = Math.round(r.top);
@@ -3132,6 +3302,13 @@
     if (key === webViewportKey) return;
     webViewportKey = key;
     webViewportLast = Date.now();
+    // 拖动期直连 Tauri 主线程原子 set_bounds（零 HTTP/CDP 往返），彻底消除跟手延迟与撕裂
+    if ((rpResizing || direct) && webNative && webActive.shell_label && winApi?.setWebRect) {
+      winApi.setWebRect(webActive.shell_label, x, y, w, h).catch(() => {
+        webViewportKey = '';
+      });
+      return;
+    }
     webApi('/api/browser/viewport', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3150,16 +3327,32 @@
         webViewportKey = ''; // 失败重试
       });
   }
-  function webMenuAction(kind) {
+  async function webMenuAction(kind) {
     webCloseMenu();
+    if (kind === 'close-all') {
+      try {
+        await webApi('/api/browser/close-all', { method: 'POST' });
+        await loadWebState();
+        webShotT += 1;
+      } catch (e) {
+        webError = String(e.message || e);
+      }
+      return;
+    }
     if (!webActive) return;
-    webApi(`/api/browser/${kind}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: webActive.id }),
-    }).catch((e) => {
+    try {
+      await webApi(`/api/browser/${kind}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: webActive.id }),
+      });
+      if (kind === 'close-others') {
+        await loadWebState();
+        webShotT += 1;
+      }
+    } catch (e) {
       webError = String(e.message || e);
-    });
+    }
   }
 
   // 处理页面 JS 弹窗（确定/取消；prompt 类只能确定或取消，输入内容走后端默认值）
@@ -3200,6 +3393,32 @@
     }
     webBusy = false;
   }
+
+  async function webOpenUrlInNewTab(url) {
+    const norm = webNormalizeUrl(url);
+    if (!norm || webBusy) return;
+    webBusy = true;
+    webError = '';
+    try {
+      const r = await webApi('/api/browser/new', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: norm, native: !!webNative }),
+      });
+      if (r.id) {
+        webActiveId = r.id;
+        webAddress = norm;
+      } else {
+        webError = r.error || '打开新标签页失败';
+      }
+      await loadWebState(true);
+      webShotT += 1;
+    } catch (e) {
+      webError = String(e.message || e);
+    }
+    webBusy = false;
+  }
+  window.__pawchOpenWebTab = webOpenUrlInNewTab;
 
   async function webCloseTab(id) {
     webBusy = true;
@@ -3553,7 +3772,10 @@
       if (next) activateRpTab(next.key);
     }
   }
-  function openPreviewTab(path) {
+  function openPreviewTab(path, keepDiff = false) {
+    if (!keepDiff && rpPreviewCache[path] && rpPreviewCache[path].diffTool) {
+      rpSet(path, { diffTool: null });
+    }
     const key = 'file:' + path;
     if (!rpTabs.some((t) => t.key === key)) {
       rpTabs = [...rpTabs, { key, kind: 'file', path, title: path.split('/').pop() || path }];
@@ -3865,7 +4087,7 @@
       apiJson('/api/ui-prefs', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ microTweaks, customCss, wallpaper, wallpaperKind, wallpaperOpacity, uiLanguage }),
+        body: JSON.stringify({ microTweaks, customCss, wallpaper, wallpaperKind, wallpaperOpacity, wallpaperEnabled, uiLanguage }),
       }, '服务没有 UI 偏好接口（请重启服务）').catch(() => {});
     };
     clearTimeout(uiPrefsTimer);
@@ -3891,6 +4113,10 @@
         }
         if (typeof p.wallpaperKind === 'string') wallpaperKind = p.wallpaperKind;
         if (typeof p.wallpaperOpacity === 'number') wallpaperOpacity = p.wallpaperOpacity;
+        if (typeof p.wallpaperEnabled === 'boolean') {
+          wallpaperEnabled = p.wallpaperEnabled;
+          try { localStorage.setItem('wallpaperEnabled', wallpaperEnabled ? '1' : '0'); } catch (e) {}
+        }
         if (typeof p.uiLanguage === 'string') uiLanguage = p.uiLanguage === 'en' ? 'en' : 'zh';
         try { localStorage.setItem('microTweaks', JSON.stringify(microTweaks)); } catch (e) {}
         try { localStorage.setItem('customCss', customCss); } catch (e) {}
@@ -5049,11 +5275,18 @@
                 patch((m) => {
                   const closed = m.thinkPhaseStart ? Date.now() - m.thinkPhaseStart : 0;
                   const tools = [...(m.tools || [])];
-                  // 幂等（2026-10-31 流式预显示）：模型吐参数阶段已建过同名 running 行
-                  //（tool_call_args 流进来的），这里只更新参数不再新增，否则一行变两行
+                  const cid = d.tool_call.id || '';
+                  // 幂等（2026-10-31 流式预显示）：只按 id 匹配同一个工具调用（同名并行不再互相覆盖）；
+                  // 无 id 的旧兼容路径才退回按 name && running 匹配
                   let dup = -1;
-                  for (let i = tools.length - 1; i >= 0; i--) {
-                    if (tools[i].name === d.tool_call.name && tools[i].status === 'running') { dup = i; break; }
+                  if (cid) {
+                    for (let i = tools.length - 1; i >= 0; i--) {
+                      if (tools[i].id === cid && tools[i].status === 'running') { dup = i; break; }
+                    }
+                  } else {
+                    for (let i = tools.length - 1; i >= 0; i--) {
+                      if (tools[i].name === d.tool_call.name && tools[i].status === 'running') { dup = i; break; }
+                    }
                   }
                   if (dup >= 0) {
                     tools[dup] = { ...tools[dup], args: d.tool_call.args };
@@ -5071,8 +5304,9 @@
                   const toolIndex = (m.tools || []).length;
                   return {
                     ...m,
-                    tools: [...tools, { name: d.tool_call.name, args: d.tool_call.args, status: 'running' }],
+                    tools: [...tools, { id: cid, name: d.tool_call.name, args: d.tool_call.args, status: 'running' }],
                     parts: addToolPart(settleThinking(m.parts, closed), {
+                      id: cid,
                       name: d.tool_call.name,
                       args: d.tool_call.args,
                       status: 'running',
@@ -5084,13 +5318,21 @@
                 });
               else if (d.tool_call_args)
                 patch((m) => {
-                  // 流式参数补长：只动最后一个同名 running 行（工具还没真正开跑）
+                  // 流式参数补长：优先按 id 定位，无 id 时才退最后一个同名 running 行
                   const tools = [...(m.tools || [])];
+                  const cid = d.tool_call_args.id || '';
                   let hit = -1;
-                  for (let i = tools.length - 1; i >= 0; i--) {
-                    if (tools[i].name === d.tool_call_args.name && tools[i].status === 'running') {
-                      hit = i;
-                      break;
+                  if (cid) {
+                    for (let i = tools.length - 1; i >= 0; i--) {
+                      if (tools[i].id === cid && tools[i].status === 'running') { hit = i; break; }
+                    }
+                  }
+                  if (hit < 0) {
+                    for (let i = tools.length - 1; i >= 0; i--) {
+                      if (tools[i].name === d.tool_call_args.name && tools[i].status === 'running') {
+                        hit = i;
+                        break;
+                      }
                     }
                   }
                   if (hit < 0) return m;
@@ -5104,13 +5346,22 @@
               else if (d.tool_result) {
                 patch((m) => {
                   const tools = [...(m.tools || [])];
-                  for (let i = tools.length - 1; i >= 0; i--) {
-                    if (tools[i].name === d.tool_result.name && tools[i].status === 'running') {
-                      tools[i] = { ...tools[i], status: d.tool_result.ok ? 'ok' : 'fail', preview: d.tool_result.preview };
-                      break;
+                  const cid = d.tool_result.id || '';
+                  let hit = -1;
+                  if (cid) {
+                    for (let i = tools.length - 1; i >= 0; i--) {
+                      if (tools[i].id === cid && tools[i].status === 'running') { hit = i; break; }
                     }
                   }
-                  const parts = settleToolPart(m.parts, d.tool_result.name, d.tool_result.ok, d.tool_result.preview);
+                  if (hit < 0) {
+                    for (let i = tools.length - 1; i >= 0; i--) {
+                      if (tools[i].name === d.tool_result.name && tools[i].status === 'running') { hit = i; break; }
+                    }
+                  }
+                  if (hit >= 0) {
+                    tools[hit] = { ...tools[hit], status: d.tool_result.ok ? 'ok' : 'fail', preview: d.tool_result.preview };
+                  }
+                  const parts = settleToolPart(m.parts, d.tool_result.name, d.tool_result.ok, d.tool_result.preview, cid);
                   // ask 工具收工 = 这个提问已终结（已答/已跳过/已作废）：dock 上的提问卡收掉。
                   // 答案记录已由 answerAsk 挂回 ask 工具段；这里只兜「没从 dock 走」的路径。
                   if (d.tool_result.name === 'ask' && m.question && m.question.answered === null) {
@@ -6518,11 +6769,8 @@
 
   function toggleProjectRow(path) {
     if (searchQ) return; // 搜索态全展开
-    // 手风琴（选了一个工作区，其他工作区取消选中状态并自动收起
-    // 对话）：展开一个就收起其余——侧栏同时只看到一个项目的会话列表。
-    // showAllFlags 不动：重新展开时恢复「显示全部」，收起不等于忘掉看过。
-    const willExpand = !expandedFlags[path];
-    expandedFlags = willExpand ? { [path]: true } : { ...expandedFlags, [path]: false };
+    // 独立展开/收起：展开其他项目时不把当前所处项目收起
+    expandedFlags = { ...expandedFlags, [path]: !expandedFlags[path] };
     localStorage.setItem('projExpanded', JSON.stringify(expandedFlags));
   }
 
@@ -6792,8 +7040,31 @@
     }
   }
 
-  function rebuildFromSession(msgs) {
-    const out = [];
+  // 单文件撤销：只把这一个文件恢复到任务起点，其它文件不动（git 面板逐文件按钮）
+  async function undoFileCheckpoint(path) {
+    const cp = dockCp;
+    if (!cp || !path) return;
+    if (!(await confirmAsk(`撤销这个文件的改动？\n${path} 将恢复到任务开始前，其它文件不动。`))) return;
+    try {
+      const r = await fetch('/api/checkpoints/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: cp.id, path }),
+      });
+      const d = await r.json();
+      pushMsg(curKey(), {
+        id: nextId(),
+        role: 'system',
+        content: d.ok ? `已撤销：${path} 恢复到任务开始前` : `撤销失败：${d.error}`,
+      });
+      refreshDock();
+      refreshGitPane(true);
+    } catch (e) {
+      pushMsg(curKey(), { id: nextId(), role: 'error', content: `[撤销请求失败] ${e}` });
+    }
+  }
+
+  function rebuildFromSession(msgs) {    const out = [];
     // 稳定 id（2026-11-11）：整表重建时沿用同一份落盘消息的 id，让 keyed each
     // 复用原有 DOM。旧实现每次 reload 都 nextId()，所有消息节点重建——
     // content-visibility 的估位随之重置，压缩/回滚/编辑后滚动位置必抖。
@@ -7079,9 +7350,11 @@
   // 背景媒体类型（2026-11-03 视频壁纸）：video=视频文件走 /api/wallpaper/file，image=图片
   // （data: URL 或 /api/workspace/raw 载入的工作区图片都算 image）
   let wallpaperKind = localStorage.getItem('wallpaperKind') || 'image';
+  // 壁纸开关（2026-12-09 用户）：关掉只隐藏、不删文件；再打开直接复用上次的壁纸
+  let wallpaperEnabled = localStorage.getItem('wallpaperEnabled') !== '0';
   let wallpaperOpacity = Number(localStorage.getItem('wallpaperOpacity') ?? 30);
   let wallpaperMsg = '';
-  $: document.body.classList.toggle('has-wallpaper', !!wallpaper);
+  $: document.body.classList.toggle('has-wallpaper', !!wallpaper && wallpaperEnabled);
   // 微调模式：body 标记（hover 虚线高亮由 CSS 接管）；关闭时收起面板
   $: {
     document.body.classList.toggle('micro-edit-mode', editMode);
@@ -7099,6 +7372,12 @@
   $: {
     localStorage.setItem('wallpaperOpacity', String(wallpaperOpacity));
     saveUiPrefs();
+  }
+  // 壁纸开关：关掉只隐藏，文件与类型都留着；再打开直接复用
+  function setWallpaperEnabled(v) {
+    wallpaperEnabled = !!v;
+    try { localStorage.setItem('wallpaperEnabled', wallpaperEnabled ? '1' : '0'); } catch (e) {}
+    saveUiPrefs(true);
   }
   function onWallpaperPick(e) {
     const file = e.currentTarget.files && e.currentTarget.files[0];
@@ -7199,6 +7478,75 @@
   let settingsTab = ['general', 'appearance', 'model', 'roles', 'memory', 'skills', 'mcp', 'ext', 'schedule', 'data', 'about'].includes(localStorage.getItem('settingsTab'))
     ? localStorage.getItem('settingsTab')
     : 'model';
+  let settingsNavEl;
+  let navGliderY = 0;
+  let navGliderShow = false;
+  let navGliderReady = false;
+  let navGliderDragging = false;
+  function syncSettingsGlider() {
+    if (navGliderDragging) return;
+    if (!settingsOpen || !settingsNavEl) {
+      navGliderShow = false;
+      navGliderReady = false;
+      return;
+    }
+    const act = settingsNavEl.querySelector('button.active');
+    if (!act) {
+      navGliderShow = false;
+      return;
+    }
+    navGliderY = act.offsetTop + (act.offsetHeight - 16) / 2;
+    navGliderShow = true;
+    if (!navGliderReady) requestAnimationFrame(() => (navGliderReady = true));
+  }
+  function onNavGliderDown(e) {
+    if (e.button !== 0 || !settingsNavEl) return;
+    const btns = Array.from(settingsNavEl.querySelectorAll('button')).filter((el) => el.offsetParent !== null);
+    if (btns.length < 2) return;
+    e.preventDefault();
+    e.stopPropagation();
+    navGliderDragging = true;
+    const target = e.currentTarget;
+    try { target.setPointerCapture(e.pointerId); } catch {}
+    const startY = navGliderY;
+    const startClientY = e.clientY;
+    const ys = btns.map((el) => el.offsetTop + (el.offsetHeight - 16) / 2);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+
+    const onMove = (ev) => {
+      navGliderY = Math.min(maxY, Math.max(minY, startY + (ev.clientY - startClientY)));
+    };
+    const onUp = (ev) => {
+      target.removeEventListener('pointermove', onMove);
+      target.removeEventListener('pointerup', onUp);
+      target.removeEventListener('pointercancel', onUp);
+      try { target.releasePointerCapture(ev.pointerId); } catch {}
+      navGliderDragging = false;
+      const barCenter = navGliderY + 8;
+      let nearest = null;
+      let bestDist = Infinity;
+      for (const el of btns) {
+        const dist = Math.abs(el.offsetTop + el.offsetHeight / 2 - barCenter);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearest = el;
+        }
+      }
+      if (nearest && !nearest.classList.contains('active')) {
+        navGliderY = nearest.offsetTop + (nearest.offsetHeight - 16) / 2;
+        nearest.click();
+      } else {
+        syncSettingsGlider();
+      }
+    };
+    target.addEventListener('pointermove', onMove);
+    target.addEventListener('pointerup', onUp);
+    target.addEventListener('pointercancel', onUp);
+  }
+  $: if (settingsOpen && settingsTab) tick().then(syncSettingsGlider);
+  $: if (!settingsOpen) { navGliderShow = false; navGliderReady = false; }
+
   function pickSettingsTab(t) {
     settingsTab = t;
     localStorage.setItem('settingsTab', t);
@@ -9285,7 +9633,7 @@
 
 <svelte:window on:contextmenu|capture={onMicroContext} on:click={onGlobalClick} />
 
-{#if wallpaper}
+{#if wallpaper && wallpaperEnabled}
   {#if wallpaperKind === 'video'}
     <!-- 视频背景：静音自动循环，定位与遮罩口径同图片壁纸。
          不透明度滑杆两主题同权（2026-11-12 用户：浅色拉满还泛白——
@@ -9468,6 +9816,7 @@
         on:imgpreview={(e) => (previewImageModal = e.detail)}
         on:attexternal={(e) => openAttachmentExternal(e.detail)}
         on:openpreview={(e) => openPreviewTab(e.detail)}
+        on:opengitdiff={(e) => openToolDiff(e.detail)}
         on:stats={(e) => (statsModal = e.detail)}
       />
     </div>
@@ -9637,7 +9986,7 @@
           on:expandcfg={(e) => (menuExpandedCfg = menuExpandedCfg === e.detail ? '' : e.detail)}
           on:pickmodel={(e) => pickCrossModel(e.detail.cfg, e.detail.m)}
           on:manage={() => { modelMenuOpen = false; settingsOpen = true; }}
-          on:pickthink={(e) => (e.detail === 'on' ? pickThinkOn() : pickThinking(e.detail))}
+          on:pickthink={(e) => (e.detail === 'on' ? pickThinkOn() : pickThinking(e.detail, true))}
           on:thinkrange={(e) => thinkRangeInput(e.detail)}
           on:send={send}
           on:stop={stop}
@@ -9745,9 +10094,7 @@
           {/if}
         </span>
         <span class="flex-sp"></span>
-        {#if rpTab === 'artifacts'}
-          <button class="rp-refresh" title="刷新产物清单" on:click={loadArtifacts}><span class="refresh-glyph">↻</span></button>
-        {/if}
+        <!-- 产物刷新已移到面板内「旧会话：按检查点回溯」那一行的最右（2026-12-09） -->
         <!-- 窗口控制（无边框壳）：右面板开着时贴右侧栏右缘（「侧边栏右边」指这栏）；
              右面板没开时回顶栏 head-side -->
         {#if winApi}
@@ -9798,6 +10145,7 @@
                   selPath={rpSelPath}
                   previewCache={rpPreviewCache}
                   on:select={(e) => (rpSelPath = e.detail)}
+                  on:refresh={loadArtifacts}
                   on:expandpreview={(e) => loadPreview(e.detail)}
                   on:preview={(e) => openPreviewTab(e.detail)}
                   on:artmenu={(e) => openArtMenu(e.detail.e, e.detail.path)}
@@ -9841,6 +10189,9 @@
                   commitSel={commitSel}
                   commitSelN={commitSelN}
                   commitErr={commitErr}
+                  focusPath={rvFocusPath}
+                  focusSeq={rvFocusSeq}
+                  focusTool={rvFocusTool}
                   on:rangechanged={(e) => {
                     if (e.detail) rvSource = e.detail;
                     rvFiles = [];
@@ -9853,6 +10204,7 @@
                   }}
                   on:refresh={() => refreshGitPane(true)}
                   on:undo={() => undoCheckpoint(dockCp)}
+                  on:undofile={(e) => undoFileCheckpoint(e.detail)}
                   on:commit={doCommit}
                   on:togglefile={(e) => toggleCommitFile(e.detail)}
                   on:togglerow={(e) => toggleRv(e.detail)}
@@ -9863,11 +10215,14 @@
                 <PreviewPane
                   path={t.path}
                   entry={rpPreviewCache[t.path] || {}}
+                  isGitRepo={!!(gitInfo && gitInfo.is_repo && !gitMissing)}
                   on:save={(e) => savePreview(e.detail)}
                   on:canceledit={(e) => cancelEditPreview(e.detail)}
                   on:startedit={(e) => startEditPreview(e.detail)}
                   on:refresh={(e) => loadPreview(e.detail, true)}
                   on:draft={(e) => rpSet(t.path, { draft: e.detail })}
+                  on:cleardiff={(e) => rpSet(e.detail, { diffTool: null })}
+                  on:opengit={(e) => openReviewDiff(e.detail, dockCp ? dockCp.id : '')}
                   on:mediaerror={() =>
                     rpSet(t.path, { error: '浏览器解不了这个音视频（编码不支持或文件已损坏；视频可转为 H.264，音频可转为 mp3 / m4a 再预览）' })}
                 />
@@ -9886,7 +10241,8 @@
                   error={webError}
                   dialog={webDialog}
                   native={webNative}
-                  modalLive={shellModalLive}
+                  modalLive={shellModalLive || rpWebDragSnap}
+                  dragResizing={rpWebDragSnap}
                   showShot={webShowShot}
                   shotT={webShotT}
                   menuOpen={webMenuOpen}
@@ -9920,11 +10276,6 @@
         <b class="ext-title">{extCurrent.title}</b>
         <span class="mcp-status">{extCurrent.source === 'workspace' ? '工作区' : '内置'}</span>
         <span class="flex-sp"></span>
-        <button
-          class="rp-refresh"
-          title="重新加载插件"
-          on:click={() => (extReloadSeq += 1)}><span class="refresh-glyph">↻</span></button
-        >
         <button class="btn ghost" on:click={() => (extOpen = false)}>关闭</button>
       </div>
       {#key extCurrent.name + ':' + extReloadSeq}
@@ -10033,14 +10384,14 @@
       </div>
         <div class="micro-row">
           <label>状态</label>
-          <div class="scope-opts">
+          <div class="scope-opts glide-tabs" use:glideIndicator>
             <button class="scope-opt" class:active={microPanel.state !== 'hover'} on:click={() => setMicroState('normal')}>常态</button>
             <button class="scope-opt" class:active={microPanel.state === 'hover'} on:click={() => setMicroState('hover')}>悬停</button>
           </div>
         </div>
         <div class="micro-row">
           <label>作用范围</label>
-          <div class="scope-opts">
+          <div class="scope-opts glide-tabs" use:glideIndicator>
             <button
               class="scope-opt"
               class:active={microPanel.state !== 'hover' && microPanel.scope !== 'all'}
@@ -10071,15 +10422,22 @@
 {#if settingsOpen}
   <div class="modal-backdrop" on:click={() => (settingsOpen = false)}>
     <div class="modal settings-modal" on:click|stopPropagation>
-      <div class="modal-head">
-        <b>设置</b>
+      <div class="modal-top-bar">
         <span class="hint">{settingsMsg}</span>
         <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={() => (settingsOpen = false)}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
       </div>
       <div class="settings-body">
-        <div class="settings-nav">
+        <div class="settings-nav" bind:this={settingsNavEl}>
+          <span
+            class="settings-nav-glider"
+            class:ready={navGliderReady}
+            class:dragging={navGliderDragging}
+            style="transform: translateY({navGliderY}px); opacity: {navGliderShow ? 1 : 0}"
+            on:pointerdown={onNavGliderDown}
+            aria-hidden="true"
+          ></span>
           <button class:active={settingsTab === 'general'} on:click={() => pickSettingsTab('general')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg> 通用</button>
           <button class:active={settingsTab === 'appearance'} on:click={() => pickSettingsTab('appearance')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="12.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="11" r="1.2" fill="currentColor"/></svg> 主题外观</button>
           <button class:active={settingsTab === 'model'} on:click={() => pickSettingsTab('model')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0Z"/><path d="M12 16v5"/></svg> 模型配置</button>
@@ -10119,6 +10477,8 @@
         {wallpaper}
         bind:wallpaperOpacity
         {wallpaperMsg}
+        {wallpaperEnabled}
+        onToggleWallpaper={setWallpaperEnabled}
         {onWallpaperPick}
         {clearWallpaper}
         cssTool={true}
@@ -10203,16 +10563,14 @@
 {#if ctxPickerOpen}
   <div class="modal-backdrop" on:click={() => (ctxPickerOpen = false)}>
     <div class="modal ctx-modal" on:click|stopPropagation>
-      <div class="modal-head">
-        <b>添加上下文</b>
-        <span class="flex-sp"></span>
+      <div class="modal-tabs-bar">
+        <div class="ctx-tabs glide-tabs" use:glideIndicator>
+          <button class="ctx-tab" class:active={ctxTab === 'conv'} on:click={() => { ctxTab = 'conv'; loadCtxSessions(); }}>对话</button>
+          <button class="ctx-tab" class:active={ctxTab === 'files'} on:click={() => (ctxTab = 'files')}>文件</button>
+        </div>
         <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={() => (ctxPickerOpen = false)}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
-      </div>
-      <div class="ctx-tabs">
-        <button class="ctx-tab" class:active={ctxTab === 'conv'} on:click={() => { ctxTab = 'conv'; loadCtxSessions(); }}>对话</button>
-        <button class="ctx-tab" class:active={ctxTab === 'files'} on:click={() => (ctxTab = 'files')}>文件</button>
       </div>
       <div class="ctx-search-box">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -10259,10 +10617,8 @@
        行内信息 = 实时事件（本页）+ GET /api/subagents 历史（跑完的/刷新前的） -->
   <div class="modal-backdrop" on:click={() => (subagentPanelOpen = false)}>
     <div class="modal subagent-modal" on:click|stopPropagation>
-      <div class="modal-head">
-        <b>子代理</b>
+      <div class="modal-tabs-bar">
         <span class="subagent-modal-count">{subagentPanelRows.length} 次派发</span>
-        <span class="flex-sp"></span>
         <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={() => (subagentPanelOpen = false)}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
@@ -10277,7 +10633,13 @@
         {#each subagentPanelRows as d (d.dispatch)}
           <div class="subagent-item">
             <div class="subagent-item-head">
-              <span class="subagent-badge {d.status}">{subagentStatusText(d.status)}</span>
+              {#if d.status === 'done'}
+                <span class="subagent-dot done" title="已完成" aria-label="已完成"></span>
+              {:else if d.status === 'running' || d.status === 'queued'}
+                <span class="subagent-dot running" title={subagentStatusText(d.status)} aria-label={subagentStatusText(d.status)}></span>
+              {:else}
+                <span class="subagent-badge {d.status}">{subagentStatusText(d.status)}</span>
+              {/if}
               <span class="subagent-label">{d.label}</span>
               {#if d.model}<span class="subagent-model" title={d.model}>{d.model}</span>{/if}
             </div>
@@ -10301,10 +10663,7 @@
   <!-- 多文件夹项目管理（2026-11-04，对齐 ZCode）：主目录固定，额外根可增删 -->
   <div class="modal-backdrop" on:click={() => (foldersModal = false)}>
     <div class="modal folders-modal" on:click|stopPropagation>
-      <div class="modal-head">
-        <b>项目文件夹</b>
-        <span class="hint">{foldersMsg}</span>
-      </div>
+      {#if foldersMsg}<div class="hint">{foldersMsg}</div>{/if}
       <div class="folders-body">
         <div class="folders-row">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3.5 7.2c0-1 .8-1.7 1.7-1.7h4l1.9 2.2h8.2c1 0 1.7.8 1.7 1.7v8.4c0 1-.8 1.7-1.7 1.7H5.2c-1 0-1.7-.8-1.7-1.7Z"/></svg>
@@ -10325,8 +10684,6 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg>
             </button>
           </div>
-        {:else}
-          <div class="folders-empty">还没有额外文件夹</div>
         {/each}
       </div>
       <div class="folders-foot">
@@ -10342,10 +10699,8 @@
        只显示当前会话这一份；截图按条从 /api/workspace/raw 直出 -->
   <div class="modal-backdrop" on:click={closeComputerPanel}>
     <div class="modal computer-modal" on:click|stopPropagation>
-      <div class="modal-head">
-        <b>操作电脑</b>
+      <div class="modal-tabs-bar">
         <span class="subagent-modal-count">{computerLog.length} 个动作</span>
-        <span class="flex-sp"></span>
         <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={closeComputerPanel}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
@@ -10412,38 +10767,37 @@
   <!-- 输出数据（2026-10-26）：这条回复从哪来、多快、多少 token -->
   <div class="modal-backdrop" on:click={() => (statsModal = null)}>
     <div class="modal stats-modal" on:click|stopPropagation>
-      <div class="modal-head">
-        <b>输出数据</b>
+      <div class="modal-tabs-bar">
+        <div class="ctx-tabs glide-tabs" use:glideIndicator>
+          <button class="ctx-tab" class:active={statsTab === 'source'} on:click={() => (statsTab = 'source')}>模型与来源</button>
+          <button class="ctx-tab" class:active={statsTab === 'tokens'} on:click={() => (statsTab = 'tokens')}>Token 用量</button>
+          <button class="ctx-tab" class:active={statsTab === 'other'} on:click={() => (statsTab = 'other')}>其他</button>
+        </div>
         <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={() => (statsModal = null)}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
       </div>
       <div class="stats-body">
-        <div class="stats-sec">
-          <div class="stats-sec-title">模型与来源</div>
+        {#if statsTab === 'source'}
           <div class="stats-box">
             <div class="stats-row"><span class="stats-k">模型</span><span class="stats-v">{statsModal.stats?.model || '—'}</span></div>
             <div class="stats-row"><span class="stats-k">来源配置</span><span class="stats-v">{statsModal.stats?.config || '—'}</span></div>
             <div class="stats-row"><span class="stats-k">供应商</span><span class="stats-v">{statsModal.stats?.provider_id || '—'}</span></div>
           </div>
-        </div>
-        <div class="stats-sec">
-          <div class="stats-sec-title">Token 用量</div>
+        {:else if statsTab === 'tokens'}
           <div class="stats-box">
             <div class="stats-row"><span class="stats-k">输入</span><span class="stats-v">{fmtTokUnit(statsModal.stats?.prompt_tokens)}</span></div>
             <div class="stats-row"><span class="stats-k">输出</span><span class="stats-v">{fmtTokUnit(statsModal.stats?.completion_tokens)}</span></div>
             <div class="stats-row"><span class="stats-k">缓存输入</span><span class="stats-v">{fmtTokUnit(statsModal.stats?.cached_tokens)}</span></div>
           </div>
-        </div>
-        <div class="stats-sec">
-          <div class="stats-sec-title">其他</div>
+        {:else}
           <div class="stats-box">
             <div class="stats-row"><span class="stats-k">首 token 延迟</span><span class="stats-v">{fmtMs(statsModal.stats?.ttft_ms)}</span></div>
             <div class="stats-row"><span class="stats-k">输出耗时</span><span class="stats-v" title="首包到达 → 本次输出结束（含思考与工具参数）">{fmtMs(statsModal.stats?.decode_ms)}</span></div>
             <div class="stats-row"><span class="stats-k">输出速度</span><span class="stats-v" title="输出 tokens ÷ 输出耗时（同一口径，含思考与工具参数）">{statsModal.stats?.completion_tokens && statsModal.stats?.decode_ms ? (statsModal.stats.completion_tokens / (statsModal.stats.decode_ms / 1000)).toFixed(1) + ' tps' : '—'}</span></div>
             <div class="stats-row"><span class="stats-k">缓存命中率</span><span class="stats-v">{statsModal.stats?.prompt_tokens > 0 && statsModal.stats?.cached_tokens != null ? ((statsModal.stats.cached_tokens / statsModal.stats.prompt_tokens) * 100).toFixed(1) + '%' : '—'}</span></div>
           </div>
-        </div>
+        {/if}
       </div>
     </div>
   </div>
@@ -10516,9 +10870,10 @@
     left: 12px;
     top: 12px;
     z-index: 25;
-    width: 36px;
-    height: 36px;
-    border-radius: 9px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: 7px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -10536,8 +10891,8 @@
     background: transparent;
   }
   .sidebar-restore svg {
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
   }
   .chat {
     flex: 1;
@@ -10653,7 +11008,7 @@
   }
   .win-btn:hover {
     background: transparent;
-    border: 1px solid var(--g5);
+    border-color: transparent;
     color: var(--g7);
   }
   .win-close:hover {
@@ -10984,29 +11339,44 @@
     color: var(--g5);
     margin-bottom: 22px;
   }
-  /* 2026-11-22：卡片网格改列表状——单列行式（图标+名字一行一个），七个排得下 */
+  /* 2026-12-09：合并成一张统一大框 + 行间 1px 分隔线（对齐 .g-box / .git-box） */
   .rp-open-list {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 10px;
+    overflow: hidden;
   }
   .rp-open-row {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 12px;
+    width: 100%;
     padding: 11px 14px;
-    border-radius: 10px;
-    border: 1px solid var(--g3);
-    background: var(--g1);
+    border: none;
+    border-radius: 0;
+    background: transparent;
     color: var(--g6);
     font-size: 13.5px;
     text-align: left;
     cursor: pointer;
+    transition: color 0.16s ease;
+  }
+  .rp-open-row + .rp-open-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 14px;
+    right: 14px;
+    height: 1px;
+    background: var(--settings-nav-line);
+    opacity: 0.55;
+    pointer-events: none;
   }
   .rp-open-row:hover {
     background: transparent;
     color: var(--g7);
-    border-color: var(--g4);
   }
   .rp-open-row svg {
     width: 20px;
@@ -11061,7 +11431,7 @@
     z-index: 390;
     padding: 7px 14px;
     border-radius: 8px;
-    background: var(--g2);
+    background: var(--glass-float);
     border: 1px solid var(--g3);
     border-left: 2px solid var(--g6);
     color: var(--g7);
@@ -11075,7 +11445,7 @@
     z-index: 400;
     width: 270px;
     box-sizing: border-box; /* max-height 必须把 padding/border 一起算进去，否则底部会溢出视口 */
-    background: color-mix(in srgb, var(--g2) 80%, transparent);
+    background: var(--glass-float);
     border: 1px solid var(--g5);
     border-radius: 10px;
     padding: 10px;
@@ -11095,8 +11465,6 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) transparent;
     padding-right: 2px;
   }
   .micro-foot {
@@ -11205,27 +11573,23 @@
     line-height: 1.5;
   }
   .scope-opts {
-    /* 2026-12-08 用户：改用使用统计「费用 / Token」同款分段控件（一整个外框 + 中间分隔） */
+    /* 2026-12-09：改用无大框+平移蓝标（与侧栏/设置导航同款） */
     display: inline-flex;
     flex: 1;
-    border: 1px solid var(--settings-nav-line);
-    border-radius: 7px;
-    overflow: hidden;
+    gap: 4px;
   }
   .scope-opt {
     flex: 1;
     height: 24px;
     padding: 0 8px;
     border: 0;
-    border-radius: 0;
+    border-radius: 6px;
     background: transparent;
     color: var(--g5);
     font: inherit;
-    font-size: 11.5px;
+    font-size: 12px;
     cursor: pointer;
-  }
-  .scope-opt + .scope-opt {
-    border-left: 1px solid var(--settings-nav-line);
+    transition: color 0.16s ease;
   }
   .scope-opt:hover {
     color: var(--g7);
@@ -11236,10 +11600,12 @@
     cursor: default;
   }
   .scope-opt.active {
-    /* 选中口径：与使用统计分段控件一致（换文字色/字重，不铺底） */
-    background: var(--sel-bg);
-    color: var(--sel-fg);
+    background: transparent;
+    color: #1d4ed8;
     font-weight: 600;
+  }
+  :global([data-theme='dark']) .scope-opt.active {
+    color: #8cb6ff;
   }
   .chat-body {
     flex: 1;
@@ -11480,7 +11846,43 @@
      收缩到内容宽并推到右侧，多行仍正常换行、文字自身保持左对齐 */
   :global(.msg.user .user-text) {
     width: fit-content;
-    margin-left: auto;
+    max-width: 100%;
+    text-align: left;
+  }
+  :global(.msg.user .user-text.clamped) {
+    max-height: 118px;
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(180deg, #000 70%, transparent 100%);
+    mask-image: linear-gradient(180deg, #000 70%, transparent 100%);
+  }
+  :global(.user-fold-bar) {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 4px;
+  }
+  :global(.user-fold-btn) {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 4px;
+    border: none;
+    background: transparent;
+    color: var(--g5);
+    font-size: 11.5px;
+    font-family: inherit;
+    cursor: pointer;
+    transition: color 0.16s ease;
+  }
+  :global(.user-fold-btn:hover) {
+    color: var(--g7);
+  }
+  :global(.user-fold-btn svg) {
+    width: 12px;
+    height: 12px;
+    transition: transform 0.2s ease;
+  }
+  :global(.user-fold-btn svg.open) {
+    transform: rotate(180deg);
   }
   /* {@html} 注入的 span 不带作用域类，必须 :global（同入下输入框浮层那个坑） */
   :global(.user-text .ref) {
@@ -11584,28 +11986,60 @@
     max-height: 520px;
   }
   :global(.content .md-table) {
-    border-collapse: collapse;
-    margin: 8px 0 14px;
+    border-collapse: separate;
+    border-spacing: 0;
+    margin: 10px 0 14px;
     font-size: 13px;
     display: block;
+    width: fit-content;
+    max-width: 100%;
     overflow-x: auto;
     white-space: normal;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.08) 100%);
+    backdrop-filter: blur(8px) saturate(125%);
+    -webkit-backdrop-filter: blur(8px) saturate(125%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.5),
+      0 2px 10px rgba(0, 0, 0, 0.05);
+  }
+  :global([data-theme='dark'] .content .md-table) {
+    border-color: rgba(255, 255, 255, 0.11);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.015) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      0 4px 14px rgba(0, 0, 0, 0.2);
   }
   :global(.content .md-table th),
   :global(.content .md-table td) {
-    border: 1px solid var(--g2);
-    padding: 7px 12px;
+    border: 0;
+    border-bottom: 1px solid var(--settings-nav-line);
+    padding: 8px 13px;
     text-align: left;
     vertical-align: top;
   }
-  :global(.content .md-table th) {
-    background: var(--g2);
-    font-weight: 600;
+  :global(.content .md-table th + th),
+  :global(.content .md-table td + td) {
+    border-left: 1px solid color-mix(in srgb, var(--settings-nav-line) 65%, transparent);
   }
-  /* 表格行斑马纹（奇数行浅一档）：md.js 给 td/th 发了稳定类，这里顺带补上 ZCode 式
-     隔行底色；微调钩子见下条 */
-  :global(.content .md-table tbody tr):nth-child(odd) :global(.md-td) {
-    background: color-mix(in srgb, var(--g2) 45%, transparent);
+  :global(.content .md-table th) {
+    background: rgba(255, 255, 255, 0.22);
+    font-weight: 600;
+    font-size: 12.5px;
+    color: var(--g7);
+  }
+  :global([data-theme='dark'] .content .md-table th) {
+    background: rgba(255, 255, 255, 0.045);
+  }
+  :global(.content .md-table tbody tr:last-child td) {
+    border-bottom: 0;
+  }
+  :global(.content .md-table tbody tr:hover td) {
+    background: rgba(255, 255, 255, 0.06);
+  }
+  :global([data-theme='dark'] .content .md-table tbody tr:hover td) {
+    background: rgba(255, 255, 255, 0.03);
   }
   :global(.content .md-pre code) {
     font: 12.5px/1.7 Consolas, 'Cascadia Code', monospace;
@@ -11685,14 +12119,16 @@
      模型回复也没有边框底色，工具/审批/思考块自己带边框即可 */
   :global(.user-bubble) {
     color: var(--g7);
-    padding: 2px 0;
+    padding: 9px 13px;
+    border-radius: 13px;
+    max-width: min(80%, 640px);
+    background: transparent;
   }
   :global(.asst-bubble) {
     padding: 2px 0;
     max-width: 100%;
     width: 100%;
   }
-  :global(.msg.user .bubble),
   :global(.msg.assistant .bubble) {
     background: transparent;
     border: none;
@@ -11747,7 +12183,7 @@
     align-items: center;
     gap: 1px;
     margin-left: auto; /* 没有时间戳时也贴右边（回答详情的右下角） */
-    opacity: 0.5;
+    opacity: 0.85;
     transition: opacity 0.12s;
   }
   :global(.msg:hover .msg-acts),
@@ -11760,7 +12196,7 @@
     justify-content: center;
     border: none;
     background: transparent;
-    color: var(--g4);
+    color: var(--g6);
     font-size: 11px;
     padding: 3px 4px;
     border-radius: 6px;
@@ -11889,7 +12325,7 @@
     overflow-wrap: anywhere;
   }
   :global(.error-bubble) {
-    background: var(--tint-red-bg);
+    background-color: color-mix(in srgb, var(--tint-red-bg) 45%, transparent);
     border: 1px solid var(--tint-red-bg);
     color: var(--tint-red-fg);
     white-space: pre-wrap;
@@ -12226,6 +12662,17 @@
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
   }
+  :global(.tool-diff.linkable) {
+    cursor: pointer;
+    border-radius: 4px;
+    padding: 0 3px;
+    transition: opacity 0.15s ease;
+  }
+  :global(.tool-diff.linkable:hover) {
+    opacity: 0.78;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
   :global(.tool-diff-add) {
     color: var(--tint-green-fg);
   }
@@ -12305,10 +12752,10 @@
   :global(.tool-detail) {
     margin: 2px 4px 8px 34px;
     padding: 8px 10px;
-    border: 1px solid var(--g2);
+    border: 1px solid var(--g3);
     border-radius: 8px;
-    /* 2026-12-06 用户：展开工具详情也不铺底，只留描边 */
-    background: transparent;
+    /* 2026-12-06 用户：展开工具详情也不铺底，只留描边与对称玻璃 */
+    background-color: transparent;
   }
   :global(.tool-sec) {
     position: relative;
@@ -12317,7 +12764,7 @@
     margin-top: 8px;
   }
   :global(.tool-sec-label) {
-    margin-bottom: 3px;
+    margin-bottom: 4px;
     font-size: 10.5px;
     font-weight: 600;
     letter-spacing: 0.06em;
@@ -12326,9 +12773,9 @@
   :global(.tool-pre) {
     margin: 0;
     padding: 8px 10px;
-    border-radius: 6px;
-    background: transparent;
-    border: 1px solid var(--g2);
+    border-radius: 7px;
+    background-color: transparent;
+    border: 1px solid var(--g3);
     color: var(--g6);
     font: 12px/1.6 Consolas, 'Cascadia Code', monospace;
     white-space: pre-wrap;
@@ -12406,37 +12853,14 @@
     color: var(--g6);
     font-size: 12px;
   }
-  /* 工具卡下的审批记录行：时间线位置还原（2026-11-03） */
-  :global(.tool-approval) {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 12px 6px 36px;
-    font-size: 11.5px;
-    color: var(--g6);
-    min-width: 0;
-  }
-  :global(.tool-approval .ta-state) {
-    flex: none;
-    color: var(--g7);
-  }
-  :global(.tool-approval .ta-reason) {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--g5);
-  }
-
-
-  /* 气泡内的附件渲染 */
+  /* 气泡外的独立附件区（与气泡同宽、右对齐） */
   :global(.msg-attachments) {
     display: flex;
     flex-wrap: wrap;
     align-items: flex-start; /* 换行后按各自内容高排：图片同一行的文件条不被拉成同高的大空块 */
     justify-content: flex-end; /* 用户消息整体靠右，附件也要贴右缘 */
     gap: 8px;
+    max-width: min(80%, 640px);
     margin-bottom: 6px;
   }
   /* 图片/视频与文档混排：图片保持缩略图尺寸；文件条仍是原来的一行 chip，
@@ -12479,9 +12903,10 @@
     max-width: 100%;
     font-size: 12px;
     color: var(--tint-blue-fg);
-    padding: 4px 8px;
-    background: var(--veil);
-    border-radius: 4px;
+    padding: 4px 9px;
+    background: transparent;
+    border: 1px solid var(--g3);
+    border-radius: 7px;
   }
   /* 文件名固定一行，放不下就省略：文件名长度不再把文件条撑成两行 */
   :global(.msg-att-file .att-fname) {
@@ -12687,14 +13112,38 @@
     font-family: Consolas, monospace;
     opacity: 0.7;
   }
+  .subagent-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    animation: subagent-breathe 1.8s ease-in-out infinite;
+  }
+  .subagent-dot.done {
+    background: var(--tint-green-fg);
+    box-shadow: 0 0 6px var(--tint-green-fg);
+  }
+  .subagent-dot.running {
+    background: var(--think-live-fg);
+    box-shadow: 0 0 6px var(--think-live-fg);
+  }
+  @keyframes subagent-breathe {
+    0%, 100% {
+      opacity: 0.45;
+      transform: scale(0.86);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.1);
+    }
+  }
   .subagent-item-cancel,
   .subagent-item-open {
     margin-left: auto;
-    background: none;
-    border: 0;
-    border-radius: 0;
+    border-radius: 7px;
     font-size: 11.5px;
-    padding: 0;
+    line-height: 1.3;
+    padding: 4px 10px;
     cursor: pointer;
     color: var(--g6);
   }
@@ -12755,12 +13204,6 @@
     font-size: 11px;
     color: var(--g5);
     flex-shrink: 0;
-  }
-  .folders-empty {
-    color: var(--g5);
-    font-size: 12px;
-    line-height: 1.7;
-    padding: 10px 2px;
   }
   /* 「项目文件夹」弹窗里的移除钮（.row-btn 的宿主之一；侧栏行的同名样式在
      lib/session/Sidebar.svelte——scoped CSS 不跨组件，各自要带一份） */
@@ -12962,31 +13405,33 @@
   .composer-edit-cancel:hover {
     background: color-mix(in srgb, var(--brand-text) 12%, transparent);
   }
-  /* @ 弹窗的 对话/文件 页签：一整个外框，选中只提亮文字，不铺底色 */
+  /* @ 弹窗的 对话/文件 页签：无大框无背景，选中变蓝 + 底部平滑平移蓝标 */
   .ctx-tabs {
     display: inline-flex;
     align-self: flex-start;
-    border: 1px solid var(--settings-nav-line);
-    border-radius: 7px;
-    overflow: hidden;
+    gap: 6px;
     margin-bottom: 0;
   }
   .ctx-tab {
     border: 0;
     background: transparent;
     color: var(--g5);
-    border-radius: 0;
-    padding: 4px 14px;
+    border-radius: 6px;
+    padding: 5px 12px;
     font-size: 12.5px;
     cursor: pointer;
+    transition: color 0.16s ease;
   }
-  .ctx-tab + .ctx-tab {
-    border-left: 1px solid var(--settings-nav-line);
+  .ctx-tab:hover {
+    color: var(--g7);
   }
   .ctx-tab.active {
     background: transparent;
-    color: var(--g7);
+    color: #1d4ed8;
     font-weight: 600;
+  }
+  :global([data-theme='dark']) .ctx-tab.active {
+    color: #8cb6ff;
   }
   /* 对话行：块级上下两行——标题一行（超长省略），
      时间一行小字。不再用行内 flex（挤压问题反复踩） */
@@ -13131,10 +13576,10 @@
   .settings-modal {
     width: 880px;
     max-width: 94vw;
-    /* 固定高度：所有设置页统一窗口大小（以最高的「模型配置」页为准），短页留白，内容区自行滚动 */
-    height: 85vh;
+    /* 固定中等高度：切换设置页不跳动，同时避免高分屏底下空一大块 */
+    height: min(672px, 86vh);
     /* 2026-12-06 用户：全部面层统一 80% */
-    background: color-mix(in srgb, var(--g2) 80%, transparent);
+    background: var(--glass-float);
   }
   /* 设置面板右上角关闭：保留 1.5px 描边，只把「关闭」文字换成叉号 */
   .modal-x {
@@ -13245,7 +13690,7 @@
   .settings-modal :global(.icon-btn:hover) {
     background: transparent;
     color: var(--g7);
-    border-color: var(--g5);
+    border-color: transparent;
   }
   .settings-modal :global(.path-input input:focus) {
     border-color: var(--g6);
@@ -13273,21 +13718,75 @@
     min-height: 0;
   }
   .settings-nav {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 6px;
     width: 150px;
     flex-shrink: 0;
+    align-self: flex-start;
+    margin-top: 0;
+    margin-left: 6px;
+  }
+  .settings-nav::before {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 10px;
+    bottom: 10px;
+    width: 1px;
+    background: rgba(0, 0, 0, 0.14);
+    pointer-events: none;
+  }
+  :global([data-theme='dark']) .settings-nav::before {
+    background: rgba(255, 255, 255, 0.10);
+  }
+  .settings-nav-glider {
+    position: absolute;
+    left: 2px;
+    top: 0;
+    z-index: 2;
+    width: 3px;
+    height: 16px;
+    border-radius: 99px;
+    pointer-events: auto;
+    cursor: grab;
+    touch-action: none;
+    background: linear-gradient(180deg, #8ab0f5 0%, #5680d4 52%, #4269ba 100%);
+    box-shadow:
+      0 1px 6px rgba(74, 114, 196, 0.34),
+      inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  }
+  .settings-nav-glider::after {
+    content: "";
+    position: absolute;
+    inset: -6px -8px;
+  }
+  .settings-nav-glider.dragging {
+    cursor: grabbing;
+    transition: none !important;
+  }
+  .settings-nav-glider.ready {
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+  }
+  :global([data-theme='dark']) .settings-nav-glider {
+    width: 2.5px;
+    height: 14px;
+    margin-top: 1px;
+    background: #96beff;
+    box-shadow: 0 0 8px rgba(122, 166, 255, 0.85);
   }
   .settings-nav button {
+    position: relative;
     text-align: left;
-    padding: 9px 12px;
+    padding: 9px 12px 9px 14px;
     border-radius: 8px;
     background: transparent;
     border: none;
     color: var(--g6);
     cursor: pointer;
     font-size: 13px;
+    transition: color 0.16s ease;
   }
   .settings-nav button:hover {
     /* 2026-12-04 用户：hover 不再铺白底，只提亮文字 */
@@ -13295,18 +13794,20 @@
     color: var(--g7);
   }
   .settings-nav button.active {
-    /* 选中=橙色高亮（2026-11-12）；底色模式铺 --sel-bg；
-       描边用内阴影画，避免加边框把行文字顶出去 */
     background: var(--sel-bg);
-    color: var(--sel-fg);
+    color: #163fa8;
     font-weight: 600;
-    /* 2026-12-05 用户：导航块描边改中性色，深 #454545 / 浅 #b8b8b8，1.5px 不变 */
-    box-shadow: inset 0 0 0 1.5px var(--settings-nav-line);
+  }
+  :global([data-theme='dark']) .settings-nav button.active {
+    color: #f4f7ff;
+  }
+  :global([data-sel='bg']) .settings-nav button.active {
+    color: var(--sel-fg);
   }
   .settings-content {
     flex: 1;
     overflow-y: auto;
-    padding-right: 4px;
+    padding: 0 6px 6px 4px;
     min-width: 0;
     /* 各分区之间留白，避免标题/说明/控件挤成一团 */
     display: flex;

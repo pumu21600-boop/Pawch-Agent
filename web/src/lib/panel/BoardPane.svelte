@@ -261,24 +261,24 @@
 </script>
 
 <div class="board-wrap">
-  <div class="crumb">
-    {#each crumbs as c, i (i)}
-      {#if i > 0}<span class="sep">›</span>{/if}
-      {#if c.type === 'abs'}
-        <span class="cur" title={c.title}>{c.label}</span>
-      {:else}
-        <button class={c.cur ? 'cur' : ''} title={c.title || ''} on:click={() => crumbClick(c)}>{c.label}</button>
-      {/if}
-    {/each}
+  <!-- 路径行：面包屑 + 刷新（刷新贴最右，2026-12-09 用户指定） -->
+  <div class="crumb-row">
+    <div class="crumb">
+      {#each crumbs as c, i (i)}
+        {#if i > 0}<span class="sep">›</span>{/if}
+        {#if c.type === 'abs'}
+          <span class="cur" title={c.title}>{c.label}</span>
+        {:else}
+          <button class={c.cur ? 'cur' : ''} title={c.title || ''} on:click={() => crumbClick(c)}>{c.label}</button>
+        {/if}
+      {/each}
+    </div>
   </div>
   <div class="toolbar">
     <div class="search">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input bind:value={filter} aria-label="过滤文件路径" />
     </div>
-    <button class="board-refresh" title="重新加载" aria-label="重新加载" on:click={loadAll}>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-    </button>
   </div>
   <div class="list">
     {#if !childCache.has(root) && !filtering}
@@ -305,6 +305,7 @@
           >
             <span class="guides" style="width:{row.depth * 14}px"></span>
             <svg class="arw" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg>
+            <svg class="fico folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5h6l2 2h9v10h-17z" /></svg>
             <span class="nm">{row.name}</span>
             {#if row.extra}<span class="dim">（额外文件夹）</span>{/if}
           </button>
@@ -348,19 +349,18 @@
   .board-wrap {
     display: flex;
     flex-direction: column;
-    height: 100%;
-    min-height: 0;
+    flex: none;
     font-size: 13px;
   }
   .board-refresh {
-    width: 30px;
-    height: 30px;
+    width: 24px;
+    height: 24px;
     flex: none;
     display: grid;
     place-items: center;
     padding: 0;
-    border-radius: 7px;
-    border: 1px solid var(--g4);
+    border-radius: 6px;
+    border: 0;
     background: transparent;
     color: var(--g5);
     cursor: pointer;
@@ -371,24 +371,26 @@
   }
   .board-refresh:hover {
     color: var(--g7);
-    border-color: var(--g5);
+  }
+  .crumb-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    padding: 2px 0 8px;
   }
   .crumb {
     display: flex;
     align-items: center;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
+    flex-wrap: wrap;
     gap: 2px;
-    padding: 2px 0 8px;
+    padding: 0;
+    flex: 1;
+    min-width: 0;
     font-size: 13px;
-    flex: none;
   }
   .crumb > :first-child {
     padding-left: 0;
-  }
-  .crumb::-webkit-scrollbar {
-    display: none;
   }
   .crumb button {
     border: none;
@@ -397,7 +399,9 @@
     border-radius: 5px;
     color: var(--g5);
     font-size: 13px;
-    white-space: nowrap;
+    white-space: normal;
+    word-break: break-all;
+    text-align: left;
     cursor: pointer;
   }
   .crumb button:hover {
@@ -411,7 +415,8 @@
   .crumb .cur {
     color: var(--g7);
     font-weight: 600;
-    white-space: nowrap;
+    white-space: normal;
+    word-break: break-all;
   }
   .crumb .sep {
     color: var(--g4);
@@ -456,15 +461,12 @@
     outline: none;
   }
   .list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
+    flex: none;
+    overflow: hidden;
     margin-top: 8px;
     padding: 4px 0;
     border: 1px solid var(--settings-nav-line);
-    /* 2026-12-06 用户：和 git 面板一样，底部不要留边框挡着 */
-    border-bottom: 0;
-    border-radius: 10px 10px 0 0;
+    border-radius: 10px;
   }
   .row {
     display: flex;
@@ -489,15 +491,17 @@
     background: transparent;
   }
   .row:hover .arw,
-  .row:hover .fico,
-  .row.sel .fico {
+  .row:hover .fico {
     color: var(--g7);
+  }
+  .row.sel .fico {
+    color: var(--ref-fg);
   }
   .row.sel {
     background: transparent;
   }
-  .row.sel .nm {
-    color: var(--sel-fg);
+  .row.file.sel .nm {
+    color: var(--ref-fg);
     font-weight: 600;
   }
   /* 缩进竖向引导线：文件行之间不画横线，层级靠缩进 + 细竖线表达 */
@@ -532,6 +536,10 @@
     width: 13px;
     height: 13px;
     color: var(--g5);
+  }
+  /* 文件夹图标：展开时跟随箭头一起提亮 */
+  .row.open .fico {
+    color: var(--g7);
   }
   .row .nm {
     overflow: hidden;

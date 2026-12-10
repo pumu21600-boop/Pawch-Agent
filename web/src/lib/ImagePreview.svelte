@@ -48,7 +48,7 @@
     right: -18px;
     width: 28px;
     height: 28px;
-    background: var(--g2);
+    background-color: transparent;
     border: 1px solid var(--g4);
     color: var(--g7);
     border-radius: 50%;

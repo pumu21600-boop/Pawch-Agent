@@ -8,9 +8,16 @@ test('parseToolStats：解析前缀并剥离', () => {
   assert.deepEqual(parseToolStats('[pawch-diff +12 -3] 已编辑 src/a.txt：2 处替换'), {
     adds: 12,
     dels: 3,
+    diffId: null,
     text: '已编辑 src/a.txt：2 处替换',
   });
-  assert.deepEqual(parseToolStats('普通结果'), { adds: null, dels: null, text: '普通结果' });
+  assert.deepEqual(parseToolStats('[pawch-diff +5 -2 #d_abc_1] 已写入 a.txt'), {
+    adds: 5,
+    dels: 2,
+    diffId: 'd_abc_1',
+    text: '已写入 a.txt',
+  });
+  assert.deepEqual(parseToolStats('普通结果'), { adds: null, dels: null, diffId: null, text: '普通结果' });
 });
 
 test('settleToolPart：增删数写进工具段，预览不留前缀', () => {
@@ -20,6 +27,17 @@ test('settleToolPart：增删数写进工具段，预览不留前缀', () => {
   assert.equal(out[0].dels, 1);
   assert.equal(out[0].preview, '已编辑 a.txt');
   assert.equal(out[0].status, 'ok');
+});
+
+test('settleToolPart：同名并行工具按 id 精确结算，不串段', () => {
+  const parts = [
+    { type: 'tool', id: 'c1', name: 'write_file', status: 'running', preview: '' },
+    { type: 'tool', id: 'c2', name: 'write_file', status: 'running', preview: '' },
+  ];
+  const out = settleToolPart(parts, 'write_file', true, '已写入 random1.txt', 'c1');
+  assert.equal(out[0].status, 'ok');
+  assert.equal(out[0].preview, '已写入 random1.txt');
+  assert.equal(out[1].status, 'running');
 });
 
 // git 面板逐行「提交归属」：未提交 > stash > 最近回滚 > 已提交 > 未跟踪

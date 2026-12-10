@@ -136,8 +136,14 @@
 
   function closeOnViewportChange(e) {
     if (!open) return;
-    // 菜单自身内部滚动（选项多时滚轮翻页）不能把菜单关掉
-    if (e && e.type === 'scroll' && menuEl && (e.target === menuEl || (e.target && menuEl.contains && menuEl.contains(e.target)))) return;
+    if (e && e.type === 'scroll') {
+      const t = e.target;
+      // 菜单自身内部滚动（选项多时滚轮翻页）不能把菜单关掉
+      if (menuEl && (t === menuEl || (t && menuEl.contains && menuEl.contains(t)))) return;
+      // 任务流式输出时背后聊天区/思考框/工具框等无关容器自动滚动，不能把设置里的下拉菜单关掉；
+      // 只有包含触发按钮 btnEl 的祖先容器（或文档根）滚动时才需要关闭
+      if (t !== document && t !== document.documentElement && !(t && t.contains && btnEl && t.contains(btnEl))) return;
+    }
     // 微调面板开着时，实时预览会改动样式/布局并触发滚动，此时不能把菜单收掉；
     // 其余情况下滚动/缩放照旧关闭，避免菜单脱离按钮漂在半空
     if (typeof document !== 'undefined' && document.querySelector('.micro-panel')) return;

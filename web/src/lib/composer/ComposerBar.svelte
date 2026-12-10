@@ -6,6 +6,7 @@
   // 随面板内化：审批档图标/插件引用键（纯函数）、粒子动画机制（只喂滑杆视觉）。
   import { createEventDispatcher } from 'svelte';
   import { configLabel, cfgMediaBadge, fmtTok } from '../format.js';
+  import { glideIndicator } from '../glide.js';
   const dispatch = createEventDispatcher();
 
   export let streaming = false;
@@ -99,7 +100,7 @@
 
     // 2026-11-08 二次提速（「整体提高流速」）：BUBBLE_SPEED 0.75→0.5，基准时长也一并压短
   const BUBBLE_SPEED = 0.5;
-  $: bubbleSpeedMult = 1 + 1.5 * (1 - thinkProgress / 100);
+  $: bubbleSpeedMult = (thinkMax ? 1.5 : 1) + 1.5 * (1 - thinkProgress / 100);
   // 粒子参数表：固定种子错峰流动（自右向左，透明度 0→0.55→0）。
   // 全档显示（ZCode 只在最高档有），实际时长乘 bubbleSpeedMult 随档位加速。
   // 2026-11-08 三轮重排：12→40→140→238 颗（用户「还是太少了」「再加大密度」），
@@ -202,17 +203,44 @@
           </div>
           <div class="composer-right">
             {#if ctxUsage.window > 0}
-              <div class="ctx-wrap">
-                <svg class="ctx-ring" viewBox="0 0 30 30" width="20" height="20" title="上下文占用（下一次请求的预估）">
-                  <circle class="ctx-track" cx="15" cy="15" r="12.5" />
+              <div class="ctx-wrap" style:--ctx-c={ctxColor}>
+                <svg class="ctx-ring" viewBox="0 0 32 32" width="22" height="22" title="上下文占用（下一次请求的预估）">
+                  <defs>
+                    <linearGradient id="ctx-rim-outer" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="rgba(255,255,255,0.28)" />
+                      <stop offset="50%" stop-color="rgba(255,255,255,0.06)" />
+                      <stop offset="100%" stop-color="rgba(0,0,0,0.22)" />
+                    </linearGradient>
+                    <linearGradient id="ctx-rim-inner" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="rgba(0,0,0,0.20)" />
+                      <stop offset="100%" stop-color="rgba(255,255,255,0.22)" />
+                    </linearGradient>
+                    <linearGradient id="ctx-arc-sheen" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="rgba(255,255,255,0.52)" />
+                      <stop offset="60%" stop-color="rgba(255,255,255,0.18)" />
+                      <stop offset="100%" stop-color="rgba(255,255,255,0.0)" />
+                    </linearGradient>
+                  </defs>
+                  <circle class="ctx-rim-out" cx="16" cy="16" r="13.6" stroke="url(#ctx-rim-outer)" />
+                  <circle class="ctx-track" cx="16" cy="16" r="11.5" />
+                  <circle class="ctx-rim-in" cx="16" cy="16" r="9.4" stroke="url(#ctx-rim-inner)" />
                   <circle
                     class="ctx-arc"
-                    cx="15"
-                    cy="15"
-                    r="12.5"
+                    cx="16"
+                    cy="16"
+                    r="11.5"
                     stroke={ctxColor}
                     stroke-dasharray={`${(ctxCirc * ctxArcPct) / 100} ${ctxCirc}`}
-                    transform="rotate(-90 15 15)"
+                    transform="rotate(-90 16 16)"
+                  />
+                  <circle
+                    class="ctx-arc-hi"
+                    cx="16"
+                    cy="16"
+                    r="11.5"
+                    stroke="url(#ctx-arc-sheen)"
+                    stroke-dasharray={`${(ctxCirc * ctxArcPct) / 100} ${ctxCirc}`}
+                    transform="rotate(-90 16 16)"
                   />
                 </svg>
                 <div class="ctx-card">
@@ -239,8 +267,21 @@
             {:else}
               <!-- 常驻空环：会话还没用过（无预算数据）时也显示空轨道环 -->
               <div class="ctx-wrap" title="上下文占用（发送消息后显示详情）">
-                <svg class="ctx-ring" viewBox="0 0 30 30" width="20" height="20">
-                  <circle class="ctx-track" cx="15" cy="15" r="12.5" />
+                <svg class="ctx-ring" viewBox="0 0 32 32" width="22" height="22">
+                  <defs>
+                    <linearGradient id="ctx-rim-outer-empty" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="rgba(255,255,255,0.28)" />
+                      <stop offset="50%" stop-color="rgba(255,255,255,0.06)" />
+                      <stop offset="100%" stop-color="rgba(0,0,0,0.22)" />
+                    </linearGradient>
+                    <linearGradient id="ctx-rim-inner-empty" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="rgba(0,0,0,0.20)" />
+                      <stop offset="100%" stop-color="rgba(255,255,255,0.22)" />
+                    </linearGradient>
+                  </defs>
+                  <circle class="ctx-rim-out" cx="16" cy="16" r="13.6" stroke="url(#ctx-rim-outer-empty)" />
+                  <circle class="ctx-track" cx="16" cy="16" r="11.5" />
+                  <circle class="ctx-rim-in" cx="16" cy="16" r="9.4" stroke="url(#ctx-rim-inner-empty)" />
                 </svg>
               </div>
             {/if}
@@ -300,7 +341,7 @@
                 <div class="bar-dropdown right think-panel">
                   <!-- 三态分段（关/默认/开）：关/默认即收尾；「开」保持菜单展开——
                        档位滑杆只在开的时候出现（2026-11-01 改 ZCode 思考强度样式） -->
-                  <div class="think-states">
+                  <div class="think-states glide-tabs" use:glideIndicator>
                     <button class="think-state" class:active={thinking === 'off'} on:click={() => dispatch('pickthink', 'off')}>关</button>
                     <button class="think-state" class:active={thinking === ''} on:click={() => dispatch('pickthink', '')}>默认</button>
                     <button class="think-state" class:active={thinkingOn} on:click={() => dispatch('pickthink', 'on')}>开</button>
@@ -378,17 +419,15 @@
        不加底色；列表统一大框 + 行间分隔线。点行往输入框插 /引用后关闭。 -->
   <div class="modal-backdrop ability-modal" on:click={() => dispatch('closeability')}>
     <div class="modal ability-picker" on:click|stopPropagation>
-      <div class="modal-head">
-        <b>添加能力</b>
-        <span class="flex-sp"></span>
+      <div class="modal-tabs-bar">
+        <div class="ability-tabs glide-tabs" use:glideIndicator>
+          <button class="ability-tab" class:active={abilityTab === 'skill'} on:click={() => (abilityTab = 'skill')}>技能</button>
+          <button class="ability-tab" class:active={abilityTab === 'mcp'} on:click={() => (abilityTab = 'mcp')}>MCP</button>
+          <button class="ability-tab" class:active={abilityTab === 'plugin'} on:click={() => (abilityTab = 'plugin')}>插件</button>
+        </div>
         <button class="btn ghost ability-x" title="关闭" aria-label="关闭" on:click={() => dispatch('closeability')}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
         </button>
-      </div>
-      <div class="ability-tabs">
-        <button class="ability-tab" class:active={abilityTab === 'skill'} on:click={() => (abilityTab = 'skill')}>技能</button>
-        <button class="ability-tab" class:active={abilityTab === 'mcp'} on:click={() => (abilityTab = 'mcp')}>MCP</button>
-        <button class="ability-tab" class:active={abilityTab === 'plugin'} on:click={() => (abilityTab = 'plugin')}>插件</button>
       </div>
       <div class="ability-search-box">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -457,6 +496,11 @@
   .ctx-ring {
     display: block;
     cursor: default;
+    overflow: visible;
+    transition: transform 0.18s ease, filter 0.18s ease;
+  }
+  .ctx-wrap:hover .ctx-ring {
+    transform: scale(1.07);
   }
   .ctx-card {
     display: none;
@@ -497,17 +541,21 @@
     font-size: 12px;
   }
   .ctx-bar {
-    height: 8px;
-    border-radius: 4px;
-    background: var(--g2);
+    height: 7px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--g4) 24%, transparent);
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.16),
+      0 1px 0 rgba(255, 255, 255, 0.12);
     overflow: hidden;
     margin-bottom: 12px;
   }
   /* 填充色随圆环 ctxColor（style:background 绑定）：常态与圆环同灰，压力高转警示色 */
   .ctx-bar-fill {
     height: 100%;
-    border-radius: 4px;
-    transition: width 0.3s;
+    border-radius: inherit;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42);
+    transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .ctx-row {
     display: flex;
@@ -646,8 +694,6 @@
     z-index: 40;
     box-shadow: 0 10px 26px rgb(0 0 0 / 45%);
     overscroll-behavior: contain;
-    scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
   .bar-dropdown.right {
     left: auto;
@@ -655,32 +701,42 @@
   }
   /* 思考三态分段 + 档位滑杆（2026-11-01，ZCode「思考强度」面板样式） */
   .think-states {
+    box-sizing: border-box;
     display: flex;
+    width: 100%;
     gap: 4px;
-    background: transparent;
-    border: 1px solid var(--g3);
-    border-radius: 9px;
     padding: 3px;
+    border: 1px solid var(--settings-nav-line);
+    border-radius: 8px;
+    background: transparent;
+  }
+  .think-states::before {
+    display: none;
+  }
+  .think-states :global(.glide-bar) {
+    top: -1px;
   }
   .think-state {
     flex: 1;
     border: none;
     background: transparent;
-    color: var(--g6);
+    color: var(--g5);
     font-size: 12.5px;
     padding: 5px 0;
-    border-radius: 7px;
+    border-radius: 6px;
     cursor: pointer;
-    transition: background 0.15s, color 0.15s;
+    transition: color 0.16s ease;
   }
   .think-state:hover {
     color: var(--g7);
   }
   .think-state.active {
-    /* 三态分段选中：橙色高亮无底色（2026-11-12 用户：去背景色用选中高亮） */
-    background: var(--sel-bg);
-    color: var(--sel-fg);
+    background: transparent;
+    color: #1d4ed8;
     font-weight: 600;
+  }
+  :global([data-theme='dark']) .think-state.active {
+    color: #8cb6ff;
   }
   /* —— 档位滑杆：结构/动效自 ZCode ComposerModelMenu + composer-thought-slider.css 复刻 ——
      几何：滑块块 32px、轨道 24px（top 4）、圆钮 28px（行程 100%-28px）；
@@ -697,7 +753,8 @@
     padding: 6px;
   }
   .think-strength {
-    padding: 10px 10px 8px;
+    margin-top: 4px;
+    padding: 6px 10px 8px;
   }
   .ts-head {
     display: flex;
@@ -948,26 +1005,43 @@
     background: var(--sel-bg);
     color: var(--sel-fg);
   }
-  /* 上下文圆环：空色轨道 + 实色占用弧 */
+  /* 上下文圆环：玻璃凹槽轨道 + 内外倒角高光 + 立体光泽占用弧 */
+  .ctx-ring .ctx-rim-out {
+    fill: none;
+    stroke-width: 0.85;
+  }
+  .ctx-ring .ctx-rim-in {
+    fill: none;
+    stroke-width: 0.7;
+  }
   .ctx-ring .ctx-track {
     fill: none;
-    stroke: var(--g3);
-    stroke-width: 4.5;
+    stroke: color-mix(in srgb, var(--g4) 42%, transparent);
+    stroke-width: 3.6;
   }
   .ctx-ring .ctx-arc {
     fill: none;
-    stroke-width: 4.5;
+    stroke-width: 3.6;
     stroke-linecap: round;
-    transition: stroke-dasharray 0.3s;
+    filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--ctx-c, var(--g6)) 55%, transparent));
+    transition: stroke-dasharray 0.32s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.25s ease;
+  }
+  .ctx-ring .ctx-arc-hi {
+    fill: none;
+    stroke-width: 1.25;
+    stroke-linecap: round;
+    pointer-events: none;
+    transition: stroke-dasharray 0.32s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .send-btn {
     width: 34px;
     height: 34px;
     border-radius: 10px;
-    /* 2026-12-04 用户：空输入时按钮偏灰；有内容时高对比，浅色=黑底白箭头、深色=白底黑箭头 */
-    border: 1px solid transparent;
-    background: var(--g3);
-    color: var(--g5);
+    /* 空输入 = 有内容那套玻璃蓝的「熄灭版」：同一结构、同一色相，只降透明度，
+       不再是一块无关的灰。有内容时由下面 :not(:disabled) 点亮（2026-12-09）。 */
+    border: 1px solid rgba(47, 95, 208, 0.18);
+    background: linear-gradient(180deg, rgba(47, 95, 208, 0.06), rgba(47, 95, 208, 0.02));
+    color: rgba(47, 95, 208, 0.45);
     font-size: 16px;
     line-height: 1;
     cursor: pointer;
@@ -975,9 +1049,15 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: none;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
     transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease,
       transform 0.15s ease;
+  }
+  :global([data-theme='dark']) .send-btn {
+    border-color: rgba(143, 183, 255, 0.16);
+    background: linear-gradient(180deg, rgba(143, 183, 255, 0.08), rgba(143, 183, 255, 0.03));
+    color: rgba(143, 183, 255, 0.42);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   }
   /* 发送键取官网 hero「下载安装包」按钮的玻璃蓝：渐变底 + 半透明描边 +
      顶部内高光 + 蓝色外发光（2026-12-09 用户指定）。浅色用深一档的蓝，
@@ -1068,7 +1148,7 @@
   }
   .icon-btn:hover {
     background: transparent;
-    border-color: var(--g5);
+    border-color: transparent;
     color: var(--g7);
   }
   /* 输入栏左侧两个图标钮（附件/加号）：悬浮回底色、不出描边（2026-11-14 用户圈选：
@@ -1176,26 +1256,28 @@
   .ability-tabs {
     display: inline-flex;
     align-self: flex-start;
-    border: 1px solid var(--settings-nav-line);
-    border-radius: 7px;
-    overflow: hidden;
+    gap: 6px;
   }
   .ability-tab {
     border: 0;
     background: transparent;
     color: var(--g5);
-    border-radius: 0;
-    padding: 4px 14px;
+    border-radius: 6px;
+    padding: 5px 12px;
     font-size: 12.5px;
     cursor: pointer;
+    transition: color 0.16s ease;
   }
-  .ability-tab + .ability-tab {
-    border-left: 1px solid var(--settings-nav-line);
+  .ability-tab:hover {
+    color: var(--g7);
   }
   .ability-tab.active {
     background: transparent;
-    color: var(--g7);
+    color: #1d4ed8;
     font-weight: 600;
+  }
+  :global([data-theme='dark']) .ability-tab.active {
+    color: #8cb6ff;
   }
   .ability-search-box {
     display: flex;
@@ -1232,8 +1314,6 @@
     overflow-y: auto;
     border: 1px solid var(--settings-nav-line);
     border-radius: 10px;
-    scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
   .ability-row {
     display: flex;

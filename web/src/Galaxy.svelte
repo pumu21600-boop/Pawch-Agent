@@ -1276,19 +1276,20 @@
     color: var(--gx-faint);
   }
   .gx-mini {
-    background: none;
-    border: none;
-    color: var(--gx-faint);
+    background: transparent;
+    border: 1px solid var(--gx-line);
+    border-radius: 7px;
+    color: var(--gx-dim);
     font-family: inherit;
     font-size: 11px;
+    line-height: 1.35;
     letter-spacing: 0;
     cursor: pointer;
-    padding: 0;
+    padding: 2px 8px;
     margin-left: auto;
   }
   .gx-mini:hover {
     color: var(--gx-ink);
-    text-decoration: underline;
   }
   .gx-rail-list {
     display: flex;

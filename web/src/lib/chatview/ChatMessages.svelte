@@ -8,7 +8,6 @@
   import { createEventDispatcher } from 'svelte';
   import { md, highlightText } from '../md.js';
   import { fmtDurCn, messageParts, buildMessageBlocks, completedHasProcess, processSummary, processIsLive, toolMeta, parseArgs, prettyArgs, userMsgHtml, finalAnswerText, bubbleConvTags } from '../chat.js';
-  import { riskLabelFor } from '../format.js';
   import MsgCopyButton from './MsgCopyButton.svelte';
   const dispatch = createEventDispatcher();
 
@@ -20,6 +19,35 @@
   export let nowTick = 0; // 实时计时滴答（根上流式期间每秒更新）
   export let tailCompactMarker = null;
   export let scrollSpacerPx = 0;
+
+  // 长用户消息自由收起/展开（超过 ~5 行自动折叠，底部柔淡渐隐）
+  const USER_FOLD_LIMIT = 132;
+  let userMsgOverflow = {};
+  let userMsgExpanded = {};
+  function toggleUserFold(id) {
+    userMsgExpanded = { ...userMsgExpanded, [id]: !userMsgExpanded[id] };
+  }
+  function observeUserText(node, id) {
+    let curId = id;
+    const check = () => {
+      const over = node.scrollHeight > USER_FOLD_LIMIT;
+      if (!!userMsgOverflow[curId] !== over) {
+        userMsgOverflow = { ...userMsgOverflow, [curId]: over };
+      }
+    };
+    requestAnimationFrame(check);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(check) : null;
+    if (ro) ro.observe(node);
+    return {
+      update(nextId) {
+        curId = nextId;
+        requestAnimationFrame(check);
+      },
+      destroy() {
+        if (ro) ro.disconnect();
+      },
+    };
+  }
 
   // 折叠/跟随/视频降级：本组件私有（根上没有别的写入方）
     // 思考与工具按真实发生顺序合成「过程块」；点过程行展开。流式期间默认展开，
@@ -213,7 +241,6 @@
               </span>
             {/if}
             <div class="msg-stack">
-              <div class="bubble user-bubble">
               {#if m.attachments && m.attachments.length > 0}
                 <!-- 同一条消息里既有图片/视频又有文档时走卡片排版（2026-11-27）：
                      图片缩成缩略图、文件条撑成同尺寸卡片，避免「大图配小条」 -->
@@ -266,9 +293,29 @@
                   {/each}
                 </div>
               {/if}
+              {#if m.content || bubbleConvTags(m.content, m.convs).length || m.queued || m.steered}
+              <div class="bubble user-bubble">
               {#if m.content}
                 <!-- /技能 与 @引用 发出去后仍带强调色（与输入框浮层同一套 token 与配色） -->
-                <div class="user-text">{@html userMsgHtml(m.content)}</div>
+                {@const isOver = !!userMsgOverflow[m.id]}
+                {@const isExp = !!userMsgExpanded[m.id]}
+                <div
+                  class="user-text"
+                  class:clamped={isOver && !isExp}
+                  use:observeUserText={m.id}
+                >{@html userMsgHtml(m.content)}</div>
+                {#if isOver}
+                  <div class="user-fold-bar">
+                    <button
+                      type="button"
+                      class="user-fold-btn"
+                      on:click|stopPropagation={() => toggleUserFold(m.id)}
+                    >
+                      <span>{isExp ? '收起' : '展开全部'}</span>
+                      <svg class:open={isExp} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                  </div>
+                {/if}
               {/if}
               {#if bubbleConvTags(m.content, m.convs).length}
                 <!-- 引用只在气泡上挂 chip（正文发送时已整块拼给模型，不上屏刷屏）：
@@ -291,6 +338,7 @@
                 <div class="queued-row"><span class="queued-badge steered">已引导当前回答</span></div>
               {/if}
             </div>
+              {/if}
             {#if !msgSelectMode && !m.queued}
               <!-- 操作条在消息下方：时间贴行边、功能贴另一边；图标+tooltip，不占正文 -->
               <div class="msg-meta user-meta">
@@ -339,20 +387,6 @@
                 <div class="process-head static">
                   <svg class="process-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 13.7 9l5.5 1.7-5.5 1.7L12 18l-1.7-5.6L4.8 10.7 10.3 9 12 3.5Z"/><path d="m19 15.5.7 2.2 2.3.8-2.3.8-.7 2.2"/></svg>
                   <span class="process-title">{processSummary([], m.workMs)}</span>
-                </div>
-              {/if}
-              {#if m.approval && m.approval.decided !== null && !m.approval.inFlow}
-                <!-- 没挂上工具卡的兜底记录（旧会话/工具段缺失）；正常路径记录在工具卡下 -->
-                <div class="approval-box legacy">
-                  <div class="approval-head">
-                    <span class="approval-title"
-                      ><span class="approval-kicker">审批</span><b>{m.approval.tool}</b>
-                      <span class="approval-risk risk-{m.approval.risk}"
-                        >{m.approval.riskLabel || riskLabelFor(m.approval.risk)}</span
-                      ></span
-                    >
-                  </div>
-                  <div class="approval-state">{m.approval.decided ? '已允许' : '已拒绝'}</div>
                 </div>
               {/if}
               <!-- 过程（思考 + 工具）与正文按真实发生顺序渲染：连续的过程合成一个可展开块，
@@ -445,11 +479,24 @@
                                   {/if}
                                 {/if}
                                 {#if it.adds !== null && it.adds !== undefined}
-                                  <!-- 本次改动增删行数（write_file/edit_file 结果前缀解析而来） -->
-                                  <span class="tool-diff">
-                                    <span class="tool-diff-add">+{it.adds}</span>
-                                    <span class="tool-diff-del">-{it.dels}</span>
-                                  </span>
+                                  <!-- 本次改动增删行数（write_file/edit_file 结果前缀解析而来），有路径时可点击直达 git diff -->
+                                  {#if previewPath}
+                                    <span
+                                      class="tool-diff linkable"
+                                      role="button"
+                                      tabindex="-1"
+                                      title="查看本次改动：{previewPath}"
+                                      on:click|stopPropagation={() => dispatch('opengitdiff', { path: previewPath, name: it.name, args: it.args, adds: it.adds, dels: it.dels, diffId: it.diffId || null })}
+                                    >
+                                      <span class="tool-diff-add">+{it.adds}</span>
+                                      <span class="tool-diff-del">-{it.dels}</span>
+                                    </span>
+                                  {:else}
+                                    <span class="tool-diff">
+                                      <span class="tool-diff-add">+{it.adds}</span>
+                                      <span class="tool-diff-del">-{it.dels}</span>
+                                    </span>
+                                  {/if}
                                 {/if}
                                 <span class="tool-status {it.status}">
                                   {#if it.status === 'running'}<span class="tool-spin"></span>
@@ -459,18 +506,6 @@
                                 </span>
                                 <svg class="tool-caret" class:open={tOpen} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
                               </button>
-                              {#if it.approval && it.approval.decided !== null}
-                                <!-- 审批记录：就在它发生的那个工具卡下面（2026-11-03） -->
-                                <div class="tool-approval">
-                                  <span class="approval-risk risk-{it.approval.risk}"
-                                    >{it.approval.riskLabel || riskLabelFor(it.approval.risk)}</span
-                                  >
-                                  <span class="ta-state">{it.approval.decided ? '已允许' : '已拒绝'}</span>
-                                  {#if it.approval.reason}
-                                    <span class="ta-reason" title={it.approval.reason}>{it.approval.reason}</span>
-                                  {/if}
-                                </div>
-                              {/if}
                               {#if tOpen}
                                 <div class="tool-detail">
                                   {#if it.args}

@@ -3,16 +3,65 @@
   // 预览内容/编辑态由根的 rpPreviewCache 持有，这里按 entry 渲染 + 上行动作事件；
   // 编辑/保存/刷新的写逻辑都在根（rpSet/savePreview/cancelEditPreview/startEditPreview）。
   import { createEventDispatcher } from 'svelte';
-  import { previewKind, previewTruncated, extOf } from './preview.js';
+  import { previewKind, previewTruncated, extOf, buildPreviewDiffRows, parseUnifiedDiffRows, extractToolAnchorLines } from './preview.js';
   import { docxPreview, pptxPreview, xlsxPreview } from './officePreview.js';
   const dispatch = createEventDispatcher();
+
+  function findDiffAnchorEl(root, diffTool) {
+    const { addLines, delLines } = extractToolAnchorLines(diffTool);
+    if (addLines.length) {
+      const adds = [...root.querySelectorAll('.rp-dl-add .rp-dtx')];
+      for (const needle of addLines) {
+        const hit = adds.find((el) => (el.textContent || '').replace(/^\+\s?/, '').trim() === needle)
+          || adds.find((el) => (el.textContent || '').includes(needle));
+        if (hit) return hit.closest('.rp-dl');
+      }
+    }
+    if (delLines.length) {
+      const dels = [...root.querySelectorAll('.rp-dl-del .rp-dtx')];
+      for (const needle of delLines) {
+        const hit = dels.find((el) => (el.textContent || '').replace(/^-\s?/, '').trim() === needle)
+          || dels.find((el) => (el.textContent || '').includes(needle));
+        if (hit) return hit.closest('.rp-dl');
+      }
+    }
+    return root.querySelector('.rp-dl-add, .rp-dl-del');
+  }
+
+  function scrollFirstDiff(node, param) {
+    let lastKey = '';
+    const run = (p) => {
+      const key = p ? `${p.seq || 0}:${p.hasUnified ? 1 : 0}` : '';
+      if (!key || key === lastKey) return;
+      lastKey = key;
+      const target = findDiffAnchorEl(node, p.diffTool);
+      if (target) {
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    };
+    requestAnimationFrame(() => run(param));
+    return {
+      update(nextParam) {
+        requestAnimationFrame(() => run(nextParam));
+      },
+    };
+  }
 
   export let path = ''; // 工作区相对路径（=预览标签的 t.path）
   export let entry = {}; // rpPreviewCache[path] || {}：{ loading, error, content, editing, draft, editNote, saving, savedAt }
   export let embedded = false; // 产物面板内联展开：只渲染内容，不渲染路径/缩放/编辑这一行
+  export let isGitRepo = false; // 工作区是否在 git 仓库中（有单次 diff 时提供「转到 git」入口看汇总改动）
 
   const MEDIA_VIDEO = ['mp4', 'm4v', 'webm', 'mov'];
   const rawSrc = (p) => `/api/workspace/raw?path=${encodeURIComponent(p)}`;
+
+  function splitPath(p) {
+    const s = String(p || '');
+    const idx = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+    if (idx < 0) return { dir: '', name: s };
+    return { dir: s.slice(0, idx + 1), name: s.slice(idx + 1) };
+  }
+  $: pathParts = splitPath(path);
 
   // 预览缩放：50%–250%，10% 步进；切文件回到 100%
   let zoom = 1;
@@ -69,43 +118,131 @@
     return { update: (p) => renderPdfInto(node, p), destroy: () => { node._pdfToken++; } };
   }
 
+  function clipDiffLine(s) {
+    const str = String(s ?? '');
+    if (str.length <= 260) return str;
+    return `${str.slice(0, 240)} …（该行共 ${str.length} 字符）`;
+  }
 </script>
 
 {#if !embedded}
-<div class="rp-preview-head">
-  <span class="rp-preview-path" title={path}>{path}</span>
-  <span class="flex-sp"></span>
-  {#if entry.savedAt}
-    <span class="rp-saved">已保存 {entry.savedAt}</span>
-  {/if}
-  {#if !entry.editing}
-    <span class="rp-zoom" title="预览缩放">
-      <button class="rp-btn" title="缩小" aria-label="缩小" disabled={zoom <= 0.5} on:click={() => setZoom(zoom - 0.1)}>−</button>
-      <button class="rp-zoom-pct" title="恢复 100%" on:click={() => (zoom = 1)}>{Math.round(zoom * 100)}%</button>
-      <button class="rp-btn" title="放大" aria-label="放大" disabled={zoom >= 2.5} on:click={() => setZoom(zoom + 0.1)}>+</button>
+<div class="rp-pane">
+  <div class="rp-preview-head">
+    <span class="rp-preview-path" title={path}>
+      {#if pathParts.dir}<span class="rp-path-dir">{pathParts.dir}</span>{/if}<span class="rp-path-name">{pathParts.name}</span>
+      {#if entry.diffTool && entry.diffTool.adds !== null && entry.diffTool.adds !== undefined}
+        <span class="rp-head-diff">
+          <span class="rp-head-add">+{entry.diffTool.adds}</span>
+          <span class="rp-head-del">-{entry.diffTool.dels}</span>
+        </span>
+      {/if}
     </span>
-  {/if}
-  {#if entry.editing}
-    <button class="rp-btn" title="保存（写回工作区文件）" disabled={entry.saving} on:click={() => dispatch('save', path)}>
-      {entry.saving ? '保存中…' : '保存'}
-    </button>
-    <button class="rp-btn" title="取消编辑（丢弃改动）" on:click={() => dispatch('canceledit', path)}>取消</button>
-  {:else if previewKind(path) === 'text' && entry.content && !previewTruncated(entry.content)}
-    <button class="rp-btn" title="编辑内容" on:click={() => dispatch('startedit', path)}>编辑</button>
-  {/if}
-  <button class="rp-refresh" title="重新读取" on:click={() => dispatch('refresh', path)}><span class="refresh-glyph">↻</span></button>
+    <div class="rp-preview-actions">
+      {#if entry.savedAt}
+        <span class="rp-saved">已保存 {entry.savedAt}</span>
+      {/if}
+      {#if !entry.editing}
+        <span class="rp-zoom" title="预览缩放">
+          <button class="rp-zoom-step" title="缩小" aria-label="缩小" disabled={zoom <= 0.5} on:click={() => setZoom(zoom - 0.1)}>−</button>
+          <button class="rp-zoom-pct" title="恢复 100%" on:click={() => (zoom = 1)}>{Math.round(zoom * 100)}%</button>
+          <button class="rp-zoom-step" title="放大" aria-label="放大" disabled={zoom >= 2.5} on:click={() => setZoom(zoom + 0.1)}>+</button>
+        </span>
+      {/if}
+      {#if entry.editing}
+        <button class="rp-btn" title="保存（写回工作区文件）" disabled={entry.saving} on:click={() => dispatch('save', path)}>
+          {entry.saving ? '保存中…' : '保存'}
+        </button>
+        <button class="rp-btn" title="取消编辑（丢弃改动）" on:click={() => dispatch('canceledit', path)}>取消</button>
+      {:else}
+        {#if entry.diffTool && isGitRepo}
+          <button class="rp-btn" title="切换到 git 面板查看该文件的最终汇总改动" on:click={() => dispatch('opengit', path)}>转到 git</button>
+        {/if}
+        {#if previewKind(path) === 'text' && entry.content && !previewTruncated(entry.content)}
+          <button class="rp-btn" title="编辑内容" on:click={() => dispatch('startedit', path)}>编辑</button>
+        {/if}
+      {/if}
+    </div>
+  </div>
+  <div class="rp-pane-content">
+    {#if entry.editing}
+      {#if entry.editNote}
+        <div class="rp-edit-note">{entry.editNote}</div>
+      {/if}
+      <textarea
+        class="rp-edit"
+        spellcheck="false"
+        value={entry.draft || ''}
+        on:input={(e) => dispatch('draft', e.currentTarget.value)}
+      ></textarea>
+    {:else if previewKind(path) === 'image'}
+      <div class="rp-image-wrap">
+        <img class="rp-image" style:zoom={zoom} src={rawSrc(path)} alt={path} />
+      </div>
+    {:else if previewKind(path) === 'pdf'}
+      <!-- PDF.js canvas：纯预览，不用 iframe -->
+      {#key entry.rev || 0}<div class="rp-pdf-scroll" style={`--pdf-zoom:${zoom}`} use:pdfPreview={path}></div>{/key}
+    {:else if previewKind(path) === 'docx'}
+      <!-- docx：docx-preview 按页渲染，纯预览 -->
+      {#if entry.loading}
+        <pre class="rp-preview">渲染中…</pre>
+      {:else if entry.error}
+        <pre class="rp-preview fail">{`渲染失败: ${entry.error}`}</pre>
+      {:else}
+        {#key entry.rev || 0}<div class="rp-doc-paper rp-doc-shadow" style:zoom={zoom} use:docxPreview={path}></div>{/key}
+      {/if}
+    {:else if previewKind(path) === 'xlsx'}
+      <!-- xlsx：SheetJS + canvas 网格（合并单元格/列宽/行高/样式），纯预览 -->
+      {#key entry.rev || 0}<div class="rp-xlsx-host" style:zoom={zoom} use:xlsxPreview={path}></div>{/key}
+    {:else if previewKind(path) === 'pptx'}
+      <!-- pptx：pptx-renderer 按幻灯片排版渲染，纯预览 -->
+      {#key entry.rev || 0}<div class="rp-pptx-host" style:zoom={zoom} use:pptxPreview={path}></div>{/key}
+    {:else if previewKind(path) === 'media'}
+      {#if entry.loading}
+        <pre class="rp-preview">读取中…</pre>
+      {:else if entry.error}
+        <pre class="rp-preview fail">{`渲染失败: ${entry.error}`}</pre>
+      {:else}
+        <div class="rp-media-wrap" style:zoom={zoom}>
+          {#if MEDIA_VIDEO.includes(extOf(path))}
+            <video
+              class="rp-media"
+              controls
+              autoplay={false}
+              src={rawSrc(path)}
+              on:loadedmetadata={(e) => {
+                const v = e.currentTarget;
+                if (v && v.videoWidth === 0) dispatch('mediaerror', path);
+              }}
+              on:error={() => dispatch('mediaerror', path)}
+            >
+              <track kind="captions" />
+            </video>
+          {:else}
+            <audio class="rp-media rp-audio" controls src={rawSrc(path)} on:error={() => dispatch('mediaerror', path)}></audio>
+          {/if}
+        </div>
+      {/if}
+    {:else if entry.loading}
+      <pre class="rp-preview">读取中…</pre>
+    {:else if entry.error}
+      <pre class="rp-preview fail">{`读取失败: ${entry.error}`}</pre>
+    {:else}
+      {#if previewKind(path) === 'doc'}
+        <div class="rp-note">文档类预览：这里是抽取出来的文本（排版与图表不在其中），不提供编辑</div>
+      {:else if previewTruncated(entry.content)}
+        <div class="rp-note">文件较大，预览是头尾压缩过的（中间省略）——为避免把省略部分写没，不提供编辑</div>
+      {/if}
+      {#if entry.diffTool && previewKind(path) === 'text'}
+        {@const diffRows = entry.diffTool.unifiedDiff
+          ? parseUnifiedDiffRows(entry.diffTool.unifiedDiff)
+          : buildPreviewDiffRows(entry.content || '', entry.diffTool).rows}
+        <pre class="rp-preview rp-preview-diff" style:zoom={zoom} use:scrollFirstDiff={{ seq: entry.diffTool.seq, hasUnified: !!entry.diffTool.unifiedDiff, diffTool: entry.diffTool }}>{#each diffRows as l, i (i)}<span class="rp-dl rp-dl-{l.t}">{#if l.t === 'add' || l.t === 'del' || l.t === 'ctx'}<span class="rp-dno">{l.o}</span><span class="rp-dno">{l.n}</span>{/if}<span class="rp-dtx">{l.t === 'add' ? '+ ' + clipDiffLine(l.s) : l.t === 'del' ? '- ' + clipDiffLine(l.s) : l.t === 'ctx' ? '  ' + clipDiffLine(l.s) : l.s}</span></span>{/each}</pre>
+      {:else}
+        <pre class="rp-preview" style:zoom={zoom}>{entry.content || '（空文件）'}</pre>
+      {/if}
+    {/if}
+  </div>
 </div>
-{/if}
-{#if entry.editing && !embedded}
-  {#if entry.editNote}
-    <div class="rp-edit-note">{entry.editNote}</div>
-  {/if}
-  <textarea
-    class="rp-edit"
-    spellcheck="false"
-    value={entry.draft || ''}
-    on:input={(e) => dispatch('draft', e.currentTarget.value)}
-  ></textarea>
 {:else if previewKind(path) === 'image'}
   <div class="rp-image-wrap">
     <img class="rp-image" style:zoom={zoom} src={rawSrc(path)} alt={path} />
@@ -116,9 +253,9 @@
 {:else if previewKind(path) === 'docx'}
   <!-- docx：docx-preview 按页渲染，纯预览 -->
   {#if entry.loading}
-    <pre class="rp-preview">渲染中…</pre>
+    <pre class="rp-preview embedded">渲染中…</pre>
   {:else if entry.error}
-    <pre class="rp-preview fail">{`渲染失败: ${entry.error}`}</pre>
+    <pre class="rp-preview embedded fail">{`渲染失败: ${entry.error}`}</pre>
   {:else}
     {#key entry.rev || 0}<div class="rp-doc-paper rp-doc-shadow" style:zoom={zoom} use:docxPreview={path}></div>{/key}
   {/if}
@@ -130,9 +267,9 @@
   {#key entry.rev || 0}<div class="rp-pptx-host" style:zoom={zoom} use:pptxPreview={path}></div>{/key}
 {:else if previewKind(path) === 'media'}
   {#if entry.loading}
-    <pre class="rp-preview">读取中…</pre>
+    <pre class="rp-preview embedded">读取中…</pre>
   {:else if entry.error}
-    <pre class="rp-preview fail">{`渲染失败: ${entry.error}`}</pre>
+    <pre class="rp-preview embedded fail">{`渲染失败: ${entry.error}`}</pre>
   {:else}
     <div class="rp-media-wrap" style:zoom={zoom}>
       {#if MEDIA_VIDEO.includes(extOf(path))}
@@ -155,68 +292,86 @@
     </div>
   {/if}
 {:else if entry.loading}
-  <pre class="rp-preview">读取中…</pre>
+  <pre class="rp-preview embedded">读取中…</pre>
 {:else if entry.error}
-  <pre class="rp-preview fail">{`读取失败: ${entry.error}`}</pre>
+  <pre class="rp-preview embedded fail">{`读取失败: ${entry.error}`}</pre>
 {:else}
   {#if previewKind(path) === 'doc'}
     <div class="rp-note">文档类预览：这里是抽取出来的文本（排版与图表不在其中），不提供编辑</div>
   {:else if previewTruncated(entry.content)}
     <div class="rp-note">文件较大，预览是头尾压缩过的（中间省略）——为避免把省略部分写没，不提供编辑</div>
   {/if}
-  <pre class="rp-preview" style:zoom={zoom}>{entry.content || '（空文件）'}</pre>
+  <pre class="rp-preview embedded" style:zoom={zoom}>{entry.content || '（空文件）'}</pre>
 {/if}
 
 <style>
   /* 预览面板样式：自 App.svelte 逐字平移（原件已删，含 .rp-note/.rp-preview-path 两处
      同名级联副本）。.rp-refresh/.flex-sp 为多面板共享类，App.svelte 原件仍在，这里留副本。
      a.rp-btn（<a> 下载钮）在源里本就是死样式（构建既有 unused 告警），未随迁。 */
+  /* 独立预览面板容器：接管 .rp-body 全部空间并禁止外层再出滚动条，形成「固定工具栏 + 唯一滚动内容区」 */
+  :global(.rp-body:has(> .rp-pane)) {
+    padding: 0;
+    overflow: hidden;
+  }
+  .rp-pane {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .rp-pane-content {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .rp-pane-content > .rp-preview {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
   .rp-preview-head {
-    position: sticky;
-    /* 2026-12-06 用户：去掉标题行底色，并往下让一点，别贴在面板上沿 */
-    top: 0;
-    z-index: 2;
     flex: none;
     display: flex;
     align-items: center;
-    gap: 6px;
-    margin: 0 -8px 8px;
-    padding: 8px 6px 8px 10px;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
     background: transparent;
-    border-bottom: 1px solid var(--g3);
-  }
-  .rp-preview-head .rp-preview-path {
-    position: static;
-    top: auto;
-    z-index: auto;
-    margin: 0;
-    padding: 0;
-    flex: 1;
-    min-width: 0;
-    background: transparent;
-    border: none;
-    border-radius: 0;
+    border-bottom: 1px solid var(--settings-nav-line);
   }
   .rp-preview-path {
-    position: sticky;
-    top: -8px; /* 抵消 .rp-body 的 8px padding，贴住面板上沿 */
-    z-index: 2;
-    flex: none;
-    margin: -8px -8px 6px;
-    padding: 8px 10px;
-    background: var(--g1);
-    border-bottom: 1px solid var(--g2);
-    color: var(--g5);
-    font-family: Consolas, monospace;
-    font-size: 11.5px;
+    flex: 1;
+    min-width: 0;
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 12px;
+    line-height: 1.3;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .rp-path-dir {
+    color: var(--g5);
+  }
+  .rp-path-name {
+    color: var(--g7);
+    font-weight: 600;
+  }
+  .rp-preview-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   .rp-btn {
     flex: none;
-    padding: 2px 10px;
-    border-radius: 6px;
+    padding: 3px 11px;
+    border-radius: 7px;
     border: 1.5px solid var(--g3);
     background: transparent;
     color: var(--g6);
@@ -231,75 +386,75 @@
     opacity: 0.5;
     cursor: default;
   }
-  .rp-refresh {
-    background: transparent;
-    border: none;
-    color: var(--g5);
-    font-size: 15px;
-    cursor: pointer;
-    padding: 2px 8px;
-    border-radius: 5px;
-  }
-  .rp-refresh:hover {
-    color: var(--g7);
-    background: transparent;
-  }
-  .flex-sp {
-    flex: 1;
-  }
   .rp-saved {
     flex: none;
     font-size: 11.5px;
     color: var(--tint-green-fg, #7fd6a4);
   }
-  /* 预览缩放：− 100% + 一组紧贴的胶囊按钮，100% 可点恢复 */
+  /* 预览缩放：统一玻璃胶囊容器，内部 − / 100% / + 扁平衔接 */
   .rp-zoom {
     display: inline-flex;
     align-items: center;
-    gap: 1px;
     flex: none;
+    border: 1px solid var(--g3);
+    border-radius: 7px;
+    overflow: hidden;
+    height: 24px;
   }
-  .rp-zoom .rp-btn {
-    padding: 2px 7px;
+  .rp-zoom-step {
+    width: 24px;
+    height: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--g5);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: color 0.16s ease;
+  }
+  .rp-zoom-step:hover:not(:disabled) {
+    color: var(--g7);
+  }
+  .rp-zoom-step:disabled {
+    opacity: 0.35;
+    cursor: default;
   }
   .rp-zoom-pct {
     min-width: 42px;
-    padding: 2px 4px;
-    border: 1.5px solid transparent;
-    border-radius: 6px;
+    height: 100%;
+    padding: 0 4px;
+    border: none;
+    border-left: 1px solid var(--settings-nav-line);
+    border-right: 1px solid var(--settings-nav-line);
+    border-radius: 0;
     background: transparent;
     color: var(--g6);
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
     cursor: pointer;
+    transition: color 0.16s ease;
   }
   .rp-zoom-pct:hover {
-    border-color: var(--g3);
     color: var(--g7);
   }
   .rp-note {
     flex: none;
-    margin: 0 0 6px;
-    padding: 6px 10px;
-    border-radius: 6px;
-    background: var(--tint-yellow-bg, #3a3417);
-    color: var(--tint-yellow-fg, #e8d47f);
-    font-size: 12px;
-  }
-  .rp-note {
     color: var(--g5);
     font-size: 11.5px;
-    padding: 4px 10px 6px;
-    border-bottom: 1px solid var(--g2);
-    margin-bottom: 4px;
+    line-height: 1.5;
+    padding: 7px 16px;
+    border-bottom: 1px solid var(--settings-nav-line);
+    background: transparent;
   }
   .rp-edit-note {
     flex: none;
-    margin: 0 0 6px;
-    padding: 6px 9px;
-    border-radius: 6px;
-    border: 1px solid color-mix(in srgb, var(--tint-yellow-fg) 40%, transparent);
-    background: var(--tint-yellow-bg);
+    padding: 7px 16px;
+    border-bottom: 1px solid color-mix(in srgb, var(--tint-yellow-fg) 35%, transparent);
+    background: transparent;
     color: var(--tint-yellow-fg);
     font-size: 12px;
     line-height: 1.5;
@@ -308,17 +463,73 @@
     flex: 1;
     min-height: 0;
     margin: 0;
-    padding: 8px;
-    border: 1px solid var(--g3);
-    border-radius: 8px;
+    padding: 14px 16px 24px;
+    border: none;
+    border-radius: 0;
     background: transparent;
-    color: var(--g6);
-    font: 12.5px/1.55 Consolas, "Cascadia Code", monospace;
+    color: var(--g7);
+    font: 12.5px/1.6 Consolas, "Cascadia Code", monospace;
     resize: none;
     outline: none;
   }
-  .rp-edit:focus {
-    border-color: var(--g6);
+  .rp-head-diff {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 8px;
+    font-family: Consolas, 'Cascadia Code', monospace;
+    font-size: 11.5px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .rp-head-add {
+    color: var(--tint-green-fg);
+  }
+  .rp-head-del {
+    color: var(--tint-red-fg);
+  }
+  .rp-preview-diff {
+    padding: 4px 0;
+  }
+  .rp-dl {
+    display: flex;
+    min-width: 100%;
+    padding: 0 8px 0 0;
+  }
+  .rp-dno {
+    flex: none;
+    width: 34px;
+    padding: 0 4px 0 0;
+    text-align: right;
+    color: var(--g5);
+    opacity: 0.65;
+    user-select: none;
+  }
+  .rp-dtx {
+    flex: 1;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .rp-dl-add {
+    background: color-mix(in srgb, var(--tint-green-fg) 15%, transparent);
+    color: var(--tint-green-fg);
+  }
+  .rp-dl-del {
+    background: color-mix(in srgb, var(--tint-red-fg) 15%, transparent);
+    color: var(--tint-red-fg);
+  }
+  .rp-dl-hunk {
+    padding: 3px 8px;
+    color: var(--diff-hunk-fg);
+    background: transparent;
+  }
+  .rp-dl-sep {
+    justify-content: center;
+    padding: 4px 8px;
+    color: var(--g5);
+    border-top: 1px dashed var(--g3);
+    border-bottom: 1px dashed var(--g3);
+    margin: 4px 0;
   }
   .rp-image-wrap {
     flex: 1;
@@ -327,7 +538,7 @@
     display: grid;
     place-items: center;
     overflow: auto;
-    padding: 6px;
+    padding: 12px;
   }
   .rp-image {
     max-width: 100%;
@@ -341,7 +552,7 @@
     min-height: 0;
     min-width: 0;
     overflow: auto;
-    padding: 8px;
+    padding: 12px;
     background: transparent;
   }
   :global(.rp-pdf-page) {
@@ -364,10 +575,10 @@
     font-size: 11px;
     margin: 0 0 12px;
   }
-  /* docx 纸张预览：细边框把白纸和深色界面隔开 */
+  /* docx 纸张预览：去掉多余外层套框，保留内部白纸页自身投影 */
   .rp-doc-paper {
-    border: 1px solid var(--g3);
-    border-radius: 6px;
+    border: none;
+    border-radius: 0;
   }
   .rp-doc-shadow {
     flex: 1;
@@ -376,7 +587,7 @@
     overflow: auto;
     background: transparent;
   }
-  .rp-doc-shadow :global(.docx-wrapper) { background: transparent; padding: 8px; }
+  .rp-doc-shadow :global(.docx-wrapper) { background: transparent; padding: 12px; }
   .rp-doc-shadow :global(.docx) {
     background: #fff;
     color: #24292f;
@@ -410,26 +621,30 @@
   .rp-xlsx-canvas { display: block; margin: 0 auto; }
   .rp-preview {
     margin: 0;
-    padding: 8px;
-    /* 2026-12-08 用户：内容不再铺实底，和对话里的代码块同一口径（透明+描边） */
+    padding: 14px 16px 24px;
     background: transparent;
-    border: 1px solid var(--g3);
-    border-radius: 8px;
+    border: none;
+    border-radius: 0;
     color: var(--g6);
-    font-family: Consolas, monospace;
-    font-size: 12px;
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 12.5px;
+    line-height: 1.6;
     /* 代码按词换行，不从单词中间劈开（原来 break-all 会把 SECURITY 拆成两行） */
     white-space: pre-wrap;
     word-break: normal;
     overflow-wrap: break-word;
     tab-size: 4;
   }
-  /* 读取/渲染失败是提示，不是内容：不铺背景块，只留文字（2026-12-07 用户圈选）。
-     壁纸模式那条全局规则（body.has-wallpaper .rp-preview 铺 80% 底）也一并盖掉。 */
+  .rp-preview.embedded {
+    padding: 6px 2px 10px;
+    font-size: 12px;
+  }
+  /* 读取/渲染失败是提示，不是内容：不铺背景块，只留文字 */
   .rp-preview.fail,
   :global(body.has-wallpaper) .rp-preview.fail {
     background: transparent;
     border-color: transparent;
+    color: var(--g5);
   }
   /* xlsx 表格渲染区 */
   .rp-xlsx-sheet { padding: 12px 16px 20px; }  .rp-media-wrap {
@@ -438,7 +653,8 @@
     min-width: 0;
     display: grid;
     place-items: center;
-    padding: 10px;
+    overflow: auto;
+    padding: 14px;
   }
   .rp-media {
     max-width: 100%;

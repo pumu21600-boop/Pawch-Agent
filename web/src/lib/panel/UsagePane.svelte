@@ -3,6 +3,7 @@
   // 三段：本次对话用量 / 各模型占比圆环 / 价格表（元/百万 token）。
   // 数据直接取 /api/usage 与 /api/usage/prices（宿主同源，不再走桥）。
   import { onMount } from 'svelte';
+  import { glideIndicator } from '../glide.js';
 
   export let sessionId = '';
 
@@ -265,7 +266,7 @@
     <div class="box ring-card">
       <div class="ring-head">
         <span class="ring-title">{ringView === 'cost' ? '全部对话费用' : '全部对话 Token'}</span>
-        <span class="seg">
+        <span class="seg glide-tabs" use:glideIndicator={'.on'}>
           <button class:on={ringView === 'cost'} on:click={() => (ringView = 'cost')}>费用</button>
           <button class:on={ringView === 'tokens'} on:click={() => (ringView = 'tokens')}>Token</button>
         </span>
@@ -410,6 +411,27 @@
     letter-spacing: 0.02em;
     color: var(--g6);
   }
+  /* 本对话数据：刷新贴这一行最右 */
+  .usage-refresh {
+    margin-left: auto;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--g5);
+    cursor: pointer;
+  }
+  .usage-refresh:hover {
+    color: var(--g7);
+  }
+  .usage-refresh .refresh-glyph {
+    font-size: 14px;
+    line-height: 1;
+  }
   .sec-hint {
     font-size: 11.5px;
     font-weight: 400;
@@ -526,31 +548,43 @@
     color: var(--g7);
   }
   .seg {
+    box-sizing: border-box;
     margin-left: auto;
     display: inline-flex;
-    /* 一整个外框；选中态不再套一个内框，只换文字/底色，避免双层描边 */
+    gap: 4px;
+    padding: 3px;
     border: 1px solid var(--settings-nav-line);
-    border-radius: 7px;
-    overflow: hidden;
+    border-radius: 8px;
+    background: transparent;
+  }
+  .seg::before {
+    display: none;
+  }
+  .seg :global(.glide-bar) {
+    top: -1px;
   }
   .seg button {
     height: 24px;
-    padding: 0 10px;
+    padding: 0 9px;
     border: 0;
-    border-radius: 0;
+    border-radius: 6px;
     background: transparent;
     color: var(--g5);
     font: inherit;
-    font-size: 11.5px;
+    font-size: 12px;
     cursor: pointer;
+    transition: color 0.16s ease;
   }
-  .seg button + button {
-    border-left: 1px solid var(--settings-nav-line);
+  .seg button:hover {
+    color: var(--g7);
   }
   .seg button.on {
-    background: var(--sel-bg);
-    color: var(--sel-fg);
+    background: transparent;
+    color: #1d4ed8;
     font-weight: 600;
+  }
+  :global([data-theme='dark']) .seg button.on {
+    color: #8cb6ff;
   }
   .ring-body {
     display: flex;
@@ -877,7 +911,7 @@
     background: transparent;
   }
   .pk-item.on {
-    color: var(--t-yellow-fg);
+    color: var(--ref-fg);
     font-weight: 650;
   }
   .pk-sep {

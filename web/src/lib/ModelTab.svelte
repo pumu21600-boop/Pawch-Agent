@@ -211,7 +211,7 @@
             d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
           /></svg>
       </button>
-      <button class="chip add" on:click={newConfig}>
+      <button class="chip add primary" on:click={newConfig}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         新建配置
       </button>
@@ -309,11 +309,11 @@
       <label>模型</label>
       <div class="models-actions">
         <!-- 与「+ 新建配置」同款 chip 样式（2026-11-11：去掉主按钮配色，消掉割裂感） -->
-        <button class="chip add" on:click={fetchModels} title="从端点拉取模型清单">
+        <button class="chip add primary" on:click={fetchModels} title="从端点拉取模型清单">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
           获取模型
         </button>
-        <button class="chip add" on:click={openAdd} title="添加模型">
+        <button class="chip add primary" on:click={openAdd} title="添加模型">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           添加模型
         </button>
@@ -492,14 +492,14 @@
   }
   .cfg-del:hover {
     color: var(--tint-red-fg);
-    border-color: color-mix(in srgb, var(--tint-red-fg) 35%, var(--g3));
+    border-color: transparent;
     background: transparent;
   }
   .cfg-del:disabled {
     opacity: 0.4;
     cursor: default;
   }
-  .chip {
+  .chip:not(.primary) {
     padding: 7px 13px;
     border-radius: 14px;
     border: 1px solid var(--g3);
@@ -508,11 +508,22 @@
     font-size: 12px;
     cursor: pointer;
   }
+  .chip.primary {
+    padding: 7px 13px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-style: solid;
+    font-size: 12px;
+    cursor: pointer;
+    transition: border-color 0.16s ease, box-shadow 0.18s ease, color 0.15s ease, transform 0.1s ease;
+  }
   /* 设置面板统一黑白：彩色只留给「已存 Key」的绿点（.dot.haskey） */
   .chip.add {
     display: inline-flex;
     align-items: center;
     gap: 5px;
+  }
+  .chip.add:not(.primary) {
     color: var(--g6);
     border-color: var(--g3);
   }
@@ -521,7 +532,7 @@
     height: 12px;
     flex: none;
   }
-  .chip.add:hover {
+  .chip.add:not(.primary):hover {
     color: var(--g7);
     border-color: var(--g5);
   }
@@ -588,6 +599,21 @@
   }
   .cur-dot.on {
     background: var(--model-cur);
+    /* 当前模型：呼吸点（2026-12-09 用户指定） */
+    animation: cur-breathe 2.4s ease-in-out infinite;
+  }
+  @keyframes cur-breathe {
+    0%,
+    100% {
+      opacity: 0.55;
+      transform: scale(0.9);
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--model-cur) 34%, transparent);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.3);
+      box-shadow: 0 0 7px 2px color-mix(in srgb, var(--model-cur) 60%, transparent);
+    }
   }
   .model-name {
     flex: 1;
@@ -665,10 +691,15 @@
     padding: 0 10px;
     border: 1px solid var(--g3);
     border-radius: 8px;
-    background: var(--g1);
+    background: transparent;
     color: var(--g6);
     font-size: 12.5px;
     font-family: Consolas, 'Cascadia Code', monospace;
+  }
+  .mp-row .m-id-input {
+    height: auto;
+    padding: 3px 9px;
+    line-height: 1.4;
   }
   .m-id-input:focus {
     outline: none;
@@ -744,5 +775,17 @@
   .cap-check input[type='checkbox']:focus-visible {
     outline: 1px solid var(--g5);
     outline-offset: 1px;
+  }
+  .sub-row :global(.del-key) {
+    flex: none;
+    padding: 5px 12px;
+    font-size: 12px;
+    border-radius: 8px;
+    line-height: 1.3;
+  }
+  .sub-row .api-key {
+    padding: 6px 10px;
+    font-size: 13px;
+    line-height: 1.3;
   }
 </style>

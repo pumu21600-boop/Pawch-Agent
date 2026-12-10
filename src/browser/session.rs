@@ -246,15 +246,16 @@ pub(crate) async fn shell_create_target(session: &BrowserSession) -> Result<(Str
         "wv-{}",
         session.shell_label_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
-    // 初始矩形：有面板同步过的矩形就用；没有（面板收起过/从未同步）建到**屏幕外**——
-    // 壳的 add_child 是先可见再按 visible=false 隐藏，建在 (0,0) 或失效矩形上会闪一个
-    // 莫名窗口（实测）；屏幕外建、保持隐藏，等真正的 rect+visible 指令再归位。
-    let (x, y, w, h) = session
+    // 初始矩形：保持隐藏建页时一律放到屏幕外（-4000,-4000），宽高沿用最近面板尺寸（无则 1024×768）。
+    // 真实归位由 sync_shell_visibility 在显示前下发 rect + visible=true 完成，绝不把未显示的
+    // child webview 建在主界面可视区域之上。
+    let (w, h) = session
         .last_rect
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .map(|(x, y, w, h)| (x as f64, y as f64, w as f64, h as f64))
-        .unwrap_or((-4000.0, -4000.0, 1024.0, 768.0));
+        .map(|(_, _, w, h)| (w as f64, h as f64))
+        .unwrap_or((1024.0, 768.0));
+    let (x, y) = (-4000.0, -4000.0);
     // 发现基线：**发指令前**快照全部 page target id——壳里上一个会话残留的 webview
     // （服务重启后壳不重启时就有）target 还在列表里，只排除自己的 tab 会认领到将死的
     // 旧 target，连上就断
@@ -405,6 +406,7 @@ pub(crate) async fn agent_tab(session: &BrowserSession) -> Result<Arc<WebTab>, S
 }
 
 /// URL 的 host（小写、剥开头显 www；解析不了返回空串）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn host_of(url: &str) -> String {
     let after = match url.find("://") {
         Some(i) => &url[i + 3..],
@@ -414,29 +416,30 @@ pub(crate) fn host_of(url: &str) -> String {
     host.strip_prefix("www.").unwrap_or(&host).to_string()
 }
 
-/// 两个 URL 是否同站点（host 等价，www 显式前缀不算差异）。
+/// 两个 URL 是否同站点（host 等价，www 显式前缀不算差异；file:// 同路径不同 query/hash 算同站点）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn same_site(a: &str, b: &str) -> bool {
+    if a.len() >= 7
+        && b.len() >= 7
+        && a[..7].eq_ignore_ascii_case("file://")
+        && b[..7].eq_ignore_ascii_case("file://")
+    {
+        let pa = a.split(['?', '#']).next().unwrap_or("");
+        let pb = b.split(['?', '#']).next().unwrap_or("");
+        return !pa.is_empty() && pa.eq_ignore_ascii_case(pb);
+    }
     let (ha, hb) = (host_of(a), host_of(b));
     !ha.is_empty() && ha == hb
 }
 
-/// agent 要浏览的下一个页面：**跨站点就开新标签页**（同站点复用当前 agent 页；当前页
-/// 是空白页时直接用它）。用户预期「打开官网」是新开一页，旧页面也留在面板里可回看；
-/// 与 skills/browser-use 的「同站点复用 tab」一致。返回 (目标页, 是否新开)。
+/// agent 要浏览的下一个页面：默认固定复用当前 `agent` 工作页迭代，不再跨站点自动开新标签页
+/// （只有显式调用 `new_tab` 时才另开新页）。返回 (目标页, 是否新开)。
 pub(crate) async fn agent_tab_for_navigate(
     session: &Arc<BrowserSession>,
-    url: &str,
+    _url: &str,
 ) -> Result<(Arc<WebTab>, bool), String> {
     let cur = agent_tab(session).await?;
-    let cur_url = tab_title_url(&cur).await.1;
-    if cur_url.is_empty() || cur_url == "about:blank" || same_site(&cur_url, url) {
-        return Ok((cur, false));
-    }
-    // 换站点：新开一页给 agent，旧页摘掉 agent 徽标（徽标语义 = agent 当前工作页）
-    let fresh = create_tab(session, "about:blank", true).await?;
-    cur.agent.store(false, Ordering::Relaxed);
-    session.set_agent_tab(&fresh.id);
-    Ok((fresh, true))
+    Ok((cur, false))
 }
 
 /// 按 id 取标签页。

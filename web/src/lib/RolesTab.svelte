@@ -96,6 +96,7 @@
       <div class="role-ctl">
         <Select
           value={roleValue('summary')}
+          accentSelected
           title="会话摘要角色"
           options={[
             { value: null, label: '未配置：由主力渠道代跑摘要' },
@@ -114,6 +115,7 @@
       <div class="role-ctl">
         <Select
           value={roleValue('embedding')}
+          accentSelected
           title="向量嵌入角色（记忆库语义检索用）"
           options={[
             { value: null, label: '未配置：记忆库用本地哈希向量（离线可用）' },
@@ -137,6 +139,7 @@
       <div class="role-ctl">
         <Select
           value={roleValue('vision')}
+          accentSelected
           title="图片理解专家"
           options={[
             { value: null, label: '未配置' },
@@ -158,6 +161,7 @@
       <div class="role-ctl">
         <Select
           value={roleValue('video')}
+          accentSelected
           title="视频理解专家"
           options={[
             { value: null, label: '未配置' },
@@ -179,6 +183,7 @@
       <div class="role-ctl">
         <Select
           value={roleValue('audio')}
+          accentSelected
           title="音频理解专家"
           options={[
             { value: null, label: '未配置' },
@@ -205,6 +210,7 @@
       <div class="role-ctl">
         <Select
           value={subagentValue(roles)}
+          accentSelected
           title="子代理派发模型：跟随主渠道 / 指定模型"
           options={[
             { value: 'parent', label: '跟随主渠道' },

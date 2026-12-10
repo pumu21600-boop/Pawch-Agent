@@ -338,13 +338,6 @@
   {#if migrateAsk}
     <div class="modal-backdrop" on:click|self={() => (migrateAsk = null)}>
       <div class="modal cleanup-modal" on:click|stopPropagation>
-        <div class="modal-head">
-          <b>迁移目录</b>
-          <span class="flex-sp"></span>
-          <button class="btn ghost cleanup-x" title="关闭" aria-label="关闭" on:click={() => (migrateAsk = null)}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-          </button>
-        </div>
         <div class="cleanup-list">
           <div class="cleanup-row">
             <span class="cleanup-k">安装目录</span>
@@ -381,13 +374,6 @@
   {#if cleanup}
     <div class="modal-backdrop" on:click|self={() => finishCleanup(false)}>
       <div class="modal cleanup-modal" on:click|stopPropagation>
-        <div class="modal-head">
-          <b>{cleanup.kind === 'import' ? '导入完成' : '迁移完成'}</b>
-          <span class="flex-sp"></span>
-          <button class="btn ghost cleanup-x" title="关闭" aria-label="关闭" on:click={() => finishCleanup(false)}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-          </button>
-        </div>
         <div class="cleanup-text">
           {cleanup.kind === 'import' ? '旧数据已备份到以下位置。' : '旧目录已不再使用。'}
         </div>
@@ -496,14 +482,35 @@
   .prog {
     margin: 0;
     height: 6px;
-    border-radius: 4px;
-    background: var(--g2);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--g4) 24%, transparent);
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.18),
+      0 1px 0 rgba(255, 255, 255, 0.14);
     overflow: hidden;
   }
   .prog-fill {
+    position: relative;
     height: 100%;
+    border-radius: inherit;
     background: linear-gradient(90deg, var(--brand), var(--brand-deep));
-    transition: width 0.3s ease;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.45),
+      0 0 8px color-mix(in srgb, var(--brand) 36%, transparent);
+    transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+  }
+  .prog-fill::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.38) 50%, transparent 100%);
+    transform: translateX(-100%);
+    animation: data-prog-sheen 1.8s ease-in-out infinite;
+  }
+  @keyframes data-prog-sheen {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(160%); }
   }
   .data-msg {
     margin-top: 6px;

@@ -24,19 +24,24 @@
       /* 浅色主题：主界面同一套中性灰（html.light 由下面脚本按 localStorage 的 theme 切，
          与宿主 App 的 resolveTheme 口径一致，system 也在这解） */
       html.light .card {
-        background: rgba(242, 242, 242, 0.75); /* --glass-float：g2 75% 玻璃（浅），与主界面下拉菜单同档 */
-        border-color: #b8b8b8;
-        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+        background-color: rgba(242, 242, 242, 0.75);
+        background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 48%, rgba(0, 0, 0, 0.025) 100%);
+        border: 1px solid rgba(0, 0, 0, 0.24);
+        border-bottom-color: rgba(0, 0, 0, 0.36);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68), inset 0 -1px 1.5px rgba(0, 0, 0, 0.06), 0 8px 28px rgba(0, 0, 0, 0.18);
       }
       .card {
         position: absolute;
         display: none;
         min-width: 180px;
         padding: 4px;
-        background: rgba(38, 38, 38, 0.75); /* --glass-float：g2 75% 玻璃（暗），与主界面下拉菜单同档 */
-        border: 1px solid #333333; /* --g3 */
+        background-color: rgba(38, 38, 38, 0.75);
+        background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0) 48%, rgba(120, 170, 255, 0.025) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.13);
+        border-top-color: rgba(255, 255, 255, 0.25);
+        border-bottom-color: rgba(255, 255, 255, 0.08);
         border-radius: 10px;
-        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(255, 255, 255, 0.05), 0 10px 30px rgba(0, 0, 0, 0.55);
       }
       .card.show {
         display: block;
@@ -55,9 +60,11 @@
         border-radius: 7px;
         cursor: pointer;
         text-align: left;
+        transition: color 0.16s ease, opacity 0.16s ease;
       }
-      .card button:hover {
-        background: #333333; /* --g3 */
+      .card button:hover:not(:disabled) {
+        background: transparent;
+        color: #ffffff;
       }
       .card button:disabled {
         color: #6e6e6e;
@@ -72,14 +79,23 @@
       html.light .card button {
         color: #1a1a1a; /* --g7 浅 */
       }
-      html.light .card button:hover {
-        background: #e6e6e6; /* --g3 浅 */
+      html.light .card button:hover:not(:disabled) {
+        background: transparent;
+        color: #000000;
       }
       html.light .card button:disabled {
         color: #a9a9a9;
       }
       html.light .card svg {
         color: #878787; /* --g5 浅 */
+      }
+      .card .sep {
+        height: 1px;
+        margin: 4px 6px;
+        background: rgba(255, 255, 255, 0.12);
+      }
+      html.light .card .sep {
+        background: rgba(0, 0, 0, 0.10);
       }
       /* —— 本窗口自带的精简微调面板（2026-11-12）——
          本页是壳里的独立浮层 webview，宿主页面的微调（改宿主 CSS）够不到它，
@@ -90,10 +106,13 @@
         display: none;
         width: 236px;
         padding: 10px 10px 8px;
-        background: rgba(38, 38, 38, 0.75);
-        border: 1px solid #333333;
+        background-color: rgba(38, 38, 38, 0.75);
+        background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0) 48%, rgba(120, 170, 255, 0.025) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.13);
+        border-top-color: rgba(255, 255, 255, 0.25);
+        border-bottom-color: rgba(255, 255, 255, 0.08);
         border-radius: 10px;
-        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(255, 255, 255, 0.05), 0 10px 30px rgba(0, 0, 0, 0.55);
         color: #f3f3f3;
         font-size: 12px;
         z-index: 10;
@@ -102,10 +121,12 @@
         display: block;
       }
       html.light .mp {
-        background: rgba(242, 242, 242, 0.75);
-        border-color: #b8b8b8;
+        background-color: rgba(242, 242, 242, 0.75);
+        background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 48%, rgba(0, 0, 0, 0.025) 100%);
+        border: 1px solid rgba(0, 0, 0, 0.24);
+        border-bottom-color: rgba(0, 0, 0, 0.36);
         color: #1a1a1a;
-        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68), inset 0 -1px 1.5px rgba(0, 0, 0, 0.06), 0 8px 28px rgba(0, 0, 0, 0.18);
       }
       .mp .mp-title {
         font-weight: 650;
@@ -238,11 +259,20 @@
     <div class="card" id="card">
       <button id="btn-external">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 14v5a2 2 0 0 1-2 2H6a2 2 0 0 1 2-2h5"/></svg>
-        在默认浏览器中打开
+        <span data-i18n="external">在默认浏览器中打开</span>
       </button>
       <button id="btn-devtools">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 14l-4-4 4.7-3.7z"/></svg>
-        开发者工具
+        <span data-i18n="devtools">开发者工具</span>
+      </button>
+      <div class="sep"></div>
+      <button id="btn-close-others">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <span data-i18n="closeOthers">关闭其他标签页</span>
+      </button>
+      <button id="btn-close-all">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6v14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6"/></svg>
+        <span data-i18n="closeAll">关闭全部标签页</span>
       </button>
     </div>
     <div class="mp" id="mp">
@@ -273,6 +303,34 @@
         const light = mode === 'light' || (mode === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
         document.documentElement.classList.toggle('light', light);
       } catch {}
+      const MENU_I18N = {
+        en: {
+          external: 'Open in default browser',
+          devtools: 'Developer tools',
+          closeOthers: 'Close other tabs',
+          closeAll: 'Close all tabs',
+        },
+        zh: {
+          external: '在默认浏览器中打开',
+          devtools: '开发者工具',
+          closeOthers: '关闭其他标签页',
+          closeAll: '关闭全部标签页',
+        },
+      };
+      function applyMenuLang() {
+        let lang = 'zh';
+        try {
+          const raw = params.get('lang') || localStorage.getItem('pawchUiLang') || 'zh';
+          lang = raw === 'en' ? 'en' : 'zh';
+        } catch {}
+        document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+        const dict = MENU_I18N[lang];
+        document.querySelectorAll('[data-i18n]').forEach((el) => {
+          const k = el.getAttribute('data-i18n');
+          if (k && dict[k]) el.textContent = dict[k];
+        });
+      }
+      applyMenuLang();
       const anchor = {
         ax: parseFloat(params.get('ax') || '0'),
         ay: parseFloat(params.get('ay') || '0'),
@@ -284,10 +342,13 @@
       const backdrop = document.getElementById('backdrop');
       const btnExternal = document.getElementById('btn-external');
       const btnDevtools = document.getElementById('btn-devtools');
+      const btnCloseOthers = document.getElementById('btn-close-others');
+      const btnCloseAll = document.getElementById('btn-close-all');
 
       function place(a) {
+        applyMenuLang();
         // 右缘对齐按钮右缘、贴在按钮下沿（与 App 里 .web-menu 的几何一致）
-        const cardW = 189;
+        const cardW = Math.max(189, card.offsetWidth || 189);
         let left = Math.round(a.ax + a.aw - cardW);
         left = Math.max(4, Math.min(left, window.innerWidth - cardW - 4));
         const top = Math.round(a.ay + a.ah + 2);
@@ -337,6 +398,15 @@
       btnDevtools.addEventListener('click', async () => {
         if (!anchor.tab) return;
         await post('/api/browser/devtools', { id: anchor.tab });
+        dismiss();
+      });
+      btnCloseOthers.addEventListener('click', async () => {
+        if (!anchor.tab) return;
+        await post('/api/browser/close-others', { id: anchor.tab });
+        dismiss();
+      });
+      btnCloseAll.addEventListener('click', async () => {
+        await post('/api/browser/close-all', {});
         dismiss();
       });
 
@@ -563,6 +633,8 @@
       // 没有可见标签时禁用菜单项（此时也不该有菜单，防御）
       btnExternal.disabled = !anchor.tab;
       btnDevtools.disabled = !anchor.tab;
+      btnCloseOthers.disabled = !anchor.tab;
+      btnCloseAll.disabled = !anchor.tab;
       place(anchor);
     </script>
   </body>

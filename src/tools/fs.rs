@@ -177,16 +177,142 @@ fn line_change_stats(old: &str, new: &str) -> (usize, usize) {
     (b.len() - p - s, a.len() - p - s)
 }
 
-/// 工具结果前缀：`[pawch-diff +A -D] `。前端靠它画行尾 `+A -D`，
-/// 模型也看得懂（就是本次改动的增删行数）；拿不到旧内容时不加前缀。
-/// 读旧文件只受 `MAX_STATS_BYTES` 约束，与 512KB 的**写入内容**上限无关——
-/// 大文件被小内容整文件覆盖时同样要给增删（2026-12-01 真机：678KB 的
-/// index.html 被 7.9KB 覆盖，旧逻辑静默不出 +/−）。
+/// 落盘单步工具 diff 的上限（256KB）与最多保留份数。
+const MAX_SAVED_DIFF_BYTES: usize = 256 * 1024;
+const MAX_SAVED_DIFF_FILES: usize = 500;
+static DIFF_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// 纯内存构造标准 unified diff（零 git 依赖）：裁掉公共前后缀，保留前后各 3 行上下文。
+fn build_unified_diff(old: &str, new: &str) -> String {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let mut p = 0usize;
+    while p < a.len() && p < b.len() && a[p] == b[p] {
+        p += 1;
+    }
+    let mut s = 0usize;
+    while s < a.len().saturating_sub(p)
+        && s < b.len().saturating_sub(p)
+        && a[a.len() - 1 - s] == b[b.len() - 1 - s]
+    {
+        s += 1;
+    }
+    let del_end = a.len() - s;
+    let add_end = b.len() - s;
+    if p == del_end && p == add_end {
+        return String::new();
+    }
+    let ctx = 3usize;
+    let ctx_pre_start = p.saturating_sub(ctx);
+    let ctx_suf_end_a = (del_end + ctx).min(a.len());
+    let old_count = ctx_suf_end_a - ctx_pre_start;
+    let new_count = (add_end - p) + (p - ctx_pre_start) + (ctx_suf_end_a - del_end);
+    let old_start = if old_count == 0 { ctx_pre_start } else { ctx_pre_start + 1 };
+    let new_start = if new_count == 0 { ctx_pre_start } else { ctx_pre_start + 1 };
+
+    let mut out = String::new();
+    out.push_str(&format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"));
+    let mut push_line = |prefix: char, line: &str| -> bool {
+        if out.len() + line.len() + 2 > MAX_SAVED_DIFF_BYTES {
+            out.push_str("\\ 改动过大，剩余行已省略\n");
+            return false;
+        }
+        out.push(prefix);
+        out.push_str(line);
+        out.push('\n');
+        true
+    };
+    for &ln in &a[ctx_pre_start..p] {
+        if !push_line(' ', ln) {
+            return out;
+        }
+    }
+    for &ln in &a[p..del_end] {
+        if !push_line('-', ln) {
+            return out;
+        }
+    }
+    for &ln in &b[p..add_end] {
+        if !push_line('+', ln) {
+            return out;
+        }
+    }
+    for &ln in &a[del_end..ctx_suf_end_a] {
+        if !push_line(' ', ln) {
+            return out;
+        }
+    }
+    out
+}
+
+fn tool_diffs_dir() -> std::path::PathBuf {
+    crate::config::data_root().join("tool-diffs")
+}
+
+/// 将单步工具 diff 落盘并返回短 id；写盘失败静默降级为 None（不影响文件写入主流程）。
+fn save_tool_diff(diff: &str) -> Option<String> {
+    if diff.is_empty() {
+        return None;
+    }
+    let dir = tool_diffs_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = DIFF_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = format!("d_{ms:x}_{seq}");
+    let path = dir.join(format!("{id}.diff"));
+    crate::fsx::write_atomic_str(&path, diff).ok()?;
+    // 定期轻清理：超过上限时删除最旧的一批，防止目录无限增长
+    if seq.is_multiple_of(32)
+        && let Ok(rd) = std::fs::read_dir(&dir)
+    {
+        let mut items: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let m = e.metadata().ok()?;
+                let t = m.modified().ok().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                Some((t, e.path()))
+            })
+            .collect();
+        if items.len() > MAX_SAVED_DIFF_FILES {
+            items.sort_by_key(|(t, _)| *t);
+            let drop_n = items.len().saturating_sub(MAX_SAVED_DIFF_FILES - 100);
+            for (_, p) in items.into_iter().take(drop_n) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    Some(id)
+}
+
+/// 按 id 读取单步工具 diff（供 `/api/tool-diff?id=...` 展示）。
+pub(crate) fn load_tool_diff(id: &str) -> Result<String, String> {
+    let id = id.trim();
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return Err("无效的 diff id".into());
+    }
+    let path = tool_diffs_dir().join(format!("{id}.diff"));
+    std::fs::read_to_string(&path).map_err(|_| "未找到该次改动的 diff 记录".into())
+}
+
+/// 工具结果前缀：`[pawch-diff +A -D #id] `（无 diff id 时退回 `[pawch-diff +A -D] `）。
+/// 前端靠它画行尾 `+A -D` 并在点击时直接查看该步真实 diff；模型只看到极短前缀，不额外耗 token。
 fn with_stats_prefix(old: Option<&str>, new: &str, msg: String) -> String {
     match old {
         Some(o) => {
             let (adds, dels) = line_change_stats(o, new);
-            format!("[pawch-diff +{adds} -{dels}] {msg}")
+            let diff_id = if adds + dels > 0 {
+                let diff = build_unified_diff(o, new);
+                save_tool_diff(&diff)
+            } else {
+                None
+            };
+            match diff_id {
+                Some(id) => format!("[pawch-diff +{adds} -{dels} #{id}] {msg}"),
+                None => format!("[pawch-diff +{adds} -{dels}] {msg}"),
+            }
         }
         None => msg,
     }
@@ -255,12 +381,12 @@ pub(crate) fn edit_file(ws: &Path, args: &str, unconfined: bool) -> Result<Strin
     }
     // 与其他落盘点同一原子写：替换一半失败不留半截文件
     crate::fsx::write_atomic_str(&full, &out).map_err(|e| format!("写文件失败: {e}"))?;
-    let (adds, dels) = line_change_stats(&text, &out);
-    Ok(format!(
-        "[pawch-diff +{adds} -{dels}] 已编辑 {rel}：{count} 处替换（首处在第 {line} 行，{} → {} 字节）",
+    let msg = format!(
+        "已编辑 {rel}：{count} 处替换（首处在第 {line} 行，{} → {} 字节）",
         text.len(),
         out.len()
-    ))
+    );
+    Ok(with_stats_prefix(Some(&text), &out, msg))
 }
 
 /// 定位替换的纯逻辑（可单测）：返回（替换后全文, 替换处数, 首处行号）。
@@ -345,14 +471,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let out = write_file(&dir, r#"{"path":"a.txt","content":"a\nb\n"}"#, false).unwrap();
-        assert!(out.starts_with("[pawch-diff +2 -0] "), "新建文件要带增删前缀: {out}");
+        assert!(out.starts_with("[pawch-diff +2 -0"), "新建文件要带增删前缀: {out}");
         let out2 = edit_file(
             &dir,
             r#"{"path":"a.txt","old_string":"a\nb\n","new_string":"a\nB\n"}"#,
             false,
         )
         .unwrap();
-        assert!(out2.starts_with("[pawch-diff +1 -1] "), "替换一行要带真实增删: {out2}");
+        assert!(out2.starts_with("[pawch-diff +1 -1 #"), "替换一行要带真实增删与 diff id: {out2}");
+        let id = out2
+            .split('#')
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .unwrap();
+        let saved = super::load_tool_diff(id).unwrap();
+        assert!(saved.contains("-b\n") && saved.contains("+B\n"), "落盘 diff 要有真实增删行: {saved}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -365,7 +498,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("big.html"), "x".repeat(600 * 1024) + "\n").unwrap();
         let out = write_file(&dir, r#"{"path":"big.html","content":"y\n"}"#, false).unwrap();
-        assert!(out.starts_with("[pawch-diff +1 -1] "), "大文件覆盖也要有增删统计: {out}");
+        assert!(out.starts_with("[pawch-diff +1 -1"), "大文件覆盖也要有增删统计: {out}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

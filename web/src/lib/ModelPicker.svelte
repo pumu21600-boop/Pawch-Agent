@@ -18,8 +18,7 @@
 {#if open}
   <div class="modal-backdrop" on:click={() => dispatch('close')}>
     <div class="modal model-picker-modal" on:click|stopPropagation>
-      <div class="modal-head">
-        <b>获取到的模型（{models.length} 个，勾选即加入）</b>
+      <div class="modal-top-bar">
         <div class="modal-actions">
           <button class="btn" on:click={() => dispatch('selectall')}>全选</button>
           <button class="btn" on:click={() => dispatch('selectnone')}>全不选</button>

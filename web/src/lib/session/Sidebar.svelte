@@ -1,5 +1,5 @@
 <script>
-  import { createEventDispatcher, onMount } from 'svelte';
+  import { createEventDispatcher, onMount, afterUpdate } from 'svelte';
   import { relShort } from '../format.js';
 
   // —— 会话侧栏（阶段 D 从 App.svelte 平移）——
@@ -120,6 +120,102 @@
   function reloadUi() {
     location.href = location.pathname + '?r=' + Date.now();
   }
+
+  let sideScrollEl;
+  let convGliderY = 0;
+  let convGliderShow = false;
+  let convGliderReady = false;
+  let convGliderDragging = false;
+  let convGliderPendingEl = null;
+  let convGliderPendingTimer = null;
+  function clearPendingConvGlider() {
+    convGliderPendingEl = null;
+    if (convGliderPendingTimer) {
+      clearTimeout(convGliderPendingTimer);
+      convGliderPendingTimer = null;
+    }
+  }
+  function syncConvGlider() {
+    if (!sideScrollEl || workCollapsed || manageMode || sidebarView !== 'workspace') {
+      convGliderShow = false;
+      convGliderReady = false;
+      clearPendingConvGlider();
+      return;
+    }
+    const act = sideScrollEl.querySelector('.conv.active:not(.managing)');
+    if (convGliderPendingEl) {
+      if (act === convGliderPendingEl || !convGliderPendingEl.isConnected) {
+        clearPendingConvGlider();
+      } else {
+        convGliderY = convGliderPendingEl.offsetTop + (convGliderPendingEl.offsetHeight - 14) / 2;
+        convGliderShow = true;
+        return;
+      }
+    }
+    if (!act) {
+      convGliderShow = false;
+      return;
+    }
+    convGliderY = act.offsetTop + (act.offsetHeight - 14) / 2;
+    convGliderShow = true;
+    if (!convGliderReady) requestAnimationFrame(() => (convGliderReady = true));
+  }
+  function onConvGliderDown(e) {
+    if (e.button !== 0 || !sideScrollEl) return;
+    const rows = Array.from(sideScrollEl.querySelectorAll('.conv:not(.managing)'));
+    if (rows.length < 2) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearPendingConvGlider();
+    convGliderDragging = true;
+    const target = e.currentTarget;
+    try { target.setPointerCapture(e.pointerId); } catch {}
+    const startY = convGliderY;
+    const startClientY = e.clientY;
+    const ys = rows.map((el) => el.offsetTop + (el.offsetHeight - 14) / 2);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+
+    const onMove = (ev) => {
+      convGliderY = Math.min(maxY, Math.max(minY, startY + (ev.clientY - startClientY)));
+    };
+    const onUp = (ev) => {
+      target.removeEventListener('pointermove', onMove);
+      target.removeEventListener('pointerup', onUp);
+      target.removeEventListener('pointercancel', onUp);
+      try { target.releasePointerCapture(ev.pointerId); } catch {}
+      convGliderDragging = false;
+      const barCenter = convGliderY + 7;
+      let nearest = null;
+      let bestDist = Infinity;
+      for (const el of rows) {
+        const dist = Math.abs(el.offsetTop + el.offsetHeight / 2 - barCenter);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearest = el;
+        }
+      }
+      if (nearest && !nearest.classList.contains('active')) {
+        convGliderPendingEl = nearest;
+        convGliderPendingTimer = setTimeout(() => {
+          convGliderPendingEl = null;
+          convGliderPendingTimer = null;
+          syncConvGlider();
+        }, 500);
+        convGliderY = nearest.offsetTop + (nearest.offsetHeight - 14) / 2;
+        nearest.click();
+      } else {
+        syncConvGlider();
+      }
+    };
+    target.addEventListener('pointermove', onMove);
+    target.addEventListener('pointerup', onUp);
+    target.addEventListener('pointercancel', onUp);
+  }
+  afterUpdate(() => {
+    if (convGliderDragging) return;
+    syncConvGlider();
+  });
 </script>
 
 <aside class="sidebar" class:collapsed={collapsed} class:resizing={resizing} style="width:{sidebarW}px">
@@ -204,7 +300,15 @@
     {/if}
   </div>
 
-  <div class="side-scroll">
+  <div class="side-scroll" class:grouped={sidebarView === 'workspace' && !manageMode} bind:this={sideScrollEl}>
+    <span
+      class="conv-glider"
+      class:ready={convGliderReady}
+      class:dragging={convGliderDragging}
+      style="transform: translateY({convGliderY}px); opacity: {convGliderShow ? 1 : 0}"
+      on:pointerdown={onConvGliderDown}
+      aria-hidden="true"
+    ></span>
     <!-- host 插件的侧栏入口（install.js 通过 ctx.addSidebarRow 往这里插） -->
     <div class="plugin-side-rows" id="pawch-plugin-rows"></div>
     {#if !workCollapsed}
@@ -216,9 +320,9 @@
           class:active={row.active}
           role="button"
           tabindex="0"
-          title={row.path === '__ungrouped__' ? '无工作区记录的历史会话' : row.path === '__legacy__' ? '以前同名文件夹留下的旧会话（文件夹删掉重建后归到这里）' : `${row.path}（点行切换项目，点左侧图标展开/收起列表）`}
-          on:click={() => ((row.path === '__ungrouped__' || row.path === '__legacy__' || row.active) ? dispatch('toggle-project', row.path) : dispatch('switch-project', row.path))}
-          on:keydown={(e) => e.key === 'Enter' && ((row.path === '__ungrouped__' || row.path === '__legacy__' || row.active) ? dispatch('toggle-project', row.path) : dispatch('switch-project', row.path))}
+          title={row.path === '__ungrouped__' ? '无工作区记录的历史会话' : row.path === '__legacy__' ? '以前同名文件夹留下的旧会话（文件夹删掉重建后归到这里）' : `${row.path}（点击展开/收起会话列表）`}
+          on:click={() => dispatch('toggle-project', row.path)}
+          on:keydown={(e) => e.key === 'Enter' && dispatch('toggle-project', row.path)}
         >
           <!-- 展开/收起：独立按钮，任何项目都能点开看会话（点行本身仍是切换项目） -->
           <button
@@ -226,15 +330,10 @@
             title={!!searchQ || !!expandedFlags[row.path] ? '收起会话列表' : '展开会话列表'}
             on:click|stopPropagation={() => dispatch('toggle-project', row.path)}
           >
-            {#if !!searchQ || !!expandedFlags[row.path]}
-              <svg viewBox="0 0 24 24"><path d="M6.5 9.2 12 14.7l5.5-5.5z" fill="currentColor"/></svg>
-            {:else}
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 19.5a1.8 1.8 0 0 0 1.8-1.8V8.3a1.8 1.8 0 0 0-1.8-1.8h-7.4a1.8 1.8 0 0 1-1.5-.8l-.8-1.2a1.8 1.8 0 0 0-1.5-.8H4a1.8 1.8 0 0 0-1.8 1.8v12.2A1.8 1.8 0 0 0 4 19.5Z"/></svg>
-            {/if}
+            <svg class="proj-caret" class:open={!!searchQ || !!expandedFlags[row.path]} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
           </button>
           <span class="proj-name">{row.name}{row.count ? '' : ''}</span>
           {#if row.running}<span class="conv-spin" title="这个项目里有会话正在跑" aria-label="有会话正在运行"></span>{/if}
-          {#if row.active}<span class="proj-cur" title="当前项目"></span>{/if}
           {#if row.path === '__legacy__'}
             <span class="proj-side">
               <button class="row-btn" title="清空这些历史会话" on:click|stopPropagation={() => dispatch('clear-legacy')}>
@@ -454,6 +553,7 @@
     height: 20px;
   }
   .new-chat {
+    position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -461,19 +561,88 @@
     width: 100%;
     height: 40px;
     border-radius: 10px;
-    /* 浅色下 --g3(#e6e6e6) 在玻璃侧栏上近白，描边看起来像消失了；
-       控件描边走统一变量 --settings-nav-line（浅 #b8b8b8 / 深 #454545） */
-    border: 1.5px solid var(--settings-nav-line);
-    background: transparent;
+    /* 2026-12-09：全站统一 C4 通透液态玻璃（零模糊无实底） */
+    border: 1px solid rgba(0, 0, 0, 0.26);
+    border-top-color: rgba(0, 0, 0, 0.22);
+    border-bottom-color: rgba(0, 0, 0, 0.32);
+    background-color: transparent;
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.24) 52%, rgba(0, 0, 0, 0.025) 100%);
     color: var(--g7);
     font-size: 13.5px;
-    font-weight: 600;
+    font-weight: 560;
     cursor: pointer;
-    transition: background 0.15s ease, border-color 0.15s ease;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.88),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.06),
+      0 2px 7px -2px rgba(0, 0, 0, 0.12);
+    will-change: transform;
+    transform: translateZ(0);
+    transition: border-color 0.32s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.34s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s ease, transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
   }
-  .new-chat:hover {
-    background: transparent;
-    border-color: var(--g5);
+  .new-chat::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(74, 114, 196, 0.03) 60%, transparent 100%);
+    transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .new-chat::after {
+    content: "";
+    position: absolute;
+    inset: 1px 10% auto 10%;
+    height: 1px;
+    border-radius: 99px;
+    pointer-events: none;
+    opacity: 0.72;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.9), transparent);
+    transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .new-chat:hover:not(:disabled) {
+    transform: scale(1.015);
+    border-color: rgba(0, 0, 0, 0.40);
+    background-color: transparent;
+    color: #000000;
+    box-shadow:
+      inset 0 1px 0 #ffffff,
+      inset 0 -1px 0 rgba(0, 0, 0, 0.08),
+      0 4px 12px -3px rgba(0, 0, 0, 0.16);
+  }
+  .new-chat:hover:not(:disabled)::before,
+  .new-chat:hover:not(:disabled)::after {
+    opacity: 1;
+  }
+  .new-chat:active:not(:disabled) {
+    transform: scale(0.988);
+    transition-duration: 0.24s;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.14);
+  }
+  :global([data-theme='dark']) .new-chat {
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-top-color: rgba(255, 255, 255, 0.26);
+    border-bottom-color: rgba(255, 255, 255, 0.14);
+    color: var(--g7);
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.025) 50%, rgba(140, 180, 255, 0.03) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+      0 2px 8px -2px rgba(0, 0, 0, 0.36);
+  }
+  :global([data-theme='dark']) .new-chat::before {
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(130, 180, 255, 0.035) 55%, rgba(130, 180, 255, 0.05) 100%);
+  }
+  :global([data-theme='dark']) .new-chat::after {
+    background: linear-gradient(90deg, transparent, rgba(220, 236, 255, 0.55), transparent);
+  }
+  :global([data-theme='dark']) .new-chat:hover:not(:disabled) {
+    border-color: rgba(185, 214, 255, 0.38);
+    color: #ffffff;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      inset 0 -1px 0 rgba(160, 200, 255, 0.14),
+      0 4px 12px -3px rgba(0, 0, 0, 0.44);
   }
   .new-chat:disabled {
     opacity: 0.5;
@@ -631,49 +800,90 @@
     font-weight: 620;
   }
   .side-scroll {
+    position: relative;
     flex: 1;
     overflow-y: auto;
     margin: 0 -4px;
     padding: 0 4px;
   }
+  .conv-glider {
+    position: absolute;
+    left: 19px;
+    top: 0;
+    width: 3px;
+    height: 14px;
+    border-radius: 99px;
+    pointer-events: auto;
+    cursor: grab;
+    touch-action: none;
+    z-index: 2;
+    background: linear-gradient(180deg, #8ab0f5 0%, #5680d4 52%, #4269ba 100%);
+    box-shadow: 0 1px 6px rgba(74, 114, 196, 0.32);
+  }
+  .conv-glider::after {
+    content: "";
+    position: absolute;
+    inset: -6px -8px;
+  }
+  .conv-glider.dragging {
+    cursor: grabbing;
+    transition: none !important;
+  }
+  .conv-glider.ready {
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+  }
+  :global([data-theme='dark']) .conv-glider {
+    left: 19.25px;
+    width: 2.5px;
+    background: #96beff;
+    box-shadow: 0 0 8px rgba(122, 166, 255, 0.85);
+  }
   .proj {
     position: relative;
     display: flex;
     align-items: center;
-    gap: 10px;
-    height: 48px;
-    padding: 0 10px;
-    border-radius: 12px;
+    gap: 8px;
+    height: 38px;
+    padding: 0 8px;
+    margin-top: 2px;
+    border-radius: 8px;
     cursor: pointer;
+    color: var(--g6);
+    font-size: 13.5px;
+    font-weight: 560;
+    transition: color 0.15s ease;
+    /* 2026-11-12 用户拍板：项目/会话条目一律不加底色描边（hover/展开/选中都是） */
+  }
+  .proj:hover,
+  .proj.expanded {
     color: var(--g7);
-    font-size: 15.5px;
-    /* 2026-11-12 用户拍板：项目/会话条目一律不加底色描边（hover/展开/选中都是），
-       高亮只走文字（选中项橙色加粗，见 .proj.active/.conv.active） */
   }
   /* 展开/收起的独立热区（在项目行内部，点它不切项目） */
   .proj-toggle {
-    width: 22px;
-    height: 22px;
-    margin: 0 -3px 0 -2px;
+    width: 18px;
+    height: 18px;
     padding: 0;
     border: none;
     background: transparent;
-    color: var(--g6);
+    color: var(--g5);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
     flex: none;
-    border-radius: 6px;
+    border-radius: 5px;
+    transition: color 0.15s ease;
   }
   .proj-toggle:hover {
-    /* 只提亮不铺底（2026-11-12 用户：收起展开瞬间条目/文件夹闪背景色）——
-       钮在光标下随行重排忽有忽无，有底色就表现为闪烁 */
     color: var(--g7);
   }
   .proj-toggle svg {
-    width: 19px;
-    height: 19px;
+    width: 13px;
+    height: 13px;
+    transition: transform 0.18s ease;
+  }
+  .proj-caret.open {
+    transform: rotate(90deg);
   }
   .proj-name {
     flex: 1;
@@ -682,31 +892,25 @@
     white-space: nowrap;
   }
   .proj.active {
-    /* 选中口径统一（2026-11-12）：默认文字高亮；底色模式下铺 --sel-bg */
     background: var(--sel-bg);
   }
   .proj.active .proj-name {
-    /* 项目名同会话条目一样走橙色高亮（2026-11-12 用户：所有选中态统一，不再「橙只留会话」） */
     color: var(--sel-fg);
     font-weight: 600;
   }
-  /* 当前项目的小圆点标记 */
-  .proj-cur {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--g5);
-    flex: none;
-    margin-left: 2px;
-  }
   .proj-side {
-    display: none;
+    display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
+    opacity: 0;
+    transition: opacity 0.15s ease;
   }
   .proj:hover .proj-side,
   .proj.expanded .proj-side {
-    display: flex;
+    opacity: 0.78;
+  }
+  .proj .proj-side:hover {
+    opacity: 1;
   }
   .row-btn {
     width: 28px;
@@ -739,19 +943,39 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 42px;
-    padding: 0 10px 0 38px;
-    border-radius: 10px;
+    height: 36px;
+    padding: 0 10px 0 32px;
+    border-radius: 8px;
     cursor: pointer;
     color: var(--g6);
-    font-size: 14.5px;
-    transition: background 0.15s ease, color 0.15s ease;
+    font-size: 13.5px;
+    transition: color 0.15s ease;
   }
+  .conv:hover {
+    color: var(--g7);
+  }
+  /* 按工作区分组时：左侧画一根垂直光学引导线，把项目与下属会话连成树状层级（零背景块） */
+  .side-scroll.grouped .conv:not(.managing)::before {
+    content: "";
+    position: absolute;
+    left: 16px;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: rgba(0, 0, 0, 0.14);
+    pointer-events: none;
+  }
+  :global([data-theme='dark']) .side-scroll.grouped .conv:not(.managing)::before {
+    background: rgba(255, 255, 255, 0.10);
+  }
+  /* 选中态：蓝字加粗（零背景块），蓝细标由共享 .conv-glider 平移指示 */
   .conv.active {
-    /* 选中口径统一：橙字加粗无底色；底色模式下铺 --sel-bg（同 .proj.active） */
-    color: var(--sel-fg);
+    color: #1d4ed8;
     background: var(--sel-bg);
-    font-weight: 600;
+    font-weight: 560;
+  }
+  :global([data-theme='dark']) .conv.active {
+    color: #8cb6ff;
   }
   /* 多选态勾选框贴到列表左缘，不再跟着会话缩进 */
   .conv.managing {
@@ -841,21 +1065,36 @@
     display: none;
   }
   .conv-time {
-    font-size: 12.5px;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
     color: var(--g5);
     flex: none;
   }
   .expand-more {
+    position: relative;
     display: block;
     width: 100%;
     text-align: left;
     background: none;
     border: none;
     color: var(--g5);
-    font-size: 14px;
-    padding: 10px 10px 10px 38px;
+    font-size: 12.5px;
+    padding: 7px 10px 8px 32px;
     cursor: pointer;
-    border-radius: 10px;
+    border-radius: 8px;
+  }
+  .side-scroll.grouped .expand-more::before {
+    content: "";
+    position: absolute;
+    left: 16px;
+    top: 0;
+    bottom: 8px;
+    width: 1px;
+    background: rgba(0, 0, 0, 0.14);
+    pointer-events: none;
+  }
+  :global([data-theme='dark']) .side-scroll.grouped .expand-more::before {
+    background: rgba(255, 255, 255, 0.10);
   }
   .expand-more:hover {
     color: var(--g6);

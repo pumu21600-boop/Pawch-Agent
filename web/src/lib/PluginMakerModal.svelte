@@ -110,8 +110,7 @@
 
 <div class="pm-back" role="presentation" on:click={() => dispatch('close')}></div>
 <div class="pm-modal" role="dialog" aria-modal="true" aria-label="新建插件">
-  <div class="pm-head">
-    <b>新建插件</b>
+  <div class="modal-top-bar">
     <button class="pm-x" title="关闭" aria-label="关闭" on:click={() => dispatch('close')}>×</button>
   </div>
 
@@ -243,10 +242,8 @@
     border-color: var(--g6);
   }
   .pm-foot .pm-go {
-    border-color: var(--sel-line);
-    color: var(--sel-fg);
-    background: var(--sel-bg);
-    font-weight: 600;
+    color: var(--g7);
+    font-weight: 560;
   }
   .pm-foot button:disabled {
     opacity: 0.45;

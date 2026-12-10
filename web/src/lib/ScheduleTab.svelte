@@ -662,13 +662,6 @@
       {#if confirmModal}
         <div class="modal-backdrop" on:click={() => { const r = confirmModal.resolve; confirmModal = null; r(false); }}>
           <div class="modal confirm-modal" on:click|stopPropagation>
-            <div class="modal-head">
-              <b>确认删除</b>
-              <span class="flex-sp"></span>
-              <button class="btn ghost confirm-x" title="关闭" aria-label="关闭" on:click={() => { const r = confirmModal.resolve; confirmModal = null; r(false); }}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-              </button>
-            </div>
             <div class="confirm-text">{confirmModal.text}</div>
             <div class="confirm-actions">
               <button class="btn" on:click={() => { const r = confirmModal.resolve; confirmModal = null; r(false); }}>取消</button>

@@ -249,3 +249,14 @@ pub(super) async fn browser_close_tab(Query(q): Query<ScreenshotQuery>) -> Resul
         Err(e) => Err(bad(e)),
     }
 }
+
+/// POST /api/browser/close-others —— 关闭除指定 id 外的全部标签页。
+pub(super) async fn browser_close_other_tabs(Json(req): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(id) = req.get("id").and_then(Value::as_str) else { return Err(bad("缺少 id".into())) };
+    crate::browser::panel_close_other_tabs(id).await.map(Json).map_err(bad)
+}
+
+/// POST /api/browser/close-all —— 关闭全部标签页。
+pub(super) async fn browser_close_all_tabs() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    crate::browser::panel_close_all_tabs().await.map(Json).map_err(bad)
+}

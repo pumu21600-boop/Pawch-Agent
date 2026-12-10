@@ -366,6 +366,7 @@ impl BrowserSession {
                 visible: visible.as_deref() == Some(t.id.as_str()),
                 loading: false,
                 suspended: t.suspended.load(Ordering::Relaxed),
+                shell_label: t.shell_label.clone(),
             });
         }
         dedupe_briefs(out)
@@ -424,6 +425,7 @@ mod tests {
             visible: false,
             loading: false,
             suspended: false,
+            shell_label: None,
         };
         let out = dedupe_briefs(vec![mk("A", "first"), mk("B", "b"), mk("A", "second")]);
         assert_eq!(out.len(), 2);
@@ -658,6 +660,15 @@ mod tests {
         assert!(!same_site("https://deepseek.com/", "https://chat.deepseek.com/"));
         // 空 URL 不算同站点（调用方据此直接用空白 agent 页）
         assert!(!same_site("about:blank", "https://deepseek.com/"));
+        // file:// 同路径不同 query/hash 算同站点（避免本地 HTML 预览带 ?v= 时反复新建 tab）
+        assert!(same_site(
+            "file:///C:/Users/test/demo.html",
+            "file:///C:/Users/test/demo.html?v=in"
+        ));
+        assert!(!same_site(
+            "file:///C:/Users/test/a.html",
+            "file:///C:/Users/test/b.html"
+        ));
     }
 
     /// 真机冒烟（ignored，手工跑：cargo test browser_smoke -- --ignored --nocapture）

@@ -18,9 +18,6 @@
 {#if modal}
   <div class="modal-backdrop" on:click={close}>
     <div class="modal rename-modal" on:click|stopPropagation>
-      <div class="modal-head">
-        <b>{modal.kind === 'session' ? '重命名会话' : '重命名项目'}</b>
-      </div>
       <div class="field">
         <input
           class="rename-input"

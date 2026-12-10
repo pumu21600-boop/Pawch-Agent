@@ -152,27 +152,37 @@ export function settleToolArgs(parts, toolIndex, name, args) {
   return arr;
 }
 
-/// 工具结果前缀 `[pawch-diff +A -D] `（write_file/edit_file 的结果）：
-/// 前端画行尾 +A -D，预览文本去掉前缀；老会话没有前缀就不显示。
-const DIFF_PREFIX = /^\[pawch-diff \+(\d+) -(\d+)\] /;
+/// 工具结果前缀 `[pawch-diff +A -D] ` 或 `[pawch-diff +A -D #id] `（write_file/edit_file 的结果）：
+/// 前端画行尾 +A -D，并在点击时按 diffId 展示该步真实改动；预览文本去掉前缀；老会话没有前缀就不显示。
+const DIFF_PREFIX = /^\[pawch-diff \+(\d+) -(\d+)(?: #([a-zA-Z0-9_-]+))?\] /;
 export function parseToolStats(text) {
   const s = String(text || '');
   const m = DIFF_PREFIX.exec(s);
-  if (!m) return { adds: null, dels: null, text: s };
-  return { adds: Number(m[1]), dels: Number(m[2]), text: s.slice(m[0].length) };
+  if (!m) return { adds: null, dels: null, diffId: null, text: s };
+  return { adds: Number(m[1]), dels: Number(m[2]), diffId: m[3] || null, text: s.slice(m[0].length) };
 }
 
-/// 工具结果到达：只结算最后一个同名、仍在执行的工具段
-export function settleToolPart(parts, name, ok, preview) {
+/// 工具结果到达：优先按 call_id 匹配（同名并行调用不串段），无 id 时退最后一个同名 running
+export function settleToolPart(parts, name, ok, preview, id) {
   if (!parts || !parts.length) return parts || [];
   const arr = parts.slice();
   const st = parseToolStats(preview);
-  for (let i = arr.length - 1; i >= 0; i--) {
-    const p = arr[i];
-    if (p.type === 'tool' && p.name === name && p.status === 'running') {
-      arr[i] = { ...p, status: ok ? 'ok' : 'fail', preview: st.text, adds: st.adds, dels: st.dels };
-      break;
+  let hit = -1;
+  if (id) {
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const p = arr[i];
+      if (p.type === 'tool' && p.id === id && p.status === 'running') { hit = i; break; }
     }
+  }
+  if (hit < 0) {
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const p = arr[i];
+      if (p.type === 'tool' && p.name === name && p.status === 'running') { hit = i; break; }
+    }
+  }
+  if (hit >= 0) {
+    const p = arr[hit];
+    arr[hit] = { ...p, status: ok ? 'ok' : 'fail', preview: st.text, adds: st.adds, dels: st.dels, diffId: st.diffId };
   }
   return arr;
 }
@@ -389,7 +399,7 @@ export function attachToolPreview(parts, toolCallId, preview) {
   if (idx < 0) return parts;
   const arr = parts.slice();
   const st = parseToolStats(preview);
-  arr[idx] = { ...arr[idx], preview: st.text, adds: st.adds, dels: st.dels };
+  arr[idx] = { ...arr[idx], preview: st.text, adds: st.adds, dels: st.dels, diffId: st.diffId };
   return arr;
 }
 

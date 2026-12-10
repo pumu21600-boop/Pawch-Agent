@@ -144,8 +144,8 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-    padding: 8px 12px 4px;
-    border-bottom: 1px solid var(--g2);
+    padding: 8px 12px 6px;
+    border-bottom: 1px solid var(--settings-nav-line);
   }
   .att-chip {
     display: flex;
@@ -153,8 +153,8 @@
     gap: 6px;
     background: transparent;
     border: 1px solid var(--g3);
-    border-radius: 6px;
-    padding: 3px 8px;
+    border-radius: 8px;
+    padding: 4px 9px;
     font-size: 12px;
     color: var(--tint-blue-fg);
     max-width: 240px;

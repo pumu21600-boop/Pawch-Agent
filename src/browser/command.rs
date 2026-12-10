@@ -25,7 +25,8 @@ pub(crate) async fn current_session() -> Result<Arc<BrowserSession>, String> {
     for id in &dead {
         close_tab(&s, id).await;
     }
-    if s.tabs.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+    // 仅在确实摘掉了死页且无活页剩余时重建，避免误杀刚启动尚在建首页的 shell 会话
+    if !dead.is_empty() && s.tabs.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
         // 全死：回收旧会话后按原语义重建一个（工具调用拿到可用会话，而不是报错）
         log("browser.stale", json!({ "reason": "tabs-dead" }));
         if let Some(dead_session) = take_session_if_current(&s).await {

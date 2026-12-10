@@ -252,6 +252,18 @@ pub(super) async fn list_artifacts(
     })))
 }
 
+/// GET /api/tool-diff?id=xx —— 读取单次 write_file / edit_file 落盘的纯文本 unified diff（零 git 依赖）。
+pub(super) async fn tool_diff(
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let id = params.get("id").map(|s| s.trim()).unwrap_or("").to_string();
+    match tokio::task::spawn_blocking(move || crate::tools::fs::load_tool_diff(&id)).await {
+        Ok(Ok(diff)) => Ok(Json(json!({ "ok": true, "diff": diff }))),
+        Ok(Err(e)) => Err((StatusCode::NOT_FOUND, Json(json!({ "error": e })))),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))),
+    }
+}
+
 /// GET /api/review/diff?baseline=xx[&path=xx][&origin=shadow|workspace] —— 相对基线的统一 diff 文本
 /// （git 面板逐文件看具体改动用；path 缺省 = 全量）。
 pub(super) async fn review_diff(
@@ -472,9 +484,16 @@ pub(super) async fn restore_checkpoint(
     let Some(id) = req.get("id").and_then(Value::as_str) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 id" })));
     };
+    // 带 path = 只撤销这一个文件的改动（git 面板逐文件撤销）；不带 = 回滚整个任务
+    let only = req.get("path").and_then(Value::as_str).map(|s| s.to_string());
     let ws = crate::tools::workspace_root().to_path_buf();
     let id = id.to_string();
-    match tokio::task::spawn_blocking(move || crate::recovery::restore(&ws, &id)).await {
+    match tokio::task::spawn_blocking(move || match only.as_deref() {
+        Some(p) => crate::recovery::restore_file(&ws, &id, p),
+        None => crate::recovery::restore(&ws, &id),
+    })
+    .await
+    {
         Ok(Ok(files)) => {
             observability::event(
                 EventType::State,

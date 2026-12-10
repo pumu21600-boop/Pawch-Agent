@@ -14,8 +14,7 @@ use serde_json::{Value, json};
 
 use crate::config::SandboxConfig;
 
-mod batch;
-mod fs;
+pub(crate) mod fs;
 mod git;
 mod memory;
 mod plugin;
@@ -317,7 +316,7 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "browser",
-            description: "内置浏览器（无头 Edge/Chrome，本进程直连控制）——一个工具按 method 覆盖全部动作：navigate/preview_file/back/forward/reload/snapshot/click/fill/type/press/scroll/hover/select/check/drag/screenshot/get_state/element_info/evaluate/page_text/wait_for/get_dialog/handle_dialog/new_tab/close/close_browser/list/activate_tab/capabilities。定位优先级：ref（快照编号）→ text/label（语义）→ x/y（坐标）。工作流：navigate 后直接读返回的快照；点击/输入前先 snapshot 拿最新 ref；每个观察周期只做一个状态变更动作，做完再 snapshot 验证效果；ref 失效时用 text/label 或坐标兜底，别重试同一个 ref。只要整页正文（不交互）用 page_text（比 evaluate 上限宽，走 max_chars）。用户可在右侧「网页」面板看到同一个浏览器（agent 页带徽章），list 查全部标签页，tab_id 可操作面板页。**网页验证优先用本工具**：你的每一步操作用户都在面板里实时看得见（面板自动跟随）；看页面画面用 method=screenshot——只截页面本身、结果内联给模型（能直接看见），不要用 computer 的 screenshot 截整个桌面（慢，还会把编辑器/聊天窗拍进去）；**截图分交付/内部两种**：默认交付（图显示在对话里给用户看），silent=true 是内部截图（只内联给你自己看，对话里不出现）。做前端/网页改动时用 silent 截图自检（空白/错位/样式/报错），自己判断、继续改、再自检；用户要「截图给我看」时，先 silent 拍一张确认没问题（不对就先修），确认后再拍一张默认的交付给用户；不要另起外部浏览器/无头进程做同样的事，非用不可时先向用户说明原因。**验证工作区里的 HTML/前端产物一律 preview_file{path}**（工作区相对路径）——直接渲染成本地 file:// 页面，不起本地服务、不走代理、同目录相对资源照常加载；本地地址（127.0.0.1/localhost/file://）都不走代理，网络不通也照常可开。外网打不开且报错提到代理时，按报错引导用户开系统代理即可，别因此认定内置浏览器不可用。渠道看不到截图时（工具结果里图片被压平成文字）改用客观测量验收：evaluate 取 console 报错、资源加载失败数、横向溢出、关键元素存在性与几何尺寸，用数字说话。完整纪律：read_skill(\"browser-use\")。",
+            description: "内置浏览器（无头 Edge/Chrome，本进程直连控制）——一个工具按 method 覆盖全部动作：navigate/preview_file/back/forward/reload/snapshot/click/fill/type/press/scroll/hover/select/check/drag/screenshot/get_state/element_info/evaluate/page_text/wait_for/get_dialog/handle_dialog/new_tab/close/close_browser/list/activate_tab/capabilities。定位优先级：ref（快照编号）→ text/label（语义）→ x/y（坐标）。工作流：navigate 后直接读返回的快照；点击/输入前先 snapshot 拿最新 ref；每个观察周期只做一个状态变更动作，做完再 snapshot 验证效果；ref 失效时用 text/label 或坐标兜底，别重试同一个 ref。只要整页正文（不交互）用 page_text（比 evaluate 上限宽，走 max_chars）。用户可在右侧「网页」面板看到同一个浏览器（agent 页带徽章），默认固定在当前 agent 标签页内迭代（navigate/preview_file 会复用当前工作页），不要频繁调用 new_tab 堆叠新标签页，仅在确实需要并行对照多个页面时再 new_tab；list 查全部标签页，tab_id 可操作面板页。**网页验证优先用本工具**：你的每一步操作用户都在面板里实时看得见（面板自动跟随）；看页面画面用 method=screenshot——只截页面本身、结果内联给模型（能直接看见），不要用 computer 的 screenshot 截整个桌面（慢，还会把编辑器/聊天窗拍进去）；**截图分交付/内部两种**：默认交付（图显示在对话里给用户看），silent=true 是内部截图（只内联给你自己看，对话里不出现）。做前端/网页改动时用 silent 截图自检（空白/错位/样式/报错），自己判断、继续改、再自检；用户要「截图给我看」时，先 silent 拍一张确认没问题（不对就先修），确认后再拍一张默认的交付给用户；不要另起外部浏览器/无头进程做同样的事，非用不可时先向用户说明原因。**验证工作区里的 HTML/前端产物一律 preview_file{path}**（工作区相对路径）——直接渲染成本地 file:// 页面，不起本地服务、不走代理、同目录相对资源照常加载；本地地址（127.0.0.1/localhost/file://）都不走代理，网络不通也照常可开。外网打不开且报错提到代理时，按报错引导用户开系统代理即可，别因此认定内置浏览器不可用。渠道看不到截图时（工具结果里图片被压平成文字）改用客观测量验收：evaluate 取 console 报错、资源加载失败数、横向溢出、关键元素存在性与几何尺寸，用数字说话。完整纪律：read_skill(\"browser-use\")。",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -433,29 +432,6 @@ fn builtin_tools() -> Vec<ToolSpec> {
                     "cmd": { "type": "string", "description": "shell：adb shell 命令（如 \"pm list packages\"）" }
                 },
                 "required": ["method"]
-            }),
-            danger_level: 1,
-        },
-        ToolSpec {
-            name: "batch",
-            description: "一次调用连做多步（省往返）：steps 按顺序串行执行，每步是一个工具调用。适合**确定要做的连招**——点击→输入→回车、打开应用→截图、find→click、一次读/改多个文件。某步失败立刻停，已经做过的如实返回；最多 8 步。**互不依赖的调用别塞进 batch**：那些直接在同一条消息里发多个 tool_call，会并行跑、更快。shell/git/settings/plugin/skill/session/subagent_spawn/subagent_stop/memory 不在白名单（不可批）。中间截图只保留最后一张。审批按整包最高风险一次问清。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "steps": {
-                        "type": "array",
-                        "description": "按顺序执行的步骤，每步 {tool, args}",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "tool": { "type": "string", "description": "工具名：read_file/read_page/read_skill/search/web_fetch/web_search/write_file/edit_file/computer/browser" },
-                                "args": { "type": "object", "description": "该工具的参数对象（原样传给那个工具）" }
-                            },
-                            "required": ["tool"]
-                        }
-                    }
-                },
-                "required": ["steps"]
             }),
             danger_level: 1,
         },
@@ -687,15 +663,10 @@ pub(crate) fn computer_enabled() -> bool {
 
 /// 执行工具，返回文本结果；Err 的内容会作为 tool 消息回填给模型（不中断循环）。
 pub async fn execute(cfg: &ExecConfig, name: &str, args: &str) -> Result<String, String> {
-    // 批量多步：一个调用里串行跑多步，省往返。
-    // 走到 batch::run 后每步再进 execute_one——batch 不许嵌套，所以不会递归。
-    if name == "batch" {
-        return batch::run(cfg, args).await;
-    }
     execute_one(cfg, name, args).await
 }
 
-/// 单个工具的分发（batch 的各步也走这里）。新增工具记得在 batch::allowed 里表态。
+/// 单个工具的分发。
 pub(crate) async fn execute_one(cfg: &ExecConfig, name: &str, args: &str) -> Result<String, String> {
     // MCP 动态工具分发（进程隔离自带边界，不走本地沙箱/工作区约束）
     if name.starts_with(crate::mcp::PREFIX) {
@@ -1454,84 +1425,5 @@ mod tests {
         assert!(selfmod_gate().is_ok());
         // 收尾留回与 prod 默认一致（self_mod 默认 true），别给并行读者留非默认态
         h.write().unwrap().features.self_mod = true;
-    }
-
-    /// batch：按顺序跑、某步失败就停、已做的如实报（不假装全成）。
-    #[tokio::test]
-    async fn batch_runs_in_order_and_stops_on_error() {
-        init_logger();
-        let ws = std::env::temp_dir().join(format!("agent-batch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&ws);
-        std::fs::create_dir_all(&ws).unwrap();
-        let mut c = cfg();
-        c.workspace = ws.clone();
-        let args = r#"{"steps":[
-            {"tool":"write_file","args":{"path":"a.txt","content":"一"}},
-            {"tool":"read_file","args":{"path":"a.txt"}},
-            {"tool":"read_file","args":{"path":"不存在.txt"}}
-        ]}"#;
-        let out = execute(&c, "batch", args).await.expect("batch 本身不该失败");
-        assert!(out.contains("2/3 步成功"), "要说清做成了几步：{out}");
-        assert!(out.contains("第 3 步失败"), "失败要指到第几步：{out}");
-        assert!(out.contains("一"), "第二步的结果要在回包里：{out}");
-        assert!(ws.join("a.txt").is_file(), "第一步真的执行了");
-        let _ = std::fs::remove_dir_all(&ws);
-    }
-
-    /// batch：白名单外一律拒（花销类/任意命令类不进批）。
-    #[tokio::test]
-    async fn batch_rejects_non_whitelisted() {
-        init_logger();
-        for tool in ["shell", "git", "settings", "subagent_spawn", "subagent_stop", "memory", "plugin", "batch"] {
-            let args = format!(r#"{{"steps":[{{"tool":"{tool}","args":{{}}}}]}}"#);
-            let err = execute(&cfg(), "batch", &args).await.unwrap_err();
-            assert!(err.contains("不能进 batch") || err.contains("嵌套"), "{tool} 应被拒：{err}");
-        }
-    }
-
-    /// batch 里混了只读和键鼠：整包分级取最高（Normal），不是按第一步算。
-    #[test]
-    fn batch_risk_takes_the_worst_step() {
-        use crate::core::rules::{evaluate_risk, RiskLevel};
-        let ws = workspace_root();
-        let safe = serde_json::json!({"steps":[{"tool":"computer","args":{"method":"windows"}}]});
-        assert_eq!(evaluate_risk("batch", &safe, &ws).0, RiskLevel::Safe);
-        let mixed = serde_json::json!({"steps":[
-            {"tool":"computer","args":{"method":"windows"}},
-            {"tool":"computer","args":{"method":"click","x":1,"y":2}}
-        ]});
-        assert_eq!(evaluate_risk("batch", &mixed, &ws).0, RiskLevel::Normal, "含点击就按点击算");
-        let nested = serde_json::json!({"steps":[{"tool":"batch","args":{}}]});
-        assert_eq!(evaluate_risk("batch", &nested, &ws).0, RiskLevel::Dangerous, "嵌套一律高危");
-    }
-
-    /// batch 与 computer 串起来：三步都成、只保留一张图（省 token 的约定）。
-    #[tokio::test]
-    #[ignore = "真实桌面：PAWCH_AGENT_COMPUTER_E2E=1 才跑（只读屏幕，不点不敲）"]
-    async fn batch_keeps_last_image_only() {
-        init_logger();
-        if crate::config::env_pawch("COMPUTER_E2E").is_none() {
-            return;
-        }
-        let dir = workspace_root().join("screenshots");
-        let before: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-            .map(|rd| rd.flatten().map(|e| e.path()).collect())
-            .unwrap_or_default();
-        let args = r#"{"steps":[
-            {"tool":"computer","args":{"method":"screen_size"}},
-            {"tool":"computer","args":{"method":"screenshot","region":{"x":0,"y":0,"w":200,"h":150}}},
-            {"tool":"computer","args":{"method":"cursor"}}
-        ]}"#;
-        let out = execute(&cfg(), "batch", args).await.expect("batch 不该整体失败");
-        assert!(out.contains("全部成功"), "{out}");
-        assert_eq!(out.matches(crate::computer::IMG_OPEN).count(), 1, "只留一张图：{out}");
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if !before.contains(&p) {
-                    std::fs::remove_file(&p).ok();
-                }
-            }
-        }
     }
 }

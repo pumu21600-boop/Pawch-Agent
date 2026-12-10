@@ -4,10 +4,9 @@
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-  /* 滚动条拇指：深色用 g4；浅色模式必须换中灰——g4(#d9d9d9) 在浅色下近白，
-     实际表现就是「一根白色滑杆」（2026-12-06 用户实锤）。 */
-  --scrollbar-thumb: #454545;
+  /* 滚动条拇指：半透明柔和高亮胶囊，避免实心灰条突兀 */
+  --scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
   /* P10.5 主题系统：变量由聚类脚本生成；dark=原视觉，light=翻转 */
   /* P13 主题系统：中性色阶。2026-10-31 UI 改版（「柔和 AI 风+浅暖橙」）：
      灰阶换暖黑，层级仍靠明度微差区分 */
@@ -66,12 +65,14 @@
   --model-cur: #8fc3ff;
   /* 设置左侧导航选中块的描边（2026-12-05：深 #454545 / 浅 #b8b8b8，1.5px 不变） */
   --settings-nav-line: #454545;
+  --divider-solid: rgba(255, 255, 255, 0.11);
+  --divider-fade: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.11) 22%, rgba(255, 255, 255, 0.11) 78%, transparent 100%);
 }
 
 [data-theme='light'] {
   color-scheme: light;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-  --scrollbar-thumb: #878787;
+  --scrollbar-thumb: rgba(0, 0, 0, 0.16);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.30);
   /* 2026-12-03 去橙：中性灰阶（无暖色相），与深色中性黑同一气质 */
   --g0: #f7f7f7;
   --g1: #ffffff;
@@ -93,10 +94,10 @@
   --tint-green-fg: #1e7a3f;
   --tint-cyan-bg: #e0f4f7;
   --tint-cyan-fg: #0e7490;
-  --tint-blue-bg: #e7edfb;
-  --tint-blue-fg: #2f5fd0;
-  --think-live-fg: #2f5fd0;
-  --diff-hunk-fg: #2f5fd0;
+  --tint-blue-bg: #eef2fa;
+  --tint-blue-fg: #4a72c4;
+  --think-live-fg: #4a72c4;
+  --diff-hunk-fg: #4a72c4;
   --tint-purple-bg: #efe8fb;
   --tint-purple-fg: #6d3fc0;
   --tint-orange-bg: #f7f1dd;
@@ -111,11 +112,13 @@
   --brand-deep: #000000;
   --brand-text: #000000;
   --brand-ink: #ffffff;
-  --think-accent: #2f5fd0;
-  --ref-fg: #2f5fd0;
-  --model-cur: #1d4ed8;
+  --think-accent: #4a72c4;
+  --ref-fg: #4a72c4;
+  --model-cur: #3f66ba;
   /* 设置左侧导航选中块的描边（2026-12-05：深 #454545 / 浅 #b8b8b8，1.5px 不变） */
   --settings-nav-line: #b8b8b8;
+  --divider-solid: rgba(0, 0, 0, 0.18);
+  --divider-fade: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.18) 22%, rgba(0, 0, 0, 0.18) 78%, transparent 100%);
 }
 
 /* 2026-12-07：浅色主题 + 壁纸时，中性色阶（描边/分隔线/次要文字）改用「半透明黑」。
@@ -130,12 +133,37 @@
   --g5: rgba(0, 0, 0, 0.47);
   --g6: rgba(0, 0, 0, 0.66);
   --settings-nav-line: rgba(0, 0, 0, 0.28);
+  /* 浅色壁纸下 --g2 退成 5% 半透明黑（供描边/微底用），但浮层/弹窗仍需 80% 浅灰玻璃底 */
+  --glass-float: color-mix(in srgb, #f2f2f2 80%, transparent);
 }
 
 /* 点击瞬间的灰蓝高亮是 WebView2 的 tap-highlight（默认 rgba(0,0,0,.18)），
    跟描边风格不搭——全局关掉（2026-11-12 用户圈选「点击瞬间还有底色」） */
 * {
   -webkit-tap-highlight-color: transparent;
+}
+/* 全局极简细滚动条：去掉原生上下箭头与厚重实心条，改用半透明圆角胶囊 */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 /* —— 2026-11-11 全局「透明+描边」：玻璃面板层 ——
@@ -205,47 +233,458 @@ body.has-wallpaper::before {
   height: 100vh;
 }
 
-/* —— 基元：按钮 —— */
-.btn {
+/* —— 基元：按钮（2026-12-09：全站统一 C4 通透液态玻璃，零模糊、无实底色块、浅色硬朗黑边框） —— */
+.btn:not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x) {
+  position: relative;
   padding: 9px 17px;
-  border-radius: 8px;
-  /* 2026-11-11 全局「透明+描边」：控件层统一透明底 + 1.5px 描边，hover 只加深描边；
-     品牌橙只留发送键与运行指示（用户拍板），主按钮靠字重区分。 */
-  border: 1.5px solid var(--g3);
-  background: transparent;
+  border-radius: 9px;
+  border: 1px solid rgba(0, 0, 0, 0.26);
+  border-top-color: rgba(0, 0, 0, 0.22);
+  border-bottom-color: rgba(0, 0, 0, 0.32);
+  background-color: transparent;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.24) 52%, rgba(0, 0, 0, 0.025) 100%);
   color: var(--g7);
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 530;
   cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, filter 0.15s ease;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.06),
+    0 2px 7px -2px rgba(0, 0, 0, 0.12);
+  will-change: transform;
+  transform: translateZ(0);
+  transition: border-color 0.32s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.34s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s ease, transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.btn:hover {
-  background: transparent;
-  border-color: var(--g5);
+.btn:not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(74, 114, 196, 0.03) 60%, transparent 100%);
+  transition: opacity 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.btn:not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x):hover:not(:disabled) {
+  transform: scale(1.022);
+  border-color: rgba(0, 0, 0, 0.40);
+  background-color: transparent;
+  color: #000000;
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    inset 0 -1px 0 rgba(0, 0, 0, 0.08),
+    0 4px 12px -3px rgba(0, 0, 0, 0.16);
+}
+.btn:not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x):hover:not(:disabled)::before {
+  opacity: 1;
+}
+.btn:not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x):active:not(:disabled) {
+  transform: scale(0.988);
+  transition-duration: 0.24s;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.14);
 }
 .btn:disabled {
-  opacity: 0.5;
+  opacity: 0.42;
   cursor: default;
 }
-/* 主按钮：不再用品牌橙填充（设置页 v2 口径推到全局），只保留字重 */
-.btn.primary {
-  background: transparent;
-  border-color: var(--g3);
+[data-theme='dark'] .btn:not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x) {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-top-color: rgba(255, 255, 255, 0.26);
+  border-bottom-color: rgba(255, 255, 255, 0.14);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.025) 50%, rgba(140, 180, 255, 0.03) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    0 2px 8px -2px rgba(0, 0, 0, 0.36);
+}
+[data-theme='dark'] .btn:not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x)::before {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(130, 180, 255, 0.035) 55%, rgba(130, 180, 255, 0.05) 100%);
+}
+[data-theme='dark'] .btn:not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x):hover:not(:disabled) {
+  border-color: rgba(185, 214, 255, 0.38);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(160, 200, 255, 0.14),
+    0 4px 12px -3px rgba(0, 0, 0, 0.44);
+}
+[data-theme='dark'] .btn:not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x):active:not(:disabled) {
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+/* 图标类按钮（关闭叉号、行内图标动作等）保持干净无底无玻璃无边框 */
+.btn:is(.modal-x, .ability-x, .confirm-x, .cleanup-x) {
+  border: none !important;
+  border-radius: 8px;
+  background: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  color: var(--g6);
+  cursor: pointer;
+}
+.btn:is(.modal-x, .ability-x, .confirm-x, .cleanup-x):hover:not(:disabled) {
+  border-color: transparent !important;
   color: var(--g7);
-  font-weight: 620;
+  background: transparent !important;
+  box-shadow: none !important;
 }
-.btn.primary:hover {
-  border-color: var(--g5);
-  filter: none;
+/* 全站所有实体动作按钮（统一 C4 通透液态玻璃，无模糊无实底） */
+#app :is(
+  .btn:not(.danger):not(.active):not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x),
+  .chip:not(.active),
+  .foot-btn,
+  .m-btn:not(.danger),
+  .rv-btn:not(.rv-refresh):not(.rv-undo),
+  .rv-empty-link,
+  .commit-go,
+  .pm-cancel, .pm-go,
+  .gx-btn:not([title^='关闭']),
+  .gx-mini,
+  .save, .add-row, .pk-manual button,
+  .term-clear,
+  .wd,
+  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .plugin-entry
+) {
+  position: relative;
+  border: 1px solid rgba(0, 0, 0, 0.26);
+  border-top-color: rgba(0, 0, 0, 0.22);
+  border-bottom-color: rgba(0, 0, 0, 0.32);
+  background-color: transparent;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.24) 52%, rgba(0, 0, 0, 0.025) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.06),
+    0 2px 7px -2px rgba(0, 0, 0, 0.12);
+  will-change: transform;
+  transform: translateZ(0);
+  transition: border-color 0.32s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.34s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s ease, transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.btn.danger {
-  background: transparent;
-  border-color: color-mix(in srgb, var(--tint-red-fg) 45%, var(--g3));
+#app :is(
+  .btn:not(.danger):not(.active):not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x),
+  .chip:not(.active),
+  .foot-btn,
+  .m-btn:not(.danger),
+  .rv-btn:not(.rv-refresh):not(.rv-undo),
+  .rv-empty-link,
+  .commit-go,
+  .pm-cancel, .pm-go,
+  .gx-btn:not([title^='关闭']),
+  .gx-mini,
+  .save, .add-row, .pk-manual button,
+  .term-clear,
+  .wd,
+  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .plugin-entry
+)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(74, 114, 196, 0.03) 60%, transparent 100%);
+  transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#app :is(
+  .btn:not(.danger):not(.active):not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x),
+  .chip:not(.active),
+  .foot-btn,
+  .m-btn:not(.danger),
+  .rv-btn:not(.rv-refresh):not(.rv-undo),
+  .rv-empty-link,
+  .commit-go,
+  .pm-cancel, .pm-go,
+  .gx-btn:not([title^='关闭']),
+  .gx-mini,
+  .save, .add-row, .pk-manual button,
+  .term-clear,
+  .wd,
+  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .plugin-entry
+)::after {
+  content: "";
+  position: absolute;
+  inset: 1px 10% auto 10%;
+  height: 1px;
+  border-radius: 99px;
+  pointer-events: none;
+  opacity: 0.72;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.9), transparent);
+  transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#app :is(
+  .btn:not(.danger):not(.active):not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x),
+  .chip:not(.active),
+  .foot-btn,
+  .m-btn:not(.danger),
+  .rv-btn:not(.rv-refresh):not(.rv-undo),
+  .rv-empty-link,
+  .commit-go,
+  .pm-cancel, .pm-go,
+  .gx-btn:not([title^='关闭']),
+  .gx-mini,
+  .save, .add-row, .pk-manual button,
+  .term-clear,
+  .wd,
+  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .plugin-entry
+):hover:not(:disabled) {
+  transform: scale(1.022);
+  border-color: rgba(0, 0, 0, 0.40);
+  background-color: transparent;
+  color: #000000;
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    inset 0 -1px 0 rgba(0, 0, 0, 0.08),
+    0 4px 12px -3px rgba(0, 0, 0, 0.16);
+}
+#app :is(
+  .btn:not(.danger):not(.active):not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x),
+  .chip:not(.active),
+  .foot-btn,
+  .m-btn:not(.danger),
+  .rv-btn:not(.rv-refresh):not(.rv-undo),
+  .rv-empty-link,
+  .commit-go,
+  .pm-cancel, .pm-go,
+  .gx-btn:not([title^='关闭']),
+  .gx-mini,
+  .save, .add-row, .pk-manual button,
+  .term-clear,
+  .wd,
+  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .plugin-entry
+):hover:not(:disabled)::before,
+#app :is(
+  .btn:not(.danger):not(.active):not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x),
+  .chip:not(.active),
+  .foot-btn,
+  .m-btn:not(.danger),
+  .rv-btn:not(.rv-refresh):not(.rv-undo),
+  .rv-empty-link,
+  .commit-go,
+  .pm-cancel, .pm-go,
+  .gx-btn:not([title^='关闭']),
+  .gx-mini,
+  .save, .add-row, .pk-manual button,
+  .term-clear,
+  .wd,
+  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .plugin-entry
+):hover:not(:disabled)::after {
+  opacity: 1;
+}
+#app :is(
+  .btn:not(.danger):not(.active):not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x),
+  .chip:not(.active),
+  .foot-btn,
+  .m-btn:not(.danger),
+  .rv-btn:not(.rv-refresh):not(.rv-undo),
+  .rv-empty-link,
+  .commit-go,
+  .pm-cancel, .pm-go,
+  .gx-btn:not([title^='关闭']),
+  .gx-mini,
+  .save, .add-row, .pk-manual button,
+  .term-clear,
+  .wd,
+  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .plugin-entry
+):active:not(:disabled) {
+  transform: scale(0.988);
+  transition-duration: 0.24s;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+#app :is(.btn, .chip, .m-btn, .gx-btn, .commit-go):disabled::after {
+  opacity: 0.35;
+}
+[data-theme='dark'] #app :is(
+  .btn:not(.danger):not(.active):not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x),
+  .chip:not(.active),
+  .foot-btn,
+  .m-btn:not(.danger),
+  .rv-btn:not(.rv-refresh):not(.rv-undo),
+  .rv-empty-link,
+  .commit-go,
+  .pm-cancel, .pm-go,
+  .gx-btn:not([title^='关闭']),
+  .gx-mini,
+  .save, .add-row, .pk-manual button,
+  .term-clear,
+  .wd,
+  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .plugin-entry
+) {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-top-color: rgba(255, 255, 255, 0.26);
+  border-bottom-color: rgba(255, 255, 255, 0.14);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.025) 50%, rgba(140, 180, 255, 0.03) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    0 2px 8px -2px rgba(0, 0, 0, 0.36);
+}
+[data-theme='dark'] #app :is(
+  .btn:not(.danger):not(.active):not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x),
+  .chip:not(.active),
+  .foot-btn,
+  .m-btn:not(.danger),
+  .rv-btn:not(.rv-refresh):not(.rv-undo),
+  .rv-empty-link,
+  .commit-go,
+  .pm-cancel, .pm-go,
+  .gx-btn:not([title^='关闭']),
+  .gx-mini,
+  .save, .add-row, .pk-manual button,
+  .term-clear,
+  .wd,
+  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .plugin-entry
+)::before {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(130, 180, 255, 0.035) 55%, rgba(130, 180, 255, 0.05) 100%);
+}
+[data-theme='dark'] #app :is(
+  .btn:not(.danger):not(.active):not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x),
+  .chip:not(.active),
+  .foot-btn,
+  .m-btn:not(.danger),
+  .rv-btn:not(.rv-refresh):not(.rv-undo),
+  .rv-empty-link,
+  .commit-go,
+  .pm-cancel, .pm-go,
+  .gx-btn:not([title^='关闭']),
+  .gx-mini,
+  .save, .add-row, .pk-manual button,
+  .term-clear,
+  .wd,
+  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .plugin-entry
+)::after {
+  background: linear-gradient(90deg, transparent, rgba(220, 236, 255, 0.55), transparent);
+}
+[data-theme='dark'] #app :is(
+  .btn:not(.danger):not(.active):not(.icon-act):not(.modal-x):not(.ability-x):not(.confirm-x):not(.cleanup-x),
+  .chip:not(.active),
+  .foot-btn,
+  .m-btn:not(.danger),
+  .rv-btn:not(.rv-refresh):not(.rv-undo),
+  .rv-empty-link,
+  .commit-go,
+  .pm-cancel, .pm-go,
+  .gx-btn:not([title^='关闭']),
+  .gx-mini,
+  .save, .add-row, .pk-manual button,
+  .term-clear,
+  .wd,
+  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .plugin-entry
+):hover:not(:disabled) {
+  border-color: rgba(185, 214, 255, 0.42);
+  border-top-color: rgba(225, 240, 255, 0.62);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1px 0 rgba(160, 200, 255, 0.16),
+    0 6px 18px -4px rgba(0, 0, 0, 0.68);
+}
+/* 全站按钮统一口径（主按钮不再另起蓝色边框） */
+#app .btn.primary,
+#app .chip.primary,
+#app .gx-btn.primary {
+  font-weight: 560;
+}
+.btn.danger,
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel) {
+  position: relative;
   color: var(--tint-red-fg);
+  border: 1px solid rgba(185, 38, 30, 0.40);
+  border-bottom-color: rgba(185, 38, 30, 0.58);
+  background-color: transparent;
+  background-image: linear-gradient(180deg, rgba(255, 120, 120, 0.055) 0%, rgba(255, 120, 120, 0.015) 55%, rgba(185, 38, 30, 0.03) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    inset 0 -1.5px 2px rgba(185, 38, 30, 0.08),
+    0 2px 6px -2px rgba(185, 38, 30, 0.14);
+  will-change: transform;
+  transform: translateZ(0);
+  transition: border-color 0.32s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.34s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s ease, transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.btn.danger:hover {
-  background: transparent;
-  border-color: var(--tint-red-fg);
+.btn.danger::before,
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background-image: linear-gradient(180deg, rgba(255, 120, 120, 0.075) 0%, rgba(255, 120, 120, 0.025) 55%, rgba(185, 38, 30, 0.04) 100%);
+  transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.btn.danger::after,
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel)::after {
+  content: "";
+  position: absolute;
+  inset: 1px 10% auto 10%;
+  height: 1px;
+  border-radius: 99px;
+  pointer-events: none;
+  opacity: 0.72;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.85), transparent);
+  transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.btn.danger:hover:not(:disabled),
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel):hover:not(:disabled) {
+  transform: scale(1.022);
+  border-color: rgba(185, 38, 30, 0.72);
+  background-color: transparent;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.80),
+    0 5px 14px -3px rgba(185, 38, 30, 0.24);
+}
+.btn.danger:hover:not(:disabled)::before,
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel):hover:not(:disabled)::before,
+.btn.danger:hover:not(:disabled)::after,
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel):hover:not(:disabled)::after {
+  opacity: 1;
+}
+.btn.danger:active:not(:disabled),
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel):active:not(:disabled) {
+  transform: scale(0.988);
+  transition-duration: 0.24s;
+}
+[data-theme='dark'] .btn.danger,
+[data-theme='dark'] #app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel) {
+  border: 1px solid rgba(255, 140, 140, 0.28);
+  border-top-color: rgba(255, 185, 185, 0.36);
+  border-bottom-color: rgba(255, 120, 120, 0.18);
+  background-image: linear-gradient(180deg, rgba(255, 130, 130, 0.06) 0%, rgba(255, 110, 110, 0.02) 55%, rgba(255, 95, 95, 0.035) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 195, 195, 0.18),
+    inset 0 -1px 0 rgba(255, 120, 120, 0.08),
+    0 2px 8px -2px rgba(0, 0, 0, 0.38);
+}
+[data-theme='dark'] .btn.danger::after,
+[data-theme='dark'] #app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel)::after {
+  background: linear-gradient(90deg, transparent, rgba(255, 200, 200, 0.45), transparent);
+}
+[data-theme='dark'] .btn.danger:hover:not(:disabled),
+[data-theme='dark'] #app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel):hover:not(:disabled) {
+  border-color: rgba(255, 140, 140, 0.54);
+  border-top-color: rgba(255, 200, 200, 0.68);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 210, 210, 0.34),
+    0 6px 16px -4px rgba(0, 0, 0, 0.68);
 }
 .btn.ghost {
   background: transparent;
@@ -289,7 +728,7 @@ body.has-wallpaper::before {
 }
 .icon-act:hover {
   background: transparent;
-  border-color: var(--g5);
+  border-color: transparent;
   color: var(--g7);
 }
 .icon-act:disabled {
@@ -387,10 +826,10 @@ button:is(
   z-index: 20;
 }
 .modal {
-  /* 2026-12-03 统一 80% 不透明 */
-  background: color-mix(in srgb, var(--g2) 80%, transparent);
-  border: 1px solid var(--g3);
-  border-radius: 10px;
+  /* 2026-12-09：保持纯中性 80% 半透明（零模糊、零偏蓝），深色保留微晶体切边与投影 */
+  background: var(--glass-float);
+  border: 1px solid rgba(0, 0, 0, 0.20);
+  border-radius: 12px;
   width: 560px;
   max-height: 85vh;
   overflow-y: auto;
@@ -398,12 +837,43 @@ button:is(
   flex-direction: column;
   padding: 16px;
   gap: 12px;
+  box-shadow: 0 20px 48px -14px rgba(0, 0, 0, 0.22);
+}
+[data-theme='dark'] .modal {
+  background: var(--glass-float);
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    0 0 0 1px rgba(0, 0, 0, 0.45),
+    0 20px 50px -14px rgba(0, 0, 0, 0.72);
 }
 .modal-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--settings-nav-line);
+}
+.modal-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.modal-top-bar .hint {
+  flex: 1;
+  text-align: right;
+  font-size: 12px;
+  color: var(--g5);
+}
+.modal-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
 }
 .modal-head .hint {
   flex: 1;
@@ -419,10 +889,10 @@ button:is(
    （agent:resize 协议）——下边缘贴内容，不在确定按钮下方留空白 */
 .ext-popup {
   box-sizing: border-box;
-  /* 弹窗型插件（插件制作器等）：2026-12-03 统一 80% 不透明 */
-  background: color-mix(in srgb, var(--g2) 80%, transparent);
-  border: 1px solid var(--g3);
-  border-radius: 10px;
+  /* 弹窗型插件：纯中性 80% 半透明（零模糊、零偏蓝） */
+  background: var(--glass-float);
+  border: 1px solid rgba(0, 0, 0, 0.20);
+  border-radius: 12px;
   width: min(560px, calc(100vw - 48px));
   height: auto;
   max-height: calc(100vh - 48px);
@@ -431,7 +901,14 @@ button:is(
   flex-direction: column;
   padding: 12px 12px 8px;
   gap: 10px;
-  box-shadow: 0 12px 48px rgb(0 0 0 / 45%);
+  box-shadow: 0 14px 44px -10px rgba(0, 0, 0, 0.22);
+}
+[data-theme='dark'] .ext-popup {
+  background: var(--glass-float);
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    0 16px 48px rgb(0 0 0 / 60%);
 }
 /* 注意 flex:none——flex:1 的 basis 是 0，auto 高度容器会把 iframe 塌到 min-height，
    行内高度（插件页上报的内容高度）就不起作用了，内容会被裁。
@@ -456,25 +933,47 @@ button:is(
   font-weight: 600;
   letter-spacing: 0.02em;
 }
-.field input,
-.field select {
+.field input:not([type='checkbox']):not([type='radio']):not([type='range']),
+.field select,
+.field textarea {
   padding: 8px 11px;
   border-radius: 9px;
-  border: 1.5px solid var(--g3);
+  border: 1px solid var(--settings-nav-line);
   background: transparent;
   color: var(--g7);
   font-size: 13px;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.18s ease, box-shadow 0.2s ease;
 }
-.field input:hover,
-.field select:hover {
-  border-color: var(--g4);
-}
-.field input:focus,
-.field select:focus {
-  outline: none;
+.field input:not([type='checkbox']):not([type='radio']):not([type='range']):hover,
+.field select:hover,
+.field textarea:hover {
   border-color: var(--g6);
-  box-shadow: none;
+}
+.field input:not([type='checkbox']):not([type='radio']):not([type='range']):focus,
+.field select:focus,
+.field textarea:focus {
+  outline: none;
+  border-color: rgba(47, 95, 208, 0.72);
+  box-shadow: 0 0 0 3px rgba(47, 95, 208, 0.13);
+}
+[data-theme='dark'] .field input:not([type='checkbox']):not([type='radio']):not([type='range']),
+[data-theme='dark'] .field select,
+[data-theme='dark'] .field textarea {
+  border-color: rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+[data-theme='dark'] .field input:not([type='checkbox']):not([type='radio']):not([type='range']):hover,
+[data-theme='dark'] .field select:hover,
+[data-theme='dark'] .field textarea:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+[data-theme='dark'] .field input:not([type='checkbox']):not([type='radio']):not([type='range']):focus,
+[data-theme='dark'] .field select:focus,
+[data-theme='dark'] .field textarea:focus {
+  border-color: rgba(143, 183, 255, 0.65);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.22),
+    0 0 0 3px rgba(143, 183, 255, 0.14);
 }
 /* 原生下拉的弹出层由浏览器绘制：根元素的 color-scheme 不一定传导到弹出层，
    必须在 select 元素自身声明，并给 option 显式配色，否则深色主题下是白底浅字 */
@@ -542,36 +1041,159 @@ select option:checked {
 .group-label + .list-box {
   margin-top: -12px;
 }
-/* 设置页统一列表块：一个大外框，条目之间用分隔线（2026-12-05 用户口径） */
+/* 设置页统一列表块：零背景块；浅色严格黑边框无白高光，深色光学描边+微高光 */
 .list-box {
   /* 不能跟着 settings-content 这个 flex 列一起被压扁，否则条目会被 overflow 裁掉 */
   flex: none;
-  border: 1.5px solid var(--g3);
+  border: 1px solid var(--settings-nav-line);
   border-radius: 10px;
   overflow: hidden;
   background: transparent;
 }
-/* 条目分隔线：和通用页一样左右各留 12px，不顶到区块边框 */
-.list-box > * + * {
-  position: relative;
+[data-theme='dark'] .list-box {
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
-.list-box > * + *::before {
+/* 条目分隔线：两端羽化渐隐的细线（浅色黑系，深色冷白系），全站所有卡片/列表/面板统一同步 */
+.list-box > :not(.glide-bar) + :not(.glide-bar),
+#app :is(
+  .g-box, .git-box, .rv-list, .box:not(.data-grid), .gx-results-body, .stats-box, .af-list, .trace-list,
+  .rp-open-list, .subagent-list, .computer-log, .cleanup-list,
+  .ctx-file-list, .ability-list, .model-list, .param-box
+) > :not(.glide-bar) + :not(.glide-bar),
+#app .sched-groups .s-card + .s-card {
+  position: relative;
+  border-top: 0 !important;
+}
+.list-box > :not(.glide-bar) + :not(.glide-bar)::before,
+#app :is(
+  .g-box, .git-box, .rv-list, .box:not(.data-grid), .gx-results-body, .stats-box, .af-list, .trace-list,
+  .rp-open-list, .subagent-list, .computer-log, .cleanup-list,
+  .ctx-file-list, .ability-list, .model-list, .param-box
+) > :not(.glide-bar) + :not(.glide-bar)::before,
+#app .sched-groups .s-card + .s-card::before {
   content: "";
   position: absolute;
   top: 0;
   left: 12px;
   right: 12px;
   height: 1px;
-  background: var(--settings-nav-line);
+  background: var(--divider-fade) !important;
   pointer-events: none;
 }
-/* 条目本身不再各带一圈卡片边框，只保留块内分隔线 */
-.settings-modal .list-box .plug-row,
-.settings-modal .list-box .sched-card {
+/* 对话数据 2 列网格：左右两列各自独立的羽化横分隔线，中间保留竖线 */
+#app .data-grid .data-cell {
+  position: relative;
+  border-top: 0 !important;
+}
+#app .data-grid .data-cell:nth-child(odd) {
+  border-right: 1px solid var(--divider-solid) !important;
+}
+#app .data-grid .data-cell:nth-child(n+3)::before {
+  content: "";
+  display: block !important;
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  background: var(--divider-fade) !important;
+  pointer-events: none;
+}
+#app .composer-edit-bar::after {
+  background: var(--divider-fade) !important;
+}
+#app .rp-open-row + .rp-open-row::before {
+  opacity: 1;
+}
+/* 内嵌编辑区与页脚的上下硬边交由兄弟项 ::before 羽化线统一绘制 */
+#app :is(.g-editor, .git-commit-foot, .mem-editor) {
+  border-top: 0 !important;
+  border-bottom: 0 !important;
+}
+/* 弹出菜单与文件树中的独立横隔线、直边顶栏底部分隔线同步羽化细线 */
+#app :is(.menu .sep, .side-menu .sep, .bar-dropdown .sep, .rv-menu .sep, .root-sep, .composer-attachments) {
+  border-color: transparent !important;
+}
+#app :is(.menu .sep, .side-menu .sep, .bar-dropdown .sep, .rv-menu .sep, .root-sep, .rv-menu-sep, .gx-rail-sep, .menu-sep, .pk-sep) {
+  height: 1px;
+  background: var(--divider-fade) !important;
+}
+#app :is(
+  .rp-preview-head, .att-head, .and-wrap .bar, .web-bar, .web-toolbar,
+  .settings-head, .modal-head, .composer-attachments, .todo-dock,
+  .md-codehead, .gx-results-head, .git-missing-note, .rp-note, .lg-row, .term-head,
+  .plugin-float-bar
+) {
+  border-bottom: 1px solid transparent !important;
+  border-image: var(--divider-fade) 1 !important;
+  border-image-slice: 0 0 1 0 !important;
+}
+#app :is(
+  .ctx-card-foot, .micro-foot, .content .md-toolcall pre, .content .md-hr,
+  .select-bar, .gx-card-sec, .gx-card-actions, .cache-row, .af-prev,
+  .rv-diffwrap, .host-plugin-err, .folded,
+  .s-detail, .term-panel, .term-in
+) {
+  border-top: 1px solid transparent !important;
+  border-image: var(--divider-fade) 1 !important;
+  border-image-slice: 1 0 0 0 !important;
+}
+#app :is(
+  .subagent-item + .subagent-item,
+  .computer-log-item + .computer-log-item,
+  .gx-kv-row + .gx-kv-row,
+  .f-row + .f-row,
+  .s-card + .s-card,
+  .s-kv + .s-kv,
+  .cp-row + .cp-row,
+  .g-notes-block,
+  .sep-top,
+  .g-error-block
+) {
+  position: relative;
+  border-top: 0 !important;
+}
+#app :is(
+  .subagent-item + .subagent-item,
+  .computer-log-item + .computer-log-item,
+  .gx-kv-row + .gx-kv-row,
+  .f-row + .f-row,
+  .s-card + .s-card,
+  .s-kv + .s-kv,
+  .cp-row + .cp-row,
+  .g-notes-block,
+  .sep-top,
+  .g-error-block
+)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  background: var(--divider-fade);
+  pointer-events: none;
+}
+/* 设置行内按钮统一调扁（与下拉框/开关同高），行高整齐一致 */
+#app .settings-modal :is(.g-item, .data-row, .mem-head, .about-row, .plug-row) .btn:not(.btn-plus) {
+  padding: 5px 12px;
+  font-size: 12px;
+  border-radius: 8px;
+  line-height: 1.3;
+}
+#app .settings-modal :is(.g-item, .plug-row) {
+  min-height: 46px;
+  box-sizing: border-box;
+}
+/* 条目本身不再各带一圈卡片边框与内阴影，只保留块内羽化分隔线 */
+#app .settings-modal :is(.list-box, .g-box, .sched-groups, .model-list) :is(.plug-row, .sched-card, .s-card, .model-card, .mcp-card) {
   border: 0 !important;
   border-radius: 0 !important;
   margin: 0 !important;
-  background: transparent;
+  background: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
 }
 .plug-row {
   display: flex;
@@ -621,19 +1243,21 @@ select option:checked {
   line-height: 1;
   padding: 4px 9px;
   border-radius: 999px;
-  border: 1px dashed var(--g4);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: transparent;
   color: var(--g5);
   white-space: nowrap;
 }
+[data-theme='dark'] .plug-chip {
+  border-color: rgba(255, 255, 255, 0.12);
+}
 .plug-chip.warn {
   color: var(--tint-orange-fg);
-  border-color: currentColor;
-  border-style: solid;
+  border-color: color-mix(in srgb, var(--tint-orange-fg) 42%, transparent);
 }
 .plug-chip.ok {
   color: var(--tint-green-fg);
-  border-color: currentColor;
-  border-style: solid;
+  border-color: color-mix(in srgb, var(--tint-green-fg) 42%, transparent);
 }
 .plug-sub {
   font-size: 12px;
@@ -653,37 +1277,159 @@ select option:checked {
 .switch {
   flex: none;
   position: relative;
-  width: 36px;
-  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  width: 40px;
+  height: 22px;
   border-radius: 999px;
-  /* 2026-12-05 用户：关闭态只剩一个白点，胶囊看不见。关态改成透明底+灰描边+灰圆点，
-     开态仍是实底+白点；描边用 border-box 不改变外形尺寸。 */
-  border: 1px solid transparent;
+  /* 2026-12-09 方案 A：玻璃蓝发光胶囊，与发送键（ComposerBar .send-btn）同族设计。 */
+  border: 1px solid rgba(47, 95, 208, 0.22);
   box-sizing: border-box;
-  background: transparent;
+  background: linear-gradient(180deg, rgba(47, 95, 208, 0.08), rgba(47, 95, 208, 0.03));
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.10);
   cursor: pointer;
   padding: 0;
-  transition: background 0.15s, border-color 0.15s;
+  user-select: none;
+  transition: background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
 }
-.switch:not(.on) {
-  border-color: var(--g5);
+.switch:focus-visible {
+  outline: 2px solid rgba(47, 95, 208, 0.55);
+  outline-offset: 2px;
+}
+.switch:hover:not(.on):not(:disabled) {
+  border-color: rgba(47, 95, 208, 0.36);
+  background: linear-gradient(180deg, rgba(47, 95, 208, 0.13), rgba(47, 95, 208, 0.05));
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  width: 1.5px;
+  height: 6px;
+  border-radius: 1px;
+  background: rgba(36, 86, 200, 0.65);
+  transform: translateY(-50%) scaleY(0.4);
+  opacity: 0;
+  transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  border: 1.25px solid rgba(47, 95, 208, 0.30);
+  transform: translateY(-50%);
+  opacity: 1;
+  transition: opacity 0.18s ease;
+}
+.switch.on::before {
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1);
+}
+.switch.on::after {
+  opacity: 0;
 }
 .switch .knob {
   position: absolute;
-  top: 2px;
+  top: 50%;
   left: 2px;
   width: 16px;
   height: 16px;
-  border-radius: 50%;
-  background: var(--g5);
-  transition: left 0.15s, background 0.15s;
+  border-radius: 999px;
+  transform: translateY(-50%);
+  background: linear-gradient(180deg, #ffffff 0%, #edf2fa 100%);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 1px 3px rgba(15, 23, 42, 0.24);
+  transition:
+    left 0.26s cubic-bezier(0.34, 1.38, 0.64, 1),
+    width 0.15s ease,
+    background 0.22s ease,
+    box-shadow 0.22s ease,
+    transform 0.16s ease;
+}
+.switch:hover:not(:disabled) .knob {
+  transform: translateY(-50%) scale(1.05);
+}
+.switch:active:not(:disabled) .knob {
+  width: 21px;
 }
 .switch.on {
-  background: var(--brand);
+  border-color: rgba(74, 114, 196, 0.42);
+  background: linear-gradient(180deg, rgba(74, 114, 196, 0.18), rgba(74, 114, 196, 0.08));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    0 4px 12px -4px rgba(74, 114, 196, 0.32);
+}
+.switch.on:hover:not(:disabled) {
+  border-color: rgba(74, 114, 196, 0.56);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.86),
+    0 6px 16px -4px rgba(74, 114, 196, 0.40);
 }
 .switch.on .knob {
-  left: 18px;
-  background: #fff;
+  left: 20px;
+  background: linear-gradient(180deg, #6288d8 0%, #4468b8 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.40),
+    0 1px 4px rgba(68, 104, 184, 0.36);
+}
+.switch.on:active:not(:disabled) .knob {
+  left: 15px;
+  width: 21px;
+}
+.switch:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+[data-theme='dark'] .switch {
+  border-color: rgba(143, 183, 255, 0.18);
+  background: linear-gradient(180deg, rgba(143, 183, 255, 0.07), rgba(143, 183, 255, 0.02));
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.42);
+}
+[data-theme='dark'] .switch:focus-visible {
+  outline-color: rgba(143, 183, 255, 0.72);
+}
+[data-theme='dark'] .switch:hover:not(.on):not(:disabled) {
+  border-color: rgba(143, 183, 255, 0.32);
+  background: linear-gradient(180deg, rgba(143, 183, 255, 0.12), rgba(143, 183, 255, 0.04));
+}
+[data-theme='dark'] .switch::before {
+  background: rgba(196, 220, 255, 0.74);
+}
+[data-theme='dark'] .switch::after {
+  border-color: rgba(143, 183, 255, 0.30);
+}
+[data-theme='dark'] .switch .knob {
+  background: linear-gradient(180deg, #9ea8b8 0%, #7a8596 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 1px 3px rgba(0, 0, 0, 0.45);
+}
+[data-theme='dark'] .switch.on {
+  border-color: rgba(143, 183, 255, 0.56);
+  background: linear-gradient(180deg, rgba(143, 183, 255, 0.30), rgba(143, 183, 255, 0.13));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 0 14px -2px rgba(86, 140, 255, 0.58);
+}
+[data-theme='dark'] .switch.on:hover:not(:disabled) {
+  border-color: rgba(143, 183, 255, 0.74);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 0 18px -2px rgba(86, 140, 255, 0.72);
+}
+[data-theme='dark'] .switch.on .knob {
+  background: linear-gradient(180deg, #ffffff 0%, #dce8ff 100%);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 1px 4px rgba(10, 28, 68, 0.55),
+    0 0 8px rgba(143, 183, 255, 0.45);
 }
 
 /* —— 代码块语法高亮 token（md.js highlightCode 生成；2026-10-31 UI 改版）—— */
@@ -714,42 +1460,307 @@ select option:checked {
 [data-theme='light'] .tk-warn { color: #8a6d1a; }
 [data-theme='light'] .tk-err-hl { color: #b3261e; }
 
-/* 2026-12-04 用户：发送/中断键改浅（轻填充+描边），撤销 12-03 的「实底跟 --brand」强制 */
-[data-theme='dark'] .switch.on .knob { background: #1a1a1a; }
-
-/* 2026-12-03 用户：浅色下控件/菜单/卡片的描边要黑色、细一档；分隔线不在此列 */
-[data-theme='light'] :is(
-  .btn, .field input, .field select, .field textarea, .chip,
-  .csel, .csel-menu, .pk-menu, .bar-dropdown, .side-menu, .rp-add-menu, .web-menu, .rv-menu,
-  .g-threshold input, .g-box,
-  .model-card, .rename-input, .mf-input, .foot-btn, .folders-row,
-  .ws-current, .ws-chip, .theme-opt,
-  .cfg-del, .plug-row, .path-input, .url-row, .exp-badge, .list-box
+/* 2026-12-09 方向一：全站输入/下拉/卡片/浮层/页签统一 C4 通透液态玻璃材质（零模糊、零实底，浅色保持硬朗黑边框；
+   排除：所有图标按钮、底栏模型/思考胶囊 .pill、内嵌行 .url-row、外框内无框子输入 .mf-input） */
+[data-theme='light'] #app :where(
+  .field input:not([type='checkbox']):not([type='radio']):not([type='range']):not(:focus), .field select:not(:focus), .field textarea:not(:focus),
+  .csel, .rename-input, .mf-box, .g-threshold input, .path-input, .path-ctl,
+  .inp, .ta, .mem-code, .commit-msg, .ask-other-in, .code.readonly, .pm-modal textarea,
+  input[type='date'], input[type='time'],
+  .m-id-input, .cp-num, .pk-manual input, .price-edit input, .web-address,
+  .micro-hex, .micro-row input[type='number'],
+  .ctx-search-box, .ability-search-box, .side-search, .search, .gx-search input, .agents-editor,
+  .g-box, .model-card, .mcp-card, .ctx-card, .ctx-file-list, .ability-list, .model-list,
+  .folders-row, .ws-current, .ws-chip, .theme-opt, .plug-row, .exp-badge, .list-box,
+  .stats-box, .git-box, .s-card, .approval-box, .cleanup-list, .subagent-list, .computer-log,
+  .af-list, .trace-list, .rp-open-list, .box, .list, .att-zoom, .rp-zoom, .att-chip, .chip-pill, .tool-ico, .guided-chip, .steer-line-badge, .msg-att-file, .ask-opt:not(.sel), .process, .md-codeblock, .md-toolcall, .tool-detail, .tool-pre,
+  .error-bubble, .rv-warn, .mem-conflict, .sdk-err, .web-loading,
+  .gx-results, .gx-card, .gx-rail,
+  .think-states, .seg, .rp-tab, .web-tab, .jump-bottom, .think-jump, .tool-jump, .image-modal-close
 ) {
-  border-color: var(--settings-nav-line) !important;
   border-width: 1px !important;
+  border-style: solid !important;
+  border-color: rgba(0, 0, 0, 0.23) !important;
+  border-top-color: rgba(0, 0, 0, 0.24) !important;
+  border-bottom-color: rgba(0, 0, 0, 0.24) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.48) 0%, rgba(255, 255, 255, 0.20) 55%, rgba(0, 0, 0, 0.018) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.80),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.05),
+    0 2px 6px -2px rgba(0, 0, 0, 0.10);
 }
-/* 2026-12-03 深色下同口径：控件/菜单/卡片描边也收成 1px（不再 1.5px 显粗） */
-[data-theme='dark'] :is(
-  .btn, .field input, .field select, .field textarea, .chip,
-  .csel, .csel-menu, .pk-menu, .bar-dropdown, .side-menu, .rp-add-menu, .web-menu, .rv-menu,
-  .g-threshold input, .g-box,
-  .model-card, .rename-input, .mf-input, .foot-btn, .folders-row,
-  .ws-current, .ws-chip, .theme-opt,
-  .cfg-del, .plug-row, .path-input, .url-row, .exp-badge, .list-box
+[data-theme='dark'] #app :where(
+  .field input:not([type='checkbox']):not([type='radio']):not([type='range']):not(:focus), .field select:not(:focus), .field textarea:not(:focus),
+  .csel, .rename-input, .mf-box, .g-threshold input, .path-input, .path-ctl,
+  .inp, .ta, .mem-code, .commit-msg, .ask-other-in, .code.readonly, .pm-modal textarea,
+  input[type='date'], input[type='time'],
+  .m-id-input, .cp-num, .pk-manual input, .price-edit input, .web-address,
+  .micro-hex, .micro-row input[type='number'],
+  .ctx-search-box, .ability-search-box, .side-search, .search, .gx-search input, .agents-editor,
+  .g-box, .model-card, .mcp-card, .ctx-card, .ctx-file-list, .ability-list, .model-list,
+  .folders-row, .ws-current, .ws-chip, .theme-opt, .plug-row, .exp-badge, .list-box,
+  .stats-box, .git-box, .s-card, .approval-box, .cleanup-list, .subagent-list, .computer-log,
+  .af-list, .trace-list, .rp-open-list, .box, .list, .att-zoom, .rp-zoom, .att-chip, .chip-pill, .tool-ico, .guided-chip, .steer-line-badge, .msg-att-file, .ask-opt:not(.sel), .process, .md-codeblock, .md-toolcall, .tool-detail, .tool-pre,
+  .error-bubble, .rv-warn, .mem-conflict, .sdk-err, .web-loading,
+  .gx-results, .gx-card, .gx-rail,
+  .think-states, .seg, .rp-tab, .web-tab, .jump-bottom, .think-jump, .tool-jump, .image-modal-close
 ) {
+  border-width: 1px !important;
+  border-style: solid !important;
+  border-color: rgba(255, 255, 255, 0.15) !important;
+  border-top-color: rgba(255, 255, 255, 0.18) !important;
+  border-bottom-color: rgba(255, 255, 255, 0.14) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.042) 0%, rgba(255, 255, 255, 0.018) 55%, rgba(140, 180, 255, 0.024) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.13),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.07),
+    0 2px 7px -2px rgba(0, 0, 0, 0.32);
+}
+[data-theme='light'] #app :is(.field input:not([type='checkbox']):not([type='radio']):not([type='range']):focus, .field select:focus, .field textarea:focus, .inp:focus, .ta:focus, .mem-code:focus, .commit-msg:focus, .pm-modal textarea:focus, .m-id-input:focus, .cp-num:focus, .ctx-search-box:focus-within, .ability-search-box:focus-within, .mf-box:focus-within, .side-search:focus, .web-address:focus) {
+  border-color: rgba(0, 0, 0, 0.48) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.80), 0 0 0 2px rgba(37, 99, 235, 0.10);
+}
+[data-theme='dark'] #app :is(.field input:not([type='checkbox']):not([type='radio']):not([type='range']):focus, .field select:focus, .field textarea:focus, .inp:focus, .ta:focus, .mem-code:focus, .commit-msg:focus, .pm-modal textarea:focus, .m-id-input:focus, .cp-num:focus, .ctx-search-box:focus-within, .ability-search-box:focus-within, .mf-box:focus-within, .side-search:focus, .web-address:focus) {
+  border-color: rgba(168, 202, 255, 0.45) !important;
+  box-shadow: inset 0 1px 0 rgba(200, 224, 255, 0.24), 0 0 10px -3px rgba(122, 166, 255, 0.28);
+}
+/* 弹窗/浮层/弹出菜单只保留对称描边与投影，不加 background-image 渐变层（避免上下渐隐不明显，且确保微调直接调节 background-color 透明度） */
+[data-theme='light'] #app :is(
+  .modal, .pm-modal, .ext-popup, .plugin-float, .micro-panel, .toast,
+  .csel-menu, .pk-menu, .bar-dropdown, .side-menu, .rp-add-menu, .web-menu, .rv-menu, .menu, .web-dialog
+) {
+  border-width: 1px !important;
+  border-style: solid !important;
+  border-color: rgba(0, 0, 0, 0.23) !important;
+  border-top-color: rgba(0, 0, 0, 0.24) !important;
+  border-bottom-color: rgba(0, 0, 0, 0.24) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.80),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.05),
+    0 2px 6px -2px rgba(0, 0, 0, 0.10);
+}
+[data-theme='dark'] #app :is(
+  .modal, .pm-modal, .ext-popup, .plugin-float, .micro-panel, .toast,
+  .csel-menu, .pk-menu, .bar-dropdown, .side-menu, .rp-add-menu, .web-menu, .rv-menu, .menu, .web-dialog
+) {
+  border-width: 1px !important;
+  border-style: solid !important;
+  border-color: rgba(255, 255, 255, 0.15) !important;
+  border-top-color: rgba(255, 255, 255, 0.18) !important;
+  border-bottom-color: rgba(255, 255, 255, 0.14) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.13),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.07),
+    0 2px 7px -2px rgba(0, 0, 0, 0.32);
+}
+/* 主输入框（保留原有 3px 描边宽度）与左侧边栏（保留透底与右分隔线）同步 C4 液态玻璃质感 */
+[data-theme='light'] #app .composer {
+  border-color: rgba(0, 0, 0, 0.22);
+  border-top-color: rgba(0, 0, 0, 0.19);
+  border-bottom-color: rgba(0, 0, 0, 0.28);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.48) 0%, rgba(255, 255, 255, 0.20) 55%, rgba(0, 0, 0, 0.018) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.84), inset 0 -1px 0 rgba(0, 0, 0, 0.05), 0 2px 6px -2px rgba(0, 0, 0, 0.10);
+}
+[data-theme='dark'] #app .composer {
+  border-color: rgba(255, 255, 255, 0.14);
+  border-top-color: rgba(255, 255, 255, 0.20);
+  border-bottom-color: rgba(255, 255, 255, 0.11);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.038) 0%, rgba(255, 255, 255, 0.018) 55%, rgba(140, 180, 255, 0.022) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13), inset 0 -1px 0 rgba(255, 255, 255, 0.06), 0 2px 7px -2px rgba(0, 0, 0, 0.32);
+}
+[data-theme='light'] #app .sidebar {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0.12) 55%, rgba(0, 0, 0, 0.015) 100%);
+  box-shadow: inset -1px 0 0 rgba(0, 0, 0, 0.04);
+}
+[data-theme='dark'] #app .sidebar {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, rgba(255, 255, 255, 0.012) 55%, rgba(140, 180, 255, 0.018) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+/* 用户消息气泡独立对称玻璃规则（避免被上方 :is(...) 的高权重覆盖），上下描边清晰均衡 */
+[data-theme='light'] #app .user-bubble {
+  border-width: 1px !important;
+  border-style: solid !important;
+  border-color: rgba(0, 0, 0, 0.24) !important;
+  border-top-color: rgba(0, 0, 0, 0.26) !important;
+  border-bottom-color: rgba(0, 0, 0, 0.24) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.48) 0%, rgba(255, 255, 255, 0.20) 55%, rgba(0, 0, 0, 0.018) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.04),
+    0 2px 6px -2px rgba(0, 0, 0, 0.09);
+}
+[data-theme='dark'] #app .user-bubble {
+  border-width: 1px !important;
+  border-style: solid !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  border-top-color: rgba(255, 255, 255, 0.19) !important;
+  border-bottom-color: rgba(255, 255, 255, 0.15) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.042) 0%, rgba(255, 255, 255, 0.018) 55%, rgba(140, 180, 255, 0.024) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.13),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.07),
+    0 2px 7px -2px rgba(0, 0, 0, 0.32);
+}
+/* 错误/警告类对称玻璃卡片保留语义描边色调 */
+[data-theme='light'] #app .error-bubble {
+  border-color: rgba(185, 38, 30, 0.38) !important;
+}
+[data-theme='dark'] #app .error-bubble {
+  border-color: rgba(255, 130, 122, 0.34) !important;
+}
+[data-theme='light'] #app :is(.rv-warn, .mem-conflict) {
+  border-color: rgba(194, 110, 18, 0.42) !important;
+}
+[data-theme='dark'] #app :is(.rv-warn, .mem-conflict) {
+  border-color: rgba(242, 178, 86, 0.36) !important;
+}
+/* 回到底部三处浮动按钮（主对话/思考过程/工具参数）：保留 position:absolute 右侧定位，叠上 C4 液态玻璃质感与高帧率微放大 */
+#app :is(.jump-bottom, .think-jump, .tool-jump) {
+  will-change: transform;
+  transition: border-color 0.32s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.34s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s ease, transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+#app :is(.jump-bottom, .think-jump, .tool-jump):hover {
+  transform: scale(1.05);
+}
+#app :is(.jump-bottom, .think-jump, .tool-jump):active {
+  transform: scale(0.97);
+}
+/* 输入框附件条、子代理/电脑操作胶囊、引导条与 Ask 选项卡片：补齐与全站按钮同款的柔和悬浮缩放过渡 */
+#app :is(.att-chip, .chip-pill, .ask-opt) {
+  will-change: transform;
+  transition: border-color 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1), color 0.24s ease, transform 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+}
+#app :is(.att-chip, .chip-pill, .ask-opt):hover {
+  transform: scale(1.015);
+}
+#app :is(.att-chip, .chip-pill, .ask-opt):active {
+  transform: scale(0.985);
+}
+/* .g-box / .list-box / .git-box 内的多行编辑器（技能/MCP/定时任务/外观CSS/记忆/Git提交）：外层已有玻璃框，内层 textarea 不再叠第二层框与渐变 */
+#app :is(.g-box, .list-box, .git-box) :is(.ta, .code, .code.readonly, .mem-code, .commit-msg) {
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+[data-theme='light'] #app :is(.g-box, .list-box, .git-box):has(:is(.ta, .code, .mem-code, .commit-msg):focus) {
+  border-color: rgba(0, 0, 0, 0.45) !important;
+}
+[data-theme='dark'] #app :is(.g-box, .list-box, .git-box):has(:is(.ta, .code, .mem-code, .commit-msg):focus) {
+  border-color: rgba(168, 202, 255, 0.45) !important;
+}
+/* 图标删除按钮保持干净扁平描边 */
+[data-theme='light'] #app .cfg-del,
+[data-theme='dark'] #app .cfg-del {
   border-color: var(--settings-nav-line) !important;
   border-width: 1px !important;
 }
 
-/* 插件列表的只读徽章（内置/待审等）：默认描边也统一；warn/ok 保留语义色 */
-[data-theme='light'] .settings-modal :is(.plug-chip:not(.warn):not(.ok)) {
-  border-color: var(--settings-nav-line) !important;
-  border-width: 1px !important;
+/* —— 全局共享平移蓝标（分段切换 / 页签切换，零背景块、无边框分隔，顶部基准导轨线） —— */
+.glide-tabs {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 5px;
+  padding-bottom: 0;
+  overflow: visible !important;
 }
-[data-theme='dark'] .settings-modal :is(.plug-chip:not(.warn):not(.ok)) {
-  border-color: var(--settings-nav-line) !important;
-  border-width: 1px !important;
+.glide-tabs:not(.think-states):not(.seg) {
+  border: 0 !important;
+  border-radius: 0 !important;
+}
+.glide-tabs::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0.5px;
+  height: 1px;
+  background: rgba(0, 0, 0, 0.14);
+  pointer-events: none;
+}
+[data-theme='dark'] .glide-tabs::before {
+  background: rgba(255, 255, 255, 0.10);
+}
+.glide-tabs .glide-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 2px;
+  z-index: 2;
+  border-radius: 99px;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  background: linear-gradient(90deg, #8ab0f5 0%, #5680d4 52%, #4269ba 100%);
+}
+.glide-tabs .glide-bar::after,
+.glide-tabs-y .glide-bar::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.glide-tabs .glide-bar.dragging,
+.glide-tabs-y .glide-bar.dragging {
+  cursor: grabbing;
+  transition: none !important;
+}
+[data-theme='dark'] .glide-tabs .glide-bar {
+  background: linear-gradient(90deg, #60a5fa 0%, #2563eb 52%, #1d4ed8 100%);
+  box-shadow: 0 1px 6px rgba(37, 99, 235, 0.36);
+}
+.glide-tabs .glide-bar.ready {
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), width 0.22s ease, opacity 0.16s ease;
+}
+[data-theme='dark'] .glide-tabs .glide-bar {
+  background: #96beff;
+  box-shadow: 0 0 8px rgba(122, 166, 255, 0.85);
+}
+
+/* 竖排单选容器共享竖向平移蓝细标（如 Git 改动范围，带竖直基准导轨线） */
+.glide-tabs-y {
+  position: relative;
+}
+.glide-tabs-y::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 10px;
+  bottom: 10px;
+  width: 1px;
+  background: rgba(0, 0, 0, 0.14);
+  pointer-events: none;
+  z-index: 1;
+}
+[data-theme='dark'] .glide-tabs-y::before {
+  background: rgba(255, 255, 255, 0.10);
+}
+.glide-tabs-y .glide-bar {
+  position: absolute;
+  left: 5px;
+  top: 0;
+  width: 3px;
+  height: 16px;
+  border-radius: 99px;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  z-index: 2;
+  background: linear-gradient(180deg, #8ab0f5 0%, #5680d4 52%, #4269ba 100%);
+  box-shadow: 0 1px 6px rgba(74, 114, 196, 0.32);
+}
+.glide-tabs-y .glide-bar.ready {
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+}
+[data-theme='dark'] .glide-tabs-y .glide-bar {
+  left: 5.25px;
+  width: 2.5px;
+  height: 14px;
+  background: #96beff;
+  box-shadow: 0 0 8px rgba(122, 166, 255, 0.85);
 }
 
 /* 2026-12-04 用户微调生成后发来应用的规则：产物面板与「打开」行背景透明 */

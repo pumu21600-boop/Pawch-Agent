@@ -1349,7 +1349,7 @@ pub fn overview(ws: &Path, task_baseline: &str, task_end: &str) -> anyhow::Resul
     // 本任务改动：影子仓库相对任务起点检查点。**已提交的也留下**——提交只是
     // 状态变化（徽标从「未提交」变「已提交」），任务做过什么不该从清单里消失
     // （2026-12-02 用户确认；此前按 dirty 过滤，Agent 提交完任务卡变 0，看着像
-    // 改动丢了）。删除态暂不列，与前端既有口径一致。
+    // 改动丢了）。删除文件也如实计入，与未提交/累计两档保持同一口径。
     if !task_baseline.trim().is_empty() {
         // 任务已收尾（有结束快照）→ 两个快照树之间；跑动中/没有结束快照 → 起点到工作区
         let end = task_end.trim();
@@ -1363,7 +1363,7 @@ pub fn overview(ws: &Path, task_baseline: &str, task_end: &str) -> anyhow::Resul
             Ok(files) => {
                 let mut files: Vec<ChangedFile> = files
                     .into_iter()
-                    .filter(|f| f.status != 'D' && !stats_excluded(&f.path))
+                    .filter(|f| !stats_excluded(&f.path))
                     .collect();
                 if !range {
                     fill_untracked_adds(ws, &mut files, 2000);
@@ -1374,11 +1374,15 @@ pub fn overview(ws: &Path, task_baseline: &str, task_end: &str) -> anyhow::Resul
         }
     }
 
-    // 累计改动：已跟踪文件相对分叉点；未提交文件相对各自首见快照
+    // 累计改动：已跟踪文件相对分叉点（无上游时相对仓库根提交）；未提交文件相对各自首见快照
+    let mut diff_base = cum_base;
     match cumulative_files(ws) {
         Ok((base, mut files)) => {
             fill_untracked_adds(ws, &mut files, 2000);
             ov.cumulative = summary_of(&base, &files);
+            if !base.is_empty() {
+                diff_base = base;
+            }
         }
         Err(e) => warnings.push(format!("累计改动读取失败：{e}")),
     }
@@ -1393,7 +1397,7 @@ pub fn overview(ws: &Path, task_baseline: &str, task_end: &str) -> anyhow::Resul
         ov.uncommitted = summary_of("HEAD", &files);
     }
 
-    let (renames, binaries) = diff_kinds(ws, &cum_base);
+    let (renames, binaries) = diff_kinds(ws, &diff_base);
     ov.renames = renames;
     ov.binaries = binaries;
     let (stash, stash_paths) = stash_info(ws);
@@ -1432,6 +1436,19 @@ pub fn commit(ws: &Path, message: &str, files: &[String]) -> anyhow::Result<Stri
 /// （如用户自己已提交/未提交的改动）。只动影子仓库与工作区文件，不碰真仓库 HEAD。
 /// 返回被回滚的路径，并记一条 restore 日志（git 面板逐行「回滚」归属标签用）。
 pub fn restore(ws: &Path, id: &str) -> anyhow::Result<Vec<String>> {
+    restore_filtered(ws, id, None)
+}
+
+/// 只回滚单个工作区相对路径（git 面板逐文件撤销用）。路径必须工作区相对、不许 `..`。
+pub fn restore_file(ws: &Path, id: &str, path: &str) -> anyhow::Result<Vec<String>> {
+    let p = path.replace('\\', "/");
+    if p.is_empty() || p.starts_with('/') || p.split('/').any(|s| s == "..") {
+        bail!("非法路径: {path}");
+    }
+    restore_filtered(ws, id, Some(&p))
+}
+
+fn restore_filtered(ws: &Path, id: &str, only: Option<&str>) -> anyhow::Result<Vec<String>> {
     if !id.chars().all(|c| c.is_ascii_hexdigit()) || !(7..=40).contains(&id.len()) {
         bail!("非法检查点 id: {id}");
     }
@@ -1475,6 +1492,13 @@ pub fn restore(ws: &Path, id: &str) -> anyhow::Result<Vec<String>> {
                 None => continue,
             }
         };
+        // 单文件撤销：只处理这一条路径（rename 的旧/新路径都算命中）
+        if let Some(only) = only
+            && path != only
+            && renamed_from.as_deref() != Some(only)
+        {
+            continue;
+        }
         if status0 == 'A' {
             // 影子仓库在检查点后新增的文件：直接从工作区删掉
             let full = ws.join(&path);
@@ -1501,6 +1525,9 @@ pub fn restore(ws: &Path, id: &str) -> anyhow::Result<Vec<String>> {
     if touched == 0 {
         // 没有文件改动不是失败：这条消息之后可能只聊了天/只调了只读工具。
         // 回滚还要继续回滚对话状态，这里必须当成功的空操作。
+        if only.is_some() {
+            bail!("这个文件没有可撤销的改动");
+        }
         return Ok(Vec::new());
     }
     append_restore_log(ws, id, &restored);
@@ -2891,6 +2918,13 @@ mod tests {
             ov.untracked_paths.iter().any(|p| p == "new-untracked.txt"),
             "真仓库未跟踪集合要有新文件（默认不勾提交）: {ov:?}"
         );
+
+        // 任务中删除已跟踪文件：本任务改动也要如实计入删除行数（与未提交改动一致）
+        let cp2 = checkpoint(w, "删文件前", "s-ov").unwrap().expect("删文件前");
+        std::fs::remove_file(w.join("tracked.txt")).unwrap();
+        let ov2 = overview(w, &cp2.id, "").unwrap();
+        assert_eq!(ov2.task.files, 2, "未跟踪 1 个 + 被删 1 个应共同计入: {ov2:?}");
+        assert_eq!(ov2.task.dels, 3, "tracked.txt 被删 3 行应如实计入: {ov2:?}");
     }
 
     /// git 统计排除清单（2026-12-02 用户提供）：二进制/媒体、文档、编译产物、

@@ -26,7 +26,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -47,8 +47,20 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
  --remote-debugging-port=9223 --remote-debugging-address=127.0.0.1";
 /// 服务端 webview 控制通道（pawch-agent.exe 监听，壳来连）
 const CTL_ADDR: (&str, u16) = ("127.0.0.1", 9225);
-/// child webview 弹窗防护：window.open 直接掐掉（on_new_window 再兜一层）
-const POPUP_GUARD_JS: &str = "window.open = function () { return null; };";
+/// child webview 弹窗防护：阻止独立弹窗，但允许 http(s) 外链在当前标签页内跳转
+const POPUP_GUARD_JS: &str = r#"(function () {
+  window.open = function (u) {
+    try {
+      if (u && typeof u === 'string' && u !== 'about:blank') {
+        var resolved = new URL(u, location.href);
+        if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
+          location.href = resolved.href;
+        }
+      }
+    } catch (_) {}
+    return null;
+  };
+})();"#;
 /// 网页面板帧率封顶 60fps（2026-11-09）：child webview 默认跟着显示器刷新率跑，
 /// 120Hz 屏上一个 three.js 动画实测 125fps，渲染开销翻倍。把 rAF 封在 60fps——
 /// 普通网页无感，动画/游戏类降到 60 帧，CPU 省近一半。只注入网页面板的 webview，
@@ -201,7 +213,8 @@ const WIN_CTRL_JS: &str = r#"(function () {
       hide: function () { return inv('win_hide', {}); },
       startResize: function (dir) { return inv('win_start_resize', { dir: dir }); },
       isMaximized: function () { return inv('win_is_maximized', {}); },
-      openExternal: function (url) { return inv('open_external', { url: url }); }
+      openExternal: function (url) { return inv('open_external', { url: url }); },
+      setWebRect: function (label, x, y, w, h) { return inv('set_web_rect', { label: label, x: x, y: y, w: w, h: h }); }
     };
     window.dispatchEvent(new Event('agentwinready'));
   } catch (e) {}
@@ -259,6 +272,21 @@ fn open_external(url: String) {
 }
 
 /// 无边框窗边缘拉伸（Windows 没有原生 resize 边框，边缘热区按下时从这里起拖）。
+#[tauri::command]
+fn set_web_rect(host: tauri::State<'_, WebviewHost>, label: String, x: f64, y: f64, w: f64, h: f64) {
+    let offscreen = x == -4000.0 && y == -4000.0;
+    if label.is_empty() || !(w >= 200.0 && h >= 200.0 && (offscreen || (x >= 0.0 && y >= 0.0))) {
+        return;
+    }
+    if let Some(wv) = host.get(&label) {
+        let rect = tauri::Rect {
+            position: LogicalPosition::new(x, y).into(),
+            size: LogicalSize::new(w, h).into(),
+        };
+        let _ = wv.set_bounds(rect);
+    }
+}
+
 #[tauri::command]
 fn win_start_resize(win: tauri::Window, dir: String) {
     use ResizeDirection::*;
@@ -424,6 +452,67 @@ fn install_logger() {
 /// 返回的句柄必须保活到进程结束（handle 关掉互斥体就没了）。
 /// 主窗口句柄（setup 时登记）：托盘与「第二个壳」路径靠它把已有窗口顶到前面。
 static APP_HANDLE: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+/// 主界面 WebView 的容器 HWND（setup 时登记，永不清理）。
+static MAIN_WEBVIEW_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// 枚举主窗口下所有直接的 `WRY_WEBVIEW` 子窗口句柄。
+fn list_wry_webview_children(main_hwnd: isize) -> Vec<isize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, GetParent};
+    struct Ctx {
+        parent: isize,
+        out: Vec<isize>,
+    }
+    unsafe extern "system" fn cb(hwnd: isize, lparam: isize) -> i32 {
+        let ctx = &mut *(lparam as *mut Ctx);
+        if GetParent(hwnd) != ctx.parent {
+            return 1;
+        }
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+        if n > 0 && String::from_utf16_lossy(&cls[..n as usize]) == "WRY_WEBVIEW" {
+            ctx.out.push(hwnd);
+        }
+        1
+    }
+    let mut ctx = Ctx { parent: main_hwnd, out: Vec::new() };
+    unsafe {
+        EnumChildWindows(main_hwnd, Some(cb), &mut ctx as *mut Ctx as isize);
+    }
+    ctx.out
+}
+
+/// 清理残留的空 `WRY_WEBVIEW` 容器 HWND（必须在主线程调用）。
+///
+/// 根因（2026-12-10 真机尸检）：wry `new_in_hwnd` 先建 `WS_VISIBLE | HWND_TOP` 的
+/// `WRY_WEBVIEW` 容器子窗（`hbrBackground = NULL`，肉眼完全不可见），再建 WebView2
+/// controller；若后续任一步失败（例如主窗最小化时 `MoveFocus` 报 `0x80070057`），
+/// wry 直接 `?` 返回而未 `DestroyWindow(hwnd)`，留下透明置顶的死容器窗拦截主界面
+/// 点击，导致「界面大部分按钮点不了」。正常存活的 WebView2 容器必有子窗
+/// (`Chrome_WidgetWin_0`)；无子窗且非主界面容器的即死残留，直接销毁。
+fn cleanup_orphan_webview_hwnds_on_main(main_hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, GW_CHILD, GetWindow};
+    let main_wv = MAIN_WEBVIEW_HWND.load(Ordering::Relaxed);
+    for child in list_wry_webview_children(main_hwnd) {
+        if child == main_wv {
+            continue;
+        }
+        let has_inner = unsafe { GetWindow(child, GW_CHILD) } != 0;
+        if !has_inner {
+            let ok = unsafe { DestroyWindow(child) } != 0;
+            slog(&format!("cleanup_orphan_webview: hwnd={child} destroyed={ok}"));
+        }
+    }
+}
+
+/// 投递到主线程执行空容器清理（FIFO 排在已投递的 `CreateWebview` 之后）。
+fn schedule_orphan_cleanup(app: &tauri::AppHandle) {
+    let Some(win) = app.get_window("main") else { return };
+    let Ok(hwnd) = win.hwnd() else { return };
+    let main_hwnd = hwnd.0 as isize;
+    let _ = app.run_on_main_thread(move || {
+        cleanup_orphan_webview_hwnds_on_main(main_hwnd);
+    });
+}
 
 /// 显示并聚焦主窗口（托盘左键/菜单「打开主窗口」与「第二个壳敲守卫端口」共用）。
 fn show_main_window() {
@@ -893,12 +982,28 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
                 slog(&format!("create 失败：URL 解析不了 {url}"));
                 return;
             };
+            let app_nw = app.clone();
             let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
                 .additional_browser_args(BROWSER_ARGS)
-                .initialization_script(POPUP_GUARD_JS)
+                // 禁止建页时自动 MoveFocus：主窗最小化/隐藏/失焦时 WebView2 的
+                // MoveFocus(PROGRAMMATIC) 会报 0x80070057 (E_INVALIDARG) 导致建页失败
+                // 并泄漏透明置顶的 WRY_WEBVIEW 容器 HWND 吞掉主界面点击（2026-12-10 根因）。
+                .focused(false)
                 .initialization_script(RAF_LIMIT_JS)
                 .initialization_script(SCROLLBAR_THEME_JS)
-                .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny);
+                .on_new_window(move |url, _features| {
+                    if matches!(url.scheme(), "http" | "https") {
+                        if let Some(main_wv) = app_nw.get_webview("main") {
+                            if let Ok(json_url) = serde_json::to_string(url.as_str()) {
+                                let js = format!(
+                                    "window.__pawchOpenWebTab && window.__pawchOpenWebTab({json_url})"
+                                );
+                                let _ = main_wv.eval(&js);
+                            }
+                        }
+                    }
+                    tauri::webview::NewWindowResponse::Deny
+                });
             // 空白页（about:blank/未落地的页面）画布色跟主题走，别让系统深色把
             // 浅色主题的网页面板衬出一块黑
             let bg = op_bg(op);
@@ -913,7 +1018,10 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
                     if c.0 > 128 { tauri::Theme::Light } else { tauri::Theme::Dark };
                 let _ = win.set_theme(Some(theme));
             }
-            match win.add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h)) {
+            // 初始不可见时强制建到屏幕外：wry 建容器默认带 WS_VISIBLE，随后 hide() 才隐藏；
+            // 屏幕外创建既不闪白块，也确保即便创建异常也不会压到主界面上。
+            let (init_x, init_y) = if visible { (x, y) } else { (-4000.0, -4000.0) };
+            match win.add_child(builder, LogicalPosition::new(init_x, init_y), LogicalSize::new(w, h)) {
                 Ok(wv) => {
                     if !visible {
                         let _ = wv.hide();
@@ -926,6 +1034,8 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
                 }
                 Err(e) => slog(&format!("create {label} 失败: {e}")),
             }
+            // FIFO 排在 CreateWebview 之后：若 WebView2 建页内部报错，立刻回收 wry 泄漏的空容器 HWND
+            schedule_orphan_cleanup(app);
         }
         "reset" => {
             // 服务端会话重建：清掉全部残留 child webview（上一个会话的，不清会常驻泄漏）
@@ -940,19 +1050,24 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
                 }
             }
             slog(&format!("reset：关了 {n} 个残留 webview"));
+            schedule_orphan_cleanup(app);
         }
         "close" => {
             if let Some(wv) = host.remove(&label) {
                 let _ = wv.close();
                 slog(&format!("close {label}"));
             }
+            schedule_orphan_cleanup(app);
         }
         "rect" => {
             let (x, y) = (op_f64(op, "x", 0.0), op_f64(op, "y", 0.0));
             let (w, h) = op_size(op);
             if let Some(wv) = host.get(&label) {
-                let _ = wv.set_position(LogicalPosition::new(x, y));
-                let _ = wv.set_size(LogicalSize::new(w, h));
+                let rect = tauri::Rect {
+                    position: LogicalPosition::new(x, y).into(),
+                    size: LogicalSize::new(w, h).into(),
+                };
+                let _ = wv.set_bounds(rect);
                 slog(&format!("rect {label} {x},{y} {w}x{h}"));
             }
         }
@@ -1010,6 +1125,7 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
             let builder = WebviewBuilder::new(MENU_LABEL, WebviewUrl::External(parsed))
                 .additional_browser_args(BROWSER_ARGS)
                 .transparent(true)
+                .focused(false)
                 .initialization_script(POPUP_GUARD_JS)
                 .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny);
             match win.add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(w, h)) {
@@ -1020,12 +1136,14 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
                 }
                 Err(e) => slog(&format!("menu {MENU_LABEL} 失败: {e}")),
             }
+            schedule_orphan_cleanup(app);
         }
         "menu_close" => {
             if let Some(wv) = host.remove(MENU_LABEL) {
                 let _ = wv.close();
                 slog(&format!("menu_close {MENU_LABEL}"));
             }
+            schedule_orphan_cleanup(app);
         }
         "hello" => {}
         other => slog(&format!("未知指令: {other}")),
@@ -1160,7 +1278,8 @@ fn main() {
             win_hide,
             win_start_resize,
             win_is_maximized,
-            open_external
+            open_external,
+            set_web_rect
         ])
         .setup(|app| {
             // 先登记句柄：守卫线程收到「第二个壳」的连接时要用它把窗口顶出来
@@ -1188,6 +1307,10 @@ fn main() {
                 // main_window_on_screen 注释）。
                 if let Ok(hwnd) = win.hwnd() {
                     let main = hwnd.0 as isize;
+                    // 登记主界面 WebView 的容器 HWND（此时仅有主界面一个 WRY_WEBVIEW 子窗）
+                    if let Some(&main_wv) = list_wry_webview_children(main).first() {
+                        MAIN_WEBVIEW_HWND.store(main_wv, Ordering::Relaxed);
+                    }
                     // 启动即置前：没有这一步，从终端/explorer 拉起的壳会被全屏编辑器
                     // 压在后面，用户以为没打开。延迟再补一次，盖过 Tauri 首帧后的
                     // 焦点回落。
@@ -1196,6 +1319,7 @@ fn main() {
                         thread::sleep(Duration::from_millis(400));
                         force_foreground(main);
                     });
+                    let vis_app = app.handle().clone();
                     std::thread::spawn(move || {
                         let mut last: Option<bool> = None;
                         loop {
@@ -1203,6 +1327,9 @@ fn main() {
                             if last != Some(visible) {
                                 last = Some(visible);
                                 notify_focus(visible);
+                                if visible {
+                                    schedule_orphan_cleanup(&vis_app);
+                                }
                             }
                             thread::sleep(Duration::from_millis(500));
                         }

@@ -18,6 +18,7 @@
   export let dialog = null; // 页面 JS 弹窗 { kind, message }
   export let native = false; // webNative：壳模式 + 本客户端是壳
   export let modalLive = false; // shellModalLive：弹窗让位态（面板改看帧流）
+  export let dragResizing = false; // 拖右面板宽度时：铺单帧静态快照，单合成器零延迟跟手
   export let showShot = false; // webShowShot：非空白页（渲染截图/帧流）
   export let shotT = 0; // 帧缓存穿透参数（根上递增）
   export let menuOpen = false; // 「⋯」菜单（仅无头模式的 HTML 下拉）
@@ -138,6 +139,15 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 14v5a2 2 0 0 1-2 2H6a2 2 0 0 1 2-2h5"/></svg>
           在默认浏览器中打开
         </button>
+        <div class="web-menu-sep"></div>
+        <button disabled={tabs.length <= 1 || !active} on:click={() => dispatch('menuaction', 'close-others')}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          关闭其他标签页
+        </button>
+        <button disabled={!tabs.length} on:click={() => dispatch('menuaction', 'close-all')}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6v14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6"/></svg>
+          关闭全部标签页
+        </button>
         <!-- 无头模式没有「开发者工具」项：面板里是截图流，没有可挂真 DevTools 的
              实体（服务端 /api/browser/devtools 对无头模式返回 opened:false 并引导
              「在默认浏览器中打开后按 F12」）。壳模式的「⋯」菜单是壳里浮层
@@ -183,6 +193,7 @@
       <img
         class="web-shot"
         class:busy={busy}
+        class:drag-snap={dragResizing}
         src={`/api/browser/frame?id=${encodeURIComponent(active.id)}&t=${shotT}&native=0`}
         alt="页面画面"
         draggable="false"
@@ -307,7 +318,7 @@
     flex: none;
     width: 22px;
     height: 22px;
-    border: 1px solid var(--g3);
+    border: none;
     border-radius: 7px;
     /* 2026-12-08 用户：加号不要实底块，和地址栏同一块玻璃 */
     background: transparent;
@@ -355,6 +366,15 @@
   }
   .web-menu button:hover {
     background: transparent;
+  }
+  .web-menu button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .web-menu-sep {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--settings-nav-line);
   }
   .web-menu svg {
     width: 14px;
@@ -455,6 +475,12 @@
     display: block;
     cursor: pointer;
     user-select: none;
+  }
+  .web-shot.drag-snap {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: left top;
   }
   /* 壳里 child webview 的占位区（原生 HWND 盖在这块上面，这里只是撑出尺寸） */
   .web-native {

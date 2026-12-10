@@ -51,19 +51,13 @@
 {:else if !files.length}
   <div class="rp-empty">{note || '本会话还没有产物。agent 改到过的工作区文件会列在这里。'}</div>
 {:else}
-  {#if backfilled}
-    <div class="rp-note">旧会话：按检查点回溯，可能不全</div>
-  {/if}
-  {#if overflow > 0}
-    <div class="rp-note">共 {files.length} 个产物，只显示最新 {shown.length} 个</div>
-  {/if}
   <div class="af-list">
     {#each shown as f (f.path)}
       <!-- 单击展开/收起内联预览，双击仍在预览标签中打开（右键菜单保留） -->
       <div class="af-row">
         <button
           class="af-head"
-          class:sel={f.path === selPath}
+          class:sel={expanded === f.path}
           title={f.path}
           on:click={() => toggle(f.path)}
           on:dblclick={() => dispatch('preview', f.path)}
@@ -117,6 +111,38 @@
     border-bottom: 1px solid var(--g2);
     margin-bottom: 4px;
   }
+  /* 提示行 + 刷新：刷新永远贴在提示文字最右 */
+  .af-bar {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    flex: none;
+  }
+  .af-notes {
+    flex: 1;
+    min-width: 0;
+  }
+  .af-refresh {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    margin-top: 1px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--g5);
+    cursor: pointer;
+  }
+  .af-refresh:hover {
+    color: var(--g7);
+  }
+  .af-refresh .refresh-glyph {
+    font-size: 14px;
+    line-height: 1;
+  }
   /* 产物列表：一个大框，文件之间用分隔线（和时间线/设置页同口径） */
   .af-list {
     border: 1.5px solid var(--g3);
@@ -157,9 +183,9 @@
     color: var(--g7);
   }
   .af-head.sel {
-    /* 选中只提亮文字，不铺背景 */
+    /* 选中只提亮文字，不铺背景；蓝色与侧栏/其它面板统一 */
     background: transparent;
-    color: var(--sel-fg);
+    color: var(--ref-fg);
     font-weight: 600;
   }
   .af-path {

@@ -13,6 +13,8 @@
   export let applySelStyle = () => {};
   export let wallpaper = '';
   export let wallpaperOpacity = 30;
+  export let wallpaperEnabled = true;
+  export let onToggleWallpaper = () => {};
   export let wallpaperMsg = '';
   export let onWallpaperPick = () => {};
   export let clearWallpaper = () => {};
@@ -60,12 +62,21 @@
         <div class="g-item">
           <span class="g-label">背景壁纸</span>
           <div class="wall-ctrl">
+            <button
+              class="switch"
+              class:on={wallpaperEnabled}
+              role="switch"
+              aria-checked={wallpaperEnabled}
+              aria-label="背景壁纸"
+              title={wallpaperEnabled ? '关闭壁纸（保留当前选择）' : '打开壁纸（使用上次选择）'}
+              on:click={() => onToggleWallpaper(!wallpaperEnabled)}
+            ><span class="knob"></span></button>
             {#if wallpaper}
-              <span class="wall-name">已设置</span>
-              <button class="btn" on:click={() => wallpaperInput && wallpaperInput.click()}>更换</button>
+              <span class="wall-name">{wallpaperEnabled ? '已设置' : '已关闭'}</span>
+              <button class="btn" disabled={!wallpaperEnabled} on:click={() => wallpaperInput && wallpaperInput.click()}>更换</button>
               <button class="btn" on:click={clearWallpaper}>清除</button>
             {:else}
-              <button class="btn" on:click={() => wallpaperInput && wallpaperInput.click()}>选择媒体</button>
+              <button class="btn primary" disabled={!wallpaperEnabled} on:click={() => wallpaperInput && wallpaperInput.click()}>选择媒体</button>
             {/if}
           </div>
         </div>
@@ -81,6 +92,7 @@
                 max="100"
                 value={wallpaperOpacity}
                 aria-label="壁纸不透明度"
+                disabled={!wallpaperEnabled}
                 on:input={(e) => setWallpaperOpacity(e.currentTarget.value)}
               />
             </div>
@@ -250,15 +262,21 @@
     right: 0;
     top: 6px;
     height: 4px;
-    border-radius: 2px;
-    background: var(--g3);
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.13);
     overflow: hidden;
+  }
+  :global([data-theme='dark']) .slider .track {
+    background: rgba(255, 255, 255, 0.11);
   }
   .slider .fill {
     height: 100%;
     width: calc(var(--p) * 100%);
-    border-radius: 2px;
-    background: var(--g5);
+    border-radius: 999px;
+    background: rgba(47, 95, 208, 0.72);
+  }
+  :global([data-theme='dark']) .slider .fill {
+    background: rgba(143, 183, 255, 0.74);
   }
   .slider .thumb {
     position: absolute;
@@ -267,8 +285,22 @@
     width: 14px;
     height: 14px;
     border-radius: 50%;
-    background: var(--g7);
+    background: linear-gradient(180deg, #3b72e8 0%, #2456c8 100%);
+    border: 1px solid rgba(255, 255, 255, 0.7);
+    box-shadow: 0 1px 4px rgba(36, 86, 200, 0.42);
     pointer-events: none;
+    transition: transform 0.16s cubic-bezier(0.34, 1.4, 0.64, 1), box-shadow 0.18s ease;
+  }
+  :global([data-theme='dark']) .slider .thumb {
+    background: linear-gradient(180deg, #ffffff 0%, #dce8ff 100%);
+    border-color: rgba(143, 183, 255, 0.6);
+    box-shadow: 0 1px 4px rgba(10, 28, 68, 0.6), 0 0 8px rgba(143, 183, 255, 0.45);
+  }
+  .slider:hover .thumb {
+    transform: scale(1.12);
+  }
+  .slider:active .thumb {
+    transform: scale(1.18);
   }
   .slider input[type='range'] {
     position: absolute;
@@ -307,11 +339,6 @@
     font-size: 12px;
     line-height: 1.75;
     outline: none;
-  }
-  .code:focus {
-    outline: 1px solid var(--g4);
-    outline-offset: 4px;
-    border-radius: 4px;
   }
   .code.readonly {
     color: var(--g5);

@@ -25,9 +25,10 @@ fn validate(v: &Value) -> Result<Vec<u8>, String> {
             "wallpaper" if val.is_string() => {}
             "wallpaperKind" if val.is_string() => {}
             "wallpaperOpacity" if val.is_number() => {}
+            "wallpaperEnabled" if val.is_boolean() => {}
             // 2026-12-05：界面语言选择（目前只持久化，英文文案后续接入）
             "uiLanguage" if val.is_string() => {}
-            "microTweaks" | "customCss" | "wallpaper" | "wallpaperKind" | "wallpaperOpacity" | "uiLanguage" => {
+            "microTweaks" | "customCss" | "wallpaper" | "wallpaperKind" | "wallpaperOpacity" | "wallpaperEnabled" | "uiLanguage" => {
                 return Err(format!("{k} 类型不对"));
             }
             other => return Err(format!("未知字段: {other}")),
@@ -44,6 +45,19 @@ pub(super) async fn get_ui_prefs() -> Json<Value> {
     let text = std::fs::read_to_string(prefs_path()).unwrap_or_default();
     let mut v = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}));
     if let Some(obj) = v.as_object_mut() {
+        // 如果磁盘上有壁纸文件而 ui-prefs.json 里 wallpaper 为空（例如此前校验缺字段导致未落盘），自动回填路径与类型
+        let wp_empty = obj.get("wallpaper").and_then(|x| x.as_str()).map(|s| s.is_empty()).unwrap_or(true);
+        if wp_empty {
+            let root = crate::config::data_root();
+            for ext in ["mp4", "webm", "mov", "jpg", "jpeg", "png", "webp"] {
+                if root.join(format!("wallpaper.{ext}")).is_file() || root.join("cache").join(format!("wallpaper.{ext}")).is_file() {
+                    obj.insert("wallpaper".into(), json!("/api/wallpaper/file"));
+                    let kind = if matches!(ext, "mp4" | "webm" | "mov") { "video" } else { "image" };
+                    obj.insert("wallpaperKind".into(), json!(kind));
+                    break;
+                }
+            }
+        }
         // 只读回显：设置页要标规则文件路径；PUT 的 validate 不接受这个键，不会被写回
         obj.insert("path".into(), json!(prefs_path().display().to_string()));
     }

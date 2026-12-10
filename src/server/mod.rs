@@ -308,6 +308,7 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         // 存储一门（027）：插件命名空间的结构化读写（内核保留区不在任何插件写路径上）
         .route("/api/plugin/data", get(read_plugin_data).put(write_plugin_data).delete(delete_plugin_data))
         .route("/api/workspace/file", post(write_workspace_file))
+        .route("/api/tool-diff", get(tool_diff))
         // 组件总线 v0：扩展静态资源（路径式路由，扩展内相对 URL 天然可用）
         // 尾斜杠那条约等于目录首页：不带它请求会掉进 SPA 兜底，把整个应用套进 iframe
         .route("/plugins/{name}", get(plugin_entry))
@@ -339,6 +340,8 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/browser/open-external", post(browser_open_external))
         .route("/api/browser/devtools", post(browser_devtools))
         .route("/api/browser/tab", delete(browser_close_tab))
+        .route("/api/browser/close-others", post(browser_close_other_tabs))
+        .route("/api/browser/close-all", post(browser_close_all_tabs))
         // 安卓面板（2026-11-22）：与 agent android 工具共享同一台模拟器与帧源
         .route("/api/android/state", get(crate::server::android::android_state))
         .route("/api/android/probe", get(crate::server::android::android_probe))

@@ -424,11 +424,12 @@ pub struct TabBrief {
     pub visible: bool,
     pub loading: bool,
     pub suspended: bool,
+    pub shell_label: Option<String>,
 }
 
 impl TabBrief {
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut obj = json!({
             "id": self.id,
             "agent": self.agent,
             "title": self.title,
@@ -436,7 +437,13 @@ impl TabBrief {
             "visible": self.visible,
             "loading": self.loading,
             "suspended": self.suspended,
-        })
+        });
+        if let Some(l) = &self.shell_label
+            && let Some(m) = obj.as_object_mut()
+        {
+            m.insert("shell_label".into(), Value::String(l.clone()));
+        }
+        obj
     }
 }
 

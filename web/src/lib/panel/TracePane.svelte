@@ -146,10 +146,6 @@
 </script>
 
 <div class="trace-wrap">
-  <div class="trace-head">
-    <span class="scope">{scopeText}</span>
-    <button class="trace-refresh" title="刷新" aria-label="刷新" on:click={load} disabled={loading}><span class="refresh-glyph">↻</span></button>
-  </div>
   {#if loading}
     <div class="trace-empty">加载中…</div>
   {:else if error}
@@ -157,7 +153,6 @@
   {:else if !tasks.length}
     <div class="trace-empty">{note || '当前对话还没有任务记录（跑一次对话后这里会出现事件流）'}</div>
   {:else}
-    {#if note}<div class="trace-note">{note}</div>{/if}
     <div class="trace-list">
     {#each tasks as task, ti (task.start_ts)}
       {@const open = expandedTs === task.start_ts}
@@ -165,7 +160,7 @@
       {@const hidden = task.events.length - vis.length}
       {@const pairs = open ? pairDurations(task.events) : new Map()}
       <div class="task">
-        <button class="task-head" on:click={() => (expandedTs = open ? null : task.start_ts)}>
+        <button class="task-head" class:open on:click={() => (expandedTs = open ? null : task.start_ts)}>
           <span class="idx">#{ti + 1}</span>
           <span class="time">
             {fmtClock(task.start_ts)}
@@ -202,10 +197,8 @@
   .trace-wrap {
     display: flex;
     flex-direction: column;
-    height: 100%;
-    min-height: 0;
-    padding: 10px 12px;
-    overflow-y: auto;
+    flex: none;
+    padding: 0;
     font-size: 13px;
   }
   .trace-head {
@@ -302,6 +295,15 @@
     color: var(--t-orange-fg);
     font-weight: 600;
   }
+  /* 展开（选中）的那一轮：序号与时间转蓝，与侧栏/其它面板选中态统一 */
+  .task-head.open .idx,
+  .task-head.open .time {
+    color: var(--ref-fg);
+  }
+  /* 「起点缺失」是状态徽标，跟着变蓝会误读成选中态——保持原黄色 */
+  .task-head.open .time .stale {
+    color: var(--tint-yellow-fg);
+  }
   .time {
     font-variant-numeric: tabular-nums;
     color: var(--g6);
@@ -310,8 +312,9 @@
     margin-left: 6px;
     padding: 1px 5px;
     border-radius: 4px;
-    background: var(--t-yellow-bg);
-    color: var(--t-yellow-fg);
+    /* 金色文字，不铺底色（2026-12-09 用户） */
+    background: transparent;
+    color: var(--tint-yellow-fg);
     font-size: 10.5px;
     font-weight: 600;
   }
@@ -331,7 +334,11 @@
   .events {
     display: flex;
     flex-direction: column;
-    padding: 6px 10px 10px;
+    margin: 0 12px;
+    border-top: 1px solid var(--settings-nav-line);
+    padding: 6px 6px 10px 0;
+    max-height: 280px;
+    overflow-y: auto;
   }
   .ev {
     display: flex;

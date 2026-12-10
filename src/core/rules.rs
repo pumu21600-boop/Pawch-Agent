@@ -75,8 +75,6 @@ const KNOWN_TOOLS: &[&str] = &[
     "computer",
     // 2026-11-22 安卓模拟器（截图/点击/装 APK/logcat/shell；按 method 分级，见 android 臂）
     "android",
-    // 2026-11-02 一次调用连做多步（白名单 + 整包取最高档，见 evaluate_risk 的 batch 臂）
-    "batch",
     // 2026-11-03 任务清单（ZCode TodoWrite 同款：只动会话内清单状态，恒 Safe）
     "todo",
     // 2026-11-03 阻塞式提问（ZCode AskUserQuestion 同款：向用户要决策，无副作用）
@@ -240,27 +238,6 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
                     "浏览器页面操作（点击/输入/求值，可能改变页面状态）".into(),
                 )
             }
-        }
-
-        // 批量多步：整包按**最高档**一次问清，不跑到一半再问。
-        // 参照 ZCode 的 collectToolApprovals：先把该问的挑出来一起问，能跑的照跑。
-        "batch" => {
-            let steps = args.get("steps").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            let (mut worst, mut why) = (RiskLevel::Safe, String::from("只读步骤"));
-            for s in &steps {
-                let tool = s.get("tool").and_then(|v| v.as_str()).unwrap_or("");
-                if tool.is_empty() || tool == "batch" {
-                    // 嵌套 batch 一律按最高档——真要执行时 batch::plan_steps 会直接拒
-                    return (RiskLevel::Dangerous, "批量里出现了空工具名或嵌套 batch".into());
-                }
-                let a = s.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
-                let (lvl, reason) = evaluate_risk(tool, &a, workspace_root);
-                if lvl.as_u8() > worst.as_u8() {
-                    worst = lvl;
-                    why = format!("{tool}：{reason}");
-                }
-            }
-            (worst, format!("批量 {} 步，最高档来自 {why}", steps.len()))
         }
 
         // 操作电脑（2026-10-20 第 4 轮）：同 browser 按 method 分级——截图/坐标/

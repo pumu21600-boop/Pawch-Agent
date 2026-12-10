@@ -29,7 +29,7 @@ ref 是快照时钉在元素上的编号（如 e12），跨快照稳定；DOM �
 3. **每个观察周期只做一个状态变更动作**（一次 click/fill/type/press/select/check/drag），做完再 snapshot 验证效果出现了没有——用「预期效果是否出现」判断成败，不要连发多个动作再看结果。
 4. **ref 失效就换定位方式**：用 text/label 语义匹配或 x/y 坐标兜底；绝不重试同一个已失败的 ref。错误信息里的 `[ref_not_found]` 就是这个意思。
 5. **等待页面用 wait_for**（selector/text/text_gone + timeout_ms），不要用固定时长的等待或反复 snapshot 碰运气。
-6. **同一站点的任务在同一个标签页里做**，不要每步开新 tab；要并行看别的页面再 `new_tab`。
+6. **默认固定在同一个 agent 标签页里迭代**，`navigate` / `preview_file` 会直接复用当前工作页，不要频繁 `new_tab` 开新标签页；只有确实需要并行对照多个页面时再 `new_tab`。
 7. **弹窗**：页面弹了 alert/confirm/prompt 会卡住页面——`get_dialog` 看内容，`handle_dialog` 接受/取消。用户也会在右侧「网页」面板看到弹窗条并可直接处理。
 8. **标签页**：`list` 看全部标签页（agent 页带 [agent] 标记、面板可见页带 [可见]）；`tab_id` 参数可操作面板里用户打开的页面；`activate_tab` 可把某页切到面板前台。
 9. **用户可见**：agent 对浏览器的一切操作实时显示在右侧「网页」面板（agent 专用页带徽章）——用户看着你点，重要操作前不必额外征求确认，但破坏性操作（提交表单、下单、删除）先用 snapshot 确认目标。

@@ -1,4 +1,4 @@
-# deploy-local.ps1 - build everything, deploy to the local install, rebuild the
+﻿# deploy-local.ps1 - build everything, deploy to the local install, rebuild the
 # installer, restart, and verify. One command replaces the manual chain that
 # agents kept half-doing (build but no deploy / deploy but no package).
 #
@@ -24,8 +24,15 @@ param(
   [switch]$SkipRust,
   [switch]$SkipShell,
   [switch]$SkipInstaller,
-  [switch]$NoRestart
+  [switch]$NoRestart,
+  [switch]$UiOnly # 纯 UI 迭代：只构建前端 + 镜像 + reload 壳页面（秒级），不重建 Rust/壳/安装包
 )
+
+if ($UiOnly) {
+  $SkipRust = $true
+  $SkipShell = $true
+  $SkipInstaller = $true
+}
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot

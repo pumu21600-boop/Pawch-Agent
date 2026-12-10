@@ -444,7 +444,7 @@ pub(crate) async fn run_headless_inner(
                             col_task.reasoning.lock().unwrap_or_else(|e| e.into_inner()).push_str(&r)
                         }
                     }
-                    agent::AgentEvent::ToolResult { name, ok, preview } => {
+                    agent::AgentEvent::ToolResult { name, ok, preview, .. } => {
                         col_task
                             .tool_calls
                             .lock()

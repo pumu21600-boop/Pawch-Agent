@@ -3,9 +3,15 @@
   // 审查清单/提交盒/就地 diff；数据（rv* 簇、gitInfo、dockCp）与动作（loadReview/
   // doCommit/undoCheckpoint…）留根——SSE 钩子与提交流程都在根上——这里只渲染 + 上行。
   // 2026-11-23 内容改版：摘要/状态计数/两张汇总卡/逐行归属标签/时间线。
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, tick } from 'svelte';
   import { gitStatusLabel, ownBadge } from '../format.js';
+  import { glideIndicator } from '../glide.js';
+  import { extractToolAnchorLines } from './preview.js';
   const dispatch = createEventDispatcher();
+
+  export let focusPath = '';
+  export let focusSeq = 0;
+  export let focusTool = null;
 
   export let source = 'task'; // 'task' 本任务改动 | 'cum' 累计改动（bind 双向到根）
   export let files = []; // [{ path, status, adds, dels }]
@@ -98,6 +104,7 @@
   // （Svelte 4 的依赖分析看不到函数内部）。
   $: ownSets = {
     dirty: new Set((overview && overview.dirty) || []),
+    untracked: new Set((overview && overview.untracked_paths) || []),
     stash: new Set((overview && overview.stash_paths) || []),
     rollback: new Set((overview && overview.rollback_paths) || []),
   };
@@ -106,21 +113,26 @@
     const badge = overview
       ? ownBadge(!!r.f.tracked, r.f.path, ownSets.dirty, ownSets.stash, ownSets.rollback)
       : '';
-    return { ...r, badge };
+    const isUntracked = r.f.status === '?' || ownSets.untracked.has(r.f.path);
+    const pillBadge = isUntracked ? '未跟踪' : badge;
+    return { ...r, badge, pillBadge, isUntracked };
   });
   $: ownCounts = (() => {
     const c = { committed: 0, uncommitted: 0, stash: 0, rollback: 0, untracked: 0 };
     for (const r of badgedRows) {
       if (r.kind !== 'file') continue;
+      if (r.isUntracked) c.untracked += 1;
       if (r.badge === '已提交') c.committed += 1;
       else if (r.badge === '未提交') c.uncommitted += 1;
       else if (r.badge === 'stash') c.stash += 1;
       else if (r.badge === '回滚') c.rollback += 1;
-      else if (r.badge === '未跟踪') c.untracked += 1;
     }
     return c;
   })();
-  $: uncommittedN = ((overview && overview.unstaged) || 0) + ((overview && overview.untracked) || 0);
+  $: uncommittedN =
+    ((overview && overview.staged) || 0) +
+    ((overview && overview.unstaged) || 0) +
+    ((overview && overview.untracked) || 0);
   // 提交盒只在**当前清单里**有未提交文件时铺：任务档现在也列已提交文件，不能因为
   // 别处还有未提交就显示「提交 0 个文件」（提交动作只提交当前清单里勾中的文件）。
   $: canCommit = overview ? files.some((f) => ownSets.dirty.has(f.path)) : files.length > 0;
@@ -163,15 +175,70 @@
     }
     return out;
   }
+
+  let handledRowSeq = 0;
+  let handledDiffSeq = 0;
+  function findToolDiffLine(row, tool) {
+    if (!row || !tool) return null;
+    const { addLines, delLines } = extractToolAnchorLines(tool);
+    if (addLines.length) {
+      const adds = [...row.querySelectorAll('.rv-dl-add .rv-dtx')];
+      for (const needle of addLines) {
+        const hit = adds.find((el) => (el.textContent || '').trim() === needle)
+          || adds.find((el) => (el.textContent || '').includes(needle));
+        if (hit) return hit.closest('.rv-dl');
+      }
+    }
+    if (delLines.length) {
+      const dels = [...row.querySelectorAll('.rv-dl-del .rv-dtx')];
+      for (const needle of delLines) {
+        const hit = dels.find((el) => (el.textContent || '').trim() === needle)
+          || dels.find((el) => (el.textContent || '').includes(needle));
+        if (hit) return hit.closest('.rv-dl');
+      }
+    }
+    return null;
+  }
+  async function scrollToFocused(targetPath, seq, tool, diffEntry) {
+    if (!seq || !targetPath || !files.some((f) => f.path === targetPath)) return;
+    const top = String(targetPath).split('/')[0];
+    if (top && !expandedGroups[top]) {
+      expandedGroups = { ...expandedGroups, [top]: true };
+    }
+    await tick();
+    const row = [...document.querySelectorAll('.rv-row')].find((el) => el.dataset.path === targetPath);
+    if (!row) return;
+    // 1) diff 文本已就绪且带了具体工具参数：精准定位到该次工具对应的改动行
+    if (diffEntry && diffEntry.text && !diffEntry.loading) {
+      if (handledDiffSeq === seq) return;
+      handledDiffSeq = seq;
+      handledRowSeq = seq;
+      const lineEl = findToolDiffLine(row, tool);
+      if (lineEl) {
+        lineEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        return;
+      }
+      row.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      return;
+    }
+    // 2) diff 还在加载中：先把文件行滚进视野，等 diffText 回来再精确定位具体 hunk
+    if (handledRowSeq !== seq) {
+      handledRowSeq = seq;
+      row.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  }
+  $: if (focusSeq && focusPath && files.length) {
+    scrollToFocused(focusPath, focusSeq, focusTool, diff[focusPath]);
+  }
 </script>
 
-<div class="git-pane">
+<div class="git-pane" class:norepo={gitInfo && !gitInfo.is_repo}>
   {#if gitMissing}
     <!-- 缺 git 明说：撤销/检查点/改动/提交/审查 diff 都用不了 -->
     <div class="git-missing-note">没检测到 git：撤销、检查点、改动清单、提交、审查 diff 都用不了。{GIT_INSTALL_HINT}。</div>
   {:else if gitInfo && !gitInfo.is_repo}
-    <!-- 只说事实不列功能清单（2026-11-12 用户：后面那串去掉） -->
-    <div class="git-missing-note">当前工作区不是 git 仓库</div>
+    <!-- 只说事实：居中一行，不铺提示条、不画分隔线（2026-12-09 用户） -->
+    <div class="trace-empty">工作区不在 git 仓库中</div>
   {:else if gitInfo && gitInfo.is_repo}
     <div class="git-status">
       <span class="git-ref" title={gitInfo.upstream ? `上游：${gitInfo.upstream}` : '未设置上游分支'}>
@@ -183,63 +250,71 @@
       {/if}
       <span class="flex-sp"></span>
       {#if dockCp && source === 'task' && baseline === dockCp.id}
-        <button class="rv-btn rv-undo" title="回滚到本任务起点（删除其后新建的已跟踪文件）" on:click={() => dispatch('undo')}>撤销</button>
+        <button class="rv-btn rv-undo" title="把本任务的全部文件改动回滚到任务起点（之后新建的已跟踪文件会被删除；shell 副作用不可回滚）" on:click={() => dispatch('undo')}>回滚到起点</button>
       {/if}
-      <button class="rv-btn rv-refresh" class:spin={loading} title="重新读取（总览 + 清单 + 分支状态）" on:click={() => dispatch('refresh')}>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12a7 7 0 1 1-2.05-4.95" /><path d="M19 3.5V7h-3.5" /></svg>
-      </button>
     </div>
-    <!-- 概览：任务/基线/状态/统计归属，一行一项（与设置页 kv 行同口径） -->
+    <!-- 概览：元信息双列 + 三态指标格 + 归属与特殊统计底栏 -->
     <div class="git-sec">
       <div class="git-sec-title">概览</div>
-      <div class="git-box">
-        <div class="git-kv">
-          <span class="git-k">任务</span>
-          <span class="git-v git-mono" title={overview?.task?.base || '还没有任务起点检查点'}>{overview?.task?.short || '—'}</span>
+      <div class="git-box git-ov">
+        <div class="git-meta-grid">
+          <div class="git-meta-cell">
+            <span class="git-meta-k">任务</span>
+            <span class="git-meta-v git-mono" title={overview?.task?.base || '还没有任务起点检查点'}>{overview?.task?.short || '—'}</span>
+          </div>
+          <div class="git-meta-cell">
+            <span class="git-meta-k">基线</span>
+            {#if overview && overview.upstream}
+              <span class="git-meta-v git-mono" title={cumBase ? `${cumBase}…HEAD（上游分叉点）` : '上游分叉点…HEAD'}>{overview.cumulative?.short || '—'}…HEAD</span>
+            {:else}
+              <span class="git-meta-v" title="未设置上游分支：基线为仓库根提交（第一次提交），只算改过的文件">无上游</span>
+            {/if}
+          </div>
         </div>
-        <div class="git-kv">
-          <span class="git-k">基线</span>
-          {#if overview && overview.upstream}
-            <span class="git-v git-mono" title={cumBase ? `${cumBase}…HEAD（上游分叉点）` : '上游分叉点…HEAD'}>{overview.cumulative?.short || '—'}…HEAD</span>
-          {:else}
-            <span class="git-v" title="未设置上游分支：基线为仓库根提交（第一次提交），只算改过的文件">无上游</span>
-          {/if}
+        <div class="git-tri">
+          <div class="git-tri-cell" class:has={(overview?.staged || 0) > 0}>
+            <span class="git-tri-n is-staged">{overview?.staged || 0}</span>
+            <span class="git-tri-l">已暂存</span>
+          </div>
+          <div class="git-tri-cell" class:has={(overview?.unstaged || 0) > 0}>
+            <span class="git-tri-n is-unstaged">{overview?.unstaged || 0}</span>
+            <span class="git-tri-l">未暂存</span>
+          </div>
+          <div class="git-tri-cell" class:has={(overview?.untracked || 0) > 0}>
+            <span class="git-tri-n is-untracked">{overview?.untracked || 0}</span>
+            <span class="git-tri-l">未跟踪</span>
+          </div>
         </div>
-        <div class="git-kv">
-          <span class="git-k">状态</span>
-          <span class="git-v">未提交 <b>{uncommittedN}</b> · 已暂存 <b>{overview?.staged || 0}</b> · 已提交 <b>{overview?.ahead || 0}</b></span>
-        </div>
-        <div class="git-kv">
-          <span class="git-k">统计</span>
-          <span class="git-v git-stats">
-            <span>冲突 <b>{overview?.conflicts || 0}</b> · 重命名 <b>{overview?.renames || 0}</b> · 二进制 <b>{overview?.binaries || 0}</b> · stash <b>{overview?.stash || 0}</b></span>
-            <span class="git-owns-line" title="逐行归属：未提交 > stash > 最近回滚 > 已提交 > 未跟踪">
-              <span class="git-own committed">已提交 {ownCounts.committed}</span>
-              <span class="git-own uncommitted">未提交 {ownCounts.uncommitted}</span>
-              <span class="git-own stashed">stash {ownCounts.stash}</span>
-              <span class="git-own rolled">回滚 {ownCounts.rollback}</span>
-              <span class="git-own untracked">未跟踪 {ownCounts.untracked}</span>
-            </span>
-          </span>
+        <div class="git-ov-foot">
+          <div class="git-owns-line" title="当前列表文件的归属统计">
+            <span class="git-pill committed">已提交 <b>{ownCounts.committed}</b></span>
+            <span class="git-pill uncommitted">未提交 <b>{ownCounts.uncommitted}</b></span>
+            {#if ownCounts.stash > 0}<span class="git-pill stashed">草稿命中 <b>{ownCounts.stash}</b></span>{/if}
+            {#if ownCounts.rollback > 0}<span class="git-pill rolled">回滚 <b>{ownCounts.rollback}</b></span>{/if}
+            {#if ownCounts.untracked > 0}<span class="git-pill untracked">未跟踪 <b>{ownCounts.untracked}</b></span>{/if}
+          </div>
+          <div class="git-kinds-line">
+            <span class:lit={(overview?.conflicts || 0) > 0}>冲突 <b>{overview?.conflicts || 0}</b></span>
+            <span class:lit={(overview?.renames || 0) > 0}>重命名 <b>{overview?.renames || 0}</b></span>
+            <span class:lit={(overview?.binaries || 0) > 0}>二进制 <b>{overview?.binaries || 0}</b></span>
+            <span class:lit={(overview?.stash || 0) > 0}>草稿箱 <b>{overview?.stash || 0}</b></span>
+          </div>
         </div>
       </div>
     </div>
     <!-- 改动范围：三档单选行（不再用三张卡） -->
     <div class="git-sec">
       <div class="git-sec-title">改动范围</div>
-      <div class="git-box">
+      <div class="git-box glide-tabs-y" use:glideIndicator={{ axis: 'y' }}>
         <button class="git-src" class:active={source === 'task'} title="相对本次任务起点检查点；已提交和未提交的都列，徽标区分" on:click={() => pickSource('task')}>
-          <span class="git-radio"></span>
           <span class="git-src-t">本任务改动</span>
           <span class="git-src-st"><span class="review-add">+{overview?.task?.adds || 0}</span><span class="review-del">-{overview?.task?.dels || 0}</span><span class="git-src-f">{overview?.task?.files || 0} 个文件</span></span>
         </button>
         <button class="git-src" class:active={source === 'work'} title="工作区当前所有未提交的改动（暂存/未暂存/未跟踪），相对最后一次提交" on:click={() => pickSource('work')}>
-          <span class="git-radio"></span>
           <span class="git-src-t">未提交改动</span>
           <span class="git-src-st"><span class="review-add">+{overview?.uncommitted?.adds || 0}</span><span class="review-del">-{overview?.uncommitted?.dels || 0}</span><span class="git-src-f">{overview?.uncommitted?.files || 0} 个文件</span></span>
         </button>
         <button class="git-src" class:active={source === 'cum'} title="已跟踪文件对上游分叉点（无上游时为最后一次提交）；未提交文件对各自首次被记录的快照" on:click={() => pickSource('cum')}>
-          <span class="git-radio"></span>
           <span class="git-src-t">累计改动</span>
           <span class="git-src-st"><span class="review-add">+{overview?.cumulative?.adds || 0}</span><span class="review-del">-{overview?.cumulative?.dels || 0}</span><span class="git-src-f">{overview?.cumulative?.files || 0} 个文件</span></span>
         </button>
@@ -280,6 +355,7 @@
     </div>
     {#if commitErr}<div class="git-error">{commitErr}</div>{/if}
   {/if}
+  {#if gitInfo && gitInfo.is_repo}
   {#if loading && !files.length}
     <div class="trace-empty">加载中…</div>
   {:else if error && !files.length}
@@ -329,7 +405,7 @@
           {@const name = f.path.split('/').pop()}
           {@const dir = f.path.split('/').slice(0, -1).join('/')}
           {@const dc = diff[f.path] || {}}
-          <div class="rv-row" class:open={!!open[f.path]}>
+          <div class="rv-row" class:open={!!open[f.path]} data-path={f.path}>
             <button
               class="rv-file"
               class:added={f.status === 'A' || f.status === '?'}
@@ -345,22 +421,26 @@
               <svg class="rv-fico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z" /><path d="M13.5 3.5V8H18" /></svg>
               <span class="rv-fname">{name}</span>
               {#if dir}<span class="rv-fdir">{dir}/</span>{/if}
-              <!-- 未跟踪文件也有增删数（任务档后端按行数补了 adds）——用户：每个文件都要有 +x/-x 痕迹（2026-11-22）；没有数字（未提交档的未跟踪）才不显示 -->
-              {#if f.status !== '?' || f.adds || f.dels}
-                <span class="rv-stat"><span class="review-add">+{f.adds}</span><span class="review-del">-{f.dels}</span></span>
-              {/if}
-              {#if r.badge}
-                <!-- 提交归属：固定宽度的一列，所有行对齐（2026-11-23 用户：标签要整齐） -->
-                <span
-                  class="rv-own"
-                  class:committed={r.badge === '已提交'}
-                  class:uncommitted={r.badge === '未提交'}
-                  class:stashed={r.badge === 'stash'}
-                  class:rolled={r.badge === '回滚'}
-                  class:untracked={r.badge === '未跟踪'}
-                  title="提交归属"
-                >{r.badge}</span>
-              {/if}
+              <span class="rv-tail">
+                {#if r.pillBadge && r.pillBadge !== '已提交' && r.pillBadge !== '未提交'}
+                  <!-- 提交归属：置于 +A -D 前面，液态玻璃胶囊（保留 未跟踪 / stash / 回滚） -->
+                  <span
+                    class="rv-own"
+                    class:committed={r.pillBadge === '已提交'}
+                    class:uncommitted={r.pillBadge === '未提交'}
+                    class:stashed={r.pillBadge === 'stash'}
+                    class:rolled={r.pillBadge === '回滚'}
+                    class:untracked={r.pillBadge === '未跟踪'}
+                    title="提交归属"
+                  >{r.pillBadge}</span>
+                {/if}
+                <!-- 未跟踪文件也有增删数（任务档后端按行数补了 adds）；无数字时保留等宽占位，保证 +A -D 与前面标签列对齐 -->
+                {#if f.status !== '?' || f.adds || f.dels}
+                  <span class="rv-stat"><span class="review-add">+{f.adds}</span><span class="review-del">-{f.dels}</span></span>
+                {:else}
+                  <span class="rv-stat rv-stat-empty" aria-hidden="true"></span>
+                {/if}
+              </span>
               <svg class="rv-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
             </button>
             {#if r.badge === '未提交'}
@@ -375,6 +455,11 @@
             {/if}
             {#if open[f.path]}
               <div class="rv-diffwrap">
+                {#if dockCp && source === 'task' && baseline === dockCp.id}
+                  <div class="rv-diffbar">
+                    <button class="rv-fileundo" title="只把这一个文件恢复到任务开始前，其它文件不动" on:click={() => dispatch('undofile', f.path)}>撤销此文件的改动</button>
+                  </div>
+                {/if}
                 {#if dc.loading}
                   <div class="rv-diffnote">加载中…</div>
                 {:else if dc.error}
@@ -396,6 +481,7 @@
         </div>
       </div>
     </div>
+  {/if}
   {/if}
 </div>
 
@@ -466,6 +552,11 @@
     flex-direction: column;
     gap: 14px;
     padding: 2px 4px 8px;
+  }
+  /* 非 git 仓库：撑满可视区，把那一行字居中（2026-12-09 用户） */
+  .git-pane.norepo {
+    flex: 1;
+    justify-content: center;
   }
   .git-status {
     flex: none;
@@ -558,6 +649,15 @@
     overflow: hidden;
     background: transparent;
   }
+  .git-box.glide-tabs-y {
+    overflow: visible;
+  }
+  .git-box.glide-tabs-y::before {
+    display: none;
+  }
+  .git-box.glide-tabs-y :global(.glide-bar) {
+    left: -1.5px;
+  }
   .git-box > * + * {
     position: relative;
   }
@@ -571,67 +671,158 @@
     background: var(--settings-nav-line);
     pointer-events: none;
   }
-  .git-kv {
+  /* 概览仪表卡片：双列元信息 + 三态指标格 + 归属/特殊项底栏 */
+  .git-meta-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .git-meta-cell {
     display: flex;
-    align-items: flex-start;
-    gap: 16px;
-    padding: 9px 12px;
-  }
-  .git-k {
-    flex: none;
-    width: 44px;
-    font-size: 13px;
-    color: var(--g7);
-  }
-  .git-v {
-    flex: 1;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
     min-width: 0;
-    font-size: 13px;
+  }
+  .git-meta-cell + .git-meta-cell {
+    border-left: 1px solid var(--settings-nav-line);
+  }
+  .git-meta-k {
+    flex: none;
+    font-size: 11.5px;
+    color: var(--g5);
+  }
+  .git-meta-v {
+    min-width: 0;
+    font-size: 12px;
     color: var(--g7);
-    text-align: right;
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .git-mono {
     font-family: Consolas, monospace;
-    font-size: 12px;
-  }
-  .git-v b {
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-  .git-stats {
-    display: block;
     font-size: 11.5px;
-    color: var(--g5);
-    line-height: 1.55;
   }
-  .git-stats b {
-    color: var(--g6);
+  .git-tri {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    padding: 8px 4px;
+  }
+  .git-tri-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 6px;
+  }
+  .git-tri-cell + .git-tri-cell {
+    border-left: 1px solid var(--settings-nav-line);
+  }
+  .git-tri-n {
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: var(--g4);
+    transition: color 0.16s ease;
+  }
+  .git-tri-cell.has .git-tri-n.is-staged {
+    color: var(--tint-green-fg);
+  }
+  .git-tri-cell.has .git-tri-n.is-unstaged {
+    color: var(--tint-orange-fg);
+  }
+  .git-tri-cell.has .git-tri-n.is-untracked {
+    color: var(--tint-cyan-fg);
+  }
+  .git-tri-l {
+    font-size: 11px;
+    color: var(--g5);
+  }
+  .git-ov-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 9px 12px;
   }
   .git-owns-line {
     display: flex;
     flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 2px 9px;
-    margin-top: 2px;
+    align-items: center;
+    gap: 6px;
   }
-  .git-own {
+  .git-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1.45;
     white-space: nowrap;
+    border: 1px solid rgba(255, 255, 255, 0.48);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.12) 100%);
+    backdrop-filter: blur(8px) saturate(130%);
+    -webkit-backdrop-filter: blur(8px) saturate(130%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 1px 2px rgba(0, 0, 0, 0.05);
+    color: var(--g6);
   }
-  .git-own.committed {
+  :global([data-theme='dark']) .git-pill {
+    border-color: rgba(255, 255, 255, 0.12);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      0 1px 2px rgba(0, 0, 0, 0.22);
+  }
+  .git-pill b {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .git-pill::before {
+    content: '';
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 4px color-mix(in srgb, currentColor 55%, transparent);
+    opacity: 0.9;
+  }
+  .git-pill.committed {
     color: var(--tint-blue-fg);
   }
-  .git-own.uncommitted {
+  .git-pill.uncommitted {
     color: var(--tint-orange-fg);
   }
-  .git-own.stashed {
+  .git-pill.stashed {
     color: var(--tint-yellow-fg);
   }
-  .git-own.rolled {
+  .git-pill.rolled {
+    color: var(--g6);
+  }
+  .git-pill.untracked {
+    color: var(--tint-cyan-fg);
+  }
+  .git-kinds-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 10px;
+    font-size: 11px;
     color: var(--g5);
   }
-  .git-own.untracked {
-    color: var(--g6);
+  .git-kinds-line b {
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--g5);
+  }
+  .git-kinds-line .lit,
+  .git-kinds-line .lit b {
+    color: var(--g7);
+    font-weight: 600;
   }
   /* 三档改动范围：单选行（替代原三张卡） */
   .git-src {
@@ -646,27 +837,16 @@
     text-align: left;
     cursor: pointer;
     color: var(--g6);
+    transition: color 0.16s ease;
   }
-  .git-src.active {
+  .git-src:hover {
     color: var(--g7);
   }
-  .git-radio {
-    width: 14px;
-    height: 14px;
-    flex: none;
-    border: 1.5px solid var(--g4);
-    border-radius: 50%;
-    position: relative;
+  .git-src.active {
+    color: #1d4ed8;
   }
-  .git-src.active .git-radio {
-    border-color: var(--sel-fg);
-  }
-  .git-src.active .git-radio::after {
-    content: "";
-    position: absolute;
-    inset: 2.5px;
-    border-radius: 50%;
-    background: var(--sel-fg);
+  :global([data-theme='dark']) .git-src.active {
+    color: #8cb6ff;
   }
   .git-src-t {
     font-size: 13px;
@@ -687,42 +867,58 @@
     text-align: right;
     color: var(--g5);
   }
-  /* 归属标签：行内 badge 与顶部汇总共用一套颜色（未提交 > stash > 回滚 > 已提交） */
+  /* 归属标签：液态玻璃胶囊 + 状态微光圆点（去彩色实底，与全站玻璃规范一致） */
   .rv-own {
     flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
     font-size: 10.5px;
-    line-height: 1.6;
-    padding: 0 6px;
-    border-radius: 4px;
-    border: 1px solid var(--g3);
-    color: var(--g5);
+    font-weight: 500;
+    line-height: 1.45;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.48);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.12) 100%);
+    backdrop-filter: blur(8px) saturate(130%);
+    -webkit-backdrop-filter: blur(8px) saturate(130%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 1px 2px rgba(0, 0, 0, 0.05);
+    color: var(--g6);
     white-space: nowrap;
   }
-  /* 行内标签固定宽度成一列：未提交 / 已提交 / stash / 回滚 / 未跟踪全部对齐 */
-  .rv-file .rv-own {
-    width: 50px;
-    box-sizing: border-box;
-    text-align: center;
-    padding: 1px 0;
+  :global([data-theme='dark']) .rv-own {
+    border-color: rgba(255, 255, 255, 0.12);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      0 1px 2px rgba(0, 0, 0, 0.22);
+  }
+  .rv-own::before {
+    content: '';
+    width: 4.5px;
+    height: 4.5px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 4px color-mix(in srgb, currentColor 55%, transparent);
+    opacity: 0.9;
   }
   .rv-own.committed {
     color: var(--tint-blue-fg);
-    border-color: color-mix(in srgb, var(--tint-blue-fg) 40%, transparent);
   }
   .rv-own.uncommitted {
     color: var(--tint-orange-fg);
-    border-color: color-mix(in srgb, var(--tint-orange-fg) 40%, transparent);
   }
   .rv-own.stashed {
     color: var(--tint-yellow-fg);
-    border-color: color-mix(in srgb, var(--tint-yellow-fg) 40%, transparent);
   }
   .rv-own.rolled {
-    color: var(--g5);
+    color: var(--g6);
   }
   .rv-own.untracked {
-    color: var(--g5);
-    border-style: dashed;
+    color: var(--tint-cyan-fg);
   }
   /* 增删计数（git 面板行与卡片共用） */
   .review-add {
@@ -958,6 +1154,11 @@
   .rv-row.open .rv-file {
     background: transparent;
   }
+  /* 展开/选中的文件：文件名转蓝（与侧栏/其它面板选中态统一） */
+  .rv-row.open .rv-file .rv-fname {
+    color: var(--ref-fg);
+    font-weight: 600;
+  }
   .rv-file .rv-fico {
     flex: none;
     width: 14px;
@@ -986,15 +1187,28 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .rv-stat {
+  .rv-tail {
     flex: none;
-    margin-left: auto; /* 无目录后缀的行也要把数字统一推到最右（2026-11-22 用户：统一居右） */
-    display: flex;
+    margin-left: auto;
+    display: inline-flex;
     align-items: center;
     gap: 8px;
+  }
+  .rv-stat {
+    flex: none;
+    min-width: 68px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
     font-family: monospace;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
+  }
+  .rv-stat .review-add,
+  .rv-stat .review-del {
+    min-width: 28px;
+    text-align: right;
   }
   .rv-chev {
     flex: none;
@@ -1014,6 +1228,25 @@
     border-top: 1px solid var(--g2);
     max-height: 460px;
     overflow: auto;
+  }
+  /* 逐文件撤销：展开的 diff 顶部右侧，只影响这一个文件 */
+  .rv-diffbar {
+    display: flex;
+    justify-content: flex-end;
+    padding: 4px 12px 0;
+  }
+  .rv-fileundo {
+    border: 1px solid var(--g4);
+    background: transparent;
+    color: var(--g5);
+    font-size: 11.5px;
+    padding: 3px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .rv-fileundo:hover {
+    border-color: var(--g5);
+    color: var(--ref-fg);
   }
   .rv-diffnote {
     padding: 12px;

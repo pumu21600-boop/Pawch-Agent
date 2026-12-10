@@ -1278,14 +1278,14 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                             send(json!({ "reasoning": r }))
                         }
                     }
-                    AgentEvent::ToolCall { name, args } => {
-                        send(json!({ "tool_call": { "name": name, "args": args } }))
+                    AgentEvent::ToolCall { id, name, args } => {
+                        send(json!({ "tool_call": { "id": id, "name": name, "args": args } }))
                     }
-                    AgentEvent::ToolCallArgs { name, args } => {
-                        send(json!({ "tool_call_args": { "name": name, "args": args } }))
+                    AgentEvent::ToolCallArgs { id, name, args } => {
+                        send(json!({ "tool_call_args": { "id": id, "name": name, "args": args } }))
                     }
-                    AgentEvent::ToolResult { name, ok, preview } => {
-                        send(json!({ "tool_result": { "name": name, "ok": ok, "preview": preview } }))
+                    AgentEvent::ToolResult { id, name, ok, preview } => {
+                        send(json!({ "tool_result": { "id": id, "name": name, "ok": ok, "preview": preview } }))
                     }
                     AgentEvent::StepLimit(n) => send(json!({ "step_limit": n })),
                     AgentEvent::ContextUsage { pressure, projected, window, breakdown } => {

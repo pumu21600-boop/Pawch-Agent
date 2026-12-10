@@ -135,14 +135,14 @@
 
 <div class="and-wrap">
   <div class="bar">
-    {#if !running}<button class="primary" disabled={busy || !!sdkError} on:click={() => slow('start', '启动中…（首次约 40 秒）')}>启动</button>{/if}
-    {#if running}<button disabled={busy} on:click={() => slow('stop', '关闭中…')}>关闭</button>{/if}
+    {#if !running}<button class="btn primary" disabled={busy || !!sdkError} on:click={() => slow('start', '启动中…（首次约 40 秒）')}>启动</button>{/if}
+    {#if running}<button class="btn" disabled={busy} on:click={() => slow('stop', '关闭中…')}>关闭</button>{/if}
     {#if running}
-      <button title="返回" disabled={busy || !booted} on:click={() => act('key', { keycode: 4 })}>◁</button>
-      <button title="HOME" disabled={busy || !booted} on:click={() => act('key', { keycode: 3 })}>○</button>
-      <button title="最近任务" disabled={busy || !booted} on:click={() => act('key', { keycode: 187 })}>□</button>
+      <button class="btn and-nav" title="返回" disabled={busy || !booted} on:click={() => act('key', { keycode: 4 })}>◁</button>
+      <button class="btn and-nav" title="HOME" disabled={busy || !booted} on:click={() => act('key', { keycode: 3 })}>○</button>
+      <button class="btn and-nav" title="最近任务" disabled={busy || !booted} on:click={() => act('key', { keycode: 187 })}>□</button>
     {/if}
-    <span class="status">{status}</span>
+    {#if running}<span class="status">{status}</span>{/if}
   </div>
   <div class="msg" class:err={msgErr}>{msgText}</div>
 
@@ -153,7 +153,7 @@
   {:else if running}
     <div class="empty booting">
       <div class="spin"></div>
-      等第一帧画面…
+      <div>等第一帧画面…</div>
     </div>
   {:else if sdkError}
     <div class="empty">
@@ -162,7 +162,7 @@
       <div class="sdk-sub">装好 SDK（platform-tools + emulator）后，把根目录写进 设置 android.sdk_path，或设环境变量 PAWCH_AGENT_ANDROID_SDK；也可以直接跟 agent 说「帮我装安卓模拟器环境」。</div>
     </div>
   {:else}
-    <div class="empty">模拟器没在跑。<br />点「启动」开机（首次冷启动约 40 秒）。</div>
+    <div class="empty"><div>模拟器没在跑。<br />点「启动」开机（首次冷启动约 40 秒）。</div></div>
   {/if}
 </div>
 
@@ -183,32 +183,19 @@
     border-bottom: 1px solid var(--g3);
     flex: none;
   }
-  button {
-    font: inherit;
-    font-size: 12.5px;
-    padding: 4px 10px;
+  :global(#app) .and-wrap .bar button.btn {
+    height: 26px;
+    font-size: 12px;
+    padding: 0 10px;
     border-radius: 7px;
-    cursor: pointer;
-    border: 1px solid var(--g4);
-    background: transparent;
-    color: var(--g6);
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 4px;
   }
-  button:hover:not(:disabled) {
-    background: transparent;
-    color: var(--g7);
-  }
-  button:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-  button.primary {
-    border-color: var(--sel-line);
-    background: var(--sel-bg);
-    color: var(--sel-fg);
-    font-weight: 650;
+  :global(#app) .and-wrap .bar button.btn.and-nav {
+    min-width: 28px;
+    padding: 0 8px;
   }
   .status {
     margin-left: auto;
@@ -247,14 +234,18 @@
     border: 1px solid var(--g3);
   }
   .empty {
+    /* 空态/未启动提示：占满剩余高度、上下居中（2026-12-09 用户） */
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
     color: var(--g5);
     font-size: 12.5px;
     line-height: 1.8;
     text-align: center;
-    padding: 48px 16px;
-  }
-  .empty.booting {
-    padding-top: 64px;
+    padding: 16px;
   }
   .empty .sdk-title {
     color: var(--g7);

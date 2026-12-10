@@ -192,7 +192,7 @@
           <span class="g-label">当前版本 v{version || '—'}</span>
           <div class="update-ctl">
             {#if info && !info.has_update}<span class="upd-status">已是最新版本</span>{/if}
-            <button class="btn" disabled={checking || installing} on:click={check}>
+            <button class="btn primary" disabled={checking || installing} on:click={check}>
               {checking ? '检查中…' : '检查更新'}
             </button>
           </div>
@@ -229,7 +229,7 @@
                 <button class="btn" disabled={canceling} on:click={cancelDownload}>{canceling ? '取消中…' : '取消下载'}</button>
               {/if}
             </div>
-            <div class="g-progress">
+            <div class="g-progress" class:is-running={dl.running} class:is-done={dl.done}>
               <div class="seek">
                 <div class="seek-track"><div class="seek-fill" style={`width:${pct}%`}></div></div>
               </div>
@@ -417,28 +417,57 @@
     font-variant-numeric: tabular-nums;
   }
   .g-progress {
-    padding: 2px 0 12px;
-    overflow: hidden;
+    padding: 4px 0 14px;
+    overflow: visible;
   }
   .seek {
     position: relative;
-    height: 8px;
+    height: 10px;
     display: flex;
     align-items: center;
   }
-  /* 普通进度条：4px 高、平滑推进，无发光头部/尾焰 */
+  /* 玻璃凹槽轨道 + 立体光泽填充 + 运行中柔和扫光 */
   .seek-track {
     width: 100%;
-    height: 4px;
+    height: 6px;
     border-radius: 999px;
-    background: var(--g3);
+    background: color-mix(in srgb, var(--g4) 24%, transparent);
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.18),
+      0 1px 0 rgba(255, 255, 255, 0.14);
     overflow: hidden;
   }
   .seek-fill {
+    position: relative;
     height: 100%;
     border-radius: inherit;
-    background: var(--g7);
-    transition: width 0.3s ease;
+    background: linear-gradient(90deg, #648de0 0%, #89aff5 55%, #b2ccff 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 0 8px rgba(100, 141, 224, 0.35);
+    transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+  }
+  .g-progress.is-running .seek-fill::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.45) 50%,
+      transparent 100%
+    );
+    transform: translateX(-100%);
+    animation: prog-sheen 1.8s ease-in-out infinite;
+  }
+  .g-progress.is-done .seek-fill {
+    background: linear-gradient(90deg, #4f85e6 0%, #7aa5f8 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
+  }
+  @keyframes prog-sheen {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(160%); }
   }
   .g-notes-block {
     padding: 12px 0;

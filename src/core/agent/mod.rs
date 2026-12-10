@@ -53,12 +53,12 @@ pub(crate) fn current_tool_session() -> Option<String> {
 pub enum AgentEvent {
     Content(String),
     Reasoning(String),
-    ToolCall { name: String, args: String },
+    ToolCall { id: String, name: String, args: String },
     /// 流式工具调用参数增量（「调用要先显示」）：模型还在吐参数时
     /// 就发，前端把对应 running 行的参数实时补长——不再等工具真正开跑才出现。
-    /// name 定位行（与 ToolResult 同模式），args 是**全量累积**（前端直接覆盖）。
-    ToolCallArgs { name: String, args: String },
-    ToolResult { name: String, ok: bool, preview: String },
+    /// id 定位行（同名并行调用不串行），args 是**全量累积**（前端直接覆盖）。
+    ToolCallArgs { id: String, name: String, args: String },
+    ToolResult { id: String, name: String, ok: bool, preview: String },
     StepLimit(u32),
     /// 上下文占用（每步模型调用前 + 每次回复落地后各发一次；圆环数据源）。
     /// 口径对齐 DSH token-meter 的 `contextPressure`：三个数语义分开、单一来源——
@@ -333,8 +333,14 @@ async fn run_chain(
     usage_ctx: &UsageCtx,
     step: u32,
     on_event: &(impl Fn(AgentEvent) + Send + Sync),
-) -> (anyhow::Result<ChatOutcome>, Vec<String>, Option<Channel>) {
+) -> (
+    anyhow::Result<ChatOutcome>,
+    Vec<String>,
+    Option<Channel>,
+    std::collections::HashMap<usize, String>,
+) {
     let mut notices = Vec::new();
+    let mut stream_ids = std::collections::HashMap::new();
     // 本步「正在原渠道自动重试…」那条临时提示的原文（重试成功要撤回，失败才落盘）
     let mut retry_note: Option<String> = None;
     let mut outcome = Err(anyhow::anyhow!("渠道链为空"));
@@ -370,9 +376,17 @@ async fn run_chain(
         loop {
             // 流式工具调用跟踪（2026-10-31「调用要先显示」）：模型吐 tool_calls 增量时
             // 就发 ToolCall/ToolCallArgs，前端立即建 running 行并实时补长参数。
-            // index → (name, args 累积, 已发长度, 上次发送 ms)；节流：新增 ≥32 字节或
+            // index → (call_id, name, args 累积, 已发长度, 上次发送 ms)；节流：新增 ≥32 字节或
             // 距上次 ≥250ms 才发一次，避免逐 token 事件打爆 SSE。
-            let tc_stream: std::sync::Mutex<std::collections::HashMap<usize, (String, String, usize, u64)>> =
+            // call_id 优先取流式首包里的 `id`，缺失时用 `s{step}_i{idx}` 兜底，保证同名并行不串行。
+            struct StreamTc {
+                id: String,
+                name: String,
+                args: String,
+                sent_len: usize,
+                sent_ms: u64,
+            }
+            let tc_stream: std::sync::Mutex<std::collections::HashMap<usize, StreamTc>> =
                 std::sync::Mutex::new(std::collections::HashMap::new());
             outcome = gateway
                 .stream_chat(usage_ctx, ch, &Value::Array(ctx.to_vec()), tools_def, cancel, Some(interrupt), |chunk| {
@@ -394,43 +408,60 @@ async fn run_chain(
                         }
                     if let Some(tcs) = chunk.pointer("/choices/0/delta/tool_calls").and_then(Value::as_array) {
                         let now = now_ms();
-                        let mut emit: Vec<(String, String, bool)> = Vec::new();
+                        let mut emit: Vec<(String, String, String, bool)> = Vec::new();
                         {
                             let mut st = tc_stream.lock().unwrap_or_else(|e| e.into_inner());
                             for tc in tcs {
                                 let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                                let cid = tc.get("id").and_then(Value::as_str).unwrap_or("");
                                 let fname = tc.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
                                 let fargs = tc.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("");
-                                let e = st.entry(idx).or_insert_with(|| (String::new(), String::new(), 0, 0));
-                                let is_new = !fname.is_empty() && e.0.is_empty();
+                                let e = st.entry(idx).or_insert_with(|| StreamTc {
+                                    id: if cid.is_empty() { format!("s{step}_i{idx}") } else { cid.to_string() },
+                                    name: String::new(),
+                                    args: String::new(),
+                                    sent_len: 0,
+                                    sent_ms: 0,
+                                });
+                                if !cid.is_empty() && e.id.starts_with('s') && e.name.is_empty() {
+                                    e.id = cid.to_string();
+                                }
+                                let is_new = !fname.is_empty() && e.name.is_empty();
                                 if is_new {
-                                    e.0 = fname.to_string();
+                                    e.name = fname.to_string();
                                 }
                                 if !fargs.is_empty() {
-                                    e.1.push_str(fargs);
+                                    e.args.push_str(fargs);
                                 }
-                                if e.0.is_empty() {
+                                if e.name.is_empty() {
                                     continue; // 函数名还没到（极少数渠道先吐参数）
                                 }
-                                let grown = e.1.len().saturating_sub(e.2);
-                                if is_new || grown >= 32 || now.saturating_sub(e.3) >= 250 {
-                                    e.2 = e.1.len();
-                                    e.3 = now;
-                                    emit.push((e.0.clone(), e.1.clone(), is_new));
+                                let grown = e.args.len().saturating_sub(e.sent_len);
+                                if is_new || grown >= 32 || now.saturating_sub(e.sent_ms) >= 250 {
+                                    e.sent_len = e.args.len();
+                                    e.sent_ms = now;
+                                    emit.push((e.id.clone(), e.name.clone(), e.args.clone(), is_new));
                                 }
                             }
                         }
-                        for (name, args, is_new) in emit {
+                        for (id, name, args, is_new) in emit {
                             if is_new {
-                                // 首现即建行（前端幂等：执行循环再发 ToolCall 时只更新不重复）
-                                on_event(AgentEvent::ToolCall { name, args });
+                                // 首现即建行（前端按 id 幂等：执行循环再发 ToolCall 时只更新不重复）
+                                on_event(AgentEvent::ToolCall { id, name, args });
                             } else {
-                                on_event(AgentEvent::ToolCallArgs { name, args });
+                                on_event(AgentEvent::ToolCallArgs { id, name, args });
                             }
                         }
                     }
                 })
                 .await;
+            stream_ids = tc_stream
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(_, e)| !e.name.is_empty())
+                .map(|(&idx, e)| (idx, e.id.clone()))
+                .collect();
             match &outcome {
                 Ok(ChatOutcome::Done(_)) | Ok(ChatOutcome::Interrupted(_)) => {
                     // 重试成功：把刚才那句「正在原渠道自动重试…」撤回（它本来就是临时态），
@@ -440,7 +471,7 @@ async fn run_chain(
                     }
                     break 'channels; // Interrupted 不是错误，不降级——半截落地后本轮继续
                 }
-                Ok(ChatOutcome::Cancelled(_)) => return (outcome, notices, used),
+                Ok(ChatOutcome::Cancelled(_)) => return (outcome, notices, used, stream_ids),
                 Err(e) => {
                     // 流中断原地重试（2026-10-31 渠道实测：连写大文件的长流中途被上游
                     // 掐断，降级链只有单渠道时直接失败）。读流失败/流超时/响应头超时/
@@ -492,7 +523,7 @@ async fn run_chain(
                                     EventType::State,
                                     json!({ "kind": "cancel", "phase": "stream_retry_backoff", "step": step }),
                                 );
-                                return (Ok(ChatOutcome::Cancelled(None)), notices, used);
+                                return (Ok(ChatOutcome::Cancelled(None)), notices, used, stream_ids);
                             }
                             () = tokio::time::sleep(std::time::Duration::from_millis(backoff_ms + jitter)) => {}
                         }
@@ -507,7 +538,7 @@ async fn run_chain(
             }
         }
     }
-    (outcome, notices, used)
+    (outcome, notices, used, stream_ids)
 }
 
 /// 通知持久化：通知以 display_only 消息进上下文——随 Snapshot 落盘，重启/切回
@@ -893,7 +924,7 @@ pub async fn run_task(
         // 降级提示是 display_only，计价 0，不会让估价失真）。拿到实报时与它配对成新锚点
         let est_at_request = est_total;
         let call_started = std::time::Instant::now();
-        let (outcome, chain_notices, used_channel) = run_chain(
+        let (outcome, chain_notices, used_channel, stream_ids) = run_chain(
             gateway,
             &chain,
             &req_msgs,
@@ -1224,7 +1255,18 @@ pub async fn run_task(
             force_serial: bool,
         }
         let mut decisions: Vec<Decision> = Vec::with_capacity(turn.tool_calls.len());
-        for call in &turn.tool_calls {
+        let call_ev_ids: Vec<String> = turn
+            .tool_calls
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                stream_ids
+                    .get(&i)
+                    .cloned()
+                    .unwrap_or_else(|| if c.id.is_empty() { format!("s{step}_i{i}") } else { c.id.clone() })
+            })
+            .collect();
+        for (idx, call) in turn.tool_calls.iter().enumerate() {
             if cancel.is_set() {
                 observability::event(EventType::State, json!({ "kind": "cancel", "phase": "tool", "step": step }));
                 // 协议完整性：已经落盘的 assistant(tool_calls) 必须逐条有 tool 结果，
@@ -1239,7 +1281,11 @@ pub async fn run_task(
                 EventType::ToolCall,
                 json!({ "step": step, "id": call.id, "name": call.name, "arguments": call.arguments }),
             );
-            on_event(AgentEvent::ToolCall { name: call.name.clone(), args: call.arguments.clone() });
+            on_event(AgentEvent::ToolCall {
+                id: call_ev_ids[idx].clone(),
+                name: call.name.clone(),
+                args: call.arguments.clone(),
+            });
             observability::debug(&format!("[loop] 工具 {} 参数 {}", call.name, call.arguments));
 
             // B2：Plan 档拦截优先于审批流；细粒度审批单点不变
@@ -1359,7 +1405,12 @@ pub async fn run_task(
                 EventType::ToolResult,
                 json!({ "step": step, "id": call.id, "name": call.name, "ok": ok, "chars": content.chars().count(), "truncated": content.contains(context::OMITTED_MARK), "preview": preview }),
             );
-            on_event(AgentEvent::ToolResult { name: call.name.clone(), ok, preview });
+            on_event(AgentEvent::ToolResult {
+                id: call_ev_ids[i].clone(),
+                name: call.name.clone(),
+                ok,
+                preview,
+            });
             crate::hooks::notify_after_tool(gate.session_id(), &call.name, ok);
             results[i] = (content, ok);
             executed[i] = true;
@@ -1448,7 +1499,12 @@ pub async fn run_task(
                 EventType::ToolResult,
                 json!({ "step": step, "id": call.id, "name": call.name, "ok": ok, "chars": content.chars().count(), "truncated": content.contains(context::OMITTED_MARK), "preview": preview }),
             );
-            on_event(AgentEvent::ToolResult { name: call.name.clone(), ok, preview });
+            on_event(AgentEvent::ToolResult {
+                id: call_ev_ids[i].clone(),
+                name: call.name.clone(),
+                ok,
+                preview,
+            });
             crate::hooks::notify_after_tool(gate.session_id(), &call.name, ok);
             results[i] = (content, ok);
             executed[i] = true;
@@ -1580,10 +1636,12 @@ async fn describe_screenshot(
 /// 本步哪些调用进并行组。「和 ZCode 一样」：ZCode 的
 /// executeTools 是 `Promise.all(toolCalls.map(...))`——已批准的全量并发，不按读/写
 /// 分组。四种情况仍不进：没批准、被计划拦截、同轮写同一路径被跳过、同路径多写要串行。
-/// 同一轮里必须串行执行的工具。ask 是阻塞式提问：前端一条消息只有一个提问槽，
-/// 两个 ask 并发时后挂上的卡会把先挂上的顶掉（第一题永远等不到答案），所以逐个问。
+/// 同一轮里必须串行执行的工具：
+/// - `ask`：阻塞式提问，前端一条消息只有一个提问槽，并发会互相顶掉；
+/// - `computer` / `browser` / `android`：共享桌面键鼠、单浏览器页或单模拟器，
+///   模型同轮连发多步（如 click → type → screenshot）时必须按发出顺序串行执行，避免竞态。
 fn is_serial_tool(name: &str) -> bool {
-    name == "ask"
+    matches!(name, "ask" | "computer" | "browser" | "android")
 }
 
 fn parallel_flags(flags: &[(bool, bool, bool, bool)]) -> Vec<usize> {
@@ -1647,12 +1705,17 @@ mod tests {
         );
     }
 
-    /// ask 必须串行：前端一条消息只有一个提问槽，两个并发提问会互相顶掉。
+    /// ask 与共享交互端（computer/browser/android）必须串行，其余工具直接并行。
     #[test]
     fn ask_is_serial() {
         assert!(is_serial_tool("ask"));
+        assert!(is_serial_tool("computer"));
+        assert!(is_serial_tool("browser"));
+        assert!(is_serial_tool("android"));
         assert!(!is_serial_tool("read_file"));
         assert!(!is_serial_tool("write_file"));
+        assert!(!is_serial_tool("edit_file"));
+        assert!(!is_serial_tool("search"));
     }
 
     /// 同一路径两次写（含 edit_file）必须串行：并行会互相覆盖、静默丢改动。
@@ -2482,7 +2545,7 @@ mod tests {
             ev.lock().unwrap().push(tag);
         };
         let ctx = vec![json!({ "role": "user", "content": "hi" })];
-        let (outcome, notices, _used) = run_chain(
+        let (outcome, notices, _used, _stream_ids) = run_chain(
             &gw,
             &[&ch],
             &ctx,

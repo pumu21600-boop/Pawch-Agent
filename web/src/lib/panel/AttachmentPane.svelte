@@ -11,6 +11,52 @@
 
   $: mime = (att && att.mime) || '';
   $: name = (att && att.name) || '';
+  const TEXT_EXT = new Set([
+    'md', 'markdown', 'mdx', 'txt', 'log', 'csv', 'tsv', 'json', 'jsonc', 'jsonl',
+    'yaml', 'yml', 'toml', 'ini', 'conf', 'cfg', 'env', 'xml', 'svg', 'html', 'htm',
+    'css', 'scss', 'less', 'js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'jsx', 'tsx',
+    'svelte', 'vue', 'py', 'rs', 'go', 'java', 'kt', 'kts', 'c', 'h', 'cpp', 'hpp',
+    'cs', 'rb', 'php', 'sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd', 'sql', 'graphql',
+    'proto', 'gradle', 'properties', 'gitignore', 'gitattributes', 'editorconfig',
+  ]);
+  const TEXT_MIME = new Set([
+    'application/json', 'application/ld+json', 'application/xml', 'application/javascript',
+    'application/typescript', 'application/x-yaml', 'application/yaml', 'application/toml',
+    'application/x-sh', 'application/sql', 'application/markdown',
+  ]);
+  function extOf(p) {
+    const base = String(p || '').split(/[\\/]/).pop() || '';
+    const i = base.lastIndexOf('.');
+    return i > 0 ? base.slice(i + 1).toLowerCase() : '';
+  }
+  function isTextAttachment(m, n) {
+    if (m.startsWith('text/') || TEXT_MIME.has(m)) return true;
+    const e = extOf(n);
+    if (TEXT_EXT.has(e)) return true;
+    return /^(readme|license|changelog|agents|makefile|dockerfile)$/i.test(String(n || '').trim());
+  }
+  function decodeDataUrlText(dataUrl) {
+    const s = String(dataUrl || '');
+    const comma = s.indexOf(',');
+    if (comma < 0) return '';
+    const header = s.slice(0, comma);
+    const body = s.slice(comma + 1);
+    if (/;base64/i.test(header)) {
+      try {
+        const bin = atob(body);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      } catch {
+        return '';
+      }
+    }
+    try {
+      return decodeURIComponent(body);
+    } catch {
+      return body;
+    }
+  }
   $: isImg = mime.startsWith('image/');
   $: isVid = mime.startsWith('video/');
   $: isAud = mime.startsWith('audio/');
@@ -18,6 +64,8 @@
   $: isPptx = mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' || /\.pptx$/i.test(name);
   $: isXlsx = mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' || mime === 'application/vnd.ms-excel' || /\.(xlsx|xls|xlsm)$/i.test(name);
   $: isPdf = mime === 'application/pdf' || /\.pdf$/i.test(name);
+  $: isText = !isImg && !isVid && !isAud && !isDocx && !isPptx && !isXlsx && !isPdf && isTextAttachment(mime, name) && !!(att && att.data);
+  $: textContent = isText ? decodeDataUrlText(att.data) : '';
 
   let zoom = 1;
   let zoomAtt = null;
@@ -76,29 +124,33 @@
 {#if att}
   <div class="att-pane">
     <div class="att-head">
-      <span class="att-title" title={att.name}>{att.name}</span>
-      <span class="att-meta">{fmtBytes(att.size)}</span>
-      <span class="flex-sp"></span>
-      {#if isImg || isDocx || isPptx || isXlsx || isPdf}
+      <div class="att-title-wrap">
+        <span class="att-title" title={att.name}>{att.name}</span>
+        <span class="att-meta">{fmtBytes(att.size)}</span>
+      </div>
+      {#if isImg || isDocx || isPptx || isXlsx || isPdf || isText}
         <span class="att-zoom" title="预览缩放">
           <button class="att-zb" title="缩小" aria-label="缩小" disabled={zoom <= 0.5} on:click={() => setZoom(zoom - 0.1)}>−</button>
           <button class="att-zp" title="恢复 100%" on:click={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
           <button class="att-zb" title="放大" aria-label="放大" disabled={zoom >= 2.5} on:click={() => setZoom(zoom + 0.1)}>+</button>
         </span>
       {/if}
-      {#if !isImg && !isVid && !isAud}
-        <button class="btn ghost" on:click={() => dispatch('open-external', att)}>用系统程序打开</button>
-      {/if}
     </div>
-    <div class="att-body" class:office={isDocx || isPptx || isXlsx || isPdf}>
+    <div class="att-body">
       {#if isImg}
-        <img src={att.data} alt={att.name} style:zoom={zoom} />
+        <div class="att-image-wrap">
+          <img class="att-image" src={att.data} alt={att.name} style:zoom={zoom} />
+        </div>
       {:else if isVid}
-        <video src={att.data} controls autoplay playsinline>
-          <track kind="captions" />
-        </video>
+        <div class="att-media-wrap">
+          <video class="att-media" src={att.data} controls autoplay playsinline>
+            <track kind="captions" />
+          </video>
+        </div>
       {:else if isAud}
-        <audio src={att.data} controls autoplay></audio>
+        <div class="att-media-wrap">
+          <audio class="att-media att-audio" src={att.data} controls autoplay></audio>
+        </div>
       {:else if isDocx}
         <div class="att-docx" style:zoom={zoom} use:docxDataPreview={att.data}></div>
       {:else if isPptx}
@@ -107,11 +159,12 @@
         <div class="att-xlsx" style:zoom={zoom} use:xlsxDataPreview={att.data}></div>
       {:else if isPdf}
         <div class="att-pdf" style={`--pdf-zoom:${zoom}`} use:pdfDataPreview={att.data}></div>
+      {:else if isText}
+        <pre class="att-text" style:zoom={zoom}>{textContent || '（空文件）'}</pre>
       {:else}
         <div class="att-doc">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
-          <p>该类型在应用内不解析，用系统默认程序打开预览</p>
-          <button class="btn primary" on:click={() => dispatch('open-external', att)}>打开</button>
+          <p>该类型暂不支持在应用内直接预览</p>
         </div>
       {/if}
       {#if err}<div class="att-err">{err}</div>{/if}
@@ -122,27 +175,42 @@
 {/if}
 
 <style>
+  :global(.rp-body:has(> .att-pane)) {
+    padding: 0;
+    overflow: hidden;
+  }
   .att-pane {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    padding: 8px;
-    gap: 8px;
+    overflow: hidden;
   }
   .att-head {
     flex: none;
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    background: transparent;
+    border-bottom: 1px solid var(--settings-nav-line);
+  }
+  .att-title-wrap {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
     gap: 8px;
-    padding: 0 2px;
   }
   .att-title {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 13px;
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 12px;
     font-weight: 600;
     color: var(--g7);
   }
@@ -154,76 +222,130 @@
   .att-body {
     flex: 1;
     min-height: 0;
+    min-width: 0;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    overflow: auto;
-    /* 2026-12-08 内容区不铺实底（与产物/网页预览一致） */
     background: transparent;
-    border: 1px solid var(--g3);
-    border-radius: 8px;
-    padding: 12px;
+    border: none;
+    border-radius: 0;
+    padding: 0;
   }
   .att-zoom {
     display: inline-flex;
     align-items: center;
-    gap: 1px;
     flex: none;
+    border: 1px solid var(--g3);
+    border-radius: 7px;
+    overflow: hidden;
+    height: 24px;
   }
   .att-zb,
   .att-zp {
-    height: 24px;
-    border: 1px solid var(--g3);
-    border-radius: 6px;
+    height: 100%;
+    border: none;
+    border-radius: 0;
     background: transparent;
     color: var(--g6);
     font: inherit;
     font-size: 11.5px;
     cursor: pointer;
+    transition: color 0.16s ease;
   }
   .att-zb {
     width: 24px;
     padding: 0;
-    display: grid;
-    place-items: center;
+    color: var(--g5);
+    font-size: 13px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .att-zp {
-    min-width: 44px;
+    min-width: 42px;
     padding: 0 4px;
-    border-color: transparent;
+    border-left: 1px solid var(--settings-nav-line);
+    border-right: 1px solid var(--settings-nav-line);
     font-variant-numeric: tabular-nums;
   }
-  .att-zb:hover,
+  .att-zb:hover:not(:disabled),
   .att-zp:hover {
     color: var(--g7);
-    border-color: var(--g4);
   }
   .att-zb:disabled {
-    opacity: 0.5;
+    opacity: 0.35;
     cursor: default;
   }
-  .att-body.office {
-    display: block;
-    padding: 0;
-    overflow: hidden;
+  .att-image-wrap {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: grid;
+    place-items: center;
+    overflow: auto;
+    padding: 12px;
+  }
+  .att-image {
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: 6px;
+    background: transparent;
+  }
+  .att-media-wrap {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: grid;
+    place-items: center;
+    overflow: auto;
+    padding: 14px;
+  }
+  .att-media {
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: 8px;
+    background: transparent;
+  }
+  .att-audio {
+    width: 100%;
+  }
+  .att-text {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 14px 16px 24px;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    color: var(--g6);
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 12.5px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: normal;
+    overflow-wrap: break-word;
+    overflow-y: auto;
+    overflow-x: hidden;
+    tab-size: 4;
   }
   .att-docx,
   .att-pptx,
   .att-xlsx,
   .att-pdf {
-    width: 100%;
-    height: 100%;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
     overflow: auto;
     color: var(--g5);
     font-size: 12px;
   }
   .att-docx {
-    padding: 10px;
+    padding: 12px;
+    background: transparent;
   }
   .att-pptx {
-    padding: 10px;
+    padding: 12px;
     background: transparent;
   }
   .att-xlsx {
@@ -248,7 +370,7 @@
     margin: 0 auto;
   }
   .att-pdf {
-    padding: 8px;
+    padding: 12px;
     background: transparent;
   }
   .att-pdf :global(.att-pdf-page) {
@@ -276,16 +398,9 @@
     margin: 0 auto 10px;
     box-shadow: 0 1px 4px rgba(0, 0, 0, .18);
   }
-  .att-body img,
-  .att-body video {
-    max-width: 100%;
-    max-height: 100%;
-    border-radius: 6px;
-  }
-  .att-body audio {
-    width: 100%;
-  }
   .att-doc {
+    margin: auto;
+    padding: 16px;
     text-align: center;
     color: var(--g5);
     font-size: 12.5px;

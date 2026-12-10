@@ -4,7 +4,7 @@
   // 这里只渲染 + 上行决定/选项/输入事件。approval-head/kicker/risk 是时间线审批卡共用类，
   // 双侧保留（根上原件还在）；riskLabelFor 走 lib/format.js。
   import { createEventDispatcher } from 'svelte';
-  import { riskLabelFor } from '../format.js';
+  import { glideIndicator } from '../glide.js';
   const dispatch = createEventDispatcher();
 
   export let pendingApprovals = [];
@@ -17,24 +17,14 @@
                决定后记录回到时间线的工具卡 -->
           <div class="approval-dock">
             {#each pendingApprovals as pa}
-              <div class="approval-box">
-                <div class="approval-head">
-                  <span class="approval-title"
-                    ><span class="approval-kicker">审批请求</span><b>{pa.tool}</b>
-                    <span class="approval-risk risk-{pa.risk}"
-                      >{pa.riskLabel || riskLabelFor(pa.risk)}</span
-                    ></span
-                  >
-                  {#if pa.reason}<span class="approval-reason">{pa.reason}</span>{/if}
-                  <span class="tool-args" title={pa.args}>{pa.args}</span>
-                </div>
+              <div class="approval-box approval-row">
+                <b class="approval-tool" title={pa.args || pa.tool}>{pa.tool}</b>
                 <div class="approval-actions">
                   <button class="btn" on:click={() => dispatch('decide', { id: pa.id, allow: true })}>允许</button>
                   <button class="btn ghost" on:click={() => dispatch('decide', { id: pa.id, allow: true, always: true })}
                     >同类不再问</button
                   >
                   <button class="btn ghost" on:click={() => dispatch('decide', { id: pa.id, allow: false })}>拒绝</button>
-                  <span class="approval-hint">等你的决定，120 秒不选自动拒绝</span>
                 </div>
               </div>
             {/each}
@@ -60,7 +50,7 @@
                     >
                     <b class="ask-question">{cur.question}</b>
                   </div>
-                  <div class="ask-tabs">
+                  <div class="ask-tabs glide-tabs" use:glideIndicator>
                     {#each qs as qq, i}
                       {@const draft = ui.items[i] || { picked: [], other: '' }}
                       {@const done = draft.picked.length > 0 || (draft.other || '').trim().length > 0}
@@ -181,22 +171,24 @@
     gap: 5px;
     max-width: 100%;
     padding: 4px 8px;
-    border: 1px solid var(--g3);
-    border-radius: 7px;
+    border: 0;
+    border-radius: 6px;
     background: transparent;
     color: var(--g6);
     font-size: 12px;
     cursor: pointer;
+    transition: color 0.16s ease;
   }
   .ask-tab:hover {
-    border-color: var(--g5);
+    color: var(--g7);
   }
   .ask-tab.active {
-    /* 去背景留描边 */
-    border-color: var(--sel-line);
     background: transparent;
-    color: var(--sel-fg);
-    font-weight: 650;
+    color: #1d4ed8;
+    font-weight: 600;
+  }
+  :global([data-theme='dark']) .ask-tab.active {
+    color: #8cb6ff;
   }
   .ask-tab-n {
     display: inline-flex;
@@ -302,39 +294,41 @@
     color: var(--g7);
     font-size: 12.5px;
   }
+  .ask-other-in:focus {
+    outline: none;
+  }
   .approval-dock {
     display: flex;
     flex-direction: column;
     gap: 8px;
     margin-bottom: 8px;
   }
-  .approval-reason {
-    display: inline-block;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: transparent;
-    border: 1px solid var(--g3);
-    color: var(--g6);
-    font-size: 11px;
+  .approval-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .approval-tool {
+    color: var(--g7);
+    font-size: 13px;
+    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .approval-actions {
     display: flex;
     gap: 8px;
-    margin-top: 8px;
     align-items: center;
+    flex: none;
   }
   .approval-hint {
     color: var(--g5);
     font-size: 11px;
     align-self: center;
-  }
-  /* 审批卡里仍要显示原始工具参数（工具调用行已改成人话说明） */
-  .approval-box .tool-args {
-    color: var(--g5);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 320px;
   }
   .approval-kicker {
     display: inline-block;
@@ -347,7 +341,7 @@
     margin-right: 6px;
     vertical-align: 1px;
   }
-  /* 审批卡（2026-11-03 重塑：跟随柔和主题，不再红框警示——严重度由档位徽章自己说话） */
+  /* 审批卡（2026-11-03 重塑：跟随柔和主题，不再红框警示） */
   .approval-box {
     background: transparent;
     border: 1px solid var(--g3);
@@ -361,27 +355,6 @@
     align-items: center;
     flex-wrap: wrap;
     color: var(--g7);
-  }
-  /* A4：风险档位徽章（安全/常规改动/高危操作，与 RiskLevel::label 对齐） */
-  .approval-risk {
-    display: inline-block;
-    padding: 1px 6px;
-    border-radius: 4px;
-    border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
-    font-size: 11px;
-    font-weight: 600;
-  }
-  .approval-risk.risk-0 {
-    background: transparent;
-    color: var(--tint-green-fg);
-  }
-  .approval-risk.risk-1 {
-    background: transparent;
-    color: var(--tint-blue-fg);
-  }
-  .approval-risk.risk-2 {
-    background: transparent;
-    color: var(--tint-red-fg);
   }
 </style>
 

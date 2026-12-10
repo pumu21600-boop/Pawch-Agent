@@ -47,7 +47,9 @@ pub async fn panel_state() -> Value {
     for id in &dead {
         close_tab(&s, id).await;
     }
-    if s.tabs.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+    // 只有在「确实摘掉了死页」后才判定全死并回收会话：shell_launch 起步本来就是 0 标签，
+    // 建第一页期间（最多等 8s）前端 2s 轮询不应把刚建好的空会话误杀（2026-12-10 实锤）。
+    if !dead.is_empty() && s.tabs.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
         // 全死：摘除登记并回收（下一次动作 ensure_session 会重建，这里不抢着拉）
         log("browser.stale", json!({ "reason": "tabs-dead" }));
         if let Some(dead_session) = take_session_if_current(&s).await {
@@ -238,8 +240,8 @@ pub async fn panel_viewport(id: &str, x: i64, y: i64, w: i64, h: i64, native: bo
     }
     let tab = get_tab(&session, id)?;
     ensure_live(&tab).await?;
-    let w = w.clamp(320, 1600);
-    let h = h.clamp(400, 2400);
+    let w = w.clamp(200, 1600);
+    let h = h.clamp(200, 2400);
     // shell 模式跳过 Emulation 覆盖：壳里 webview 的 HWND 尺寸就是视口，页面按新尺寸
     // 自己重排，CDP 覆盖既多余又每次多一个往返（拖面板宽度时 100ms 一同步，能省则省）
     if session.mode != HostMode::Shell {
@@ -429,6 +431,45 @@ pub async fn panel_close_tab(id: &str) -> Result<Value, String> {
     let session = current_session().await?;
     close_tab(&session, id).await;
     Ok(json!({ "ok": true }))
+}
+
+/// 关闭除 keep_id 以外的所有标签页（没有活跃会话时直接返回 ok）。
+pub async fn panel_close_other_tabs(keep_id: &str) -> Result<Value, String> {
+    let Ok(session) = current_session().await else {
+        return Ok(json!({ "ok": true, "closed": 0 }));
+    };
+    let victims: Vec<String> = session
+        .tabs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|t| t.id != keep_id)
+        .map(|t| t.id.clone())
+        .collect();
+    let count = victims.len();
+    for id in victims {
+        close_tab(&session, &id).await;
+    }
+    Ok(json!({ "ok": true, "closed": count }))
+}
+
+/// 关闭当前会话的全部标签页。
+pub async fn panel_close_all_tabs() -> Result<Value, String> {
+    let Ok(session) = current_session().await else {
+        return Ok(json!({ "ok": true, "closed": 0 }));
+    };
+    let victims: Vec<String> = session
+        .tabs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    let count = victims.len();
+    for id in victims {
+        close_tab(&session, &id).await;
+    }
+    Ok(json!({ "ok": true, "closed": count }))
 }
 
 /// 「⋯」菜单开关的**服务端唯一真相源**。壳模式菜单是壳里的浮层 webview，它的关闭

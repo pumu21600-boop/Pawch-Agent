@@ -144,6 +144,9 @@
   .mem-row.pick {
     align-items: center;
     justify-content: space-between;
+    padding: 6px 12px;
+    min-height: 40px;
+    box-sizing: border-box;
   }
   .mem-k {
     flex: none;
@@ -160,6 +163,10 @@
   .mem-ctl {
     flex: none;
     width: 120px;
+  }
+  .mem-ctl :global(.csel) {
+    font-size: 12px;
+    padding: 5px 8px;
   }
   .mem-ctl :global(.csel-label) {
     flex: 1;
@@ -195,13 +202,20 @@
     outline: none;
   }
   .mem-code:focus {
-    outline: 1px solid var(--g4);
-    outline-offset: 4px;
-    border-radius: 4px;
+    outline: none;
   }
   .save-row {
     align-items: center;
     justify-content: space-between;
+    padding: 6px 12px;
+    min-height: 40px;
+    box-sizing: border-box;
+  }
+  .save-row :global(.btn) {
+    padding: 5px 14px;
+    font-size: 12px;
+    border-radius: 8px;
+    line-height: 1.3;
   }
   .save-msg {
     flex: 1;
