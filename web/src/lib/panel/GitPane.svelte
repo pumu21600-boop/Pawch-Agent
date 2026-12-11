@@ -761,14 +761,19 @@
     font-size: 11px;
     line-height: 1.45;
     white-space: nowrap;
-    border: 1px solid rgba(255, 255, 255, 0.48);
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.12) 100%);
+    /* 玻璃材质靠边、高光和投影显形，不铺色：中性玻璃边 + 顶部高光 + 底部内阴影 + 外投影。
+       浅色下原来的白边白玻璃叠白面板会隐形；边框用全站控件描边变量，随壁纸/主题自适应。 */
+    border: 1px solid var(--settings-nav-line);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0.06) 100%);
     backdrop-filter: blur(8px) saturate(130%);
     -webkit-backdrop-filter: blur(8px) saturate(130%);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.55),
-      0 1px 2px rgba(0, 0, 0, 0.05);
+      inset 0 1px 0 rgba(255, 255, 255, 0.92),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.06),
+      0 1px 2px rgba(0, 0, 0, 0.1),
+      0 2px 6px rgba(0, 0, 0, 0.04);
     color: var(--g6);
+    font-weight: 500;
   }
   :global([data-theme='dark']) .git-pill {
     border-color: rgba(255, 255, 255, 0.12);
@@ -804,6 +809,17 @@
   }
   .git-pill.untracked {
     color: var(--tint-cyan-fg);
+  }
+  /* 浅色：归属色再深一档，11px 小字在有色玻璃上也够清楚（深色模式沿用上面的亮色变量） */
+  :global([data-theme='light']) .git-pill.committed {
+    color: #34599f;
+  }
+  :global([data-theme='light']) .git-pill.uncommitted,
+  :global([data-theme='light']) .git-pill.stashed {
+    color: #775400;
+  }
+  :global([data-theme='light']) .git-pill.untracked {
+    color: #0b6376;
   }
   .git-kinds-line {
     display: flex;
@@ -878,13 +894,15 @@
     line-height: 1.45;
     padding: 1px 7px;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.48);
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.12) 100%);
+    /* 同概览胶囊：只做玻璃材质（中性边 + 高光 + 投影），不铺色 */
+    border: 1px solid var(--settings-nav-line);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.05) 100%);
     backdrop-filter: blur(8px) saturate(130%);
     -webkit-backdrop-filter: blur(8px) saturate(130%);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.55),
-      0 1px 2px rgba(0, 0, 0, 0.05);
+      inset 0 1px 0 rgba(255, 255, 255, 0.9),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.05),
+      0 1px 2px rgba(0, 0, 0, 0.08);
     color: var(--g6);
     white-space: nowrap;
   }
@@ -918,6 +936,17 @@
   }
   .rv-own.untracked {
     color: var(--tint-cyan-fg);
+  }
+  /* 浅色：行内归属标签同样深一档，深色模式不变 */
+  :global([data-theme='light']) .rv-own.committed {
+    color: #34599f;
+  }
+  :global([data-theme='light']) .rv-own.uncommitted,
+  :global([data-theme='light']) .rv-own.stashed {
+    color: #775400;
+  }
+  :global([data-theme='light']) .rv-own.untracked {
+    color: #0b6376;
   }
   /* 增删计数（git 面板行与卡片共用） */
   .review-add {
