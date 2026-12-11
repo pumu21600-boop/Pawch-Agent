@@ -724,7 +724,24 @@ pub(crate) fn ensure_reaper() {
                     }
                 };
                 sweep_session(&session).await;
-                if session.idle_secs() > IDLE_CLOSE.as_secs() {
+                // 空闲回收由「通用 → 浏览器空闲回收」控制（缺省关）。开着时只回收
+                // 面板已经收起、壳里也没有 webview 的后台浏览器；用户只是开着页面看、
+                // 没点任何东西不算空闲（2026-12-11 真机反馈：旧逻辑 10 分钟把正在看的网站关掉）。
+                let (reclaim, minutes) = crate::config::settings::shared_settings()
+                    .and_then(|h| {
+                        h.read().ok().map(|s| {
+                            (
+                                s.browser_idle_reclaim.unwrap_or(false),
+                                s.browser_idle_reclaim_minutes.unwrap_or(10).clamp(1, 1440),
+                            )
+                        })
+                    })
+                    .unwrap_or((false, 10));
+                let panel_open = session.showing() || session.shell_tab().is_some();
+                if reclaim
+                    && !panel_open
+                    && session.idle_secs() > minutes.saturating_mul(60)
+                {
                     close_internal("idle").await;
                 }
             }

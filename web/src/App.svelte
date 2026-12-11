@@ -137,6 +137,8 @@
   let compactEnabled = true; // 自动压缩总开关（settings.compact_enabled，缺省开）
   let askWaitForever = true; // ask 提问是否一直等待（settings.ask_wait_forever，缺省 true）
   let askTimeoutSecs = 300; // ask 提问超时秒数（settings.ask_timeout_secs，仅否时生效）
+  let browserReclaim = false; // 浏览器空闲回收总开关（settings.browser_idle_reclaim，缺省关）
+  let browserReclaimMinutes = 10; // 空闲回收分钟数（settings.browser_idle_reclaim_minutes，缺省 10）
   let thinking = ''; // 思考开关：''=渠道默认 / on / off
   let thinkingStyle = 'auto'; // 生效的思考参数形态（thinkingFormat 词表）
   let capabilities = { tools: true, vision: false, video: false, audio: false }; //  模型能力标记（配置级：未覆盖模型的继承值）
@@ -880,6 +882,19 @@
     askTimeoutSecs = n;
     autoSave({ ask_timeout_secs: n }, 0);
   }
+  // 浏览器空闲回收（设置→通用）：缺省关；开着才在面板收起后按设定分钟回收
+  function browserReclaimSaved(v) {
+    browserReclaim = v === true;
+    autoSave({ browser_idle_reclaim: browserReclaim }, 0);
+  }
+  function browserReclaimMinutesSaved(v) {
+    const raw = String(v ?? '').trim();
+    let n = raw === '' ? 10 : Math.round(Number(raw));
+    if (!Number.isFinite(n)) n = 10;
+    n = Math.min(1440, Math.max(1, n));
+    browserReclaimMinutes = n;
+    autoSave({ browser_idle_reclaim_minutes: n }, 0);
+  }
 
 
   // —— 工作区切换 ——
@@ -1546,6 +1561,9 @@
     askWaitForever = s.ask_wait_forever !== false;
     const at = Number(s.ask_timeout_secs);
     askTimeoutSecs = Number.isFinite(at) && at > 0 ? Math.min(86400, Math.round(at)) : 300;
+    browserReclaim = s.browser_idle_reclaim === true;
+    const brm = Number(s.browser_idle_reclaim_minutes);
+    browserReclaimMinutes = Number.isFinite(brm) && brm > 0 ? Math.min(1440, Math.max(1, Math.round(brm))) : 10;
     // 圆环分母 = 当前生效的上下文窗口（服务端算好：渠道 context_length > 全局预算）。
     // 之前只看 s.context_length：跑着的时候改设置，那一轮每个 step 的 context_usage
     // 又带着旧窗口把它打回去；清空长度（0）更是永远停在旧值（真机 2026-11-07
@@ -2040,7 +2058,7 @@
   const RP_BUILTIN = [
     { key: 'artifacts', kind: 'artifacts', title: '产物' },
     { key: 'git', kind: 'git', title: 'git' },
-    { key: 'web', kind: 'web', title: '网页' },
+    { key: 'web', kind: 'web', title: '浏览器' },
     { key: 'trace', kind: 'trace', title: '时间线' },
     { key: 'board', kind: 'board', title: '项目文件' },
     { key: 'usage', kind: 'usage', title: '使用统计' },
@@ -3135,7 +3153,7 @@
         // 会被「可见页签为空→回选择页」的钳制反应式立刻打回 ''，浏览器面板永远出不来
         // （2026-10-31 真机实测「只弹右侧栏没开浏览器面板」）。自动唤起=把 web 页签
         // 真加进列表再激活（addRpTab 幂等：已在列表就只激活）。
-        addRpTab({ key: 'web', kind: 'web', title: '网页' });
+        addRpTab({ key: 'web', kind: 'web', title: '浏览器' });
         if (s.agentTab && s.agentTab !== webActiveId && (s.tabs || []).some((t) => t.id === s.agentTab)) {
           webActiveId = s.agentTab;
           const act = (s.tabs || []).find((t) => t.id === webActiveId);
@@ -9738,7 +9756,7 @@
         <button
           class="head-btn"
           class:active={rightPanelOpen}
-          title="侧边面板（产物/网页/时间线/项目速览/用量…）"
+          title="侧边面板（产物/浏览器/时间线/项目速览/用量…）"
           on:click={() => {
             rightPanelOpen = !rightPanelOpen;
             if (rightPanelOpen) {
@@ -10461,12 +10479,16 @@
         compactPercent={compactPercent}
         askWaitForever={askWaitForever}
         askTimeoutSecs={askTimeoutSecs}
+        browserReclaim={browserReclaim}
+        browserReclaimMinutes={browserReclaimMinutes}
         onChange={setGeneralFeature}
         onLanguage={setUiLanguage}
         onCompactEnabled={compactEnabledToggle}
         onCompactPercent={compactPercentSaved}
         onAskWaitForever={askWaitForeverSaved}
         onAskTimeout={askTimeoutSaved}
+        onBrowserReclaim={browserReclaimSaved}
+        onBrowserReclaimMinutes={browserReclaimMinutesSaved}
       />
       <AppearanceTab
         tab={settingsTab}

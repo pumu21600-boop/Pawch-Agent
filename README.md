@@ -40,7 +40,7 @@
 
 ### 内置浏览器
 
-- 右侧网页面板是真实网页：可以直接点、滚、填表，也能打开 DevTools；agent 的 browser 工具操作的是同一个页面
+- 右侧浏览器面板是真实网页：可以直接点、滚、填表，也能打开 DevTools；agent 的 browser 工具操作的是同一个页面
 - 浏览器操作优先按页面元素定位，必要时用坐标；每次操作改了什么，过程里都看得见
 - 在普通浏览器里打开应用时，面板以实时画面呈现，操作照常可用
 
@@ -99,11 +99,11 @@
 
 ## 界面预览
 
-![对话与 Git 面板](docs/assets/ui-chat-v3.jpg)
+![工作状态预览](docs/assets/ui-chat-v5.jpg)
 
-![记忆库星图](docs/assets/ui-galaxy-v4.jpg)
+![记忆库星图](docs/assets/ui-galaxy-v5.jpg)
 
-![使用统计](docs/assets/ui-usage-v4.png)
+![使用统计](docs/assets/ui-usage-v5.png)
 
 ---
 

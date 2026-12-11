@@ -598,6 +598,15 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_timeout_secs: Option<u64>,
 
+    /// 浏览器空闲回收总开关（缺省 false = 不自动回收）。开着才在面板收起后按
+    /// browser_idle_reclaim_minutes 回收；面板正在展示页面时永远不算空闲。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_idle_reclaim: Option<bool>,
+
+    /// 浏览器空闲回收分钟数（缺省 10，1–1440；仅 browser_idle_reclaim=true 生效）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_idle_reclaim_minutes: Option<u64>,
+
     // —— 历史迁移源（仅在反序列化旧版 settings.json 时读入，序列化时不写出） ——
     #[serde(default, skip_serializing)]
     pub keys: BTreeMap<String, String>,

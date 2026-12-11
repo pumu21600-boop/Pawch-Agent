@@ -84,6 +84,12 @@ pub struct SettingsUpdate {
     /// ask 提问超时秒数（10–86400；仅 ask_wait_forever=false 生效）
     #[serde(default)]
     pub ask_timeout_secs: Option<u64>,
+    /// 浏览器空闲回收总开关（缺省关）
+    #[serde(default)]
+    pub browser_idle_reclaim: Option<bool>,
+    /// 浏览器空闲回收分钟数（1–1440；仅开关打开时生效）
+    #[serde(default)]
+    pub browser_idle_reclaim_minutes: Option<u64>,
 }
 
 /// 供应商预设列表（数据驱动自 providers.json）。
@@ -166,6 +172,15 @@ pub(crate) fn apply_settings_update(s: &mut Settings, req: &SettingsUpdate) -> R
             return Err(format!("ask_timeout_secs={v} 不在 10–86400"));
         }
         s.ask_timeout_secs = Some(v);
+    }
+    if let Some(v) = req.browser_idle_reclaim {
+        s.browser_idle_reclaim = Some(v);
+    }
+    if let Some(v) = req.browser_idle_reclaim_minutes {
+        if !(1..=1440).contains(&v) {
+            return Err(format!("browser_idle_reclaim_minutes={v} 不在 1–1440"));
+        }
+        s.browser_idle_reclaim_minutes = Some(v);
     }
     let mut result = (false, "deepseek".to_string(), "deepseek-chat".to_string());
     if let Some(c) = s.active_mut() {
@@ -657,6 +672,8 @@ fn config_state_json(s: &Settings, global_budget: u64) -> Value {
         "compact_enabled": s.compact_enabled,
         "ask_wait_forever": s.ask_wait_forever,
         "ask_timeout_secs": s.ask_timeout_secs,
+        "browser_idle_reclaim": s.browser_idle_reclaim,
+        "browser_idle_reclaim_minutes": s.browser_idle_reclaim_minutes,
     })
 }
 

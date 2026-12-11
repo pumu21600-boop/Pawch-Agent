@@ -179,7 +179,7 @@
     {#if !showShot}
       <div class="web-empty">
         <svg class="web-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.3 3.9 5.1 3.9 8.5s-1.3 6.2-3.9 8.5c-2.6-2.3-3.9-5.1-3.9-8.5s1.3-6.2 3.9-8.5Z"/></svg>
-        <div class="web-empty-title">网页</div>
+        <div class="web-empty-title">浏览器</div>
         <div class="web-empty-sub">粘贴或输入 URL 以打开网页。</div>
       </div>
     {:else if native && !modalLive}

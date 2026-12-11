@@ -10,12 +10,16 @@
   export let compactPercent = 85;
   export let askWaitForever = true;
   export let askTimeoutSecs = 300;
+  export let browserReclaim = false;
+  export let browserReclaimMinutes = 10;
   export let onChange = () => {};
   export let onLanguage = () => {};
   export let onCompactEnabled = () => {};
   export let onCompactPercent = () => {};
   export let onAskWaitForever = () => {};
   export let onAskTimeout = () => {};
+  export let onBrowserReclaim = () => {};
+  export let onBrowserReclaimMinutes = () => {};
 
   const LANGS = [
     { value: 'zh', label: '简体中文' },
@@ -79,6 +83,35 @@
             <span class="knob"></span>
           </button>
         </div>
+        <div class="g-item">
+          <span class="g-label">浏览器空闲回收</span>
+          <button
+            class="switch"
+            class:on={browserReclaim}
+            role="switch"
+            aria-checked={browserReclaim}
+            aria-label="浏览器空闲回收开关"
+            on:click={() => onBrowserReclaim(!browserReclaim)}
+          >
+            <span class="knob"></span>
+          </button>
+        </div>
+        {#if browserReclaim}
+          <div class="g-item">
+            <span class="g-label">回收时间</span>
+            <span class="g-threshold">
+              <input
+                type="number"
+                min="1"
+                max="1440"
+                value={browserReclaimMinutes}
+                title="分钟：面板收起后空闲超过这个时间就回收浏览器；1–1440，默认 10"
+                on:change={(e) => onBrowserReclaimMinutes(e.currentTarget.value)}
+              />
+              <span class="pct">分钟</span>
+            </span>
+          </div>
+        {/if}
         <div class="g-item">
           <span class="g-label">ask提问后是否一直等待</span>
           <div class="g-ctrl g-ctrl-short">

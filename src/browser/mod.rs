@@ -83,8 +83,6 @@ use crate::observability::{self, EventType};
 
 /// 导航加载预算。
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
-/// 空转自动关闭阈值。
-const IDLE_CLOSE: Duration = Duration::from_secs(600);
 /// 隔离世界名（页面脚本无法触及，移植自 ZCode 的 zcode-playwright-helper 思路）。
 const ISOLATED_WORLD: &str = "agent-browser-helper";
 /// 活跃（未挂起）标签页上限：超过则挂起最久空闲的后台页。
@@ -298,6 +296,7 @@ impl BrowserSession {
     fn touch(&self) {
         self.last_used_ms.store(now_ms(), Ordering::Relaxed);
     }
+    /// 会话空转秒数（仅「浏览器空闲回收」开关打开时由 reaper 读取）。
     fn idle_secs(&self) -> u64 {
         now_ms().saturating_sub(self.last_used_ms.load(Ordering::Relaxed)) / 1000
     }

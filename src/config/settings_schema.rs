@@ -404,6 +404,24 @@ pub const SCHEMA: &[SchemaEntry] = &[
         risk: "normal",
         desc: "秒（10–86400）；仅 ask_wait_forever=false 生效",
     },
+    SchemaEntry {
+        path: "browser_idle_reclaim",
+        label: "浏览器空闲回收",
+        ty: "bool",
+        enum_values: &[],
+        default: Some("false"),
+        risk: "normal",
+        desc: "开=面板收起后，空闲超过设定时间回收浏览器；默认关（一直保留）",
+    },
+    SchemaEntry {
+        path: "browser_idle_reclaim_minutes",
+        label: "浏览器空闲回收时间",
+        ty: "integer",
+        enum_values: &[],
+        default: Some("10"),
+        risk: "normal",
+        desc: "分钟（1–1440）；仅 browser_idle_reclaim=true 生效",
+    },
     // —— android.* 点号子路径（安卓模拟器；SDK 路径必须工作区之外）——
     SchemaEntry {
         path: "android.sdk_path",
@@ -657,6 +675,23 @@ pub(crate) fn apply_entry_value(s: &mut Settings, path: &str, v: &Value) -> Resu
             s.ask_timeout_secs = Some(n);
             Ok("ask_timeout_secs".into())
         }
+        "browser_idle_reclaim" => {
+            s.browser_idle_reclaim = Some(
+                v.as_bool()
+                    .ok_or_else(|| "browser_idle_reclaim 需要 true/false".to_string())?,
+            );
+            Ok("browser_idle_reclaim".into())
+        }
+        "browser_idle_reclaim_minutes" => {
+            let Some(n) = v.as_u64() else {
+                return Err("browser_idle_reclaim_minutes 需要整数分钟（1–1440）".into());
+            };
+            if !(1..=1440).contains(&n) {
+                return Err(format!("browser_idle_reclaim_minutes={n} 不在 1–1440"));
+            }
+            s.browser_idle_reclaim_minutes = Some(n);
+            Ok("browser_idle_reclaim_minutes".into())
+        }
         p if p.starts_with("roles.") => {
             let key = &p["roles.".len()..];
             let cur: &mut Option<crate::config::settings::RolesSettings> = &mut s.roles;
@@ -899,5 +934,22 @@ mod tests {
         assert_eq!(s.compact_percent, Some(100));
         assert!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(101)).is_err(), "高于 100 拒收");
         assert!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!("六十")).is_err(), "类型不对必须报错");
+    }
+
+    #[test]
+    fn browser_idle_reclaim_roundtrip_and_bounds() {
+        let mut s = crate::config::settings::Settings::default();
+        assert_eq!(
+            apply_entry_value(&mut s, "browser_idle_reclaim", &serde_json::json!(true)).unwrap(),
+            "browser_idle_reclaim"
+        );
+        assert_eq!(s.browser_idle_reclaim, Some(true));
+        assert_eq!(
+            apply_entry_value(&mut s, "browser_idle_reclaim_minutes", &serde_json::json!(30)).unwrap(),
+            "browser_idle_reclaim_minutes"
+        );
+        assert_eq!(s.browser_idle_reclaim_minutes, Some(30));
+        assert!(apply_entry_value(&mut s, "browser_idle_reclaim_minutes", &serde_json::json!(0)).is_err(), "0 分钟拒收");
+        assert!(apply_entry_value(&mut s, "browser_idle_reclaim_minutes", &serde_json::json!(1441)).is_err(), "超过 1440 拒收");
     }
 }

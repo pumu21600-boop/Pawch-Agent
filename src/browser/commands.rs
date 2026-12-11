@@ -310,8 +310,8 @@ pub enum BrowserCommand {    #[serde(rename = "navigate")]
     NewTab,
     #[serde(rename = "close")]
     Close { tab_id: Option<String> },
-    /// 关掉整个浏览器进程（承既定约定的 browser_close；回收本由 10 分钟空转收割负责，
-    /// 这里是显式提前释放——页面操作全部结束、不想留进程时用）。
+    /// 关掉整个浏览器进程（承既定约定的 browser_close；现在没有空转自动回收，
+    /// 这里是显式释放——页面操作全部结束、不想留进程时用）。
     #[serde(rename = "close_browser")]
     CloseBrowser,
     #[serde(rename = "list")]
