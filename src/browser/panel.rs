@@ -166,7 +166,7 @@ pub async fn panel_navigate(id: &str, url: &str, native: bool) -> Result<Value, 
 /// 面板截图：PNG 字节（旧路径保留；帧流不可用时回落）。
 pub async fn panel_screenshot(id: &str) -> Result<Vec<u8>, String> {
     let session = current_session().await?;
-    session.touch();
+    // 渲染/截图轮询不算用户操作（2026-12-11）：否则空闲回收永远等不到空闲。
     session.set_visible(id);
     let tab = get_tab(&session, id)?;
     ensure_live(&tab).await?;
@@ -207,7 +207,8 @@ pub async fn panel_screenshot(id: &str) -> Result<Vec<u8>, String> {
 /// 因此把壳的 webview 显示出来（显示只归壳面板自己的 activate/viewport 管）。
 pub async fn panel_frame(id: &str, native: bool) -> Result<(Vec<u8>, &'static str), String> {
     let session = current_session().await?;
-    session.touch();
+    // 帧轮询不算用户操作：只有真实交互（点击/输入/导航/滚动…）才刷新活跃时间，
+    // 否则面板每帧 polling 会把空闲时间一直压回 0，空闲回收永远不会触发。
     session.last_frame_poll_ms.store(now_ms(), Ordering::Relaxed);
     session.set_visible(id);
     if native {

@@ -598,8 +598,8 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_timeout_secs: Option<u64>,
 
-    /// 浏览器空闲回收总开关（缺省 false = 不自动回收）。开着才在面板收起后按
-    /// browser_idle_reclaim_minutes 回收；面板正在展示页面时永远不算空闲。
+    /// 浏览器空闲回收总开关（缺省 false = 不自动回收）。开着时按真实交互计时，
+    /// 超过 browser_idle_reclaim_minutes 回收（面板开着但一直没操作也算空闲）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_idle_reclaim: Option<bool>,
 

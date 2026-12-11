@@ -46,7 +46,6 @@
     insertRefAt,
     pruneRefTokens,
     tokensIn,
-    convRefToken,
     usedConvs,
     bindConvTokens,
     parseArgs,
@@ -1930,6 +1929,8 @@
   let ctxSessions = [];
   let ctxSessionsLoading = false;
   let pendingConvs = []; // 待发送的引用对话 [{ id, title, text }]
+  let pendingFiles = []; // 待发送的文件引用 [{ path }]（输入区 chip，发送时拼成 @path）
+  let pendingAbilities = []; // 待发送的能力引用 [{ ref, name, kind:'skill'|'mcp' }]
   async function openCtxPicker() {
     plusMenuOpen = false;
     ctxPickerOpen = true;
@@ -1957,11 +1958,17 @@
   }
   function pickCtxFile(rel) {
     ctxPickerOpen = false;
-    insertAtCursor(`@${rel} `);
+    // 不再往输入框插 @路径：挂成和添加弹窗同款的「文件图标 + 名称」chip，
+    // 发送时再把 @路径 拼给模型（2026-12-11 用户口径）。
+    if (!pendingFiles.some((f) => f.path === rel)) {
+      pendingFiles = [...pendingFiles, { path: rel }];
+    }
+    tick().then(() => composerInputEl && composerInputEl.focus());
+    persistComposer(curKey());
   }
   async function pickCtxSession(s) {
     ctxPickerOpen = false;
-    // 同一会话已在待发送里：不重复插 token（再点一次 = 无操作）
+    // 同一会话已在待发送里：再点一次 = 无操作
     if (pendingConvs.some((c) => c.id === s.id)) {
       tick().then(() => composerInputEl && composerInputEl.focus());
       return;
@@ -1971,18 +1978,30 @@
       const lines = (r.messages || []).map((m) => `${m.role === 'user' ? '用户' : '助手'}: ${m.content}`);
       const text = lines.join('\n\n');
       const title = r.title || s.title || s.id;
-      // 2026-11-30：不再挂 chip，改成往输入框插 @会话·标题（与 @文件 同一套橙色
-      // 引用）；发送时只拼「输入框里还留着这个 token」的对话。
-      const token = convRefToken(title, s.id, pendingConvs.map((c) => c.token).filter(Boolean));
-      pendingConvs = [
-        ...pendingConvs.filter((c) => c.id !== s.id),
-        { id: s.id, title, text, omitted: !!r.omitted, token },
-      ];
-      await insertAtCursor(`${token} `);
-      persistComposer(curKey()); // 程序化插入不触发 input 事件，草稿立即落一份
+      // 2026-12-11：不再插 @对话·标题，改成输入区 chip（图标 + 对话名）；
+      // 发送时按 pendingConvs 整块拼给模型，气泡上挂「对话 · 标题」。
+      pendingConvs = [...pendingConvs.filter((c) => c.id !== s.id), { id: s.id, title, text, omitted: !!r.omitted }];
+      persistComposer(curKey());
+      tick().then(() => composerInputEl && composerInputEl.focus());
     } catch (e) {
       ctxMsg = `读取对话失败: ${e.message || e}`;
     }
+  }
+  /// 添加能力弹窗点行：不插 /ref，改成输入区 chip。
+  /// 图标与弹窗行一致：skill=闪电、MCP=插头、插件=该插件自己的图标（安卓=安卓头）。
+  function addAbilityRef(raw) {
+    const info = raw && typeof raw === 'object' ? raw : { ref: raw };
+    const ref = String(info.ref || '').trim();
+    if (!ref) return;
+    const kind = info.kind || (ref.startsWith('/mcp__') || ref.startsWith('/wasm__') ? 'mcp' : 'skill');
+    let name = ref.replace(/^\//, '');
+    if (ref.startsWith('/mcp__')) name = ref.slice(6);
+    else if (ref.startsWith('/wasm__')) name = ref.slice(7).replace(/__/g, ' / ');
+    if (!pendingAbilities.some((a) => a.ref === ref)) {
+      pendingAbilities = [...pendingAbilities, { ref, name, kind, icon: String(info.icon || '') }];
+    }
+    tick().then(() => composerInputEl && composerInputEl.focus());
+    persistComposer(curKey());
   }
   function removePendingConv(id) {
     pendingConvs = pendingConvs.filter((c) => c.id !== id);
@@ -2484,7 +2503,8 @@
   }
   async function artInsert(path) {
     try {
-      await insertAtCursor('@' + path + ' ');
+      // 与「添加上下文」一致：挂文件 chip，不再往正文插 @路径
+      pickCtxFile(path);
     } catch { /* 输入框不可用时静默：插入不是关键操作 */ }
   }
   let rpPreviewCache = {}; // path → { loading, content, error, editing, draft, base, editNote, saving, savedAt }（标签切换不重拉）
@@ -4986,9 +5006,10 @@
     if (editTarget) return saveComposerEdit();
     const msg = input.trim();
     const atts = [...pendingAttachments];
-    // @会话 是输入框里的 token：用户删掉 token = 不引用（只剩 chip 的引用回答照发）
+    // 会话/文件/能力都挂在 chip 上：移除 chip = 不引用；发送时把 refs 拼给模型
     const convs = usedConvs(pendingConvs, msg);
-    if (!msg && atts.length === 0 && convs.length === 0) return;
+    const refs = pendingRefText();
+    if (!msg && atts.length === 0 && convs.length === 0 && refs.length === 0) return;
     const key = curKey();
     input = '';
     refTokens = [];
@@ -5000,17 +5021,24 @@
     resetComposerHeight();
     pendingAttachments = [];
     pendingConvs = [];
+    pendingFiles = [];
+    pendingAbilities = [];
     persistComposer(key); // 已发出去：该会话的草稿要清掉，别切回来又冒出来
     if (streams[key]) {
-      queueOut(key, msg, atts, convs);
+      queueOut(key, msg, atts, convs, refs);
       return;
     }
-    await deliver(key, msg, atts, { convs });
+    await deliver(key, msg, atts, { convs, refs });
+  }
+
+  /// 待发送的引用文本：能力（/ref）+ 文件（@path）。会话走 convs 整块拼，不在这里。
+  function pendingRefText() {
+    return [...pendingAbilities.map((a) => a.ref), ...pendingFiles.map((f) => `@${f.path}`)];
   }
 
   // 排队：先显示成「排队中」气泡，当前这一轮结束后自动按序发出
-  function queueOut(key, text, atts, convs = []) {
-    const item = { id: nextId(), text, atts, convs, ts: Date.now() };
+  function queueOut(key, text, atts, convs = [], refs = []) {
+    const item = { id: nextId(), text, atts, convs, refs, ts: Date.now() };
     outbox = { ...outbox, [key]: [...(outbox[key] || []), item] };
     pushMsg(key, { id: item.id, role: 'user', content: text, attachments: atts, convs, queued: true, ts: item.ts });
   }
@@ -5032,12 +5060,15 @@
   async function deliver(key, text, atts, opts = {}) {
     const resume = opts.resume || null;
     const convs = resume ? [] : (opts.convs || []);
+    const refs = resume ? [] : (opts.refs || []);
     let effectiveMsg = '';
     if (!resume) {
-      // 引用对话块只在发送侧拼（模型拿全文），用户气泡保持「我打的那句 + 引用 chip」
+      // 引用对话块只在发送侧拼（模型拿全文），用户气泡保持「我打的那句 + 引用 chip」。
+      // 文件/能力引用同样只在模型侧拼（输入区是 chip，正文不出现 @ / 前缀）。
       // 纯附件无文字：模型侧补一句中性引导（2026-11-14 起发送键允许纯附件——
       // 原文案「媒体文件」在发文档/表格时误导模型，气泡上只显示附件 chip）
-      const fullMsg = (text || '') + convBlocks(convs);
+      const refText = refs.join(' ');
+      const fullMsg = [text || '', refText].filter((s) => s && s.trim()).join('\n') + convBlocks(convs);
       effectiveMsg = fullMsg.trim() || (atts.length > 0 ? '请查看分析附件' : '');
       if (!effectiveMsg) return true;
       // 发送时收起所有输入区菜单
@@ -5704,7 +5735,7 @@
     if (!running && status) running = !!status.running;
     if (!running) {
       // 这一轮已经跑完了：按正常一轮发出去
-      await deliver(key, item.text, item.atts, { bubbleId: item.id, convs: item.convs });
+      await deliver(key, item.text, item.atts, { bubbleId: item.id, convs: item.convs, refs: item.refs });
       return;
     }
     if (item.convs && item.convs.length) {
@@ -5721,6 +5752,8 @@
     }
     const ok = await deliver(key, item.text, item.atts || [], {
       bubbleId: item.id,
+      convs: item.convs,
+      refs: item.refs,
       steer: mode === 'steer',
       silentSteer: mode === 'steer',
       interrupt: mode === 'interrupt',
@@ -5986,12 +6019,21 @@
   async function beginEdit(m) {
     if (editTarget) return; // 已在编辑一条：先保存或取消
     // 编辑前的输入区快照：取消时原样还回去（草稿/附件/引用都不丢）
-    const backup = { input, atts: [...pendingAttachments], convs: [...pendingConvs], refs: [...refTokens] };
+    const backup = {
+      input,
+      atts: [...pendingAttachments],
+      convs: [...pendingConvs],
+      refs: [...refTokens],
+      files: [...pendingFiles],
+      abilities: [...pendingAbilities],
+    };
     editTarget = { id: m.id, backup };
     input = typeof m.content === 'string' ? m.content : '';
     // 旧消息里的引用 token 当作菜单插入的引用整块显示（气泡里本来也是橙色）
     refTokens = tokensIn(input);
     pendingAttachments = [];
+    pendingFiles = [];
+    pendingAbilities = [];
     // 从文件恢复的引用块没有 token 字段：按正文里的 @对话· token 配回去，
     // 否则编辑时 chip 会和正文 token 重复
     pendingConvs = Array.isArray(m.convs) ? bindConvTokens(m.convs, input) : [];
@@ -6050,6 +6092,8 @@
     refTokens = b.refs || [];
     pendingAttachments = b.atts;
     pendingConvs = b.convs;
+    pendingFiles = b.files || [];
+    pendingAbilities = b.abilities || [];
     editTarget = null;
     // 立即把草稿改回备份（空输入会删掉草稿）。只在 tick 后写的话，编辑期间
     // 存下的「消息正文草稿」可能被别的回读/切会话抢在前面，输入框看起来没清掉。
@@ -6093,6 +6137,8 @@
     refTokens = [];
     pendingAttachments = [];
     pendingConvs = [];
+    pendingFiles = [];
+    pendingAbilities = [];
     await tick();
     resetComposerHeight();
     persistComposer(key);
@@ -7734,6 +7780,8 @@
   // 2026-10-06 插件重整：5 个纯技能插件（Word/PDF/演示/表格/GitHub）降级成全局技能、
   // git-panel/sandbox-panel 移出插件位，它们的图标一并收掉；「调整自身界面和设置」（原自改）补图标
   const EXT_ICONS = {
+    // 演示插件：星形图标（验证「插件自己的图标」能跟着插入 chip，而不是一律闪电）
+    'demo-note': '<path d="m12 3.2 2.6 5.3 5.9.9-4.3 4.2 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.4l5.9-.9z"/>',
     // 安卓：Android 机器人头（半圆+双天线+双眼）；整体下移 2.7 让图形落在 24 画布正中
     // （原画法底部留白 8 格，图标相对文字偏上——2026-11-22 用户实锤）
     android: '<path d="M2.5 18.7a9.5 9.5 0 0 1 19 0z"/><path d="M7.2 9.1 5.4 5.3"/><path d="M16.8 9.1 18.6 5.3"/><circle cx="7.8" cy="14.3" r="1.4" fill="currentColor" stroke="none"/><circle cx="16.2" cy="14.3" r="1.4" fill="currentColor" stroke="none"/>',
@@ -9501,7 +9549,7 @@
     if (!q.length || streams[key]) return;
     const [item, ...rest] = q;
     outbox = { ...outbox, [key]: rest };
-    deliver(key, item.text, item.atts, { bubbleId: item.id, convs: item.convs });
+    deliver(key, item.text, item.atts, { bubbleId: item.id, convs: item.convs, refs: item.refs });
   }
 
   // —— 输入区草稿：按会话隔离，切会话/刷新/重开程序都不丢 ——
@@ -9527,8 +9575,16 @@
   /// 把当前输入区存到 key 名下；空输入 = 删除该会话的草稿。
   function persistComposer(key) {
     const map = composerMap();
-    const entry = { text: input, atts: pendingAttachments, convs: pendingConvs, refs: refTokens, ts: Date.now() };
-    const empty = !entry.text.trim() && !entry.atts.length && !entry.convs.length;
+    const entry = {
+      text: input,
+      atts: pendingAttachments,
+      convs: pendingConvs,
+      refs: refTokens,
+      files: pendingFiles,
+      abilities: pendingAbilities,
+      ts: Date.now(),
+    };
+    const empty = !entry.text.trim() && !entry.atts.length && !entry.convs.length && !entry.files.length && !entry.abilities.length;
     if (empty) {
       if (map[key]) {
         delete map[key];
@@ -9539,7 +9595,7 @@
     try {
       localStorage.setItem(COMPOSER_KEY, JSON.stringify({ ...map, [key]: entry }));
     } catch {
-      map[key] = { text: entry.text, atts: [], convs: entry.convs, refs: entry.refs, dropped: entry.atts.length, ts: entry.ts };
+      map[key] = { text: entry.text, atts: [], convs: entry.convs, refs: entry.refs, files: entry.files, abilities: entry.abilities, dropped: entry.atts.length, ts: entry.ts };
       composerWrite(map);
     }
   }
@@ -9554,6 +9610,8 @@
     // 草稿里可能只有 token 正文 + 旧格式引用条目（编辑中途保存过）：配回 token，
     // 避免恢复后 chip 和正文 token 重复引用
     pendingConvs = e && Array.isArray(e.convs) ? bindConvTokens(e.convs, input) : [];
+    pendingFiles = e && Array.isArray(e.files) ? e.files.filter((f) => f && f.path) : [];
+    pendingAbilities = e && Array.isArray(e.abilities) ? e.abilities.filter((a) => a && a.ref) : [];
     if (e && e.dropped) {
       // 不能在这里直接 pushMsg：会话消息还没载入时 push 会建出一个「只有通知」的数组，
       // loadSession 见到 sessionMsgs[key] 已存在就不再从文件重建——历史会整个不显示。
@@ -9930,10 +9988,14 @@
         <ComposerChips
           pendingAttachments={pendingAttachments}
           pendingConvs={pendingConvs}
+          pendingFiles={pendingFiles}
+          pendingAbilities={pendingAbilities}
           guidedList={guided[curKey()] || []}
           on:preview={(e) => openAttachmentTab(e.detail)}
           on:rmatt={(e) => removeAttachment(e.detail)}
           on:rmconv={(e) => removePendingConv(e.detail)}
+          on:rmfile={(e) => { pendingFiles = pendingFiles.filter((f) => f.path !== e.detail); persistComposer(curKey()); }}
+          on:rmability={(e) => { pendingAbilities = pendingAbilities.filter((a) => a.ref !== e.detail); persistComposer(curKey()); }}
           on:rmguided={(e) => dismissGuided(curKey(), e.detail)}
         />
         <ComposerField
@@ -9957,6 +10019,8 @@
           input={input}
           pendingAttachments={pendingAttachments}
           pendingConvs={pendingConvs}
+          pendingFiles={pendingFiles}
+          pendingAbilities={pendingAbilities}
           plusMenuOpen={plusMenuOpen}
           abilityMenuOpen={abilityMenuOpen}
           ownSkills={ownSkills}
@@ -9998,12 +10062,12 @@
           on:ctxpicker={openCtxPicker}
           on:openability={openAbilityMenu}
           on:closeability={() => (abilityMenuOpen = false)}
-          on:insertref={(e) => { abilityMenuOpen = false; insertAtCursor(e.detail); }}
+          on:insertref={(e) => { abilityMenuOpen = false; addAbilityRef(e.detail); }}
           on:files={(e) => onFileSelect(e.detail)}
           on:pickapproval={(e) => pickApproval(e.detail)}
           on:expandcfg={(e) => (menuExpandedCfg = menuExpandedCfg === e.detail ? '' : e.detail)}
           on:pickmodel={(e) => pickCrossModel(e.detail.cfg, e.detail.m)}
-          on:manage={() => { modelMenuOpen = false; settingsOpen = true; }}
+          on:manage={() => { modelMenuOpen = false; settingsOpen = true; pickSettingsTab('model'); }}
           on:pickthink={(e) => (e.detail === 'on' ? pickThinkOn() : pickThinking(e.detail, true))}
           on:thinkrange={(e) => thinkRangeInput(e.detail)}
           on:send={send}
@@ -10177,7 +10241,7 @@
                   workspace={workspace}
                   onPreview={async (p) => openPreviewTab(p)}
                   onCopy={putClipboard}
-                  onInsert={async (p) => insertAtCursor('@' + p + ' ')}
+                  onInsert={async (p) => pickCtxFile(p)}
                 />
               {:else if t.kind === 'usage'}
                 <!-- 2026-12-05：使用统计从 iframe 插件页迁成宿主 Svelte（含价格表编辑） -->
@@ -10607,8 +10671,11 @@
               <!-- 上下两行结构（标题上、时间下）——行内 flex
                    挤压问题反复踩，改成块级堆叠最稳，标题超长省略 -->
               <button class="ctx-file ctx-file-conv" on:click={() => pickCtxSession(s)}>
-                <span class="ctx-conv-title">{s.title || s.id}</span>
-                <span class="ctx-conv-ts">{(s.updated_at || '').slice(0, 16).replace('T', ' ')}</span>
+                <svg class="ctx-row-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 5.5h8.5a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H9l-3.5 2.5V13.5h-1a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z"/><path d="M16 9.5h2.5a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H18v2.5L14.5 17H13a2 2 0 0 1-2-2"/></svg>
+                <span class="ctx-conv-meta">
+                  <span class="ctx-conv-title">{s.title || s.id}</span>
+                  <span class="ctx-conv-ts">{(s.updated_at || '').slice(0, 16).replace('T', ' ')}</span>
+                </span>
               </button>
             {:else}
               <div class="menu-empty">{ctxQuery ? '没有匹配的对话' : '当前工作区还没有别的对话'}</div>
@@ -10621,7 +10688,10 @@
             <div class="trace-empty">加载中…</div>
           {:else}
             {#each ctxFiles.filter((f) => !ctxQuery || f.toLowerCase().includes(ctxQuery.toLowerCase())) as f (f)}
-              <button class="ctx-file" on:click={() => pickCtxFile(f)}><span class="ctx-file-at">@</span>{f}</button>
+              <button class="ctx-file ctx-file-item" on:click={() => pickCtxFile(f)}>
+                <svg class="ctx-row-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/></svg>
+                <span class="ctx-file-path">{f}</span>
+              </button>
             {:else}
               <div class="menu-empty">没有匹配的文件</div>
             {/each}
@@ -13578,11 +13648,29 @@
     height: 1px;
     background: var(--settings-nav-line);
   }
-  /* 「添加上下文 → 文件」行首的 @ 标记：与能力菜单的 / 标记同口径 */
-  .ctx-file-at {
-    display: inline-block;
-    width: 14px;
+  /* 添加上下文行：图标 + 名称（对话/文件同一套行首图标口径） */
+  .ctx-file-item,
+  .ctx-file-conv {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .ctx-row-ico {
+    width: 16px;
+    height: 16px;
+    flex: none;
     color: var(--g5);
+  }
+  .ctx-conv-meta {
+    display: block;
+    flex: 1;
+    min-width: 0;
+  }
+  .ctx-file-path {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   /* 对话行用正文字体（列表是会话标题不是代码路径） */
   .ctx-file:hover {

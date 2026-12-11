@@ -105,7 +105,7 @@
                 min="1"
                 max="1440"
                 value={browserReclaimMinutes}
-                title="分钟：面板收起后空闲超过这个时间就回收浏览器；1–1440，默认 10"
+                title="分钟：空闲超过这个时间就回收浏览器；1–1440，默认 10（面板开着但一直没操作也算）"
                 on:change={(e) => onBrowserReclaimMinutes(e.currentTarget.value)}
               />
               <span class="pct">分钟</span>

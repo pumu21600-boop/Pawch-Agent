@@ -13,6 +13,8 @@
   export let input = '';
   export let pendingAttachments = [];
   export let pendingConvs = [];
+  export let pendingFiles = [];
+  export let pendingAbilities = [];
   // —— 左侧菜单群（开合态留根，事件上行） ——
   export let plusMenuOpen = false;
   export let abilityMenuOpen = false;
@@ -410,7 +412,7 @@
             {#if streaming}
               <button class="send-btn stop" on:click={() => dispatch('stop')} title="停止" aria-label="停止"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
             {/if}
-            <button class="send-btn" on:click={() => dispatch('send')} disabled={!input.trim() && !pendingAttachments.length && !pendingConvs.length} title={streaming ? '发送（进入队列，这一轮结束后自动发出）' : '发送（Enter）'} aria-label="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+            <button class="send-btn" on:click={() => dispatch('send')} disabled={!input.trim() && !pendingAttachments.length && !pendingConvs.length && !pendingFiles.length && !pendingAbilities.length} title={streaming ? '发送（进入队列，这一轮结束后自动发出）' : '发送（Enter）'} aria-label="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
           </div>
         </div>
 
@@ -421,7 +423,7 @@
     <div class="modal ability-picker" on:click|stopPropagation>
       <div class="modal-tabs-bar">
         <div class="ability-tabs glide-tabs" use:glideIndicator>
-          <button class="ability-tab" class:active={abilityTab === 'skill'} on:click={() => (abilityTab = 'skill')}>技能</button>
+          <button class="ability-tab" class:active={abilityTab === 'skill'} on:click={() => (abilityTab = 'skill')}>skill</button>
           <button class="ability-tab" class:active={abilityTab === 'mcp'} on:click={() => (abilityTab = 'mcp')}>MCP</button>
           <button class="ability-tab" class:active={abilityTab === 'plugin'} on:click={() => (abilityTab = 'plugin')}>插件</button>
         </div>
@@ -436,25 +438,25 @@
       <div class="ability-list">
         {#if abilityTab === 'skill'}
           {#each skillRows as sk (sk.name)}
-            <button class="ability-row" title={sk.description || sk.name} on:click={() => dispatch('insertref', `/${sk.name} `)}>
-              <span class="ability-sym">/</span>
+            <button class="ability-row" title={sk.description || sk.name} on:click={() => dispatch('insertref', { ref: `/${sk.name} `, kind: 'skill' })}>
+              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 5.5 13.5H11l-1 8L18.5 10H13l1-7.5Z"/></svg></span>
               <span class="ability-name">{sk.name}</span>
               {#if sk.description}<span class="ability-meta">{sk.description}</span>{/if}
             </button>
           {:else}
-            <div class="menu-empty">{abilityQuery ? '没有匹配的技能' : skillsLoading ? '技能清单加载中…' : '还没有可用的技能'}</div>
+            <div class="menu-empty">{abilityQuery ? '没有匹配的 skill' : skillsLoading ? 'skill 清单加载中…' : '还没有可用的 skill'}</div>
           {/each}
         {:else if abilityTab === 'mcp'}
           {#each mcpRows as srv (srv.name)}
-            <button class="ability-row" title={srv.transport + ` · ${srv.tools.length} 个工具`} on:click={() => dispatch('insertref', `/mcp__${srv.name} `)}>
-              <span class="ability-sym">/</span>
+            <button class="ability-row" title={srv.transport + ` · ${srv.tools.length} 个工具`} on:click={() => dispatch('insertref', { ref: `/mcp__${srv.name} `, kind: 'mcp' })}>
+              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0Z"/><path d="M12 16v5"/></svg></span>
               <span class="ability-name">{srv.name}</span>
               <span class="ability-meta">{srv.tools.length} 个工具</span>
             </button>
           {/each}
           {#each wasmRows as t (t.stem + ':' + t.name)}
-            <button class="ability-row" title="WASM 工具" on:click={() => dispatch('insertref', `/wasm__${t.stem}__${t.name} `)}>
-              <span class="ability-sym">/</span>
+            <button class="ability-row" title="WASM 工具" on:click={() => dispatch('insertref', { ref: `/wasm__${t.stem}__${t.name} `, kind: 'mcp' })}>
+              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0Z"/><path d="M12 16v5"/></svg></span>
               <span class="ability-name">{t.name}</span>
               <span class="ability-meta">WASM</span>
             </button>
@@ -469,7 +471,7 @@
             <button
               class="ability-row"
               title={psk.length ? `${e.title || e.name}：插入技能引用 /${ref}` : `${e.title || e.name}：插入插件引用 /${ref}`}
-              on:click={() => dispatch('insertref', `/${ref} `)}
+              on:click={() => dispatch('insertref', { ref: `/${ref} `, kind: 'plugin', icon: menuExtIcon(e.name) })}
             >
               <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html menuExtIcon(e.name)}</svg></span>
               <span class="ability-name">{e.title || e.name}</span>
@@ -1353,6 +1355,19 @@
     flex: none;
     color: var(--g5);
     font-family: Consolas, monospace;
+  }
+  .ability-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    flex: none;
+    color: var(--g5);
+  }
+  .ability-ico svg {
+    width: 15px;
+    height: 15px;
+    display: block;
   }
   .ability-ico svg {
     width: 14px;

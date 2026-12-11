@@ -724,9 +724,9 @@ pub(crate) fn ensure_reaper() {
                     }
                 };
                 sweep_session(&session).await;
-                // 空闲回收由「通用 → 浏览器空闲回收」控制（缺省关）。开着时只回收
-                // 面板已经收起、壳里也没有 webview 的后台浏览器；用户只是开着页面看、
-                // 没点任何东西不算空闲（2026-12-11 真机反馈：旧逻辑 10 分钟把正在看的网站关掉）。
+                // 空闲回收由「通用 → 浏览器空闲回收」控制（缺省关）。开着时按真实交互
+                // 计时：面板开着但一直没点/没输入，同样算空闲并回收（用户显式打开这个
+                // 开关就是要这个行为）；渲染轮询不刷新活跃时间，见 panel_frame。
                 let (reclaim, minutes) = crate::config::settings::shared_settings()
                     .and_then(|h| {
                         h.read().ok().map(|s| {
@@ -737,11 +737,7 @@ pub(crate) fn ensure_reaper() {
                         })
                     })
                     .unwrap_or((false, 10));
-                let panel_open = session.showing() || session.shell_tab().is_some();
-                if reclaim
-                    && !panel_open
-                    && session.idle_secs() > minutes.saturating_mul(60)
-                {
+                if reclaim && session.idle_secs() > minutes.saturating_mul(60) {
                     close_internal("idle").await;
                 }
             }

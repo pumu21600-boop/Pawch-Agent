@@ -411,7 +411,7 @@ pub const SCHEMA: &[SchemaEntry] = &[
         enum_values: &[],
         default: Some("false"),
         risk: "normal",
-        desc: "开=面板收起后，空闲超过设定时间回收浏览器；默认关（一直保留）",
+        desc: "开=空闲超过设定时间回收浏览器（面板开着但没操作也算）；默认关（一直保留）",
     },
     SchemaEntry {
         path: "browser_idle_reclaim_minutes",

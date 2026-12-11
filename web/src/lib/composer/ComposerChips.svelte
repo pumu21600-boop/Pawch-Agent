@@ -8,11 +8,12 @@
 
   export let pendingAttachments = [];
   export let pendingConvs = [];
+  export let pendingFiles = []; // 文件引用 chip（2026-12-11：不再往输入框插 @路径）
+  export let pendingAbilities = []; // 能力引用 chip（skill 闪电 / MCP 插头）
   export let guidedList = []; // 当前会话的已引导行（根上按 guided[curKey()] 传）
 
-  // 2026-11-30：@会话 改成插进输入框的 token（与 @文件 同一套引用），不再占
-  // 上方 chip；这里只渲染「引用回答」（chip）与旧草稿里没有 token 的对话引用。
-  $: chipConvs = pendingConvs.filter((cv) => cv.kind === 'quote' || !cv.token);
+  // 2026-12-11：会话/文件/能力都挂在 chip 上（图标 + 名称），输入框里不再出现 @ / 前缀。
+  $: chipConvs = pendingConvs;
 </script>
 
                   {#if pendingAttachments.length > 0}
@@ -61,10 +62,38 @@
                   <svg class="att-ico" viewBox="0 0 24 24" fill="currentColor"><path d="M6.5 5.5C4.6 5.5 3 7.1 3 9c0 1.9 1.6 3.5 3.5 3.5.3 0 .6 0 .9-.1-.6 1.9-2 3.3-3.9 3.9l.6 1.8c3.4-1.1 5.6-4 5.6-7.6V9c0-1.9-1.6-3.5-3.5-3.5Z"/><path d="M17.5 5.5C15.6 5.5 14 7.1 14 9s1.6 3.5 3.5 3.5c.3 0 .6 0 .9-.1-.6 1.9-2 3.3-3.9 3.9l.6 1.8c3.4-1.1 5.6-4 5.6-7.6V9c0-1.9-1.6-3.5-3.5-3.5Z"/></svg>
                   <span class="att-name">回答 · {cv.title}</span>
                 {:else}
-                  <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.9 8.9 0 0 1-3.8-.8L3 21l1.9-4.6a8.4 8.4 0 1 1 16.1-4.9"/><path d="M8.5 10.5h7M8.5 14h4.5"/></svg>
+                  <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 5.5h8.5a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H9l-3.5 2.5V13.5h-1a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z"/><path d="M16 9.5h2.5a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H18v2.5L14.5 17H13a2 2 0 0 1-2-2"/></svg>
                   <span class="att-name">{cv.title}</span>
                 {/if}
                 <button class="att-del" on:click={() => dispatch('rmconv', cv.id)} title="移除" aria-label="移除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if pendingFiles.length > 0}
+          <div class="composer-attachments">
+            {#each pendingFiles as f (f.path)}
+              <div class="att-chip" title={`引用文件：${f.path}`}>
+                <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/></svg>
+                <span class="att-name">{f.path.split('/').pop()}</span>
+                <button class="att-del" on:click={() => dispatch('rmfile', f.path)} title="移除" aria-label="移除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if pendingAbilities.length > 0}
+          <div class="composer-attachments">
+            {#each pendingAbilities as a (a.ref)}
+              <div class="att-chip" title={a.ref}>
+                {#if a.kind === 'plugin' && a.icon}
+                  <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html a.icon}</svg>
+                {:else if a.kind === 'mcp'}
+                  <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0Z"/><path d="M12 16v5"/></svg>
+                {:else}
+                  <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 5.5 13.5H11l-1 8L18.5 10H13l1-7.5Z"/></svg>
+                {/if}
+                <span class="att-name">{a.name}</span>
+                <button class="att-del" on:click={() => dispatch('rmability', a.ref)} title="移除" aria-label="移除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
               </div>
             {/each}
           </div>

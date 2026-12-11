@@ -103,7 +103,7 @@
 
 ![记忆库星图](docs/assets/ui-galaxy-v5.jpg)
 
-![使用统计](docs/assets/ui-usage-v5.png)
+![使用统计](docs/assets/ui-usage-v6.png)
 
 ---
 

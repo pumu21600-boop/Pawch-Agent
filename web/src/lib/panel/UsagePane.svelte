@@ -11,7 +11,7 @@
   let usage = null;
   let usageErr = '';
   let ringRows = [];
-  let ringView = 'cost';
+  let ringView = 'tokens';
   let ringErr = '';
   let channels = [];
   let priceRows = [];
@@ -267,8 +267,8 @@
       <div class="ring-head">
         <span class="ring-title">{ringView === 'cost' ? '全部对话费用' : '全部对话 Token'}</span>
         <span class="seg glide-tabs" use:glideIndicator={'.on'}>
-          <button class:on={ringView === 'cost'} on:click={() => (ringView = 'cost')}>费用</button>
           <button class:on={ringView === 'tokens'} on:click={() => (ringView = 'tokens')}>Token</button>
+          <button class:on={ringView === 'cost'} on:click={() => (ringView = 'cost')}>费用</button>
         </span>
       </div>
       <div class="ring-body">
