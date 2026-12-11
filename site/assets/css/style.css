@@ -131,12 +131,11 @@ pre {
   content: "";
   position: absolute;
   inset: 0;
+  /* 只用 72px 细网格：原来的 360px 主网格线同宽但更亮，手机上会看成两条特别粗的线 */
   background-image:
     linear-gradient(rgba(212, 226, 252, 0.1) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(212, 226, 252, 0.1) 1px, transparent 1px),
-    linear-gradient(rgba(212, 226, 252, 0.15) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(212, 226, 252, 0.15) 1px, transparent 1px);
-  background-size: 72px 72px, 72px 72px, 360px 360px, 360px 360px;
+    linear-gradient(90deg, rgba(212, 226, 252, 0.1) 1px, transparent 1px);
+  background-size: 72px 72px, 72px 72px;
   -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.82) 62%, rgba(0, 0, 0, 0.55) 100%);
   mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.82) 62%, rgba(0, 0, 0, 0.55) 100%);
 }
