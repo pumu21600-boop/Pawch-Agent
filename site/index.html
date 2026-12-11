@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>/* 微信/低配设备走精简渲染：少用毛玻璃、噪点和自动动画 */ (function(){var ua=navigator.userAgent;var low=(navigator.deviceMemory&&navigator.deviceMemory<=4)||(navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=2);var old=!("IntersectionObserver" in window);if(/MicroMessenger/i.test(ua)||low||old){document.documentElement.className+=" lite";}})();</script>
+<title>Pawch Agent</title>
+<meta name="description" content="Pawch Agent 是一个运行在 Windows 本机的桌面 Agent。接入自有模型渠道，通过工具调用读写文件、执行命令、操作浏览器、编辑文档，数据保存在本机。">
+<meta name="theme-color" content="#05070c">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Pawch Agent — 运行在 Windows 本机的桌面 Agent">
+<meta property="og:description" content="接入自有模型渠道，通过工具调用读写文件、执行命令、操作浏览器、编辑文档，数据保存在本机。">
+<meta property="og:image" content="assets/img/demo/preview-timeline-dark.png">
+<link rel="icon" type="image/svg+xml" href="assets/img/pawch-icon.svg">
+<link rel="stylesheet" href="assets/css/style.css?v=20261211c">
+</head>
+<body>
+
+<div class="atmos" aria-hidden="true"><i></i><i></i></div>
+<div class="frame" aria-hidden="true"></div>
+<div class="grain" aria-hidden="true"></div>
+
+<!-- ===== 顶栏 ===== -->
+<header class="nav" id="nav">
+  <div class="nav-inner">
+    <a class="brand" href="index.html">
+      <img class="brand-mark" src="assets/img/pawch-icon.svg" alt="">
+      <span>Pawch Agent</span>
+    </a>
+    <nav class="nav-links" id="navLinks">
+      <a href="#preview">界面预览</a>
+      <a href="#features">特色功能</a>
+      <a href="guide.html">使用手册</a>
+      <a href="changelog.html">更新日志</a>
+    </nav>
+    <div class="nav-actions">
+      <a class="ghost-link" aria-label="GitHub 仓库" href="https://github.com/pumu21600-boop/Pawch-Agent" target="_blank" rel="noopener">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+        <span>GitHub</span>
+      </a>
+      <button class="nav-toggle" id="navToggle" aria-label="展开菜单" aria-expanded="false"><span></span></button>
+    </div>
+  </div>
+  <span class="nav-progress" id="navProgress" aria-hidden="true"></span>
+</header>
+
+<main>
+
+  <!-- ===== Hero ===== -->
+  <section class="hero">
+    <div class="hero-copy">
+      <p class="hero-label"><span class="hl-en">PAWCH AGENT</span></p>
+      <h1>
+        <span class="line line-lead"><span>借助 <span class="h1-brand">Pawch Agent</span></span></span>
+        <span class="line"><span class="h1-main">将想法变成现实<i class="h1-stop"></i></span></span>
+      </h1>
+      <div class="hero-cta">
+        <a class="btn btn-primary btn-lg" href="https://github.com/pumu21600-boop/Pawch-Agent/releases/latest" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 21h14"/></svg>
+          下载安装包
+        </a>
+      </div>
+      <p class="hero-meta">Windows 10 / 11 · 自带模型渠道 · 数据留在本地</p>
+    </div>
+  </section>
+
+  <!-- ===== 界面预览 ===== -->
+  <section class="section" id="preview">
+    <div class="section-head reveal has-switch">
+      <div class="section-head-main">
+        <span class="kicker">PREVIEW</span>
+        <h2>界面预览</h2>
+      </div>
+      <div class="ui-switch" role="group" aria-label="演示界面主题" data-active="dark">
+        <button type="button" class="ui-switch-btn is-on" data-ui-theme="dark" aria-label="深色界面" title="深色界面" aria-pressed="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5 8.5 8.5 0 1 0 20.5 14.5Z"/></svg>
+        </button>
+        <button type="button" class="ui-switch-btn" data-ui-theme="light" aria-label="浅色界面" title="浅色界面" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="shot-strip-wrap reveal">
+      <div class="shot-strip" id="previewStrip" tabindex="0" role="region" aria-label="界面预览，横向滚动">
+        <!-- --ar = 素材宽/高；data-ar-* 按演示主题切换；视频卡用 poster 垫首帧 -->
+        <figure class="shot" data-ar-dark="1.870" data-ar-light="1.870" style="--ar:1.870">
+          <div class="shot-frame">
+            <img src="assets/img/demo/preview-timeline-dark.png" data-dark-src="assets/img/demo/preview-timeline-dark.png" data-light-src="assets/img/demo/preview-timeline-light.png" alt="工作状态预览：对话、过程块与时间线面板" width="1870" height="1000" loading="lazy" decoding="async" draggable="false">
+          </div>
+          <figcaption class="shot-cap">
+            <span class="shot-no">01</span><b>工作状态预览</b>
+            <span class="shot-desc">对话、过程块和时间线一起看</span>
+          </figcaption>
+        </figure>
+        <figure class="shot" data-ar-dark="0.806" data-ar-light="0.792" style="--ar:0.806">
+          <div class="shot-frame">
+            <img src="assets/img/demo/preview-git-dark.png" data-dark-src="assets/img/demo/preview-git-dark.png" data-light-src="assets/img/demo/preview-git-light.png" alt="git 管理面板：概览、改动范围与提交" width="806" height="1000" loading="lazy" decoding="async" draggable="false">
+          </div>
+          <figcaption class="shot-cap">
+            <span class="shot-no">02</span><b>git管理面板</b>
+            <span class="shot-desc">本任务、未提交、累计改动分开算</span>
+          </figcaption>
+        </figure>
+        <figure class="shot" data-ar-dark="0.810" data-ar-light="0.826" style="--ar:0.810">
+          <div class="shot-frame">
+            <img src="assets/img/demo/preview-usage-dark.png" data-dark-src="assets/img/demo/preview-usage-dark.png" data-light-src="assets/img/demo/preview-usage-light.png" alt="使用统计面板：本对话数据与各模型占比" width="810" height="1000" loading="lazy" decoding="async" draggable="false">
+          </div>
+          <figcaption class="shot-cap">
+            <span class="shot-no">03</span><b>使用统计面板</b>
+            <span class="shot-desc">token、缓存命中率、费用与延迟</span>
+          </figcaption>
+        </figure>
+        <figure class="shot" data-ar-dark="1.318" data-ar-light="1.294" style="--ar:1.318">
+          <div class="shot-frame">
+            <img src="assets/img/demo/preview-plugins-dark.png" data-dark-src="assets/img/demo/preview-plugins-dark.png" data-light-src="assets/img/demo/preview-plugins-light.png" alt="设置插件面板：能力开关与插件列表" width="1318" height="1000" loading="lazy" decoding="async" draggable="false">
+          </div>
+          <figcaption class="shot-cap">
+            <span class="shot-no">04</span><b>设置插件面板</b>
+            <span class="shot-desc">能力开关、插件列表与插件目录</span>
+          </figcaption>
+        </figure>
+        <figure class="shot" data-ar-dark="1.324" data-ar-light="1.300" style="--ar:1.324">
+          <div class="shot-frame">
+            <img src="assets/img/demo/preview-bridge-dark.png" data-dark-src="assets/img/demo/preview-bridge-dark.png" data-light-src="assets/img/demo/preview-bridge-light.png" alt="功能桥接：摘要、嵌入、多模态与子代理按需分配" width="1324" height="1000" loading="lazy" decoding="async" draggable="false">
+          </div>
+          <figcaption class="shot-cap">
+            <span class="shot-no">05</span><b>功能桥接</b>
+            <span class="shot-desc">摘要、嵌入、多模态和子代理按需分配</span>
+          </figcaption>
+        </figure>
+        <figure class="shot" data-ar-dark="1.910" data-ar-light="2.086" style="--ar:1.910">
+          <div class="shot-frame">
+            <video src="assets/video/think-pill-dark.mp4" data-dark-src="assets/video/think-pill-dark.mp4" data-light-src="assets/video/think-pill-light.mp4" data-dark-poster="assets/video/think-pill-dark.jpg" data-light-poster="assets/video/think-pill-light.jpg" poster="assets/video/think-pill-dark.jpg" autoplay muted loop playsinline preload="metadata" aria-label="思考档位切换演示"></video>
+          </div>
+          <figcaption class="shot-cap">
+            <span class="shot-no">06</span><b>思考档位切换</b>
+            <span class="shot-desc">输入栏上的胶囊，档位随手切</span>
+          </figcaption>
+        </figure>
+      </div>
+      <span class="shot-fade left" aria-hidden="true"></span>
+      <span class="shot-fade right" aria-hidden="true"></span>
+      <div class="shot-controls">
+        <div class="shot-progress" aria-hidden="true"><i></i></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 特色功能 ===== -->
+  <section class="section" id="features">
+    <div class="section-head reveal has-switch">
+      <div class="section-head-main">
+        <span class="kicker">FEATURES</span>
+        <h2>特色功能</h2>
+      </div>
+      <div class="ui-switch" role="group" aria-label="演示界面主题" data-active="dark">
+        <button type="button" class="ui-switch-btn is-on" data-ui-theme="dark" aria-label="深色界面" title="深色界面" aria-pressed="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5 8.5 8.5 0 1 0 20.5 14.5Z"/></svg>
+        </button>
+        <button type="button" class="ui-switch-btn" data-ui-theme="light" aria-label="浅色界面" title="浅色界面" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="shot-strip-wrap reveal">
+      <div class="shot-strip" id="featureStrip" tabindex="0" role="region" aria-label="特色功能，横向滚动">
+        <figure class="shot" data-ar-dark="1.314" data-ar-light="1.356" style="--ar:1.314">
+          <div class="shot-frame">
+            <video src="assets/video/tweak-demo-dark.mp4" data-dark-src="assets/video/tweak-demo-dark.mp4" data-light-src="assets/video/tweak-demo-light.mp4" data-dark-poster="assets/video/tweak-demo-dark.jpg" data-light-poster="assets/video/tweak-demo-light.jpg" poster="assets/video/tweak-demo-dark.jpg" autoplay muted loop playsinline preload="metadata" aria-label="css 界面微调模式演示"></video>
+          </div>
+          <figcaption class="shot-cap">
+            <span class="shot-no">01</span><b>css界面微调模式</b>
+            <span class="shot-desc">点元素改样式，规则写回文件</span>
+          </figcaption>
+        </figure>
+        <figure class="shot" data-ar-dark="1.872" data-ar-light="1.872" style="--ar:1.872">
+          <div class="shot-frame">
+            <img src="assets/img/demo/feat-galaxy.jpg" alt="记忆星图：会话按项目聚成星图" width="1872" height="1000" loading="lazy" decoding="async" draggable="false">
+          </div>
+          <figcaption class="shot-cap">
+            <span class="shot-no">02</span><b>记忆星图</b>
+            <span class="shot-desc">会话按项目聚成星图，语义搜索找回来</span>
+          </figcaption>
+        </figure>
+        <figure class="shot" data-ar-dark="1.878" data-ar-light="1.878" style="--ar:1.878">
+          <div class="shot-frame">
+            <video src="assets/video/plugin-maker-dark.mp4" data-dark-src="assets/video/plugin-maker-dark.mp4" data-light-src="assets/video/plugin-maker-light.mp4" data-dark-poster="assets/video/plugin-maker-dark.jpg" data-light-poster="assets/video/plugin-maker-light.jpg" poster="assets/video/plugin-maker-dark.jpg" autoplay muted loop playsinline preload="metadata" aria-label="自由插件创作演示"></video>
+          </div>
+          <figcaption class="shot-cap">
+            <span class="shot-no">03</span><b>自由插件创作</b>
+            <span class="shot-desc">说清需求，生成可用的插件</span>
+          </figcaption>
+        </figure>
+      </div>
+      <span class="shot-fade left" aria-hidden="true"></span>
+      <span class="shot-fade right" aria-hidden="true"></span>
+      <div class="shot-controls">
+        <div class="shot-progress" aria-hidden="true"><i></i></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 扩展生态 ===== -->
+  <section class="section" id="eco">
+    <div class="section-head reveal">
+      <h2>扩展方式</h2>
+    </div>
+    <div class="eco">
+      <article class="eco-card reveal">
+        <span class="num">01</span>
+        <h3>Skill</h3>
+        <p>一个 SKILL.md 就是一个技能。平时只把名字和一句话描述放进上下文，需要时再读全文。</p>
+      </article>
+      <article class="eco-card reveal">
+        <span class="num">02</span>
+        <h3>MCP</h3>
+        <p>支持 stdio、Streamable HTTP、SSE 三种连接方式，带 OAuth 授权与 token 续期。</p>
+      </article>
+      <article class="eco-card reveal">
+        <span class="num">03</span>
+        <h3>插件</h3>
+        <p>一个目录加一份 manifest.json，面板、WASM 工具和随包技能都能带上。</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- ===== 上手 ===== -->
+  <section class="section" id="start">
+    <div class="start-wrap reveal">
+      <div class="start-head">
+        <span class="kicker">START</span>
+        <h2>上手</h2>
+        <a class="start-all" href="guide.html">查看完整使用指南 →</a>
+      </div>
+      <ol class="start-list">
+        <li><a href="guide.html#install"><span class="no">01</span><b>安装与第一次对话</b><span class="note">装好、填数据目录，发出第一条任务</span><span class="arw">→</span></a></li>
+        <li><a href="guide.html#models"><span class="no">02</span><b>接入模型</b><span class="note">渠道、模型、角色三层分开，填 Key 就能用</span><span class="arw">→</span></a></li>
+        <li><a href="guide.html#interface"><span class="no">03</span><b>界面与设置</b><span class="note">三栏布局、右侧面板、通用设置和主题外观</span><span class="arw">→</span></a></li>
+        <li><a href="guide.html#plugins"><span class="no">04</span><b>插件与技能</b><span class="note">SKILL.md、MCP、插件三样扩展怎么用</span><span class="arw">→</span></a></li>
+      </ol>
+    </div>
+  </section>
+
+</main>
+
+<!-- ===== 页脚 ===== -->
+<footer>
+  <div class="foot-bottom">
+    <span class="foot-brandmark"><img src="assets/img/pawch-icon.svg" alt="">Pawch Agent</span>
+    <span>产品展示页 · 不含追踪脚本</span>
+  </div>
+</footer>
+
+<script src="assets/js/main.js?v=20261211c"></script>
+</body>
+</html>

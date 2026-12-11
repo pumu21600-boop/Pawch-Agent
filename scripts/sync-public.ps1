@@ -2,9 +2,11 @@
 # existing public-only files, then advance the local branch public/main.
 #
 # What the public tree is (see docs/发布流程.md):
-#   - everything in HEAD EXCEPT: site/, .zcode/, .zcodeignore, AGENTS.md, HANDOFF.md,
+#   - everything in HEAD EXCEPT: .zcode/, .zcodeignore, AGENTS.md, HANDOFF.md,
 #     docs/public-README.md, and every doc other than api.md / jsonl-schema.md /
 #     plugin-contract-v1.md
+#   - site/ is published (pages, css/js, referenced demo assets), but
+#     site/assets/img/materials/ and unreferenced ui-* / feat-* / shot-* old shots are excluded
 #   - README.md replaced by docs/public-README.md
 #   - docs/assets/* kept from the existing public tree (they are public-only files)
 #
@@ -43,10 +45,25 @@ try {
   $all = @(& git ls-tree -r --name-only HEAD)
   $keepDocs = @('docs/api.md', 'docs/jsonl-schema.md', 'docs/plugin-contract-v1.md')
   $excludeFiles = @('.zcodeignore', 'AGENTS.md', 'HANDOFF.md', 'docs/public-README.md')
+  # Publish site source, but keep internal materials and unreferenced old shots out.
+  $siteExclude = @(
+    'site/assets/img/materials/',
+    'site/assets/img/ui-',
+    'site/assets/img/feat-',
+    'site/assets/img/shot-',
+    'site/assets/img/favicon.svg'
+  )
   $publish = New-Object 'System.Collections.Generic.HashSet[string]'
   foreach ($p in $all) {
-    if ($p.StartsWith('site/') -or $p.StartsWith('.zcode/')) { continue }
+    if ($p.StartsWith('.zcode/')) { continue }
     if ($excludeFiles -contains $p) { continue }
+    if ($p.StartsWith('site/')) {
+      $dropSite = $false
+      foreach ($ex in $siteExclude) {
+        if ($p.StartsWith($ex)) { $dropSite = $true; break }
+      }
+      if ($dropSite) { continue }
+    }
     if ($p.StartsWith('docs/') -and ($keepDocs -notcontains $p) -and -not $p.StartsWith('docs/assets/')) { continue }
     [void]$publish.Add($p)
   }
@@ -80,8 +97,19 @@ try {
   if ($DryRun) {
     Write-Host '[public] dry run, diff vs current public/main:'
     & git diff --stat $oldTip $tree
-    if (@(& git ls-tree -r --name-only $tree | Where-Object { $_ -like 'site/*' }).Count -gt 0) {
-      Write-Host '[public] ERROR: site/ leaked into the tree'
+    $leaks = @(& git ls-tree -r --name-only $tree | Where-Object {
+        $_ -like 'site/assets/img/materials/*' -or
+        $_ -like 'site/assets/img/ui-*' -or
+        $_ -like 'site/assets/img/feat-*' -or
+        $_ -like 'site/assets/img/shot-*'
+      })
+    if ($leaks.Count -gt 0) {
+      Write-Host '[public] ERROR: internal site assets leaked into the tree'
+      $leaks | ForEach-Object { Write-Host "  $_" }
+      exit 1
+    }
+    if (@(& git ls-tree -r --name-only $tree | Where-Object { $_ -like 'site/*' }).Count -eq 0) {
+      Write-Host '[public] ERROR: site/ missing from the tree'
       exit 1
     }
     Write-Host '[public] dry run ok (no commit written)'
