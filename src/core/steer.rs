@@ -149,6 +149,21 @@ impl SteerQueue {
         }
     }
 
+    /// 取消一条仍在**排队**中的消息（同会话、同文本的第一条 Queued）。
+    /// 只移除未取走的 Queued；已被取走或已升为引导/打断的返回 false。
+    pub fn remove_queued(&self, session_id: &str, text: &str) -> bool {
+        let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(v) = m.get_mut(session_id) else { return false };
+        let Some(pos) = v.iter().position(|s| s.mode == SteerMode::Queued && s.text == text) else {
+            return false;
+        };
+        v.remove(pos);
+        if v.is_empty() {
+            m.remove(session_id);
+        }
+        true
+    }
+
     /// 队列里是否已有同文本的**任何**待办条目（排队/引导/打断）：「立即发送」的
     /// 原地判定——有就别再排一条，否则重启 followup 会把同一句话跑两遍。
     pub fn has_pending(&self, session_id: &str, text: &str) -> bool {
@@ -365,6 +380,20 @@ mod tests {
     /// 「引导过的消息再点立即发送」必须原地升打断，不许再排一条
     /// （2026-11-12 真机：同文一条 Steer + 一条 Interrupt 各占一份，
     /// 重启 followup 把同一句话跑了两遍）。
+    #[test]
+    fn remove_queued_only_drops_matching_queued_entry() {
+        let q = SteerQueue::new();
+        q.push("s", "排队一".into(), SteerMode::Queued);
+        q.push("s", "引导一".into(), SteerMode::Steer);
+        q.push("s", "排队二".into(), SteerMode::Queued);
+        assert!(!q.remove_queued("s", "引导一"), "已引导条目不能按排队取消");
+        assert!(q.remove_queued("s", "排队一"));
+        assert!(!q.remove_queued("s", "排队一"), "重复取消应返回 false");
+        assert_eq!(q.queued_texts("s"), vec!["排队二"]);
+        assert!(q.remove_queued("s", "排队二"));
+        assert_eq!(q.queued_texts("s"), Vec::<String>::new());
+    }
+
     #[test]
     fn promote_interrupt_takes_over_queued_or_steer_in_place() {
         let q = SteerQueue::new();

@@ -51,6 +51,7 @@
     parseArgs,
     prettyArgs,
     splitConvBlocks,
+  splitRefLine,
     finalAnswerText,
     quoteSnippet,
   } from './lib/chat.js';
@@ -5009,6 +5010,8 @@
     // 会话/文件/能力都挂在 chip 上：移除 chip = 不引用；发送时把 refs 拼给模型
     const convs = usedConvs(pendingConvs, msg);
     const refs = pendingRefText();
+    const files = [...pendingFiles];
+    const abilities = [...pendingAbilities];
     if (!msg && atts.length === 0 && convs.length === 0 && refs.length === 0) return;
     const key = curKey();
     input = '';
@@ -5025,10 +5028,10 @@
     pendingAbilities = [];
     persistComposer(key); // 已发出去：该会话的草稿要清掉，别切回来又冒出来
     if (streams[key]) {
-      queueOut(key, msg, atts, convs, refs);
+      queueOut(key, msg, atts, convs, refs, files, abilities);
       return;
     }
-    await deliver(key, msg, atts, { convs, refs });
+    await deliver(key, msg, atts, { convs, refs, files, abilities });
   }
 
   /// 待发送的引用文本：能力（/ref）+ 文件（@path）。会话走 convs 整块拼，不在这里。
@@ -5037,21 +5040,21 @@
   }
 
   // 排队：先显示成「排队中」气泡，当前这一轮结束后自动按序发出
-  function queueOut(key, text, atts, convs = [], refs = []) {
-    const item = { id: nextId(), text, atts, convs, refs, ts: Date.now() };
+  function queueOut(key, text, atts, convs = [], refs = [], files = [], abilities = []) {
+    const item = { id: nextId(), text, atts, convs, refs, files, abilities, ts: Date.now() };
     outbox = { ...outbox, [key]: [...(outbox[key] || []), item] };
-    pushMsg(key, { id: item.id, role: 'user', content: text, attachments: atts, convs, queued: true, ts: item.ts });
+    pushMsg(key, { id: item.id, role: 'user', content: text, attachments: atts, convs, files, abilities, queued: true, ts: item.ts });
   }
 
   // 把「已经上屏的那条用户气泡」转成排队（服务端说这个会话在跑时用；不新增气泡）
-  function markQueued(key, text, atts, convs = []) {
+  function markQueued(key, text, atts, convs = [], files = [], abilities = []) {
     const arr = sessionMsgs[key] || [];
     const hit = [...arr].reverse().find((m) => m.role === 'user' && m.content === text && !m.queued);
     const id = hit ? hit.id : nextId();
     updMsgs(key, (a) =>
-      hit ? a.map((m) => (m.id === id ? { ...m, queued: true } : m)) : [...a, { id, role: 'user', content: text, attachments: atts, convs, queued: true, ts: Date.now() }]
+      hit ? a.map((m) => (m.id === id ? { ...m, queued: true } : m)) : [...a, { id, role: 'user', content: text, attachments: atts, convs, files, abilities, queued: true, ts: Date.now() }]
     );
-    outbox = { ...outbox, [key]: [...(outbox[key] || []), { id, text, atts, convs, ts: Date.now() }] };
+    outbox = { ...outbox, [key]: [...(outbox[key] || []), { id, text, atts, convs, files, abilities, ts: Date.now() }] };
     return id;
   }
 
@@ -5061,6 +5064,8 @@
     const resume = opts.resume || null;
     const convs = resume ? [] : (opts.convs || []);
     const refs = resume ? [] : (opts.refs || []);
+    const files = resume ? [] : (opts.files || []);
+    const abilities = resume ? [] : (opts.abilities || []);
     let effectiveMsg = '';
     if (!resume) {
       // 引用对话块只在发送侧拼（模型拿全文），用户气泡保持「我打的那句 + 引用 chip」。
@@ -5069,8 +5074,8 @@
       // 原文案「媒体文件」在发文档/表格时误导模型，气泡上只显示附件 chip）
       const refText = refs.join(' ');
       const fullMsg = [text || '', refText].filter((s) => s && s.trim()).join('\n') + convBlocks(convs);
-      effectiveMsg = fullMsg.trim() || (atts.length > 0 ? '请查看分析附件' : '');
-      if (!effectiveMsg) return true;
+      effectiveMsg = fullMsg.trim(); // 不再补「请查看分析附件」：纯附件就只发附件，气泡不出现
+      if (!effectiveMsg && atts.length === 0) return true;
       // 发送时收起所有输入区菜单
       plusMenuOpen = false;
       abilityMenuOpen = false;
@@ -5105,12 +5110,12 @@
         updMsgs(key, (a) =>
           hasBubble
             ? a.map((m) => (m.id === opts.bubbleId ? { ...m, queued: true, steered: false, interrupted: false } : m))
-            : [...a, { id: nextId(), role: 'user', content: text, attachments: atts, convs, queued: true, ts: Date.now() }]
+            : [...a, { id: nextId(), role: 'user', content: text, attachments: atts, convs, files, abilities, queued: true, ts: Date.now() }]
         );
       } else {
         updMsgs(key, (a) => [
           ...a.map((m) => (opts.bubbleId && m.id === opts.bubbleId ? { ...m, queued: false, steered: !!opts.steer, interrupted: !!opts.interrupt } : m)),
-          ...(hasBubble ? [] : [{ id: nextId(), role: 'user', content: text, attachments: atts, convs, ts: Date.now() }]),
+          ...(hasBubble ? [] : [{ id: nextId(), role: 'user', content: text, attachments: atts, convs, files, abilities, ts: Date.now() }]),
           { id: asstId, role: 'assistant', content: '', thinking: '', tools: [], parts: [], streaming: true, workStartedAt: Date.now(), ts: Date.now() },
         ]);
       }
@@ -5684,7 +5689,18 @@
     const item =
       (outbox[key] || []).find((x) => x.id === itemId) ||
       (queuedMsg
-        ? { id: queuedMsg.id, text: queuedMsg.content, atts: queuedMsg.attachments || [], convs: queuedMsg.convs || [] }
+        ? {
+            id: queuedMsg.id,
+            text: queuedMsg.content,
+            atts: queuedMsg.attachments || [],
+            convs: queuedMsg.convs || [],
+            files: queuedMsg.files || [],
+            abilities: queuedMsg.abilities || [],
+            refs: [
+              ...(queuedMsg.abilities || []).map((a) => a.ref),
+              ...(queuedMsg.files || []).map((f) => `@${f.path}`),
+            ],
+          }
         : null);
     if (!item) return;
     // 这条只活在**服务端**队列里（本页 outbox 没有它）：引导/立即发送要走「原地升级」，
@@ -5693,7 +5709,8 @@
     const serverQueued = !!queuedMsg && !(outbox[key] || []).some((x) => x.id === itemId);
     const label = mode === 'steer' ? '引导' : '立即发送';
     const nAtt = (item.atts || []).length;
-    const sentText = item.text || (nAtt ? '请查看分析附带的媒体文件' : '');
+    const refTail = (item.refs || []).join(' ');
+    const sentText = [item.text || '', refTail].filter((s) => s && s.trim()).join('\n');
     const guidedText = nAtt ? `${item.text || '附件消息'}（附件 ${nAtt}）` : item.text;
     // 先出队（免得本轮结束时又自动发一遍）。必须在任何 await 之前：问服务端的
     // 空档里本轮若恰好收尾，drainOutbox 会把它当排队的下一轮再发一遍。
@@ -5735,7 +5752,7 @@
     if (!running && status) running = !!status.running;
     if (!running) {
       // 这一轮已经跑完了：按正常一轮发出去
-      await deliver(key, item.text, item.atts, { bubbleId: item.id, convs: item.convs, refs: item.refs });
+      await deliver(key, item.text, item.atts, { bubbleId: item.id, convs: item.convs, refs: item.refs, files: item.files, abilities: item.abilities });
       return;
     }
     if (item.convs && item.convs.length) {
@@ -5754,6 +5771,8 @@
       bubbleId: item.id,
       convs: item.convs,
       refs: item.refs,
+      files: item.files,
+      abilities: item.abilities,
       steer: mode === 'steer',
       silentSteer: mode === 'steer',
       interrupt: mode === 'interrupt',
@@ -5771,6 +5790,31 @@
       if (mode === 'interrupt') {
         updMsgs(key, (a) => a.map((m) => (m.id === item.id ? { ...m, queued: true, steered: false, interrupted: false } : m)));
       }
+    }
+  }
+
+  /// 取消一条仍在排队中的消息（不打断当前正在跑的一轮）：
+  /// 前端 outbox 直接摘除并移除气泡；服务端接管的排队消息同步调接口移除。
+  async function cancelQueued(itemId) {
+    const key = curKey();
+    const queuedMsg = (sessionMsgs[key] || []).find((m) => m.id === itemId && m.queued);
+    const outItem = (outbox[key] || []).find((x) => x.id === itemId);
+    if (!queuedMsg && !outItem) return;
+    const serverQueued = !!queuedMsg && !outItem;
+    outbox = { ...outbox, [key]: (outbox[key] || []).filter((x) => x.id !== itemId) };
+    updMsgs(key, (a) => a.filter((m) => m.id !== itemId));
+    if (serverQueued && key !== '@new') {
+      const files = queuedMsg.files || [];
+      const abilities = queuedMsg.abilities || [];
+      const refs = [...abilities.map((a) => a.ref), ...files.map((f) => `@${f.path}`)];
+      const sentText = [queuedMsg.content || '', refs.join(' ')].filter((s) => s && s.trim()).join('\n');
+      try {
+        await fetch('/api/chat/queue/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: key, text: sentText }),
+        }).then((r) => r.json()).catch(() => null);
+      } catch {}
     }
   }
 
@@ -6032,8 +6076,9 @@
     // 旧消息里的引用 token 当作菜单插入的引用整块显示（气泡里本来也是橙色）
     refTokens = tokensIn(input);
     pendingAttachments = [];
-    pendingFiles = [];
-    pendingAbilities = [];
+    // 文件/能力 chip 也装回输入框（编辑重发不能丢刚才加的上下文）
+    pendingFiles = Array.isArray(m.files) ? m.files.map((f) => ({ ...f })) : [];
+    pendingAbilities = Array.isArray(m.abilities) ? m.abilities.map((a) => ({ ...a })) : [];
     // 从文件恢复的引用块没有 token 字段：按正文里的 @对话· token 配回去，
     // 否则编辑时 chip 会和正文 token 重复
     pendingConvs = Array.isArray(m.convs) ? bindConvTokens(m.convs, input) : [];
@@ -6117,11 +6162,14 @@
     const text = input.trim();
     const atts = pendingAttachments.map((a) => ({ name: a.name, mime: a.mime, data: a.data }));
     const convs = usedConvs(pendingConvs, text);
+    const refs = pendingRefText();
+    const files = [...pendingFiles];
+    const abilities = [...pendingAbilities];
     if (!target) {
       editTarget = null;
       return;
     }
-    if (!text && !atts.length && !convs.length) return; // 空的先不发
+    if (!text && !atts.length && !convs.length && !refs.length) return; // 空的先不发
     const wasPinned = chatPinned;
     const userIndex = fileUserIndex(key, target);
     if (userIndex < 0) {
@@ -6161,7 +6209,7 @@
         scrollFreeze = null;
       }
       // 编辑后的内容（含新加的附件/能力/上下文）走正常发送路
-      await deliver(key, text, atts, { convs });
+      await deliver(key, text, atts, { convs, refs, files, abilities });
     } catch (e) {
       scrollFreeze = null;
       scrollSpacerPx = 0;
@@ -7158,10 +7206,13 @@
         // 引用对话块：文件里存的是拼好的全文（模型要），气泡只显示原话 + chip
         //（2026-11-16：分叉/重开会话时整段被引用对话铺进消息流）
         const split = splitConvBlocks(contentText(m.content));
+        const refSplit = splitRefLine(split.text);
         out.push({
           id: stableId(m),
           role: 'user',
-          content: split.text,
+          content: refSplit.text,
+          files: refSplit.files.length ? refSplit.files : undefined,
+          abilities: refSplit.abilities.length ? refSplit.abilities : undefined,
           attachments: m.attachments || undefined,
           convs: m.convs && m.convs.length ? m.convs : split.convs.length ? split.convs : undefined,
           steered: !!m.steered,
@@ -9501,6 +9552,9 @@
         text: it.text,
         atts: it.atts || [],
         convs: it.convs || [],
+        refs: it.refs || [],
+        files: it.files || [],
+        abilities: it.abilities || [],
         ts: it.ts || Date.now(),
       }));
       // seq：本页最后收到的事件序号——刷新后 attach 从它后面补发，不重不漏
@@ -9534,13 +9588,32 @@
     // （2026-11-12 真机：同一问题在界面上出现两份）。先按已送达时间戳剔除。
     const clean = outboxNotYetSent(items, sessionMsgs[key] || [])
       .filter((it) => it && it.id)
-      .map((it) => ({ id: it.id, text: it.text || '', atts: it.atts || [], convs: it.convs || [], ts: it.ts || Date.now() }));
+      .map((it) => ({
+        id: it.id,
+        text: it.text || '',
+        atts: it.atts || [],
+        convs: it.convs || [],
+        refs: it.refs || [],
+        files: it.files || [],
+        abilities: it.abilities || [],
+        ts: it.ts || Date.now(),
+      }));
     if (!clean.length) return;
     outbox = { ...outbox, [key]: clean };
     const have = new Set((sessionMsgs[key] || []).map((m) => m.id));
     const bubbles = clean
       .filter((it) => !have.has(it.id))
-      .map((it) => ({ id: it.id, role: 'user', content: it.text, attachments: it.atts, convs: it.convs, queued: true, ts: it.ts }));
+      .map((it) => ({
+        id: it.id,
+        role: 'user',
+        content: it.text,
+        attachments: it.atts,
+        convs: it.convs,
+        files: it.files,
+        abilities: it.abilities,
+        queued: true,
+        ts: it.ts,
+      }));
     if (bubbles.length) updMsgs(key, (a) => [...a, ...bubbles]);
   }
   /// 出队一条：这一轮已经结束，把排在最前的排队消息发出去（发完它再发下一条）。
@@ -9549,7 +9622,7 @@
     if (!q.length || streams[key]) return;
     const [item, ...rest] = q;
     outbox = { ...outbox, [key]: rest };
-    deliver(key, item.text, item.atts, { bubbleId: item.id, convs: item.convs, refs: item.refs });
+    deliver(key, item.text, item.atts, { bubbleId: item.id, convs: item.convs, refs: item.refs, files: item.files, abilities: item.abilities });
   }
 
   // —— 输入区草稿：按会话隔离，切会话/刷新/重开程序都不丢 ——
@@ -9887,6 +9960,7 @@
         on:enterselect={enterSelect}
         on:quote={(e) => quoteAnswer(e.detail)}
         on:sendnow={(e) => sendNow(e.detail.id, e.detail.mode)}
+        on:cancelqueued={(e) => cancelQueued(e.detail)}
         on:retrycompact={(e) => retryCompact(e.detail)}
         on:contentclick={(e) => onContentClick(e.detail)}
         on:imgpreview={(e) => (previewImageModal = e.detail)}
@@ -11882,6 +11956,15 @@
   :global(.queued-send:active) {
     background: transparent;
   }
+  :global(.queued-cancel) {
+    border-color: var(--g4);
+    color: var(--g6);
+  }
+  :global(.queued-cancel:hover),
+  :global(.queued-cancel:active) {
+    border-color: var(--g6);
+    color: var(--g8);
+  }
   /* 引导消息的静默轻量行（历史回放）：不占气泡位，居中小字 */
   :global(.steer-line) {
     display: flex;
@@ -13556,16 +13639,28 @@
     gap: 6px;
     margin-top: 6px;
   }
+  :global(.conv-tag svg) {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
   :global(.conv-tag) {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: 11.5px;
-    padding: 2px 9px;
-    border-radius: 999px;
-    border: 1px solid var(--g4);
-    color: var(--g6);
+    min-width: 0;
+    font-size: 12px;
+    padding: 4px 9px;
+    border-radius: 7px; /* 与附件条（.msg-att-file）同圆角 */
+    border: 1px solid var(--g3);
+    background: transparent;
+    color: var(--tint-blue-fg);
     max-width: 260px;
+    overflow: hidden;
+  }
+  /* inline-flex 容器本身不触发 text-overflow: ellipsis，必须由内层块/行内子元素截断 */
+  :global(.conv-tag-text) {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

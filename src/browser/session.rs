@@ -737,7 +737,18 @@ pub(crate) fn ensure_reaper() {
                         })
                     })
                     .unwrap_or((false, 10));
-                if reclaim && session.idle_secs() > minutes.saturating_mul(60) {
+                // 会话空转与各标签页最近导航取最近者：用户在壳里直接浏览网页时
+                // 只有标签页活跃时间在走。
+                let tab_idle = session
+                    .tabs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .map(|t| t.idle_secs())
+                    .min()
+                    .unwrap_or(u64::MAX);
+                let idle = session.idle_secs().min(tab_idle);
+                if reclaim && idle > minutes.saturating_mul(60) {
                     close_internal("idle").await;
                 }
             }
@@ -1027,6 +1038,11 @@ pub(crate) fn spawn_tab_events(tab: Arc<WebTab>) {
                     // 隔离世界 context——这里主动清缓存，下次求值自动重建
                     "Page.loadEventFired" | "Page.frameNavigated" | "Page.navigatedWithinDocument" => {
                         tab.cdp.invalidate_worlds();
+                        // 壳里用户直接在原生网页上点链接/跳转不经服务端接口，session.touch 看不到；
+                        // 页面导航记到标签页活跃时间，空闲回收据此不把正在浏览的页当空闲。
+                        if method != "Page.loadEventFired" {
+                            tab.touch();
+                        }
                     }
                     _ => {}
                 },

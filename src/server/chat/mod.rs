@@ -272,6 +272,26 @@ fn panic_payload_text(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "未知 panic（payload 不是字符串）".to_string())
 }
 
+/// 取消一条仍在服务端排队中的消息（不打断当前正在跑的一轮）。
+pub(super) async fn cancel_queued(State(state): State<AppState>, Json(req): Json<Value>) -> impl IntoResponse {
+    let session_id = req.get("session_id").and_then(Value::as_str).unwrap_or("").trim();
+    let text = req.get("text").and_then(Value::as_str).unwrap_or("").trim();
+    if session_id.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 session_id" })));
+    }
+    let removed = state.steer.remove_queued(session_id, text);
+    if removed {
+        observability::event(
+            EventType::State,
+            json!({ "kind": "chat.queue_cancelled", "session": session_id }),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "removed": removed, "pending": state.steer.pending(session_id) })),
+    )
+}
+
 /// 流式对话：base_url/model/key 全部来自已保存设置（请求级 api_key 可覆盖）。
 pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequest>) -> Response {
     let message = req.message.trim().to_string();
@@ -793,10 +813,19 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                 }
                 let is_vid = att.is_video();
                 let is_aud = att.is_audio();
-                // 未知扩展名的 is_image 兜底只对**转接路径**成立（媒体理解按图片试一
-                // 次）；原生内联必须是真图片 mime——data:application/octet-stream
-                // 塞进 image_url，渠道直接 400、整轮失败（2026-10-08 修）。
                 let is_img = att.is_image() && att.effective_mime().starts_with("image/");
+                // 非图片/音视频/Office 的普通文件（如 .log/.txt/.json/.jks/.zip 等）
+                // 只落盘并通知主模型按需用工具读取，绝不送给视觉模型当图片解析。
+                if !is_vid && !is_aud && !is_img {
+                    match saved {
+                        Some(rel) => projections.push(att.generic_file_notice(&rel)),
+                        None => projections.push(format!(
+                            "[📎 附件「{}」保存失败：附件内容解码异常，请用户重新发送该文件]",
+                            att.name
+                        )),
+                    }
+                    continue;
+                }
 
                 // 能力按「本轮实际使用的模型」取：同渠道不同模型各自的能力标记
                 // （文本模型不勾音视频、omni 模型勾音频）——2026-11-10 ZCode 式改造
@@ -837,7 +866,9 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             if !native_attachments.is_empty()
                 && let Some(last_msg) = history.iter_mut().rev().find(|m| m["role"] == "user") {
                     let mut parts = Vec::new();
-                    if let Some(txt) = last_msg["content"].as_str() {
+                    if let Some(txt) = last_msg["content"].as_str()
+                        && !txt.is_empty()
+                    {
                         parts.push(json!({ "type": "text", "text": txt }));
                     }
                     for (att, _) in native_attachments {
@@ -1834,6 +1865,16 @@ async fn steer_content_with_attachments(
         let is_vid = att.is_video();
         let is_aud = att.is_audio();
         let is_img = att.is_image() && att.effective_mime().starts_with("image/");
+        if !is_vid && !is_aud && !is_img {
+            match persist_attachment(att, &ws) {
+                Some(rel) => notes.push(att.generic_file_notice(&rel)),
+                None => notes.push(format!(
+                    "[📎 附件「{}」保存失败：附件内容解码异常，请用户重新发送该文件]",
+                    att.name
+                )),
+            }
+            continue;
+        }
         let native_ok = (is_img && caps.vision) || (is_vid && caps.video) || (is_aud && caps.audio);
         if native_ok {
             if is_aud {

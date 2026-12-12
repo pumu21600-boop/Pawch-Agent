@@ -205,6 +205,7 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         )
         // 刷新后重新附着直播：补发 after 之后漏掉的事件，再接上正在跑的一轮
         .route("/api/chat/attach", get(attach))
+        .route("/api/chat/queue/cancel", post(cancel_queued))
         // 无头会话：程序化唤醒一条会话跑完整轮，结构化返回（子代理/定时/CLI 的共同底座）
         .route("/api/headless/run", post(run_headless))
         // 定时任务：清单（含下次运行/通知）/ 新建改 / 删 / 立即运行

@@ -588,4 +588,24 @@
     margin-top: 2px;
     padding-top: 4px;
   }
+  /* MCP 页的能力列表不铺玻璃底：条目直接落在面板上（用户点名「可用能力背后不要玻璃」）。
+     全局 :where(... .list-box) 用 !important 铺了 glass 渐变，这里要同级 !important + ID 祖先压过去。 */
+  :global(#app) .list-box,
+  :global(#app) .list-box .list-item .plug-row,
+  :global(#app) .list-box .mcp-tools,
+  :global(#app) .list-box .mcp-tools-toggle,
+  :global(#app) .list-box .mcp-tools-list,
+  :global(#app) .list-box .mcp-tool-item code {
+    background-image: none !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  :global(#app) .list-box .list-item .plug-row,
+  :global(#app) .list-box .mcp-tools,
+  :global(#app) .list-box .mcp-tools-toggle,
+  :global(#app) .list-box .mcp-tools-list {
+    background-color: transparent !important;
+    border-color: transparent !important;
+  }
 </style>

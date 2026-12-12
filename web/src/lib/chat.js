@@ -1027,3 +1027,32 @@ export function splitConvBlocks(text) {
   });
   return { text: cleaned, convs: bindConvTokens(convs, cleaned) };
 }
+
+/// 会话文件里的用户消息是发送侧拼好的全文：正文 + 末尾一行「/能力 @文件」引用（见 App
+/// deliver 的 refText）。刷新/重开后按这一行还原成气泡标签与编辑重发的 chip——
+/// 否则能力/上下文标签消失、编辑重发的输入框里也没有它们。
+/// 只认「最后一行且全是 /xxx 或 @路径 词」的情形；@对话· 是会话 token，不算。
+export function splitRefLine(text) {
+  const s = String(text ?? '');
+  const idx = s.lastIndexOf('\n');
+  const last = (idx >= 0 ? s.slice(idx + 1) : s).trim();
+  if (!last) return { text: s, files: [], abilities: [] };
+  const words = last.split(/\s+/);
+  const isRef = (w) => /^\/[^\s/]+$/.test(w) || (/^@[^\s]+$/.test(w) && !w.startsWith('@对话·'));
+  if (!words.every(isRef)) return { text: s, files: [], abilities: [] };
+  const files = [];
+  const abilities = [];
+  for (const w of words) {
+    if (w.startsWith('@')) {
+      const path = w.slice(1);
+      files.push({ path, name: path.split(/[\\/]/).pop() || path });
+    } else if (w.startsWith('/mcp__')) {
+      abilities.push({ ref: w, name: w.slice(6), kind: 'mcp', icon: '' });
+    } else if (w.startsWith('/wasm__')) {
+      abilities.push({ ref: w, name: w.slice(7).replace(/__/g, ' / '), kind: 'mcp', icon: '' });
+    } else {
+      abilities.push({ ref: w, name: w.slice(1), kind: 'skill', icon: '' });
+    }
+  }
+  return { text: idx >= 0 ? s.slice(0, idx) : '', files, abilities };
+}

@@ -1,6 +1,7 @@
 <script>
   // 通用设置（2026-12-05）：按功能区分组——小标题 + 一个整体外框，框内功能不再各自加框。
   // 三组：语言 / 行为 / 压缩。自动压缩开关与阈值从上下文卡片迁来。
+  import { tick } from 'svelte';
   import Select from '../Select.svelte';
 
   export let tab = '';
@@ -106,7 +107,12 @@
                 max="1440"
                 value={browserReclaimMinutes}
                 title="分钟：空闲超过这个时间就回收浏览器；1–1440，默认 10（面板开着但一直没操作也算）"
-                on:change={(e) => onBrowserReclaimMinutes(e.currentTarget.value)}
+                on:change={(e) => {
+                  const el = e.currentTarget;
+                  onBrowserReclaimMinutes(el.value);
+                  // 越界/空值被夹回后，若夹出来的值与旧值相同，Svelte 不会重绘 input——手动对表
+                  tick().then(() => { el.value = String(browserReclaimMinutes); });
+                }}
               />
               <span class="pct">分钟</span>
             </span>

@@ -96,7 +96,21 @@ impl MediaAttachment {
             || n.ends_with(".gif")
             || n.ends_with(".bmp")
             || n.ends_with(".svg")
-            || (!self.is_audio() && !self.is_video() && !self.is_document())
+            || n.ends_with(".ico")
+            || n.ends_with(".avif")
+            || n.ends_with(".heic")
+            || n.ends_with(".heif")
+            || n.ends_with(".tif")
+            || n.ends_with(".tiff")
+    }
+
+    /// 普通非媒体/非 Office 附件（如 .log/.txt/.json/.jks/.zip 等）：已落盘，
+    /// 提醒模型按需用工具读取或处理，绝不塞给视觉模型当图片解析。
+    pub fn generic_file_notice(&self, rel_name: &str) -> String {
+        format!(
+            "[📎 附件「{}」已保存至工作区 .attachments/{}（非媒体/Office 文件，请按需使用 read_file 或 shell 工具查看/处理）]",
+            self.name, rel_name
+        )
     }
 
     /// 老格式（Office 97-2003 二进制 / ODF）→ 目标 OOXML 扩展名。
@@ -465,8 +479,10 @@ mod tests {
             let a = att(n, "application/octet-stream");
             assert!(!a.is_document(), "{n} 不应判为文档");
         }
-        // 老兜底逻辑仍然工作：未知二进制仍按 image 走转接
-        assert!(att("a.bin", "application/octet-stream").is_image());
+        // 非常见后缀或未知二进制不再当成图片送进视觉模型
+        assert!(!att("a.bin", "application/octet-stream").is_image());
+        assert!(!att("emu-p0.out.log", "application/octet-stream").is_image());
+        assert!(!att("keystore.jks", "").is_image());
         // vnd.* mime 直接判文档
         assert!(att("noext", "application/vnd.openxmlformats-officedocument.wordprocessingml.document").is_document());
     }

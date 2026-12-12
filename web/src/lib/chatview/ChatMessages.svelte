@@ -293,7 +293,32 @@
                   {/each}
                 </div>
               {/if}
-              {#if m.content || bubbleConvTags(m.content, m.convs).length || m.queued || m.steered}
+              {#if bubbleConvTags(m.content, m.convs).length || (m.files && m.files.length) || (m.abilities && m.abilities.length)}
+                <!-- 引用对话/回答、文件、能力标签与附件同口径：挂在气泡上方、右对齐，不进气泡 -->
+                <div class="msg-attachments msg-tag-row">
+                  {#each bubbleConvTags(m.content, m.convs) as cv}
+                    <span class="conv-tag" title={cv.kind === 'quote' ? '已把这条回答作为引用附在消息里' : `已把对话「${cv.title}」作为上下文发给模型`}><span class="conv-tag-text">{cv.kind === 'quote' ? '回答' : '对话'} · {cv.title}</span></span>
+                  {/each}
+                  {#each m.files || [] as f (f.path)}
+                    <span class="conv-tag" title={`已把文件 ${f.path} 作为上下文发给模型`}>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/></svg>
+                      <span class="conv-tag-text">文件 · {f.path.split('/').pop()}</span>
+                    </span>
+                  {/each}
+                  {#each m.abilities || [] as a (a.ref)}
+                    <span class="conv-tag" title={`已把能力 ${a.ref} 附在消息里`}>
+                      {#if a.kind === 'plugin' && a.icon}
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html a.icon}</svg>
+                      {:else if a.kind === 'mcp'}
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0Z"/><path d="M12 16v5"/></svg>
+                      {:else}
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 5.5 13.5H11l-1 8L18.5 10H13l1-7.5Z"/></svg>
+                      {/if}
+                      <span class="conv-tag-text">{a.kind === 'mcp' ? 'MCP' : a.kind === 'plugin' ? '插件' : 'skill'} · {a.name}</span>
+                    </span>
+                  {/each}
+                </div>
+              {/if}              {#if m.content || m.queued || m.steered}
               <div class="bubble user-bubble">
               {#if m.content}
                 <!-- /技能 与 @引用 发出去后仍带强调色（与输入框浮层同一套 token 与配色） -->
@@ -317,22 +342,12 @@
                   </div>
                 {/if}
               {/if}
-              {#if bubbleConvTags(m.content, m.convs).length}
-                <!-- 引用只在气泡上挂 chip（正文发送时已整块拼给模型，不上屏刷屏）：
-                     kind='quote' 是引用某条回答，其余是引用整个对话。
-                     2026-11-30：@会话 已经以橙色 token 画在正文里，不再重复挂
-                     「对话 · 标题」；引用回答/旧消息照旧 -->
-                <div class="msg-convs">
-                  {#each bubbleConvTags(m.content, m.convs) as cv}
-                    <span class="conv-tag" title={cv.kind === 'quote' ? '已把这条回答作为引用附在消息里' : `已把对话「${cv.title}」作为上下文发给模型`}>{cv.kind === 'quote' ? '回答' : '对话'} · {cv.title}</span>
-                  {/each}
-                </div>
-              {/if}
               {#if m.queued}
                 <div class="queued-row">
                   <span class="queued-badge">排队中 · 这一轮结束后自动发送</span>
                   <button class="queued-send" on:click={() => dispatch('sendnow', { id: m.id, mode: 'interrupt' })} title="停止当前这一轮，这条消息作为新一轮重新开始">立即发送</button>
                   <button class="queued-send" on:click={() => dispatch('sendnow', { id: m.id, mode: 'steer' })} title="不打断：跑完当前这步就并入本轮。静默生效，不占对话气泡">引导</button>
+                  <button class="queued-send queued-cancel" on:click={() => dispatch('cancelqueued', m.id)} title="取消这条排队消息，不发送">取消</button>
                 </div>
               {:else if m.steered}
                 <div class="queued-row"><span class="queued-badge steered">已引导当前回答</span></div>

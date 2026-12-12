@@ -342,7 +342,7 @@ body.has-wallpaper::before {
   .save, .add-row, .pk-manual button,
   .term-clear,
   .wd,
-  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .msg-att-file-act, .rp-btn,
   .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
   .plugin-entry
 ) {
@@ -374,7 +374,7 @@ body.has-wallpaper::before {
   .save, .add-row, .pk-manual button,
   .term-clear,
   .wd,
-  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .msg-att-file-act, .rp-btn,
   .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
   .plugin-entry
 )::before {
@@ -401,7 +401,7 @@ body.has-wallpaper::before {
   .save, .add-row, .pk-manual button,
   .term-clear,
   .wd,
-  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .msg-att-file-act, .rp-btn,
   .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
   .plugin-entry
 )::after {
@@ -429,7 +429,7 @@ body.has-wallpaper::before {
   .save, .add-row, .pk-manual button,
   .term-clear,
   .wd,
-  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .msg-att-file-act, .rp-btn,
   .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
   .plugin-entry
 ):hover:not(:disabled) {
@@ -456,7 +456,7 @@ body.has-wallpaper::before {
   .save, .add-row, .pk-manual button,
   .term-clear,
   .wd,
-  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .msg-att-file-act, .rp-btn,
   .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
   .plugin-entry
 ):hover:not(:disabled)::before,
@@ -474,7 +474,7 @@ body.has-wallpaper::before {
   .save, .add-row, .pk-manual button,
   .term-clear,
   .wd,
-  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .msg-att-file-act, .rp-btn,
   .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
   .plugin-entry
 ):hover:not(:disabled)::after {
@@ -494,7 +494,7 @@ body.has-wallpaper::before {
   .save, .add-row, .pk-manual button,
   .term-clear,
   .wd,
-  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .msg-att-file-act, .rp-btn,
   .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
   .plugin-entry
 ):active:not(:disabled) {
@@ -519,7 +519,7 @@ body.has-wallpaper::before {
   .save, .add-row, .pk-manual button,
   .term-clear,
   .wd,
-  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .msg-att-file-act, .rp-btn,
   .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
   .plugin-entry
 ) {
@@ -546,7 +546,7 @@ body.has-wallpaper::before {
   .save, .add-row, .pk-manual button,
   .term-clear,
   .wd,
-  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .msg-att-file-act, .rp-btn,
   .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
   .plugin-entry
 )::before {
@@ -566,7 +566,7 @@ body.has-wallpaper::before {
   .save, .add-row, .pk-manual button,
   .term-clear,
   .wd,
-  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .msg-att-file-act, .rp-btn,
   .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
   .plugin-entry
 )::after {
@@ -586,7 +586,7 @@ body.has-wallpaper::before {
   .save, .add-row, .pk-manual button,
   .term-clear,
   .wd,
-  .msg-att-file-act, .mcp-tools-toggle, .rp-btn,
+  .msg-att-file-act, .rp-btn,
   .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
   .plugin-entry
 ):hover:not(:disabled) {
@@ -1473,7 +1473,7 @@ select option:checked {
   .g-box, .model-card, .mcp-card, .ctx-card, .ctx-file-list, .ability-list, .model-list,
   .folders-row, .ws-current, .ws-chip, .theme-opt, .plug-row, .exp-badge, .list-box,
   .stats-box, .git-box, .s-card, .approval-box, .cleanup-list, .subagent-list, .computer-log,
-  .af-list, .trace-list, .rp-open-list, .box, .list, .att-zoom, .rp-zoom, .att-chip, .chip-pill, .tool-ico, .guided-chip, .steer-line-badge, .msg-att-file, .ask-opt:not(.sel), .process, .md-codeblock, .md-toolcall, .tool-detail, .tool-pre,
+  .af-list, .trace-list, .rp-open-list, .box, .list, .att-zoom, .rp-zoom, .att-chip, .chip-pill, .tool-ico, .guided-chip, .steer-line-badge, .msg-att-file, .conv-tag, .ask-opt:not(.sel), .process, .md-codeblock, .md-toolcall, .tool-detail, .tool-pre,
   .error-bubble, .rv-warn, .mem-conflict, .sdk-err, .web-loading,
   .gx-results, .gx-card, .gx-rail,
   .think-states, .seg, .rp-tab, .web-tab, .jump-bottom, .think-jump, .tool-jump, .image-modal-close
@@ -1500,7 +1500,7 @@ select option:checked {
   .g-box, .model-card, .mcp-card, .ctx-card, .ctx-file-list, .ability-list, .model-list,
   .folders-row, .ws-current, .ws-chip, .theme-opt, .plug-row, .exp-badge, .list-box,
   .stats-box, .git-box, .s-card, .approval-box, .cleanup-list, .subagent-list, .computer-log,
-  .af-list, .trace-list, .rp-open-list, .box, .list, .att-zoom, .rp-zoom, .att-chip, .chip-pill, .tool-ico, .guided-chip, .steer-line-badge, .msg-att-file, .ask-opt:not(.sel), .process, .md-codeblock, .md-toolcall, .tool-detail, .tool-pre,
+  .af-list, .trace-list, .rp-open-list, .box, .list, .att-zoom, .rp-zoom, .att-chip, .chip-pill, .tool-ico, .guided-chip, .steer-line-badge, .msg-att-file, .conv-tag, .ask-opt:not(.sel), .process, .md-codeblock, .md-toolcall, .tool-detail, .tool-pre,
   .error-bubble, .rv-warn, .mem-conflict, .sdk-err, .web-loading,
   .gx-results, .gx-card, .gx-rail,
   .think-states, .seg, .rp-tab, .web-tab, .jump-bottom, .think-jump, .tool-jump, .image-modal-close

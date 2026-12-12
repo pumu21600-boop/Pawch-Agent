@@ -859,3 +859,18 @@ test('deleteTargetsFromView：多步回答按正文段拆目标，排队气泡/�
     { role: 'assistant', content: '还有别的吗？' },
   ]);
 });
+
+import { splitRefLine as _splitRefLine } from '../src/lib/chat.js';
+test('splitRefLine 还原末尾的 /能力 @文件 引用行', () => {
+  const r = _splitRefLine('看看这个\n/安卓模拟器 /mcp__demo @src/a.rs');
+  assert.equal(r.text, '看看这个');
+  assert.equal(r.files[0].path, 'src/a.rs');
+  assert.equal(r.abilities[0].ref, '/安卓模拟器');
+  assert.equal(r.abilities[0].kind, 'skill');
+  assert.equal(r.abilities[1].ref, '/mcp__demo');
+  assert.equal(r.abilities[1].kind, 'mcp');
+  assert.equal(r.abilities[1].name, 'demo');
+  const plain = _splitRefLine('普通文字 不含引用');
+  assert.equal(plain.text, '普通文字 不含引用');
+  assert.equal(plain.abilities.length + plain.files.length, 0);
+});
