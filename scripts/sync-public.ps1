@@ -1,4 +1,4 @@
-# sync-public.ps1 - assemble the public mirror tree from the current HEAD and the
+﻿# sync-public.ps1 - assemble the public mirror tree from the current HEAD and the
 # existing public-only files, then advance the local branch public/main.
 #
 # What the public tree is (see docs/发布流程.md):
@@ -53,6 +53,12 @@ try {
     'site/assets/img/shot-',
     'site/assets/img/favicon.svg'
   )
+  # Parse docs/assets/* images actually referenced by public-README.md.
+  $readmeText = (& git show 'HEAD:docs/public-README.md') -join "`n"
+  $readmeAssets = New-Object 'System.Collections.Generic.HashSet[string]'
+  foreach ($m in [regex]::Matches($readmeText, 'docs/assets/[A-Za-z0-9._-]+')) {
+    [void]$readmeAssets.Add($m.Value)
+  }
   $publish = New-Object 'System.Collections.Generic.HashSet[string]'
   foreach ($p in $all) {
     if ($p.StartsWith('.zcode/')) { continue }
@@ -64,7 +70,13 @@ try {
       }
       if ($dropSite) { continue }
     }
-    if ($p.StartsWith('docs/') -and ($keepDocs -notcontains $p) -and -not $p.StartsWith('docs/assets/')) { continue }
+    if ($p.StartsWith('docs/')) {
+      if ($p.StartsWith('docs/assets/')) {
+        if (-not $readmeAssets.Contains($p)) { continue }
+      } elseif ($keepDocs -notcontains $p) {
+        continue
+      }
+    }
     [void]$publish.Add($p)
   }
 
@@ -85,8 +97,9 @@ try {
   $keep = New-Object 'System.Collections.Generic.HashSet[string]'
   foreach ($p in $publish) { [void]$keep.Add($p) }
   [void]$keep.Add('README.md')
+  # Keep only docs/assets/* images actually referenced by public-README.md.
   foreach ($a in @(& git ls-tree -r --name-only public/main docs/assets)) {
-    if ($a) { [void]$keep.Add($a) }
+    if ($a -and $readmeAssets.Contains($a)) { [void]$keep.Add($a) }
   }
   foreach ($p in @(& git ls-files)) {
     if (-not $keep.Contains($p)) { & git update-index --force-remove -- $p }
