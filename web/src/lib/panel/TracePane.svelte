@@ -275,14 +275,13 @@
   .caret.open {
     transform: rotate(90deg);
   }
-  /* 展开区顶部与行间均使用羽化分隔线；底部不额外画线，避免与下一条任务的顶部分隔线重叠 */
+  /* 展开区顶部与行间均使用羽化分隔线；不设 max-height 硬裁切，避免外层面板双层滚动
+     以及下一行 ::before 伪元素正好卡在裁切底边、与下一条任务的顶部分隔线叠成双线 */
   .tree-body {
     position: relative;
     display: flex;
     flex-direction: column;
     padding: 6px 12px 8px;
-    max-height: 300px;
-    overflow-y: auto;
     border: none;
   }
   .tree-body::before {

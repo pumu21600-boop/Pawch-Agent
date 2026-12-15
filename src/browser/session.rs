@@ -1111,7 +1111,7 @@ pub(crate) fn spawn_tab_events(tab: Arc<WebTab>) {
     });
 }
 
-/// screencast 开关（幂等）：开=Page.startScreencast(jpeg q75)，关=Page.stopScreencast。
+/// screencast 开关（幂等）：开=Page.startScreencast(jpeg q92)，关=Page.stopScreencast。
 pub(crate) async fn ensure_screencast(tab: &Arc<WebTab>, on: bool) {
     if on {
         if tab.screencast_on.swap(true, Ordering::Relaxed) {
@@ -1119,7 +1119,7 @@ pub(crate) async fn ensure_screencast(tab: &Arc<WebTab>, on: bool) {
         }
         let r = tab
             .cdp
-            .call("Page.startScreencast", json!({ "format": "jpeg", "quality": 75, "everyNthFrame": 1 }))
+            .call("Page.startScreencast", json!({ "format": "jpeg", "quality": 92, "everyNthFrame": 1 }))
             .await;
         if r.is_err() {
             tab.screencast_on.store(false, Ordering::Relaxed);
