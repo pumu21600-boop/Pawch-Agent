@@ -9,7 +9,9 @@
 
 pub mod code_index;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -45,9 +47,29 @@ where
     conn.busy_timeout(std::time::Duration::from_millis(5000))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // 每个库路径在当前进程首次打开时跑一次 PRAGMA quick_check(1)，提前捕获深层页损坏
+    let key = db_file.to_string_lossy().to_lowercase();
+    let checked = CHECKED_DBS.get_or_init(|| Mutex::new(HashSet::new()));
+    let need_check = {
+        let g = checked.lock().unwrap_or_else(|e| e.into_inner());
+        !g.contains(&key)
+    };
+    if need_check {
+        let res: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        if res.trim().to_lowercase() != "ok" {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some(format!("quick_check failed: {res}")),
+            ));
+        }
+        let mut g = checked.lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(key);
+    }
     init(&conn)?;
     Ok(conn)
 }
+
+static CHECKED_DBS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 fn is_corrupt_sqlite_err(err: &rusqlite::Error) -> bool {
     if let rusqlite::Error::SqliteFailure(f, _) = err
@@ -59,10 +81,27 @@ fn is_corrupt_sqlite_err(err: &rusqlite::Error) -> bool {
         return true;
     }
     let msg = err.to_string().to_lowercase();
-    msg.contains("malformed") || msg.contains("not a database")
+    msg.contains("malformed") || msg.contains("not a database") || msg.contains("quick_check failed")
 }
 
 fn quarantine_corrupt_db(db_file: &Path) {
+    // 清理同目录下的旧 .corrupt-* 备份，只保留本次最新一份，避免反复损坏堆满磁盘
+    if let (Some(parent), Some(fname)) = (db_file.parent(), db_file.file_name().and_then(|s| s.to_str())) {
+        let prefix = format!("{fname}.corrupt-");
+        if let Ok(rd) = std::fs::read_dir(parent) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().starts_with(&prefix) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+    // 清除首次校验缓存，确保重建后的库重新走校验
+    if let Some(checked) = CHECKED_DBS.get() {
+        let key = db_file.to_string_lossy().to_lowercase();
+        let mut g = checked.lock().unwrap_or_else(|e| e.into_inner());
+        g.remove(&key);
+    }
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -76,7 +115,7 @@ fn quarantine_corrupt_db(db_file: &Path) {
         }
     }
     crate::observability::debug(&format!(
-        "[db] 检测到 SQLite 文件损坏，已备份为 *.corrupt-{ts} 并自动重建: {}",
+        "[db] 检测到 SQLite 文件损坏，已备份为 *.corrupt-{ts}（仅留最新一份）并自动重建: {}",
         db_file.display()
     ));
 }
@@ -194,16 +233,20 @@ mod tests {
     fn corrupt_log_db_auto_recovers_and_backs_up() {
         let dir = std::env::temp_dir().join(format!("pawch-db-corrupt-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
+        // 预先放一个旧的 .corrupt-* 备份，验证自愈时只留最新一份
+        std::fs::write(dir.join("pawch.db.corrupt-1000"), b"old corrupt backup").unwrap();
         std::fs::write(db_path(&dir), b"this is definitely not a valid sqlite database").unwrap();
 
         let conn = open_log_db(&dir).unwrap();
         set_meta(&conn, "recovered", "yes").unwrap();
         assert_eq!(get_meta(&conn, "recovered").unwrap().as_deref(), Some("yes"));
-        let has_backup = std::fs::read_dir(&dir)
+        let backups: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
-            .any(|e| e.file_name().to_string_lossy().contains(".corrupt-"));
-        assert!(has_backup, "损坏的旧库应自动改名备份");
+            .filter(|e| e.file_name().to_string_lossy().starts_with("pawch.db.corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "只应保留最新一份 .corrupt-* 备份: {backups:?}");
+        assert_ne!(backups[0].file_name().to_string_lossy(), "pawch.db.corrupt-1000");
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

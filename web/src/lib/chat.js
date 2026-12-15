@@ -597,7 +597,9 @@ export function buildBlocks(parts) {
     // 纯标点思考（渠道补的 "."）不渲染，也不让它单独撑出一个过程块
     if (p.type === 'thinking' && isNoiseThinking(p.text)) continue;
     if (p.type === 'content') {
-      if (p.text) blocks.push({ kind: 'content', text: p.text });
+      // 纯空白正文（模型在工具调用前后常吐的 "\n" / "\n\n"）不渲染、也不打断连续过程块合并
+      if (!String(p.text || '').trim()) continue;
+      blocks.push({ kind: 'content', text: p.text });
       proc = null;
     } else if (p.type === 'steer') {
       // 引导标记**留在当前过程块内**（与完成态 buildCompletedView 同口径：折叠进

@@ -231,6 +231,23 @@ test('buildBlocks：连续过程合成块，正文隔断，按真实顺序排列
   assert.equal(blocks[1].text, '第一步说明');
 });
 
+test('buildBlocks：工具/思考之间的纯空白正文不拆散过程块', () => {
+  const parts = [
+    { type: 'tool', name: 'edit_file' },
+    { type: 'content', text: '\n\n' },
+    { type: 'tool', name: 'edit_file' },
+    { type: 'content', text: '   ' },
+    { type: 'thinking', text: '再检查一下', ms: 5000 },
+    { type: 'tool', name: 'browser' },
+  ];
+  const blocks = buildBlocks(parts);
+  assert.deepEqual(
+    blocks.map((b) => b.kind),
+    ['process']
+  );
+  assert.equal(blocks[0].items.length, 4);
+});
+
 test('buildCompletedView：完成后只留最后一段结语，执行过程全部折进一个过程块', () => {
   const parts = [
     { type: 'thinking', text: '想A', ms: 61000, done: true },
