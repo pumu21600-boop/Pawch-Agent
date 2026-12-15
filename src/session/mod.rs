@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Context;
@@ -151,6 +152,8 @@ pub struct SessionManager {
     /// 抹掉（典型：任务收尾的最后一次 Snapshot 与用户点「置顶」同时落，最终回答
     /// 从会话文件里消失）。条目数随会话数增长，每个就一把空锁，可忽略。
     locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
+    /// 写 `pawch.db` 的 `sessions_meta` 失败时置脏，下次 `list()` 自动从磁盘 JSON 对账重建。
+    db_dirty: AtomicBool,
 }
 
 /// session_id 只允许 uuid 安全字符，直接拼文件名防路径穿越。
@@ -315,7 +318,11 @@ fn strip_conv_blocks(s: &str) -> String {
 impl SessionManager {
     /// dir 为日志目录，会话文件落 `<dir>/sessions/`。
     pub fn new(log_dir: &Path) -> Self {
-        Self { dir: log_dir.join("sessions"), locks: RwLock::new(HashMap::new()) }
+        Self {
+            dir: log_dir.join("sessions"),
+            locks: RwLock::new(HashMap::new()),
+            db_dirty: AtomicBool::new(false),
+        }
     }
 
     /// 取（或建）某会话的写锁。持锁期间只做本会话文件的读-改-写，不调其他会拿
@@ -467,10 +474,17 @@ impl SessionManager {
     }
 
     fn upsert_meta_db(&self, f: &SessionFile) {
-        let Ok(conn) = crate::db::open_log_db(self.log_dir()) else { return };
+        let conn = match crate::db::open_log_db(self.log_dir()) {
+            Ok(c) => c,
+            Err(e) => {
+                crate::observability::debug(&format!("[session.db] 打开 pawch.db 失败，置脏待对账: {e}"));
+                self.db_dirty.store(true, Ordering::Release);
+                return;
+            }
+        };
         let (m, is_sub) = Self::meta_from_file(f);
         let wt = m.worktree.as_ref().and_then(|w| serde_json::to_string(w).ok());
-        let _ = conn.execute(
+        if let Err(e) = conn.execute(
             "INSERT INTO sessions_meta(id, title, created_at, updated_at, count, workspace, pinned, worktree_json, is_subagent)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET
@@ -493,7 +507,10 @@ impl SessionManager {
                 wt,
                 if is_sub { 1i64 } else { 0i64 },
             ],
-        );
+        ) {
+            crate::observability::debug(&format!("[session.db] 同步 sessions_meta 失败，置脏待对账: {e}"));
+            self.db_dirty.store(true, Ordering::Release);
+        }
     }
 
     /// 原子写（临时文件 + rename），save / rename / set_meta / fork 共用。
@@ -714,24 +731,33 @@ impl SessionManager {
             .flatten()
             .as_deref()
             == Some("1");
-        if !backfilled {
-            let tx = conn.transaction().ok()?;
+        let need_reconcile = !backfilled || self.db_dirty.swap(false, Ordering::AcqRel);
+        if need_reconcile {
+            let Ok(tx) = conn.transaction() else {
+                self.db_dirty.store(true, Ordering::Release);
+                return None;
+            };
+            if tx.execute("DELETE FROM sessions_meta", []).is_err() {
+                self.db_dirty.store(true, Ordering::Release);
+                return None;
+            }
             if let Ok(entries) = std::fs::read_dir(&self.dir) {
-                let mut stmt = tx
-                    .prepare(
-                        "INSERT INTO sessions_meta(id, title, created_at, updated_at, count, workspace, pinned, worktree_json, is_subagent)
-                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                         ON CONFLICT(id) DO UPDATE SET
-                           title = excluded.title,
-                           created_at = excluded.created_at,
-                           updated_at = excluded.updated_at,
-                           count = excluded.count,
-                           workspace = excluded.workspace,
-                           pinned = excluded.pinned,
-                           worktree_json = excluded.worktree_json,
-                           is_subagent = excluded.is_subagent",
-                    )
-                    .ok()?;
+                let Ok(mut stmt) = tx.prepare(
+                    "INSERT INTO sessions_meta(id, title, created_at, updated_at, count, workspace, pinned, worktree_json, is_subagent)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     ON CONFLICT(id) DO UPDATE SET
+                       title = excluded.title,
+                       created_at = excluded.created_at,
+                       updated_at = excluded.updated_at,
+                       count = excluded.count,
+                       workspace = excluded.workspace,
+                       pinned = excluded.pinned,
+                       worktree_json = excluded.worktree_json,
+                       is_subagent = excluded.is_subagent",
+                ) else {
+                    self.db_dirty.store(true, Ordering::Release);
+                    return None;
+                };
                 for entry in entries.flatten() {
                     let p = entry.path();
                     if p.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -755,7 +781,10 @@ impl SessionManager {
                 }
             }
             let _ = crate::db::set_meta(&tx, "sessions_backfilled", "1");
-            tx.commit().ok()?;
+            if tx.commit().is_err() {
+                self.db_dirty.store(true, Ordering::Release);
+                return None;
+            }
         }
         let mut stmt = conn
             .prepare(
@@ -831,8 +860,17 @@ impl SessionManager {
                 }
             }
         }
-        if let Ok(conn) = crate::db::open_log_db(self.log_dir()) {
-            let _ = conn.execute("DELETE FROM sessions_meta WHERE id = ?1", rusqlite::params![id]);
+        match crate::db::open_log_db(self.log_dir()) {
+            Ok(conn) => {
+                if let Err(e) = conn.execute("DELETE FROM sessions_meta WHERE id = ?1", rusqlite::params![id]) {
+                    crate::observability::debug(&format!("[session.db] 删除 sessions_meta 失败，置脏待对账: {e}"));
+                    self.db_dirty.store(true, Ordering::Release);
+                }
+            }
+            Err(e) => {
+                crate::observability::debug(&format!("[session.db] 打开 pawch.db 失败，置脏待对账: {e}"));
+                self.db_dirty.store(true, Ordering::Release);
+            }
         }
         match std::fs::remove_file(self.path(id)) {
             Ok(()) => Ok(()),

@@ -2252,19 +2252,9 @@
   $: termLines = termCurState.lines;
   $: termRunning = termCurState.running;
   $: terminalOpen = !!termCurState.open;
-  // 右侧面板开合：**打开软件默认关着**（面板吃屏幕）——
-  // 会话内刷新保持（sessionStorage 跟标签页同生命），重开软件从关着开始。
-  // 旧 localStorage 键清掉：那套是"找不到内置浏览器"时期的默认开+持久化，
-  // 用户已熟悉入口后反转，别留个 rpOpen=1 的误导痕迹。
+  // 右侧面板开合与页签列表按会话隔离（对话 A 打开浏览器/Git/预览面板，切到对话 B 不跟着打开）：
+  // 持久化走 sessionStorage['rpBySession']（刷新本页保留各会话状态，重开软件从关着开始）。
   localStorage.removeItem('rpOpen');
-  let rightPanelOpen = sessionStorage.getItem('rpOpen') === '1';
-  // —— 右侧边栏 = 统一标签页 ——
-  // 产物/网页/插件面板（时间线/项目速览/用量）/文件预览全在这里开标签页；标签可关、
-  // 尾部 + 号加面板、关光了显示「打开标签页」选择页。
-  // **默认零标签页**——不要一上来就开五个，侧栏打开时显示
-  // 「打开标签页」选择页，点卡片才开。持久化：rpTabs（开着哪些）+ rpTab（激活 key）。
-  // 「git」= 审查 + 提交合成一个标签（git 提交放进侧边栏跟审查一起，
-  // 聊天区底部那根常驻条撤掉）。key 从老 'review' 迁过来，见下面 rpTabs 加载处的迁移。
   const RP_BUILTIN = [
     { key: 'artifacts', kind: 'artifacts', title: '产物' },
     { key: 'git', kind: 'git', title: 'git' },
@@ -2277,33 +2267,77 @@
   function rpDefaultTabs() {
     return [];
   }
-  // 页签列表与面板开合同一生命周期：**会话级**（sessionStorage）——刷新本页保留，重开
-  // 软件从零开始（打开侧栏不该自己冒出任何面板）。
-  // 曾经存 localStorage：面板关着、页签列表却在重启后原样恢复，用户点开侧栏时
-  // 「上次开着的那个面板」就成了默认值（实测：重启后点开侧栏直接是「使用统计」）。
-  // 旧 localStorage 键一次性清掉，避免旧记录继续误导。
+  function rpNormalizeTabs(raw) {
+    if (!Array.isArray(raw) || !raw.length) return rpDefaultTabs();
+    return raw
+      .map((t) => (t && t.key === 'review' ? { ...t, key: 'git', kind: 'git', title: 'git' } : t))
+      .filter((t) => t && t.key && t.kind && t.kind !== 'ext' && t.kind !== 'attachment');
+  }
   try {
     localStorage.removeItem('rpTabs');
     localStorage.removeItem('rpTab');
+    sessionStorage.removeItem('rpOpen');
+    sessionStorage.removeItem('rpTabs');
+    sessionStorage.removeItem('rpTab');
   } catch {}
-  let rpTabs = (() => {
+  let rpBySession = (() => {
     try {
-      const raw = JSON.parse(sessionStorage.getItem('rpTabs') || 'null');
-      if (Array.isArray(raw) && raw.length) {
-        return raw
-          .map((t) => (t && t.key === 'review' ? { ...t, key: 'git', kind: 'git', title: 'git' } : t))
-          .filter((t) => t && t.key && t.kind && t.kind !== 'ext' && t.kind !== 'attachment');
+      const raw = JSON.parse(sessionStorage.getItem('rpBySession') || 'null');
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        const out = {};
+        for (const [k, v] of Object.entries(raw)) {
+          if (!v || typeof v !== 'object') continue;
+          const tabs = rpNormalizeTabs(v.tabs);
+          const want = String(v.tab || '').replace(/^review$/, 'git');
+          const tab = tabs.some((t) => t.key === want) ? want : (tabs[0] || {}).key || '';
+          out[k] = { open: !!v.open, tabs, tab };
+        }
+        return out;
       }
     } catch {}
-    return rpDefaultTabs();
+    return {};
   })();
-  // 激活页签：只在恢复出来的列表里找，对不上就退回第一个（零页签时为空 = 选择页）。
-  // 零标签页时不要把旧激活 key 的 ext 面板推回来——那会把「默认零标签」破功。
-  let rpTab = (() => {
-    const want = (sessionStorage.getItem('rpTab') || '').replace(/^review$/, 'git'); // 老「审查」激活标签跟着迁
-    return rpTabs.some((t) => t.key === want) ? want : (rpTabs[0] || {}).key || '';
-  })();
+  function rpStateOf(k) {
+    const s = rpBySession[k];
+    if (!s) return { open: false, tabs: rpDefaultTabs(), tab: '' };
+    return { open: !!s.open, tabs: Array.isArray(s.tabs) ? s.tabs : [], tab: s.tab || '' };
+  }
+  let rightPanelOpen = false;
+  let rpTabs = rpDefaultTabs();
+  let rpTab = '';
+  let rpLastKey = null;
   let rpAddOpen = false; // 标签栏 + 号的添加菜单
+  // 切换会话时自动保存旧会话右侧栏状态并恢复目标会话状态（新对话首轮分配 session_id 时迁移 @new 状态）
+  $: if (termKey !== rpLastKey) {
+    if (rpLastKey !== null) {
+      if (
+        rpLastKey === '@new' &&
+        termKey !== '@new' &&
+        !rpBySession[termKey] &&
+        streaming &&
+        (rightPanelOpen || rpTabs.length > 0)
+      ) {
+        rpBySession = {
+          ...rpBySession,
+          [termKey]: { open: rightPanelOpen, tabs: rpTabs, tab: rpTab },
+          '@new': { open: false, tabs: rpDefaultTabs(), tab: '' },
+        };
+      } else {
+        rpBySession = {
+          ...rpBySession,
+          [rpLastKey]: { open: rightPanelOpen, tabs: rpTabs, tab: rpTab },
+        };
+      }
+    }
+    rpLastKey = termKey;
+    const next = rpStateOf(termKey);
+    rightPanelOpen = !!next.open;
+    rpTabs = next.tabs;
+    rpTab = next.tab;
+    rpAddOpen = false;
+    if (rightPanelOpen && rpTab === 'git') loadReview();
+    if (rightPanelOpen && rpTab === 'artifacts') loadArtifacts();
+  }
   // 附件 chip 被移除/发送/编辑清空后，右栏的附件标签跟着关掉，别留一张“已移除”的空页
   $: if (rpAttachment && !pendingAttachments.some((a) => a === rpAttachment)) {
     const had = rpTabs.some((t) => t.key === 'att');
@@ -3284,15 +3318,11 @@
   }
 
   $: webActive = webTabs.find((t) => t.id === webActiveId) || null;
-  // 右侧面板开合/标签持久化（换任何路径改这几个状态都会落盘）。
-  // rpOpen/rpTabs/rpTab 都走 sessionStorage：刷新本页不关、重开软件从零开始
-  //（2026-10-10 默认关着；2026-10-30 补齐页签列表——之前只有开合
-  //  是会话级，页签列表还是 localStorage，重启后点开侧栏会自己恢复上次的面板）。
-  $: {
+  // 右侧面板开合/标签按会话持久化（换任何路径改这几个状态都会写进当前会话槽位）。
+  $: if (rpLastKey === termKey) {
+    rpBySession[termKey] = { open: rightPanelOpen, tabs: rpTabs, tab: rpTab };
     try {
-      sessionStorage.setItem('rpOpen', rightPanelOpen ? '1' : '0');
-      sessionStorage.setItem('rpTab', rpTab);
-      sessionStorage.setItem('rpTabs', JSON.stringify(rpTabs));
+      sessionStorage.setItem('rpBySession', JSON.stringify(rpBySession));
     } catch {}
   }
   // 空白页（about:blank）显示空态引导；有地址就渲染截图

@@ -18,15 +18,72 @@ pub fn db_path(log_dir: &Path) -> PathBuf {
     log_dir.join("pawch.db")
 }
 
-/// 打开并初始化 `<log_dir>/pawch.db`（自动建目录与表结构）。
-pub fn open_log_db(log_dir: &Path) -> anyhow::Result<Connection> {
-    std::fs::create_dir_all(log_dir)?;
-    let conn = Connection::open(db_path(log_dir))?;
+/// 打开并初始化 SQLite 库：若遇到损坏/非数据库文件（`SQLITE_CORRUPT` / `SQLITE_NOTADB`），
+/// 自动将坏文件及伴生 `-wal`/`-shm` 改名备份为 `*.corrupt-<ts>` 并在原地重建干净库（自愈）。
+pub fn open_or_recover_sqlite<F>(db_file: &Path, init: F) -> anyhow::Result<Connection>
+where
+    F: Fn(&Connection) -> rusqlite::Result<()>,
+{
+    if let Some(parent) = db_file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match try_open_sqlite(db_file, &init) {
+        Ok(conn) => Ok(conn),
+        Err(e) if is_corrupt_sqlite_err(&e) => {
+            quarantine_corrupt_db(db_file);
+            Ok(try_open_sqlite(db_file, &init)?)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn try_open_sqlite<F>(db_file: &Path, init: &F) -> rusqlite::Result<Connection>
+where
+    F: Fn(&Connection) -> rusqlite::Result<()>,
+{
+    let conn = Connection::open(db_file)?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
-    ensure_schema(&conn)?;
+    init(&conn)?;
     Ok(conn)
+}
+
+fn is_corrupt_sqlite_err(err: &rusqlite::Error) -> bool {
+    if let rusqlite::Error::SqliteFailure(f, _) = err
+        && matches!(
+            f.code,
+            rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+        )
+    {
+        return true;
+    }
+    let msg = err.to_string().to_lowercase();
+    msg.contains("malformed") || msg.contains("not a database")
+}
+
+fn quarantine_corrupt_db(db_file: &Path) {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let base = db_file.to_string_lossy();
+    for suffix in ["", "-wal", "-shm"] {
+        let src = PathBuf::from(format!("{base}{suffix}"));
+        if src.exists() {
+            let dst = PathBuf::from(format!("{base}.corrupt-{ts}{suffix}"));
+            let _ = std::fs::rename(&src, &dst).or_else(|_| std::fs::remove_file(&src));
+        }
+    }
+    crate::observability::debug(&format!(
+        "[db] 检测到 SQLite 文件损坏，已备份为 *.corrupt-{ts} 并自动重建: {}",
+        db_file.display()
+    ));
+}
+
+/// 打开并初始化 `<log_dir>/pawch.db`（自动建目录、建表，损坏时自动备份并重建）。
+pub fn open_log_db(log_dir: &Path) -> anyhow::Result<Connection> {
+    open_or_recover_sqlite(&db_path(log_dir), ensure_schema)
 }
 
 fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
@@ -129,6 +186,24 @@ mod tests {
         set_meta(&conn, "k", "v").unwrap();
         assert_eq!(get_meta(&conn, "k").unwrap().as_deref(), Some("v"));
         assert!(db_path(&dir).is_file());
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_log_db_auto_recovers_and_backs_up() {
+        let dir = std::env::temp_dir().join(format!("pawch-db-corrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(db_path(&dir), b"this is definitely not a valid sqlite database").unwrap();
+
+        let conn = open_log_db(&dir).unwrap();
+        set_meta(&conn, "recovered", "yes").unwrap();
+        assert_eq!(get_meta(&conn, "recovered").unwrap().as_deref(), Some("yes"));
+        let has_backup = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".corrupt-"));
+        assert!(has_backup, "损坏的旧库应自动改名备份");
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

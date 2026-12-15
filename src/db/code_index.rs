@@ -16,7 +16,7 @@ use std::time::{Instant, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-const INDEX_SCHEMA_VERSION: &str = "3";
+const INDEX_SCHEMA_VERSION: &str = "4";
 /// 查询前的增量同步冷却窗口（5 秒）：同一轮连续调 files/symbols/search 不重复全盘 stat；
 /// 显式 `sync` / `stats` 或文件写入工具调用 `mark_dirty` 后会立即重新增量同步。
 const SYNC_FRESH_TTL_MS: u64 = 5_000;
@@ -100,19 +100,13 @@ pub fn spawn_warmup(ws: PathBuf) {
     }
 }
 
-/// 打开并初始化工作区代码索引库。
+/// 打开并初始化工作区代码索引库（损坏时自动备份并重建）。
 pub fn open_workspace_index(ws: &Path) -> anyhow::Result<Connection> {
     let db_file = index_db_path(ws);
-    if let Some(parent) = db_file.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let conn = Connection::open(&db_file)?;
-    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
-    conn.pragma_update(None, "temp_store", "MEMORY")?;
-    ensure_schema(&conn)?;
-    Ok(conn)
+    crate::db::open_or_recover_sqlite(&db_file, |conn| {
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        ensure_schema(conn)
+    })
 }
 
 fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
@@ -380,7 +374,9 @@ fn sync_workspace_locked(ws: &Path, force: bool) -> anyhow::Result<SyncStats> {
                 };
 
                 if let Some(text) = text_opt {
-                    ins_fts.execute(params![file_id, rel, &text])?;
+                    let fts_rel = segment_cjk(rel);
+                    let fts_body = segment_cjk(&text);
+                    ins_fts.execute(params![file_id, fts_rel, fts_body])?;
                     if !lang.is_empty() {
                         for sym in extract_symbols(lang, &text) {
                             ins_sym.execute(params![rel, sym.name, sym.kind, sym.line as i64, sym.signature])?;
@@ -601,11 +597,7 @@ pub fn search_text(
     if terms.is_empty() {
         return Ok(Vec::new());
     }
-    let fts_q = terms
-        .iter()
-        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let fts_q = build_fts_query_from_terms(&terms);
     let limit = limit.clamp(1, 100) as i64;
     let path_like = path_prefix
         .map(|s| s.trim().replace('\\', "/").trim_start_matches("./").to_string())
@@ -848,14 +840,48 @@ fn escape_like(s: &str) -> String {
     out
 }
 
+fn is_cjk(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
+    )
+}
+
+/// 在 CJK 字符前后插入空格，使 FTS5 `unicode61` 能对中文/日文/韩文按字建立倒排索引，
+/// 同时完整保留英文/数字/下划线标识符不被拆散（仅用于写入无正文副本的 `files_fts`）。
+fn segment_cjk(text: &str) -> String {
+    if !text.chars().any(is_cjk) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + text.len() / 3);
+    for ch in text.chars() {
+        if is_cjk(ch) {
+            out.push(' ');
+            out.push(ch);
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// 将用户输入切分为检索词元：连续 ASCII/下划线归为一个词，连续 CJK 归为一个词（便于短语匹配和磁盘摘要匹配）。
 fn extract_query_terms(raw: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     let mut cur = String::new();
+    let mut cur_is_cjk: Option<bool> = None;
     for ch in raw.chars() {
         if ch.is_alphanumeric() || ch == '_' {
+            let cjk = is_cjk(ch);
+            if cur_is_cjk.is_some() && cur_is_cjk != Some(cjk) && !cur.is_empty() {
+                terms.push(std::mem::take(&mut cur));
+            }
             cur.push(ch);
+            cur_is_cjk = Some(cjk);
         } else if !cur.is_empty() {
             terms.push(std::mem::take(&mut cur));
+            cur_is_cjk = None;
         }
     }
     if !cur.is_empty() {
@@ -864,14 +890,27 @@ fn extract_query_terms(raw: &str) -> Vec<String> {
     terms
 }
 
-/// 将任意用户输入转为安全的 FTS5 查询串：按词元切分并用双引号包裹，避免特殊标点触发 FTS5 语法错误。
-#[cfg(test)]
-fn build_fts_query(raw: &str) -> String {
-    extract_query_terms(raw)
-        .into_iter()
-        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+/// 将词元转为安全的 FTS5 查询串：
+/// - 英文/标识符保持 `"open_log_db"`；
+/// - 连续中文转为 FTS5 精确短语 `"权 限 校 验"`，既不漏任意中文子串，也不把散落各处的单字误拼命中。
+fn build_fts_query_from_terms(terms: &[String]) -> String {
+    terms
+        .iter()
+        .map(|t| {
+            let body = if t.chars().any(is_cjk) {
+                t.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ")
+            } else {
+                t.replace('"', "\"\"")
+            };
+            format!("\"{body}\"")
+        })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+fn build_fts_query(raw: &str) -> String {
+    build_fts_query_from_terms(&extract_query_terms(raw))
 }
 
 // —— 轻量多语言符号提取器（纯行扫描，零外部 AST 依赖）——
@@ -1263,6 +1302,44 @@ mod tests {
     #[test]
     fn fts_query_sanitizes_punctuation() {
         assert_eq!(build_fts_query("foo::bar(baz) - \"test\""), "\"foo\" \"bar\" \"baz\" \"test\"");
+        assert_eq!(build_fts_query("权限校验 open_log_db"), "\"权 限 校 验\" \"open_log_db\"");
+    }
+
+    #[test]
+    fn search_text_matches_chinese_substrings_and_comments() {
+        let dir = std::env::temp_dir().join(format!("pawch-code-idx-cjk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/auth.rs"),
+            "// 负责用户权限校验与令牌续期\npub fn check_auth() {}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/other.rs"), "// 这里有权，后面还有别的限和校和验\n").unwrap();
+
+        let hits = search_text(&dir, "权限校验", None, 10).unwrap();
+        assert_eq!(hits.len(), 1, "连续中文短语应精确命中 auth.rs 而非散落字: {hits:?}");
+        assert_eq!(hits[0].rel_path, "src/auth.rs");
+        assert_eq!(hits[0].line, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_index_db_auto_recovers() {
+        let dir = std::env::temp_dir().join(format!("pawch-code-idx-corrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".agent")).unwrap();
+        std::fs::write(dir.join("hello.rs"), "pub fn recover_me() {}\n").unwrap();
+        std::fs::write(index_db_path(&dir), b"corrupt garbage bytes not sqlite").unwrap();
+
+        let syms = search_symbols(&dir, "recover_me", None, None, 10).unwrap();
+        assert_eq!(syms.len(), 1);
+        assert_eq!(syms[0].name, "recover_me");
+        let has_backup = std::fs::read_dir(dir.join(".agent"))
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".corrupt-"));
+        assert!(has_backup, "损坏的 index.db 应自动备份重建");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -776,8 +776,20 @@ pub(crate) async fn execute_one(cfg: &ExecConfig, name: &str, args: &str) -> Res
         "code_index" => code_index::run(cfg.workspace.clone(), args, cfg.max_chars).await,
         "web_fetch" => web_fetch(args, cfg.max_chars).await,
         "web_search" => web_search(args, cfg.max_chars).await,
-        "shell" => shell(args, cfg).await,
-        "git" => git(args, cfg).await,
+        "shell" => {
+            let r = shell(args, cfg).await;
+            if r.is_ok() {
+                crate::db::code_index::mark_dirty(&cfg.workspace);
+            }
+            r
+        }
+        "git" => {
+            let r = git(args, cfg).await;
+            if r.is_ok() {
+                crate::db::code_index::mark_dirty(&cfg.workspace);
+            }
+            r
+        }
         // 浏览器内核：统一 browser 工具（method 判别，统一命令协议）。
         // Chromium 自带站点隔离即边界，不进 Windows 沙箱；审批门按 method 分级
         // （只读 Safe / 页面操作 Normal，见 core/rules.rs）。
