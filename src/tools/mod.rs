@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::config::SandboxConfig;
 
 pub(crate) mod fs;
+mod code_index;
 mod git;
 mod memory;
 mod plugin;
@@ -63,9 +64,54 @@ fn workspace_slot() -> &'static RwLock<PathBuf> {
     WORKSPACE.get_or_init(|| RwLock::new(default_workspace()))
 }
 
-/// 工作目录根（起运行时可切换：/api/workspace 设置，默认数据目录下的 workspace）。
-pub fn workspace_root() -> PathBuf {
+tokio::task_local! {
+    static TASK_WORKSPACE: PathBuf;
+}
+
+tokio::task_local! {
+    static TASK_SESSION: String;
+}
+
+/// 在指定工作区上下文中运行异步任务：当前 tokio 任务内的 `workspace_root()`
+/// 一律返回该工作区（不改进程全局根，并发会话/无头任务互不干扰）。
+pub async fn with_workspace<F, T>(ws: PathBuf, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    TASK_WORKSPACE.scope(ws, fut).await
+}
+
+/// 在指定会话上下文中运行异步任务：当前 tokio 任务内的 `task_session_id()`
+/// 返回该会话 id（用于浏览器标签页按会话隔离等）。
+pub async fn with_session<F, T>(session_id: String, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    TASK_SESSION.scope(session_id, fut).await
+}
+
+/// 当前异步任务若通过 `with_workspace` 绑定了会话工作区，返回它；否则返回 `None`。
+pub fn task_workspace() -> Option<PathBuf> {
+    TASK_WORKSPACE.try_with(|p| p.clone()).ok()
+}
+
+/// 当前异步任务若通过 `with_session` 绑定了会话 id，返回它；否则返回 `None`。
+pub fn task_session_id() -> Option<String> {
+    TASK_SESSION.try_with(|s| s.clone()).ok().filter(|s| !s.is_empty())
+}
+
+/// 进程全局 UI 工作区根（不受 `with_workspace` 任务作用域覆盖；用于比对额外根等全局视图）。
+pub fn global_workspace_root() -> PathBuf {
     workspace_slot().read().map(|p| p.clone()).unwrap_or_else(|_| default_workspace())
+}
+
+/// 工作目录根（起运行时可切换：/api/workspace 设置，默认数据目录下的 workspace）。
+/// 若当前异步任务通过 `with_workspace` 绑定了会话工作区，优先返回它。
+pub fn workspace_root() -> PathBuf {
+    if let Ok(ws) = TASK_WORKSPACE.try_with(|p| p.clone()) {
+        return ws;
+    }
+    global_workspace_root()
 }
 
 /// 切换工作目录（调用方已校验路径存在）；返回旧值供日志。
@@ -164,7 +210,7 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "search",
-            description: "在工作目录内按正则/关键字搜索文件内容，返回匹配行（默认 ripgrep，缺失时 findstr 兜底）。自动/完全访问档下 path 也接受绝对路径（可搜整台电脑）。",
+            description: "在工作目录内按正则/关键字逐行搜索文件内容，返回精确匹配行（默认 ripgrep，缺失时 findstr 兜底）。自动/完全访问档下 path 也接受绝对路径（可搜整台电脑）。大仓库先定位文件/符号/关键词排名前几的文件时，优先用 code_index 工具。",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -172,6 +218,25 @@ fn builtin_tools() -> Vec<ToolSpec> {
                     "path": { "type": "string", "description": "可选：限定搜索的子目录或文件（相对工作目录；自动/完全访问档可为绝对路径）" }
                 },
                 "required": ["query"]
+            }),
+            danger_level: 0,
+        },
+        ToolSpec {
+            name: "code_index",
+            description: "工作区代码索引（<workspace>/.agent/index.db，SQLite + FTS5 + 多语言轻量符号表，自动按文件修改时间增量同步）。面向大仓库快速摸底与定位：action=stats 看文件数/语言分布/符号数；action=files 按路径/后缀/语言找文件；action=symbols 按名称搜函数/结构体/类/接口定义及行号；action=search 走 FTS5 按相关度全文检索；action=sync 手动刷新（force=true 全量重建）。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["stats", "files", "symbols", "search", "sync"], "description": "操作类型：stats=仓库概览；files=按路径/后缀/语言找文件；symbols=查符号定义；search=FTS5 全文检索；sync=增量/强制同步索引" },
+                    "query": { "type": "string", "description": "检索词：files 为路径关键字（可空）；symbols 为符号名；search 为全文检索词" },
+                    "ext": { "type": "string", "description": "可选（files）：文件后缀过滤，如 rs / ts / py" },
+                    "lang": { "type": "string", "description": "可选（files）：语言过滤，如 rust / typescript / python / go" },
+                    "kind": { "type": "string", "description": "可选（symbols）：符号类别，如 fn / struct / enum / trait / class / interface / type / mod / const / method" },
+                    "path": { "type": "string", "description": "可选（symbols / search）：限定子目录前缀，如 src/server" },
+                    "limit": { "type": "integer", "description": "可选：最多返回条数（默认 30）" },
+                    "force": { "type": "boolean", "description": "可选（sync）：是否强制全量重建（默认 false 增量同步）" }
+                },
+                "required": ["action"]
             }),
             danger_level: 0,
         },
@@ -693,9 +758,22 @@ pub(crate) async fn execute_one(cfg: &ExecConfig, name: &str, args: &str) -> Res
                 None => crate::skills::read_for_agent(name),
             }
         }
-        "write_file" => write_file(&cfg.workspace, args, cfg.fs_unconfined),
-        "edit_file" => edit_file(&cfg.workspace, args, cfg.fs_unconfined),
+        "write_file" => {
+            let r = write_file(&cfg.workspace, args, cfg.fs_unconfined);
+            if r.is_ok() {
+                crate::db::code_index::mark_dirty(&cfg.workspace);
+            }
+            r
+        }
+        "edit_file" => {
+            let r = edit_file(&cfg.workspace, args, cfg.fs_unconfined);
+            if r.is_ok() {
+                crate::db::code_index::mark_dirty(&cfg.workspace);
+            }
+            r
+        }
         "search" => search(&cfg.workspace, args, cfg.max_chars, cfg.fs_unconfined),
+        "code_index" => code_index::run(cfg.workspace.clone(), args, cfg.max_chars).await,
         "web_fetch" => web_fetch(args, cfg.max_chars).await,
         "web_search" => web_search(args, cfg.max_chars).await,
         "shell" => shell(args, cfg).await,
@@ -1425,5 +1503,21 @@ mod tests {
         assert!(selfmod_gate().is_ok());
         // 收尾留回与 prod 默认一致（self_mod 默认 true），别给并行读者留非默认态
         h.write().unwrap().features.self_mod = true;
+    }
+
+    #[tokio::test]
+    async fn with_workspace_isolates_concurrent_tasks() {
+        let a = std::env::temp_dir().join("pawch-ws-iso-a");
+        let b = std::env::temp_dir().join("pawch-ws-iso-b");
+        let t1 = tokio::spawn(with_workspace(a.clone(), async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            workspace_root()
+        }));
+        let t2 = tokio::spawn(with_workspace(b.clone(), async move {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            workspace_root()
+        }));
+        assert_eq!(t1.await.unwrap(), a);
+        assert_eq!(t2.await.unwrap(), b);
     }
 }

@@ -350,11 +350,7 @@ pub(crate) async fn run_headless_inner(
         session_id: session_id.clone(),
         parent_session: req.parent_session.clone(),
     };
-    let mem = state
-        .memory
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let mem = state.memory_for(&pinned_ws);
     let gateway = state.gateway.clone();
     let cancel_registry = state.cancel.clone();
     let steer_queue = state.steer.clone();
@@ -381,6 +377,7 @@ pub(crate) async fn run_headless_inner(
                 parent_model: req.model.clone(),
                 parent_base_url: req.base_url.clone(),
                 parent_api_key: req.api_key.clone(),
+                parent_workspace: pinned_ws.clone(),
             }))
         } else {
             None
@@ -395,7 +392,9 @@ pub(crate) async fn run_headless_inner(
 
     // 整轮（含排队追加消息的有界续跑）跑在独立任务里：取消守卫随任务生命周期，
     // 超时后任务仍在后台收尾也保持着「会话在跑」的登记——不会出现双写会话文件。
-    let handle = tokio::spawn(async move {
+    let handle = tokio::spawn(crate::tools::with_workspace(
+        pinned_ws.clone(),
+        crate::tools::with_session(sid.clone(), async move {
         let cancel = run_flag.clone();
         let _run = CancelRun::from_flag(cancel_registry.clone(), &sid, run_flag);
         // 本轮最后一次 ContextUsage（pre/window/system/tools_schema）——收尾压缩
@@ -436,20 +435,76 @@ pub(crate) async fn run_headless_inner(
                 pinned_ws.clone(),
                 |ev| match ev {
                     agent::AgentEvent::Content(c) => {
+                        if is_child {
+                            crate::server::ui_events::emit(json!({
+                                "kind": "subagent.stream.content",
+                                "child": sid,
+                                "text": c,
+                            }));
+                        }
                         col_task.answer.lock().unwrap_or_else(|e| e.into_inner()).push_str(&c)
                     }
                     agent::AgentEvent::Reasoning(r) => {
                         // 思考=关时不收 reasoning（渠道可能仍自行思考，用户关了就不显示）
                         if ch.primary.params.thinking.as_deref() != Some("off") {
+                            if is_child {
+                                crate::server::ui_events::emit(json!({
+                                    "kind": "subagent.stream.reasoning",
+                                    "child": sid,
+                                    "text": r,
+                                }));
+                            }
                             col_task.reasoning.lock().unwrap_or_else(|e| e.into_inner()).push_str(&r)
                         }
                     }
-                    agent::AgentEvent::ToolResult { name, ok, preview, .. } => {
+                    agent::AgentEvent::ToolCall { id, name, args } => {
+                        if is_child {
+                            crate::server::ui_events::emit(json!({
+                                "kind": "subagent.stream.tool_call",
+                                "child": sid,
+                                "id": id,
+                                "name": name,
+                                "args": args,
+                            }));
+                        }
+                    }
+                    agent::AgentEvent::ToolCallArgs { id, name, args } => {
+                        if is_child {
+                            crate::server::ui_events::emit(json!({
+                                "kind": "subagent.stream.tool_args",
+                                "child": sid,
+                                "id": id,
+                                "name": name,
+                                "args": args,
+                            }));
+                        }
+                    }
+                    agent::AgentEvent::ToolResult { id, name, ok, preview } => {
+                        if is_child {
+                            crate::server::ui_events::emit(json!({
+                                "kind": "subagent.stream.tool_result",
+                                "child": sid,
+                                "id": id,
+                                "name": name,
+                                "ok": ok,
+                                "preview": preview,
+                            }));
+                        }
                         col_task
                             .tool_calls
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .push(json!({ "name": name, "ok": ok, "preview": preview }));
+                    }
+                    agent::AgentEvent::StepReset { content, reasoning } => {
+                        if is_child {
+                            crate::server::ui_events::emit(json!({
+                                "kind": "subagent.stream.step_reset",
+                                "child": sid,
+                                "content": content,
+                                "reasoning": reasoning,
+                            }));
+                        }
                     }
                     agent::AgentEvent::ApiUsage { prompt_tokens, cached_tokens } => {
                         // 钩子 +  预算降级：与 /api/chat 同一套记账
@@ -602,7 +657,7 @@ pub(crate) async fn run_headless_inner(
             }
         }
         (status, error)
-    });
+    })));
 
     // 等整轮跑完（超时 = 取消本轮 + 返回已产出的部分；任务自己在后台收尾）
     let (mut status, mut error) = if timeout_secs == 0 {

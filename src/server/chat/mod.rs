@@ -56,11 +56,17 @@ pub struct ChatRequest {
     /// 多模态媒体附件（图片、视频、音频）
     #[serde(default)]
     pub attachments: Option<Vec<MediaAttachment>>,
+    /// 请求级配置覆盖：输入框独立选择的配置 id（非空时优先于设置页当前激活配置）
+    #[serde(default)]
+    pub config_id: String,
     /// 请求级覆盖：非空优先于已保存设置（页面当前选择即时生效）
     #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub base_url: String,
+    /// 可选的请求级思考档位覆盖（输入框独立选择的档位；Some("") 表示渠道默认）
+    #[serde(default)]
+    pub thinking: Option<String>,
     /// 可选的请求级 key 覆盖（仅内存）；为空则用已保存设置
     #[serde(default)]
     pub api_key: String,
@@ -86,6 +92,12 @@ pub struct ChatRequest {
     /// B1：Plan 档（true=只读+先出计划；请求级字段，前端随会话持久化到 localStorage）
     #[serde(default)]
     pub plan_mode: bool,
+    /// 可选的会话工作区路径（并发切换工作区时把本轮钉死在所属项目）
+    #[serde(default)]
+    pub workspace: String,
+    /// 可选：为本会话启用 Git Worktree 隔离分支（同仓库并发改代码防冲突）
+    #[serde(default)]
+    pub worktree: bool,
 }
 
 fn now_ms() -> u64 {
@@ -314,7 +326,22 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     let cancel_registry = state.cancel.clone();
     let steer_queue = state.steer.clone();
     let s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let active_cfg = s.active_or_default().clone();
+    let mut active_cfg = {
+        let cid = req.config_id.trim();
+        if !cid.is_empty() {
+            s.configs
+                .iter()
+                .find(|c| c.id == cid)
+                .unwrap_or_else(|| s.active_or_default())
+                .clone()
+        } else {
+            s.active_or_default().clone()
+        }
+    };
+    if let Some(th) = req.thinking.as_deref() {
+        let v = th.trim();
+        active_cfg.thinking = if v.is_empty() { None } else { Some(v.to_string()) };
+    }
     let cfg = (*state.agent_cfg).clone();
     let sandbox_cfg = (*state.sandbox_cfg).clone();
     // 上下文预算：当前模型设了上下文长度就用它（覆盖全局 [context].budget_tokens）
@@ -329,7 +356,6 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     // AGENTS.md 双层注入（全局在前、项目在后）；记忆层随工作区热重开
     let approvals = state.approvals.clone();
     let session = state.session.clone();
-    let mem = state.memory.read().unwrap_or_else(|e| e.into_inner()).clone();
     let rec_cfg = (*state.recovery_cfg).clone();
     // 多会话：请求带了合法 id 就用，没带就新建（前端从首个 SSE 事件拿 id）
     let session_id = {
@@ -339,6 +365,54 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             && sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
         if valid { sid } else { session.new_id() }
     };
+    let existing_session = session.get(&session_id);
+    // 会话工作区钉死（并发隔离）：请求显式指定 > 已落盘会话归属目录 > 当前全局工作区。
+    // 整轮及后续排队/子代理/落盘全部使用它，不再受其它会话切工作区影响。
+    let base_ws = {
+        let req_ws = req.workspace.trim();
+        if !req_ws.is_empty() && std::path::Path::new(req_ws).is_dir() {
+            crate::server::workspace::canon_workspace(std::path::PathBuf::from(req_ws))
+        } else if let Some(ref f) = existing_session {
+            let sw = f.workspace.trim();
+            if !sw.is_empty() && std::path::Path::new(sw).is_dir() {
+                std::path::PathBuf::from(sw)
+            } else {
+                crate::tools::workspace_root()
+            }
+        } else {
+            crate::tools::workspace_root()
+        }
+    };
+    let existing_wt = existing_session
+        .as_ref()
+        .and_then(|f| f.worktree.clone())
+        .filter(|wt| std::path::Path::new(&wt.path).is_dir());
+    let active_worktree: Option<crate::worktree::WorktreeInfo> = if let Some(wt) = existing_wt {
+        Some(wt)
+    } else if req.worktree {
+        match crate::worktree::create_worktree(&base_ws, &session_id) {
+            Ok(wt) => {
+                if existing_session.is_some() {
+                    let _ = session.set_worktree(&session_id, Some(wt.clone()));
+                }
+                Some(wt)
+            }
+            Err(e) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
+            }
+        }
+    } else {
+        None
+    };
+    let session_repo_ws = active_worktree
+        .as_ref()
+        .map(|wt| std::path::PathBuf::from(&wt.repo_root))
+        .unwrap_or_else(|| base_ws.clone());
+    let pinned_ws = active_worktree
+        .as_ref()
+        .map(|wt| std::path::PathBuf::from(&wt.path))
+        .unwrap_or_else(|| base_ws.clone());
+    let mem = state.memory_for(&pinned_ws);
     // 025：同一会话已在跑一轮 → **不拒收**：文本消息进追加队列，运行中的那一轮在下一个
     // 决策点就会看到（原轮不打断、不另起一轮，会话文件保持单写者）。判定与登记仍在同一把
     // 锁内（try_begin），并发请求不会双双通过检查；登记好的标志随任务移交 RAII 守卫
@@ -357,7 +431,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     // 落盘都按它整卷重写会话文件——每起一轮就把上一轮的工具卡/思考/用时抹掉，
     // 只剩正在跑的那一轮（重启后只有最后一条能展开，前面全是光秃秃的文字）。
     // 所以：文件里有历史就用文件，只把本条新用户消息接上去；文件空/新会话再说。
-    if let Some(f) = session.get(&session_id) {
+    if let Some(f) = existing_session {
         stored_brief = f.brief.clone();
         history = merge_file_history(f.messages, &history, &message);
     }
@@ -434,7 +508,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                 json!(text.clone())
             } else {
                 let fallback = if text.is_empty() { "请查看附带的媒体文件" } else { text.as_str() };
-                steer_content_with_attachments(fallback, &attachments, &active_cfg.caps_for(&req.model)).await
+                steer_content_with_attachments(fallback, &attachments, &active_cfg.caps_for(&req.model), &pinned_ws).await
             };
             state.steer.push_content(&session_id, text, content, mode)
         };
@@ -554,6 +628,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             parent_model: req.model.clone(),
             parent_base_url: req.base_url.clone(),
             parent_api_key: req.api_key.clone(),
+            parent_workspace: pinned_ws.clone(),
         }));
     // 子代理 token 并入本任务预算的水印（只计自己没计过的增量）
     let subagent_seen = std::sync::atomic::AtomicU64::new(subagent::subagent_tokens(&session_id));
@@ -635,7 +710,13 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     // 而是转成 error 事件 + JSONL（见 run_turn_guarded）。
     let guard_tx = tx.clone();
     let guard_session = session_id.clone();
-    tokio::spawn(async move {
+    let task_ws = pinned_ws.clone();
+    let task_sid = session_id.clone();
+    let task_wt = active_worktree.clone();
+    let task_repo_ws = session_repo_ws.clone();
+    tokio::spawn(crate::tools::with_workspace(
+        task_ws,
+        crate::tools::with_session(task_sid, async move {
         // 本轮结束（任何出口）自动摘直播槽
         let _live_guard = live_guard;
         let live_for_guard = live_turn.clone();
@@ -689,8 +770,12 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             send(json!({ "error": "消息为空" }));
             return;
         }
-        // 先把会话 id 告诉前端（新建时它还不知道）
-        send(json!({ "session": session_id }));
+        // 先把会话 id 告诉前端（新建时它还不知道；若启用 Worktree 一并带出）
+        if let Some(ref wt) = task_wt {
+            send(json!({ "session": session_id, "worktree": wt }));
+        } else {
+            send(json!({ "session": session_id }));
+        }
 
         // 渠道组装提前：普通主循环与「身份快路」共用同一份主渠道（请求级
         // model/base_url/key 覆盖也在这里生效）。
@@ -732,8 +817,10 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                     });
                     msgs.push(json!({ "role": "assistant", "content": answer, "ts": now_ms(), "stats": stats.clone() }));
                     let prior = session.get(&session_id).and_then(|f| f.summary);
-                    if let Err(e) = session.save(&session_id, &msgs, prior.as_deref()) {
+                    if let Err(e) = session.save_with_workspace(&session_id, &msgs, prior.as_deref(), Some(&task_repo_ws)) {
                         observability::event(EventType::Error, json!({ "message": format!("身份问答落盘失败: {e}") }));
+                    } else if let Some(ref wt) = task_wt {
+                        let _ = session.set_worktree(&session_id, Some(wt.clone()));
                     }
                     observability::event(
                         EventType::State,
@@ -762,7 +849,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
         // **不含**「项目现状」brief——它只在新会话第一轮出现，放进系统提示会让
         // 第 2 轮 system 变短、system+tools 稳定区缓存全失效（e2e 实测第 2 轮
         // 命中 21%）；改并进首条 user 消息，随 messages 区走（turn.rs 有完整纪律注释）。
-        let system_prompt = turn_system_prompt(&state, &ch.primary, &crate::tools::workspace_root()).await;
+        let system_prompt = turn_system_prompt(&state, &ch.primary, &pinned_ws).await;
 
         // 多模态媒体理解流水线：感知媒体附件与视觉/视频/音频解析能力
         let mut history = history;
@@ -778,7 +865,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
         // 整段前缀作废（实测 599→57 字符、命中 22%）。
         let brief = match stored_brief.clone().filter(|b| !b.trim().is_empty()) {
             Some(b) => b,
-            None => first_turn_brief(&state, &session_id, &crate::tools::workspace_root()).await,
+            None => first_turn_brief(&state, &session_id, &pinned_ws).await,
         };
         inject_brief_into_first_user(&mut history, &brief);
         if !attachments.is_empty() {
@@ -791,7 +878,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             // 2026-11-10：所有附件统一先落盘一次（原来只有转接/文档两类落盘，原生内联
             // 的图片视频只活在 base64 里）——落盘路径随消息元数据落盘，刷新/重开会话
             // 时气泡上仍能还原附件预览（此前刷新即消失：消息里只有 content parts）。
-            let att_ws = crate::tools::workspace_root();
+            let att_ws = pinned_ws.clone();
             let _ = std::fs::create_dir_all(att_ws.join(".attachments"));
             ensure_attachments_ignored(&att_ws);
             let mut saved_paths: Vec<Option<String>> = Vec::with_capacity(attachments.len());
@@ -906,7 +993,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
 
             // 0. 文档类附件：落盘工作区 .attachments/ + 注入文档清单通知（与多模态流水线完全隔离）
             if !doc_attachments.is_empty() {
-                let ws = crate::tools::workspace_root();
+                let ws = pinned_ws.clone();
                 let _ = std::fs::create_dir_all(ws.join(".attachments"));
                 ensure_attachments_ignored(&ws);
                 for (att, saved) in &doc_attachments {
@@ -1299,7 +1386,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                 cancel: cancel.clone(),
                 steer: steer_queue.clone(),
             },
-                crate::tools::workspace_root(),
+                pinned_ws.clone(),
                 |ev| match ev {
                     AgentEvent::Content(c) => send(json!({ "content": c })),
                     // 思考=关时不上报 reasoning——渠道（如 StepFun 推理模型）无视
@@ -1395,11 +1482,16 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                         *last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = messages.clone();
                         // brief 随这次落盘一起持久化（首轮之后每轮重放的同一段）；
                         // 空 brief（老会话/无项目现状）保留盘上旧值
-                        match session.save_with_brief(&session_id, &messages, None, Some(&brief)) {
-                            Ok(()) => observability::event(
-                                EventType::State,
-                                json!({ "kind": "session.saved", "session": session_id, "messages": messages.len() }),
-                            ),
+                        match session.save_with_workspace_brief(&session_id, &messages, None, Some(&task_repo_ws), Some(&brief)) {
+                            Ok(()) => {
+                                if let Some(ref wt) = task_wt {
+                                    let _ = session.set_worktree(&session_id, Some(wt.clone()));
+                                }
+                                observability::event(
+                                    EventType::State,
+                                    json!({ "kind": "session.saved", "session": session_id, "messages": messages.len() }),
+                                );
+                            }
                             Err(e) => observability::event(
                                 EventType::Error,
                                 json!({ "message": format!("会话落盘失败: {e}") }),
@@ -1477,11 +1569,13 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                     let mut snap = last_snapshot.lock().unwrap_or_else(|e| e.into_inner());
                     snap.push(json!({ "role": "system", "content": format!("[错误] {err_text}"), "display_only": true }));
                     restore_orig_user_content(snap.as_mut_slice(), orig_user.as_ref());
-                    if let Err(se) = session.save_with_brief(&session_id, &snap, None, Some(&brief)) {
+                    if let Err(se) = session.save_with_workspace_brief(&session_id, &snap, None, Some(&task_repo_ws), Some(&brief)) {
                         observability::event(
                             EventType::Error,
                             json!({ "message": format!("会话落盘失败: {se}") }),
                         );
+                    } else if let Some(ref wt) = task_wt {
+                        let _ = session.set_worktree(&session_id, Some(wt.clone()));
                     }
                 }
             }
@@ -1562,7 +1656,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             },
         )
         .await;
-    });
+    })));
 
     Sse::new(UnboundedReceiverStream::new(rx)).into_response()
 }
@@ -1847,8 +1941,9 @@ async fn steer_content_with_attachments(
     text: &str,
     attachments: &[MediaAttachment],
     caps: &crate::config::settings::ModelCapabilities,
+    ws: &std::path::Path,
 ) -> Value {
-    let ws = crate::tools::workspace_root();
+    let ws = ws.to_path_buf();
     let mut native: Vec<Value> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     for att in attachments {

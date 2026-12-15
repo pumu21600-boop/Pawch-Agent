@@ -7,7 +7,7 @@
   // 样式：本轮聊天样式留在 App 以 :global 命中本组件（类名全 app 唯一），后续轮机械下沉。
   import { createEventDispatcher } from 'svelte';
   import { md, highlightText } from '../md.js';
-  import { fmtDurCn, messageParts, buildMessageBlocks, completedHasProcess, processSummary, processIsLive, toolMeta, parseArgs, prettyArgs, userMsgHtml, finalAnswerText, bubbleConvTags } from '../chat.js';
+  import { fmtDurCn, messageParts, buildMessageBlocks, completedHasProcess, processSummary, processIsLive, toolMeta, parseArgs, prettyArgs, userMsgHtml, finalAnswerText, bubbleConvTags, turnChangedFiles } from '../chat.js';
   import MsgCopyButton from './MsgCopyButton.svelte';
   const dispatch = createEventDispatcher();
 
@@ -24,8 +24,18 @@
   const USER_FOLD_LIMIT = 132;
   let userMsgOverflow = {};
   let userMsgExpanded = {};
+  let turnChangesOpen = {};
   function toggleUserFold(id) {
     userMsgExpanded = { ...userMsgExpanded, [id]: !userMsgExpanded[id] };
+  }
+  function toggleTurnChanges(id) {
+    turnChangesOpen = { ...turnChangesOpen, [id]: !turnChangesOpen[id] };
+  }
+  function splitPathParts(p) {
+    const clean = String(p || '').replace(/\\/g, '/');
+    const idx = clean.lastIndexOf('/');
+    if (idx < 0) return { name: clean, dir: '' };
+    return { name: clean.slice(idx + 1), dir: clean.slice(0, idx) };
   }
   function observeUserText(node, id) {
     let curId = id;
@@ -582,6 +592,38 @@
                 <div class="typing"><span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span></div>
               {/if}
             </div>
+            {#if !m.streaming}
+              {@const tc = turnChangedFiles(m)}
+              {#if tc.files.length > 0}
+                {@const tcOpen = !!turnChangesOpen[m.id]}
+                <div class="turn-changes" on:click|stopPropagation>
+                  <div class="tc-head">
+                    <button class="tc-toggle" type="button" on:click={() => toggleTurnChanges(m.id)} aria-expanded={tcOpen}>
+                      <span class="tc-count">{tc.files.length} 个文件已改动</span>
+                      {#if tc.adds > 0}<span class="tc-add">+{tc.adds}</span>{/if}
+                      {#if tc.dels > 0}<span class="tc-del">-{tc.dels}</span>{/if}
+                      <svg class="tc-caret" class:open={tcOpen} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
+                  </div>
+                  {#if tcOpen}
+                    <div class="tc-list">
+                      {#each tc.files as f (f.path)}
+                        {@const sp = splitPathParts(f.path)}
+                        <button class="tc-row" type="button" on:click={() => dispatch('opengitdiff', { path: f.path, name: f.name, args: f.args, adds: f.adds, dels: f.dels, diffId: f.diffId || null })} title={f.path}>
+                          <svg class="tc-file-ico" class:add={f.status === 'A'} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
+                          <span class="tc-name">{sp.name}</span>
+                          {#if sp.dir}<span class="tc-dir">{sp.dir}</span>{/if}
+                          <span class="tc-stats">
+                            {#if f.adds > 0}<span class="tc-add">+{f.adds}</span>{/if}
+                            {#if f.dels > 0}<span class="tc-del">-{f.dels}</span>{/if}
+                          </span>
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            {/if}
             {#if m.ts || (!m.streaming && (m.stats || answer))}
             <div class="msg-meta">
               {#if m.ts}<span class="msg-ts">{fmtTs(m.ts)}</span>{/if}
@@ -637,5 +679,125 @@
         <!-- 编辑/回滚后的临时底部留白：保住 scrollTop 不被浏览器钳位；内容长出来自动收掉 -->
         <div class="scroll-spacer" style:height={`${scrollSpacerPx}px`}></div>
       {/if}
+
+<style>
+  .turn-changes {
+    margin: 8px 0 6px;
+    border: 1px solid var(--g2);
+    border-radius: 10px;
+    background: transparent;
+    overflow: hidden;
+  }
+  .tc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .tc-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--g6);
+    font-size: 12.5px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .tc-toggle:hover {
+    color: var(--g7);
+  }
+  .tc-count {
+    font-weight: 500;
+  }
+  .tc-add {
+    color: var(--tint-green-fg, #4ade80);
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  .tc-del {
+    color: var(--tint-red-fg, #f87171);
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  .tc-caret {
+    width: 13px;
+    height: 13px;
+    color: var(--g5);
+    transition: transform 0.15s ease;
+    flex: none;
+  }
+  .tc-caret.open {
+    transform: rotate(180deg);
+  }
+  .tc-file-ico {
+    width: 13px;
+    height: 13px;
+    color: var(--g5);
+    flex: none;
+  }
+  .tc-file-ico.add {
+    color: var(--tint-green-fg, #4ade80);
+  }
+  .tc-list {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+  .tc-list::before,
+  .tc-row + .tc-row::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    height: 1px;
+    background: var(--divider-fade);
+    pointer-events: none;
+  }
+  .tc-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 8px 12px;
+    border: none;
+    background: transparent;
+    color: var(--g7);
+    font-size: 12px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .tc-row:hover {
+    color: var(--g9);
+  }
+  .tc-name {
+    color: var(--g8);
+    font-weight: 500;
+    flex: none;
+  }
+  .tc-dir {
+    color: var(--g5);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+  }
+  .tc-stats {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+  }
+</style>
 
 

@@ -343,25 +343,34 @@
                     </button>
                     <button class="switch" class:on={sv.enabled} role="switch" aria-checked={sv.enabled} aria-label="{sv.name} 启用/停用" on:click={() => mcpAction('toggle', sv.name)}><span class="knob"></span></button>
                     {#if sv.tools?.length}
-                      <div class="mcp-tools">
-                        <button
-                          class="mcp-tools-toggle"
-                          aria-expanded={!!toolsOpen[sv.name]}
-                          on:click={() => (toolsOpen = { ...toolsOpen, [sv.name]: !toolsOpen[sv.name] })}
-                        >
-                          <svg class="mcp-tools-caret" class:open={!!toolsOpen[sv.name]} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg>
-                          可用工具 {sv.tools.length} 个
-                        </button>
-                        {#if toolsOpen[sv.name]}
-                          <div class="mcp-tools-list">
-                            {#each sv.tools as t}
-                              <div class="mcp-tool-item"><code>{t.name}</code>{t.desc || ''}</div>
-                            {/each}
-                          </div>
-                        {/if}
-                      </div>
+                      <svg
+                        class="mcp-caret"
+                        class:open={!!toolsOpen[sv.name]}
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        role="button"
+                        tabindex="0"
+                        aria-label={toolsOpen[sv.name] ? '收起可用工具' : '展开可用工具'}
+                        title={`可用工具 ${sv.tools.length} 个`}
+                        on:click={() => (toolsOpen = { ...toolsOpen, [sv.name]: !toolsOpen[sv.name] })}
+                        on:keydown={(e) => (e.key === 'Enter' || e.key === ' ') && (toolsOpen = { ...toolsOpen, [sv.name]: !toolsOpen[sv.name] })}
+                      ><path d="m6 9 6 6 6-6"/></svg>
                     {/if}
                   </div>
+                  {#if sv.tools?.length && toolsOpen[sv.name]}
+                    <div class="mcp-detail">
+                      {#each sv.tools as t}
+                        <div class="mcp-kv">
+                          <span class="mcp-k">{t.name}</span>
+                          <span class="mcp-v">{t.desc || ''}</span>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
                   {#if sv.oauth}
                     <div class="sub-row mcp-oauth">
                       <span class="mcp-status">
@@ -449,53 +458,61 @@
       box-shadow: 0 0 0 4px transparent;
     }
   }
-  .mcp-tools {
-    flex: 0 0 100%;
-    box-sizing: border-box;
-    margin: 2px 0 0;
-    padding-left: 44px;
-  }
-  /* MCP 行允许工具行换到卡片内部下一行 */
-  .plug-row {
-    flex-wrap: wrap;
-  }
-  .mcp-tools-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 2px 0;
-    border: 0;
-    background: transparent;
+  /* 与定时任务卡片同款的展开箭头与详情键值行 */
+  .mcp-caret {
+    width: 13px;
+    height: 13px;
+    flex: none;
     color: var(--g5);
-    font-size: 11.5px;
     cursor: pointer;
+    outline: none;
+    transition: transform 0.12s;
   }
-  .mcp-tools-toggle:hover {
-    color: var(--g7);
+  .mcp-caret:focus {
+    outline: none;
   }
-  .mcp-tools-caret {
-    width: 11px;
-    height: 11px;
-    transition: transform 0.15s;
+  .mcp-caret:focus-visible {
+    outline: 1px solid var(--ref-fg);
+    border-radius: 3px;
   }
-  .mcp-tools-caret.open {
-    transform: rotate(90deg);
+  .mcp-caret.open {
+    transform: rotate(180deg);
   }
-  .mcp-tools-list {
-    font-size: 12px;
-    color: var(--g6);
+  .mcp-detail {
+    position: relative;
+    margin-top: 2px;
+    padding: 2px 0 4px;
+  }
+  .mcp-detail::before,
+  .mcp-kv + .mcp-kv::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    height: 1px;
+    background: var(--divider-fade);
+    pointer-events: none;
+  }
+  .mcp-kv {
+    position: relative;
     display: flex;
-    flex-direction: column;
-    gap: 3px;
-    margin-top: 5px;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 24px;
+    padding: 7px 12px;
   }
-  .mcp-tool-item code {
-    background: transparent;
-    border: 1px solid var(--g3);
-    border-radius: 4px;
-    padding: 0 4px;
-    margin-right: 6px;
-    font-size: 11px;
+  .mcp-k {
+    flex: none;
+    font-size: 13px;
+    color: var(--g5);
+  }
+  .mcp-v {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--g6);
+    text-align: right;
   }
 
   /* —— 新建 / 编辑表单：与定时任务表单同一套口径 —— */
@@ -588,24 +605,14 @@
     margin-top: 2px;
     padding-top: 4px;
   }
-  /* MCP 页的能力列表不铺玻璃底：条目直接落在面板上（用户点名「可用能力背后不要玻璃」）。
-     全局 :where(... .list-box) 用 !important 铺了 glass 渐变，这里要同级 !important + ID 祖先压过去。 */
-  :global(#app) .list-box,
+  /* MCP 外层卡片（.list-box）保持全局液态玻璃质感；内层行与展开详情透明，避免叠第二层玻璃 */
   :global(#app) .list-box .list-item .plug-row,
-  :global(#app) .list-box .mcp-tools,
-  :global(#app) .list-box .mcp-tools-toggle,
-  :global(#app) .list-box .mcp-tools-list,
-  :global(#app) .list-box .mcp-tool-item code {
+  :global(#app) .list-box .mcp-detail {
     background-image: none !important;
+    background-color: transparent !important;
     box-shadow: none !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
-  }
-  :global(#app) .list-box .list-item .plug-row,
-  :global(#app) .list-box .mcp-tools,
-  :global(#app) .list-box .mcp-tools-toggle,
-  :global(#app) .list-box .mcp-tools-list {
-    background-color: transparent !important;
     border-color: transparent !important;
   }
 </style>

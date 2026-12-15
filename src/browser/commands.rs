@@ -425,6 +425,7 @@ pub struct TabBrief {
     pub loading: bool,
     pub suspended: bool,
     pub shell_label: Option<String>,
+    pub session_id: Option<String>,
 }
 
 impl TabBrief {
@@ -442,6 +443,11 @@ impl TabBrief {
             && let Some(m) = obj.as_object_mut()
         {
             m.insert("shell_label".into(), Value::String(l.clone()));
+        }
+        if let Some(sid) = &self.session_id
+            && let Some(m) = obj.as_object_mut()
+        {
+            m.insert("session_id".into(), Value::String(sid.clone()));
         }
         obj
     }

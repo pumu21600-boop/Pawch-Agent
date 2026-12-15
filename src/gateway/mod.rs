@@ -771,7 +771,8 @@ impl Gateway {
             let client = pick(self);
             match build(client).send().await {
                 Ok(r) => {
-                    if r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt_429 < 3 {
+                    let max_retries = crate::config::settings::current_max_retries();
+                    if r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt_429 < max_retries {
                         attempt_429 += 1;
                         let wait = r
                             .headers()
@@ -779,7 +780,7 @@ impl Gateway {
                             .and_then(|v| v.to_str().ok())
                             .and_then(|s| s.trim_end_matches('s').parse::<u64>().ok())
                             .map(|s| s.min(30))
-                            .unwrap_or(2u64.pow(attempt_429 - 1));
+                            .unwrap_or_else(|| 2u64.pow((attempt_429 - 1).min(5)).min(30));
                         observability::event(
                             EventType::State,
                             json!({ "kind": "gateway.retry_429", "attempt": attempt_429, "wait_ms": wait * 1000 }),
@@ -788,12 +789,8 @@ impl Gateway {
                         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
                         continue;
                     }
-                    // 上游网关间歇 502（同一渠道在 ZCode 里稳、在这里老断）。5xx 是网关/
-                    // 上游瞬态故障，此刻还没读响应体，重试安全。最多重试 5 次、退避
-                    // 1s/2s/3s/4s/5s（总 15s，等待可被「停止」打断），把瞬时抖动吞掉。
-                    // 每次重试前重建客户端：502 常来自边缘把旧连接弄坏，原地重试会继续
-                    // 撞同一条坏连接（新客户端 = 新连接池，重新 TCP/TLS 握手）。
-                    if r.status().is_server_error() && attempt_5xx < 5 {
+                    // 上游网关间歇 5xx 重试（次数统一跟随设置 max_retries）。
+                    if r.status().is_server_error() && attempt_5xx < max_retries {
                         attempt_5xx += 1;
                         let code = r.status().as_u16();
                         if !is_loopback_base_url(base_url) {

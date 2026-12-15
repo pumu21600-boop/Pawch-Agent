@@ -73,7 +73,11 @@ pub async fn panel_state() -> Value {
             // 弹窗开着时先报弹窗（页面脚本阻塞，readyState 求值会白等超时）
             if let Some(d) = tab.dialog.lock().await.clone() {
                 dialog = json!({ "kind": d.kind, "message": d.message, "defaultPrompt": d.default_prompt });
-            } else if let Ok(ready) = tab.cdp.evaluate_in_isolated_world(ISOLATED_WORLD, "document.readyState").await
+            } else if let Ok(Ok(ready)) = tokio::time::timeout(
+                std::time::Duration::from_millis(1200),
+                tab.cdp.evaluate_in_isolated_world(ISOLATED_WORLD, "document.readyState"),
+            )
+            .await
                 && let Some(st) = ready.as_str()
             {
                 for b in briefs.iter_mut() {
@@ -138,7 +142,7 @@ pub async fn panel_navigate(id: &str, url: &str, native: bool) -> Result<Value, 
         session.set_shell_tab(id);
         session.set_showing(true);
     }
-    let tab = get_tab(&session, id)?;
+    let tab = touch_tab(&session, id)?;
     ensure_live(&tab).await?;
     match navigate_tab(&tab, url).await {
         Ok(_) => {
@@ -294,7 +298,7 @@ pub(crate) fn open_url_in_system(url: &str) -> Result<Value, String> {
 pub async fn panel_open_external(id: &str) -> Result<Value, String> {
     let session = current_session().await?;
     session.touch();
-    let tab = get_tab(&session, id)?;
+    let tab = touch_tab(&session, id)?;
     ensure_live(&tab).await?;
     let url = tab
         .cdp
@@ -317,7 +321,7 @@ pub async fn panel_open_external(id: &str) -> Result<Value, String> {
 pub async fn panel_devtools_url(id: &str) -> Result<Value, String> {
     let session = current_session().await?;
     session.touch();
-    let tab = get_tab(&session, id)?;
+    let tab = touch_tab(&session, id)?;
     // shell 模式：child webview 支持真 DevTools——直接指挥壳开（无头时代做不到的事）
     if session.mode == HostMode::Shell {
         let Some(label) = tab.shell_label.as_deref() else {
@@ -338,7 +342,7 @@ pub async fn panel_click(id: &str, x: i64, y: i64) -> Result<Value, String> {
     let session = current_session().await?;
     session.touch();
     session.set_visible(id);
-    let tab = get_tab(&session, id)?;
+    let tab = touch_tab(&session, id)?;
     ensure_live(&tab).await?;
     click_and_settle(&tab, x, y, MouseButton::Left, 0)
         .await
@@ -351,7 +355,7 @@ pub async fn panel_type(id: &str, text: &str) -> Result<Value, String> {
     let session = current_session().await?;
     session.touch();
     session.set_visible(id);
-    let tab = get_tab(&session, id)?;
+    let tab = touch_tab(&session, id)?;
     ensure_live(&tab).await?;
     if !text.is_empty() {
         tab.cdp.call("Input.insertText", json!({ "text": text })).await?;
@@ -364,7 +368,7 @@ pub async fn panel_key(id: &str, key: &str, code: i64) -> Result<Value, String> 
     let session = current_session().await?;
     session.touch();
     session.set_visible(id);
-    let tab = get_tab(&session, id)?;
+    let tab = touch_tab(&session, id)?;
     ensure_live(&tab).await?;
     for t in ["rawKeyDown", "keyUp"] {
         tab.cdp
@@ -382,7 +386,7 @@ pub async fn panel_scroll(id: &str, delta_y: i64) -> Result<Value, String> {
     let session = current_session().await?;
     session.touch();
     session.set_visible(id);
-    let tab = get_tab(&session, id)?;
+    let tab = touch_tab(&session, id)?;
     ensure_live(&tab).await?;
     tab.cdp
         .call(
@@ -397,7 +401,7 @@ pub async fn panel_back(id: &str) -> Result<Value, String> {
     let session = current_session().await?;
     session.touch();
     session.set_visible(id);
-    let tab = get_tab(&session, id)?;
+    let tab = touch_tab(&session, id)?;
     ensure_live(&tab).await?;
     history_go(&tab, -1).await.map_err(|e| e.to_string())?;
     tab.cdp.invalidate_worlds();
@@ -408,7 +412,7 @@ pub async fn panel_forward(id: &str) -> Result<Value, String> {
     let session = current_session().await?;
     session.touch();
     session.set_visible(id);
-    let tab = get_tab(&session, id)?;
+    let tab = touch_tab(&session, id)?;
     ensure_live(&tab).await?;
     history_go(&tab, 1).await.map_err(|e| e.to_string())?;
     tab.cdp.invalidate_worlds();
@@ -419,7 +423,7 @@ pub async fn panel_reload(id: &str) -> Result<Value, String> {
     let session = current_session().await?;
     session.touch();
     session.set_visible(id);
-    let tab = get_tab(&session, id)?;
+    let tab = touch_tab(&session, id)?;
     ensure_live(&tab).await?;
     tab.cdp.call("Page.reload", json!({})).await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -558,11 +562,11 @@ pub async fn panel_activate(id: &str, native: bool) -> Result<Value, String> {
         return Ok(json!({ "ok": true }));
     }
     let session = current_session().await?;
-    session.touch();
     // 菜单开着时激活/切页签 = 浮层锚定的那一页失效了，顺手关掉壳里浮层（幂等）
     if MENU_OPEN.swap(false, std::sync::atomic::Ordering::Relaxed) {
         shell::menu_close();
     }
+    // 切会话/切页签只切换显示，不刷新活跃时间（否则切回来看一眼就把空闲回收计时清零了）
     let tab = get_tab(&session, id)?;
     ensure_live(&tab).await?;
     session.set_visible(id);
@@ -578,7 +582,7 @@ pub async fn panel_activate(id: &str, native: bool) -> Result<Value, String> {
 pub async fn panel_dialog(id: &str, accept: bool, prompt_text: Option<String>) -> Result<Value, String> {
     let session = current_session().await?;
     session.touch();
-    let tab = get_tab(&session, id)?;
+    let tab = touch_tab(&session, id)?;
     if tab.dialog.lock().await.is_none() {
         return Err("当前没有弹窗".into());
     }

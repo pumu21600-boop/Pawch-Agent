@@ -131,7 +131,7 @@
 <div class="rp-pane">
   <div class="rp-preview-head">
     <span class="rp-preview-path" title={path}>
-      {#if pathParts.dir}<span class="rp-path-dir">{pathParts.dir}</span>{/if}<span class="rp-path-name">{pathParts.name}</span>
+      {#if pathParts.dir && !entry.diffTool}<span class="rp-path-dir">{pathParts.dir}</span>{/if}<span class="rp-path-name">{pathParts.name}</span>
       {#if entry.diffTool && entry.diffTool.adds !== null && entry.diffTool.adds !== undefined}
         <span class="rp-head-diff">
           <span class="rp-head-add">+{entry.diffTool.adds}</span>
@@ -245,7 +245,7 @@
         {@const diffRows = entry.diffTool.unifiedDiff
           ? parseUnifiedDiffRows(entry.diffTool.unifiedDiff)
           : buildPreviewDiffRows(entry.content || '', entry.diffTool).rows}
-        <pre class="rp-preview rp-preview-diff" style:zoom={zoom} use:scrollFirstDiff={{ seq: entry.diffTool.seq, hasUnified: !!entry.diffTool.unifiedDiff, diffTool: entry.diffTool }}>{#each diffRows as l, i (i)}<span class="rp-dl rp-dl-{l.t}">{#if l.t === 'add' || l.t === 'del' || l.t === 'ctx'}<span class="rp-dno">{l.o}</span><span class="rp-dno">{l.n}</span>{/if}<span class="rp-dtx">{l.t === 'add' ? '+ ' + clipDiffLine(l.s) : l.t === 'del' ? '- ' + clipDiffLine(l.s) : l.t === 'ctx' ? '  ' + clipDiffLine(l.s) : l.s}</span></span>{/each}</pre>
+        <pre class="rp-preview rp-preview-diff" style:zoom={zoom} use:scrollFirstDiff={{ seq: entry.diffTool.seq, hasUnified: !!entry.diffTool.unifiedDiff, diffTool: entry.diffTool }}>{#each diffRows as l, i (i)}<span class="rp-dl rp-dl-{l.t}">{#if l.t === 'add' || l.t === 'del' || l.t === 'ctx'}<span class="rp-dno">{l.n || l.o}</span>{/if}<span class="rp-dtx">{l.t === 'add' ? '+ ' + clipDiffLine(l.s) : l.t === 'del' ? '- ' + clipDiffLine(l.s) : l.t === 'ctx' ? '  ' + clipDiffLine(l.s) : l.s}</span></span>{/each}</pre>
       {:else}
         <pre class="rp-preview" style:zoom={zoom}>{entry.content || '（空文件）'}</pre>
       {/if}

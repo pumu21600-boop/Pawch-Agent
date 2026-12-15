@@ -11,6 +11,7 @@ mod computer;
 mod config;
 mod context;
 mod core;
+mod db;
 mod doctext;
 mod fsx;
 mod gateway;
@@ -30,6 +31,7 @@ mod skills;
 mod storage;
 mod tools;
 mod usage;
+mod worktree;
 
 use std::{
     path::{Path, PathBuf},
@@ -227,6 +229,7 @@ async fn main() -> anyhow::Result<()> {
             let path = std::path::PathBuf::from(p);
             if path.is_dir() {
                 tools::set_workspace_root(&path);
+                db::code_index::spawn_warmup(path.clone());
                 path
             } else {
                 // 2026-10-08 修：目录不在（移动盘/卸载/误删）时原来静默降级到 app_root
@@ -286,6 +289,7 @@ async fn main() -> anyhow::Result<()> {
         // 记忆库索引落在 <log_dir>/memory/library.json（派生缓存）
         log_dir: Arc::new(log_dir.clone()),
         memory,
+        memory_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         mem_cfg,
         approvals: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         // A3：挂起审批的元信息 + 会话内已授权范围——均仅内存，重启即失效

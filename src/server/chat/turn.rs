@@ -149,11 +149,7 @@ pub(crate) async fn turn_system_prompt(
     ws: &std::path::Path,
 ) -> String {
     let prompt = read_system_prompt(state);
-    let memory_md = state
-        .memory
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .memory_context();
+    let memory_md = state.memory_for(ws).memory_context();
     // 工作区目录常驻系统提示：用户说「工作区/项目」都指这里，模型据此拼绝对路径，
     // 不再满磁盘 dir 猜位置（真机踩过：shell 工具描述写「项目根」，模型把用户说的
     // 工作区理解成了应用仓库，白搜 6 轮目录才找对文件）
@@ -163,7 +159,7 @@ pub(crate) async fn turn_system_prompt(
     // 实测）。入口本来就在 settings 工具里，这里点名，别让模型再当侦探。
     // 额外文件夹只属于「当前全局工作区」；无头任务指定了别的项目目录时不带过去
     // （2026-11-10：工作区由调用方显式传入，任务提示不再跟着全局根走）。
-    let extras = if ws == crate::tools::workspace_root().as_path() {
+    let extras = if ws == crate::tools::global_workspace_root().as_path() {
         crate::tools::workspace_extra_roots()
     } else {
         Vec::new()

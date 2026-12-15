@@ -75,33 +75,103 @@ pub fn lib_path(log_dir: &Path) -> PathBuf {
 }
 
 pub fn load(log_dir: &Path) -> Library {
+    if let Ok(conn) = crate::db::open_log_db(log_dir) {
+        let meta: Option<(u32, String)> = conn
+            .query_row(
+                "SELECT version, model FROM memory_lib_meta WHERE id = 1",
+                [],
+                |r| {
+                    let v: i64 = r.get(0)?;
+                    let m: String = r.get(1)?;
+                    Ok((v.max(0) as u32, m))
+                },
+            )
+            .ok();
+        if let Some((version, model)) = meta {
+            let mut entries = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, title, workspace, project, created_at, updated_at, count, chars, pinned, archived, digest, snippet, fp, vec_blob
+                 FROM memory_entries",
+            )
+                && let Ok(rows) = stmt.query_map([], |r| {
+                    let count_i: i64 = r.get(6)?;
+                    let chars_i: i64 = r.get(7)?;
+                    let pinned_i: i64 = r.get(8)?;
+                    let archived_i: i64 = r.get(9)?;
+                    let blob: Vec<u8> = r.get(13)?;
+                    Ok(Entry {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        workspace: r.get(2)?,
+                        project: r.get(3)?,
+                        created_at: r.get(4)?,
+                        updated_at: r.get(5)?,
+                        count: count_i.max(0) as usize,
+                        chars: chars_i.max(0) as usize,
+                        pinned: pinned_i != 0,
+                        archived: archived_i != 0,
+                        digest: r.get(10)?,
+                        snippet: r.get(11)?,
+                        fp: r.get(12)?,
+                        vec: crate::db::unpack_f32_le(&blob),
+                    })
+                })
+            {
+                for row in rows.flatten() {
+                    entries.push(row);
+                }
+            }
+            return Library { version, model, entries };
+        }
+    }
+    // 兼容旧版：首次从 library.json 迁移入 SQLite
     match std::fs::read_to_string(lib_path(log_dir)) {
-        Ok(t) => serde_json::from_str(&t).unwrap_or_default(),
+        Ok(t) => {
+            let lib: Library = serde_json::from_str(&t).unwrap_or_default();
+            let _ = save(log_dir, &lib);
+            lib
+        }
         Err(_) => Library::default(),
     }
 }
 
 pub fn save(log_dir: &Path, lib: &Library) -> anyhow::Result<()> {
-    let path = lib_path(log_dir);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    let mut conn = crate::db::open_log_db(log_dir)?;
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO memory_lib_meta(id, version, model) VALUES(1, ?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET version = excluded.version, model = excluded.model",
+        rusqlite::params![lib.version as i64, lib.model],
+    )?;
+    tx.execute("DELETE FROM memory_entries", [])?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO memory_entries(
+                id, title, workspace, project, created_at, updated_at,
+                count, chars, pinned, archived, digest, snippet, fp, vec_blob
+            ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        )?;
+        for e in &lib.entries {
+            let blob = crate::db::pack_f32_le(&e.vec);
+            stmt.execute(rusqlite::params![
+                e.id,
+                e.title,
+                e.workspace,
+                e.project,
+                e.created_at,
+                e.updated_at,
+                e.count as i64,
+                e.chars as i64,
+                if e.pinned { 1i64 } else { 0i64 },
+                if e.archived { 1i64 } else { 0i64 },
+                e.digest,
+                e.snippet,
+                e.fp,
+                blob,
+            ])?;
+        }
     }
-    // 2026-10-08：tmp 名带 pid + 自增序号——固定 `library.json.tmp` 时两个并发
-    // 写者以各自偏移写同一文件，短的那份写完后长的那份尾部残留，rename 出去的是
-    // 混合字节的坏 JSON，load() 的 unwrap_or_default() 再把全库静默重置。
-    // （串行化在 sync 侧用 WRITE_LOCK 保证；这里是纵深，防别的路径也来写。）
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
-    let write = || -> anyhow::Result<()> {
-        std::fs::write(&tmp, serde_json::to_string(lib)?)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
-    };
-    if let Err(e) = write() {
-        let _ = std::fs::remove_file(&tmp); // 别把残缺 tmp 留在盘上
-        return Err(e);
-    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -644,7 +714,13 @@ pub async fn sync(
             // 外部嵌入：分批补齐，失败只记错误不翻口径（待索引条目下轮再试；
             // 这段时间检索退化为纯词法，见 search 对空 qvec 的处理）
             Some(emb) => {
-                let batch_idx: Vec<usize> = todo.iter().copied().take(MAX_EMBED_PER_SYNC).collect();
+                // force=true（用户手动点「重新索引」）已清空旧向量，必须分批跑完全部条目，
+                // 不能被首屏增量上限 MAX_EMBED_PER_SYNC 截断成只索引前 64 条。
+                let batch_idx: Vec<usize> = if force {
+                    todo.clone()
+                } else {
+                    todo.iter().copied().take(MAX_EMBED_PER_SYNC).collect()
+                };
                 for chunk in batch_idx.chunks(EMBED_BATCH) {
                     let inputs: Vec<String> = chunk.iter().map(|&i| entries[i].digest.clone()).collect();
                     match emb.gw.embed(&emb.base_url, &emb.model, &emb.api_key, &inputs).await {
@@ -740,6 +816,7 @@ mod tests {
             archived: false,
             usage: None,
                 compact: None,
+                worktree: None,
         };
         let d = digest_of(&f);
         assert!(d.contains("修登录") && d.contains("登录改 JWT"), "{d}");
@@ -792,16 +869,8 @@ mod tests {
         let dir = tmp("memtmp");
         let lib = Library::default();
         save(&dir, &lib).unwrap();
-        let mem = dir.join("memory");
-        let leftovers: Vec<_> = std::fs::read_dir(&mem)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|n| n.contains(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty(), "save 后不得留 tmp 残骸: {leftovers:?}");
-        assert!(mem.join("library.json").exists());
-        // 连续保存（序号递增）也不会互相覆盖
+        assert!(crate::db::db_path(&dir).exists(), "记忆库应落入 pawch.db");
+        // 连续保存也不会互相覆盖
         for _ in 0..3 {
             save(&dir, &lib).unwrap();
         }
@@ -825,7 +894,7 @@ mod tests {
         assert_eq!(rep.total, 3);
         assert_eq!(rep.pending, 0, "本地模式全部可索引");
         assert_eq!(rep.mode, "local");
-        assert!(dir.join("memory").join("library.json").exists());
+        assert!(crate::db::db_path(&dir).exists());
 
         let lib = load(&dir);
         assert_eq!(lib.entries.len(), 3);

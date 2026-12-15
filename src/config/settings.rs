@@ -607,6 +607,10 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_idle_reclaim_minutes: Option<u64>,
 
+    /// 瞬态报错/限流/5xx 自动重试次数上限（缺省 5，0–20；0 表示不重试）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
+
     // —— 历史迁移源（仅在反序列化旧版 settings.json 时读入，序列化时不写出） ——
     #[serde(default, skip_serializing)]
     pub keys: BTreeMap<String, String>,
@@ -622,6 +626,14 @@ static SHARED_SETTINGS: std::sync::OnceLock<std::sync::Arc<std::sync::RwLock<Set
 /// main 启动时安装共享句柄（传入的 Arc 必须与 `AppState.settings` 同源）。
 pub fn install_shared_settings(handle: std::sync::Arc<std::sync::RwLock<Settings>>) {
     let _ = SHARED_SETTINGS.set(handle);
+}
+
+/// 当前生效的报错自动重试上限（缺省 5，钳制在 0..=20）。
+pub fn current_max_retries() -> u32 {
+    SHARED_SETTINGS
+        .get()
+        .and_then(|h| h.read().ok().map(|s| s.max_retries.unwrap_or(5).min(20)))
+        .unwrap_or(5)
 }
 
 /// 取共享设置句柄；未安装（测试/极早调用）返回 None。

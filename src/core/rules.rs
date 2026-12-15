@@ -50,7 +50,7 @@ impl RiskLevel {
 /// 否则未登记工具会走 Dangerous 默认策略（见 `evaluate_risk` 末尾分支）。
 /// 的 MCP 工具接入时同样在此登记。
 const KNOWN_TOOLS: &[&str] = &[
-    "read_file", "read_page", "read_skill", "search", "web_fetch", "web_search", "write_file",
+    "read_file", "read_page", "read_skill", "search", "code_index", "web_fetch", "web_search", "write_file",
     "edit_file", "shell", "git",
     // 浏览器内核：统一 browser 工具（method 判别；逐方法分级见 evaluate_risk）
     "browser",
@@ -221,7 +221,7 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
     }
     match tool_name {
         // 只读工具：恒定 Safe
-        "read_file" | "read_page" | "search" | "web_fetch" | "web_search" => {
+        "read_file" | "read_page" | "search" | "code_index" | "web_fetch" | "web_search" => {
             (RiskLevel::Safe, "只读安全查询操作".into())
         }
 

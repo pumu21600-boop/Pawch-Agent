@@ -390,14 +390,24 @@ pub(crate) async fn agent_tab(session: &BrowserSession) -> Result<Arc<WebTab>, S
     let _gate = session.tab_create_lock.lock().await;
     {
         let tabs = session.tabs.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(id) = session.agent_tab_now()
-            && let Some(t) = tabs.iter().find(|t| t.id == id)
-        {
-            return Ok(t.clone());
-        }
-        if let Some(t) = tabs.iter().find(|t| t.agent.load(Ordering::Relaxed)) {
-            session.set_agent_tab(&t.id);
-            return Ok(t.clone());
+        if let Some(sid) = crate::tools::task_session_id() {
+            if let Some(id) = session.agent_tab_for_session(&sid)
+                && let Some(t) = tabs.iter().find(|t| t.id == id)
+            {
+                return Ok(t.clone());
+            }
+            // 有明确会话上下文但该会话尚未绑定标签页（或原页已关）：
+            // 为本会话新建独立标签页，绝不抢占其他会话的 agent 标签页。
+        } else {
+            if let Some(id) = session.agent_tab_now()
+                && let Some(t) = tabs.iter().find(|t| t.id == id)
+            {
+                return Ok(t.clone());
+            }
+            if let Some(t) = tabs.iter().find(|t| t.agent.load(Ordering::Relaxed)) {
+                session.set_agent_tab(&t.id);
+                return Ok(t.clone());
+            }
         }
     }
     let tab = create_tab_locked(session, "about:blank", true).await?;
@@ -452,6 +462,13 @@ pub(crate) fn get_tab(session: &BrowserSession, id: &str) -> Result<Arc<WebTab>,
         .find(|t| t.id == id)
         .cloned()
         .ok_or_else(|| format!("标签页不存在: {id}"))
+}
+
+/// 按 id 取标签页并刷新该标签页自身的活跃时间（不刷新其他会话标签页）。
+pub(crate) fn touch_tab(session: &BrowserSession, id: &str) -> Result<Arc<WebTab>, String> {
+    let tab = get_tab(session, id)?;
+    tab.touch();
+    Ok(tab)
 }
 
 /// 桌面壳没跑时给人的话（不静默、不偷偷拉 Edge）。
@@ -587,6 +604,7 @@ pub(crate) async fn launch() -> Result<Arc<BrowserSession>, String> {
                     last_frame_poll_ms: AtomicU64::new(0),
                     agent_touched_ms: AtomicU64::new(0),
                     agent_tab_id: std::sync::Mutex::new(None),
+                    session_agent_tabs: std::sync::Mutex::new(std::collections::HashMap::new()),
                     shell_label_seq: std::sync::atomic::AtomicU64::new(1),
                     tab_create_lock: Mutex::new(()),
                 });
@@ -634,6 +652,7 @@ pub(crate) async fn shell_launch() -> Result<Arc<BrowserSession>, String> {
         last_frame_poll_ms: AtomicU64::new(0),
         agent_touched_ms: AtomicU64::new(0),
         agent_tab_id: std::sync::Mutex::new(None),
+        session_agent_tabs: std::sync::Mutex::new(std::collections::HashMap::new()),
         shell_label_seq: std::sync::atomic::AtomicU64::new(1),
         tab_create_lock: Mutex::new(()),
     });
@@ -708,22 +727,35 @@ pub(crate) async fn reap_dead_tabs(guard: &mut Option<Arc<BrowserSession>>) -> R
     Ok(false)
 }
 
+/// 找出空闲超过 `timeout_secs` 的标签页 id，并返回（过期 id 列表, 剩余未过期标签数）。
+pub(crate) fn expired_idle_tabs(tabs: &[Arc<WebTab>], timeout_secs: u64) -> (Vec<String>, usize) {
+    let mut expired = Vec::new();
+    let mut remaining = 0usize;
+    for t in tabs {
+        if t.idle_secs() > timeout_secs {
+            expired.push(t.id.clone());
+        } else {
+            remaining += 1;
+        }
+    }
+    (expired, remaining)
+}
+
 /// 空转收割 + 驻留巡检 + screencast 同步（5s 一拍）。
 pub(crate) fn ensure_reaper() {
     REAPER.get_or_init(|| {
+        // 任务 1：纯空闲回收计时器（5s 一拍），完全不走 sweep_session / 截图 / rAF CDP，
+        // 确保任何卡加载页面都不可能拖延到点回收。
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(SWEEP_INTERVAL).await;
                 let session = {
                     let guard = SESSION.lock().await;
                     match guard.as_ref() {
-                        // 这里不能 touch：先刷新活跃时间再判 idle，idle 会永远≈0，
-                        // 空闲回收永不触发（2026-12-01 审计）。真实交互在 command.rs 各自 touch。
                         Some(s) => s.clone(),
                         None => continue,
                     }
                 };
-                sweep_session(&session).await;
                 // 空闲回收由「通用 → 浏览器空闲回收」控制（缺省关）。开着时按真实交互
                 // 计时：面板开着但一直没点/没输入，同样算空闲并回收（用户显式打开这个
                 // 开关就是要这个行为）；渲染轮询不刷新活跃时间，见 panel_frame。
@@ -737,20 +769,37 @@ pub(crate) fn ensure_reaper() {
                         })
                     })
                     .unwrap_or((false, 10));
-                // 会话空转与各标签页最近导航取最近者：用户在壳里直接浏览网页时
-                // 只有标签页活跃时间在走。
-                let tab_idle = session
-                    .tabs
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .map(|t| t.idle_secs())
-                    .min()
-                    .unwrap_or(u64::MAX);
-                let idle = session.idle_secs().min(tab_idle);
-                if reclaim && idle > minutes.saturating_mul(60) {
-                    close_internal("idle").await;
+                // 按标签页独立计时回收：对话 B 刷新自己标签页时绝不延长对话 A 的回收时间，
+                // 到点的标签页各自单独回收；只有所有标签页都已清空且超时才回收整个浏览器宿主。
+                if reclaim {
+                    let timeout_secs = minutes.saturating_mul(60);
+                    let (expired, remaining) = {
+                        let tabs = session.tabs.lock().unwrap_or_else(|e| e.into_inner());
+                        expired_idle_tabs(&tabs, timeout_secs)
+                    };
+                    for id in &expired {
+                        close_tab(&session, id).await;
+                    }
+                    if remaining == 0 && (!expired.is_empty() || session.idle_secs() > timeout_secs) {
+                        close_internal("idle").await;
+                    }
                 }
+            }
+        });
+        // 任务 2：驻留巡检 + screencast / 显隐同步（加 12s 超时防卡死）。
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(SWEEP_INTERVAL).await;
+                let session = {
+                    let guard = SESSION.lock().await;
+                    match guard.as_ref() {
+                        // 这里不能 touch：先刷新活跃时间再判 idle，idle 会永远≈0，
+                        // 空闲回收永不触发（2026-12-01 审计）。真实交互在 command.rs 各自 touch。
+                        Some(s) => s.clone(),
+                        None => continue,
+                    }
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(12), sweep_session(&session)).await;
             }
         });
     });
@@ -1039,8 +1088,14 @@ pub(crate) fn spawn_tab_events(tab: Arc<WebTab>) {
                     "Page.loadEventFired" | "Page.frameNavigated" | "Page.navigatedWithinDocument" => {
                         tab.cdp.invalidate_worlds();
                         // 壳里用户直接在原生网页上点链接/跳转不经服务端接口，session.touch 看不到；
-                        // 页面导航记到标签页活跃时间，空闲回收据此不把正在浏览的页当空闲。
-                        if method != "Page.loadEventFired" {
+                        // 仅主 frame 导航记到标签页活跃时间（忽略第三方/广告子 iframe 导航）。
+                        let is_main_frame = params
+                            .get("frame")
+                            .and_then(|f| f.get("parentId"))
+                            .is_none();
+                        if method == "Page.navigatedWithinDocument"
+                            || (method == "Page.frameNavigated" && is_main_frame)
+                        {
                             tab.touch();
                         }
                     }
@@ -1081,20 +1136,28 @@ pub(crate) async fn tab_title_url(tab: &WebTab) -> (String, String) {
     if tab.dialog.lock().await.is_some() {
         return (String::new(), String::new());
     }
-    let title = tab
-        .cdp
-        .evaluate_in_isolated_world(ISOLATED_WORLD, "document.title")
-        .await
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default();
-    let url = tab
-        .cdp
-        .evaluate_in_isolated_world(ISOLATED_WORLD, "location.href")
-        .await
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default();
+    // 状态轮询每 2s 调一次：页面渲染线程卡住时不能白等 CDP 20s 超时（会叠满浏览器的 6 条并发连接，
+    // 导致发消息等全部接口报 Failed to fetch）。这里加 1.2s 短超时，标题超时就直接跳过 URL。
+    let probe_timeout = std::time::Duration::from_millis(1200);
+    let title = match tokio::time::timeout(
+        probe_timeout,
+        tab.cdp.evaluate_in_isolated_world(ISOLATED_WORLD, "document.title"),
+    )
+    .await
+    {
+        Ok(Ok(v)) => v.as_str().map(str::to_string).unwrap_or_default(),
+        Err(_) => return (String::new(), String::new()),
+        Ok(Err(_)) => String::new(),
+    };
+    let url = match tokio::time::timeout(
+        probe_timeout,
+        tab.cdp.evaluate_in_isolated_world(ISOLATED_WORLD, "location.href"),
+    )
+    .await
+    {
+        Ok(Ok(v)) => v.as_str().map(str::to_string).unwrap_or_default(),
+        _ => String::new(),
+    };
     (title, url)
 }
 

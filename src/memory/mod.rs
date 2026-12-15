@@ -285,8 +285,6 @@ pub struct Memory {
     pub remote: Option<String>,
     /// 启动回滚发现的全局约定冲突告知（None = 无冲突）；面板与日志转告用户
     agents_conflict: Option<String>,
-    /// profile.md 写互斥：memory.write 与启动清除都走它，防并发丢更新
-    profile_write: std::sync::Mutex<()>,
     /// 自动记忆字符硬顶（预警线 = 80%；§6.2）
     profile_max_chars: usize,
 }
@@ -358,7 +356,6 @@ impl Memory {
             name,
             remote,
             agents_conflict: None,
-            profile_write: std::sync::Mutex::new(()),
             profile_max_chars: cfg.profile_max_chars.max(1),
         };
         if mem.enabled {
@@ -503,9 +500,18 @@ impl Memory {
         }
         profile::Profile::open(&self.dirs.install)
     }
-    /// profile.md 写互斥哨兵（memory.write 全链路持锁，防两个会话并发写丢更新）。
-    pub fn profile_write_guard(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.profile_write.lock().unwrap_or_else(|e| e.into_inner())
+    /// profile.md 写互斥哨兵（memory.write 全链路持锁，防多个会话/工作区并发写丢更新）。
+    pub fn profile_write_guard(&self) -> std::sync::MutexGuard<'static, ()> {
+        static GLOBAL_PROFILE_WRITE: std::sync::OnceLock<std::sync::Mutex<()>> =
+            std::sync::OnceLock::new();
+        GLOBAL_PROFILE_WRITE
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+    /// 当前 Memory 绑定的工作区根路径。
+    pub fn ws_path(&self) -> &Path {
+        &self.ws
     }
     /// 清 profile.md 里超期的「观察中」教训，返回被清掉的正文（调用方写 events.log 留痕）。
     pub fn prune_stale_profile(&self) -> Vec<String> {

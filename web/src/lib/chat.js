@@ -507,6 +507,56 @@ export function filesTouchedInMessages(messages, workspaceRoot = '') {
   return [...seen.values()];
 }
 
+/// 单条助手回答内工具改动的文件清单（供消息下方可展开改动条使用）。
+export function turnChangedFiles(m) {
+  if (!m || m.role !== 'assistant') return { files: [], adds: 0, dels: 0 };
+  const byPath = new Map();
+  for (const p of messageParts(m)) {
+    if (!p || p.type !== 'tool') continue;
+    const isWrite = p.name === 'write_file' || p.name === 'write';
+    const isEdit = p.name === 'edit_file' || p.name === 'edit' || p.name === 'patch';
+    if (!isWrite && !isEdit) continue;
+    let v;
+    try {
+      v = typeof p.args === 'string' ? JSON.parse(p.args) : p.args;
+    } catch {
+      continue;
+    }
+    const raw = v && typeof v.path === 'string' ? v.path.trim() : '';
+    if (!raw) continue;
+    const path = raw.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!path || path.toLowerCase().startsWith('.agent/')) continue;
+    const adds = Number.isFinite(p.adds) ? p.adds : 0;
+    const dels = Number.isFinite(p.dels) ? p.dels : 0;
+    const prev = byPath.get(path);
+    if (prev) {
+      prev.adds += adds;
+      prev.dels += dels;
+      if (p.diffId) prev.diffId = p.diffId;
+      prev.name = p.name;
+      prev.args = p.args;
+    } else {
+      byPath.set(path, {
+        path,
+        status: isWrite ? 'A' : 'M',
+        adds,
+        dels,
+        name: p.name,
+        args: p.args,
+        diffId: p.diffId || null,
+      });
+    }
+  }
+  const files = [...byPath.values()];
+  let adds = 0;
+  let dels = 0;
+  for (const f of files) {
+    adds += f.adds;
+    dels += f.dels;
+  }
+  return { files, adds, dels };
+}
+
 /// 提问记录挂到工具段上（答案从提问卡提交后，回到时间线里它发生的位置——
 /// 与 attachApprovalToToolPart 同构）。挂到最后一个没挂过记录的 ask 工具段，
 /// 挂不上原样返回。

@@ -1,0 +1,386 @@
+//! Git Worktree 可选隔离（同仓库多对话并发改代码时互不踩现场）。
+//!
+//! 隔离目录统一落在 `<data_root>/worktrees/<session_id>`，不污染用户项目根目录；
+//! 会话元数据里仍保留 `repo_root` 作为归属工作区，仅将本会话运行时 `pinned_ws`、
+//! Git 面板与终端面板切到 `worktree.path`。
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorktreeInfo {
+    /// 主仓库根目录（用于侧栏项目分组与合回目标）
+    pub repo_root: String,
+    /// Worktree 隔离目录路径
+    pub path: String,
+    /// Worktree 使用的临时分支名（如 `pawch/a1b2c3d4`）
+    pub branch: String,
+    /// 创建时的基线分支/提交
+    pub base_branch: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorktreeStatus {
+    pub exists: bool,
+    pub repo_root: String,
+    pub path: String,
+    pub branch: String,
+    pub base_branch: String,
+    pub dirty_count: usize,
+    pub ahead_commits: usize,
+}
+
+/// 去掉 Windows `std::fs::canonicalize` 产生的 `\\?\` 扩展路径前缀，避免 Git for Windows
+/// 将 `--git-dir \\?\...` 传给配置读取器时触发 `unknown error occurred while reading the configuration files`。
+pub(crate) fn strip_win_verbatim(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    p
+}
+
+fn git_bin() -> Result<PathBuf, String> {
+    crate::tools::git_exe()
+}
+
+fn run_git(bin: &Path, cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new(bin);
+    cmd.current_dir(cwd).args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("执行 git {} 失败: {e}", args.join(" ")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(format!("git {} 失败: {detail}", args.join(" ")));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// 解析工作区所属 Git 仓库顶层目录；非 Git 仓库返回明确错误。
+pub fn repo_top_level(ws: &Path) -> Result<PathBuf, String> {
+    let bin = git_bin()?;
+    let top = run_git(&bin, ws, &["rev-parse", "--show-toplevel"])
+        .map_err(|_| "当前工作区不是 Git 仓库，无法创建 Worktree 隔离分支".to_string())?;
+    let p = PathBuf::from(top.trim());
+    Ok(std::fs::canonicalize(&p).unwrap_or(p))
+}
+
+/// 在默认 `<data_root>/worktrees/<session_id>` 创建会话专属 Worktree。
+pub fn create_worktree(ws: &Path, session_id: &str) -> Result<WorktreeInfo, String> {
+    let root = crate::config::data_root().join("worktrees");
+    create_worktree_at(ws, session_id, &root)
+}
+
+pub fn create_worktree_at(
+    ws: &Path,
+    session_id: &str,
+    worktrees_root: &Path,
+) -> Result<WorktreeInfo, String> {
+    let bin = git_bin()?;
+    let repo_root = repo_top_level(ws)?;
+    let base_branch = run_git(&bin, &repo_root, &["symbolic-ref", "--short", "HEAD"])
+        .or_else(|_| run_git(&bin, &repo_root, &["rev-parse", "--short", "HEAD"]))
+        .map_err(|_| "当前 Git 仓库还没有任何提交（HEAD 无效），无法创建 Worktree".to_string())?;
+
+    std::fs::create_dir_all(worktrees_root)
+        .map_err(|e| format!("创建 worktrees 目录失败: {e}"))?;
+    let wt_path = worktrees_root.join(session_id);
+    if wt_path.exists() {
+        return Err(format!("Worktree 目录已存在: {}", wt_path.display()));
+    }
+
+    let short: String = session_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+    let short = if short.is_empty() { "session".to_string() } else { short };
+    let mut branch = format!("pawch/{short}");
+    for suffix in 2..=20 {
+        let check = run_git(&bin, &repo_root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]);
+        if check.is_err() {
+            break;
+        }
+        branch = format!("pawch/{short}-{suffix}");
+    }
+
+    let wt_str = wt_path.to_string_lossy().to_string();
+    run_git(
+        &bin,
+        &repo_root,
+        &["worktree", "add", "-b", &branch, &wt_str, "HEAD"],
+    )?;
+
+    // 同步常见的未追踪本地环境变量文件，方便直接跑测试/脚本
+    for env_name in [".env", ".env.local"] {
+        let src = repo_root.join(env_name);
+        let dst = wt_path.join(env_name);
+        if src.is_file() && !dst.exists() {
+            let _ = std::fs::copy(&src, &dst);
+        }
+    }
+
+    let canon_wt = strip_win_verbatim(std::fs::canonicalize(&wt_path).unwrap_or(wt_path));
+    let repo_root = strip_win_verbatim(repo_root);
+    Ok(WorktreeInfo {
+        repo_root: repo_root.display().to_string(),
+        path: canon_wt.display().to_string(),
+        branch,
+        base_branch,
+    })
+}
+
+fn is_agent_runtime_porcelain_line(line: &str) -> bool {
+    let path = line.get(3..).unwrap_or("").trim().trim_matches('"');
+    path == ".agent" || path.starts_with(".agent/") || path.starts_with(".agent\\")
+}
+
+/// 查询 Worktree 当前状态（是否存在、未提交文件数、领先提交数）。
+pub fn status(info: &WorktreeInfo) -> WorktreeStatus {
+    let wt_path = Path::new(&info.path);
+    if !wt_path.is_dir() {
+        return WorktreeStatus {
+            exists: false,
+            repo_root: info.repo_root.clone(),
+            path: info.path.clone(),
+            branch: info.branch.clone(),
+            base_branch: info.base_branch.clone(),
+            dirty_count: 0,
+            ahead_commits: 0,
+        };
+    }
+    let Ok(bin) = git_bin() else {
+        return WorktreeStatus {
+            exists: true,
+            repo_root: info.repo_root.clone(),
+            path: info.path.clone(),
+            branch: info.branch.clone(),
+            base_branch: info.base_branch.clone(),
+            dirty_count: 0,
+            ahead_commits: 0,
+        };
+    };
+    let dirty_count = run_git(&bin, wt_path, &["status", "--porcelain"])
+        .map(|s| {
+            s.lines()
+                .filter(|l| !l.trim().is_empty() && !is_agent_runtime_porcelain_line(l))
+                .count()
+        })
+        .unwrap_or(0);
+    let range = format!("{}..HEAD", info.base_branch);
+    let ahead_commits = run_git(&bin, wt_path, &["rev-list", "--count", &range])
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    WorktreeStatus {
+        exists: true,
+        repo_root: info.repo_root.clone(),
+        path: info.path.clone(),
+        branch: info.branch.clone(),
+        base_branch: info.base_branch.clone(),
+        dirty_count,
+        ahead_commits,
+    }
+}
+
+/// 将 Worktree 中的改动自动提交并合并回主仓库当前分支；若无冲突则清理 Worktree 与临时分支。
+pub fn merge_worktree(info: &WorktreeInfo) -> Result<String, String> {
+    let bin = git_bin()?;
+    let wt_path = Path::new(&info.path);
+    let repo_root = Path::new(&info.repo_root);
+    if !wt_path.is_dir() {
+        return Err("Worktree 目录已不存在，无法合并".to_string());
+    }
+    if !repo_root.is_dir() {
+        return Err("主仓库目录已不存在，无法合并".to_string());
+    }
+
+    let wt_dirty = run_git(&bin, wt_path, &["status", "--porcelain"])?;
+    let has_user_dirty = wt_dirty
+        .lines()
+        .any(|l| !l.trim().is_empty() && !is_agent_runtime_porcelain_line(l));
+    if has_user_dirty {
+        run_git(&bin, wt_path, &["add", "-u"])?;
+        let untracked = run_git(&bin, wt_path, &["ls-files", "--others", "--exclude-standard"])?;
+        let to_add: Vec<&str> = untracked
+            .lines()
+            .map(str::trim)
+            .filter(|p| {
+                !p.is_empty()
+                    && *p != ".agent"
+                    && !p.starts_with(".agent/")
+                    && !p.starts_with(".agent\\")
+            })
+            .collect();
+        for chunk in to_add.chunks(100) {
+            let mut args = Vec::with_capacity(chunk.len() + 2);
+            args.push("add");
+            args.push("--");
+            args.extend_from_slice(chunk);
+            run_git(&bin, wt_path, &args)?;
+        }
+        let staged = run_git(&bin, wt_path, &["diff", "--cached", "--name-only"])?;
+        if !staged.trim().is_empty() {
+            run_git(
+                &bin,
+                wt_path,
+                &["commit", "-m", "chore(worktree): save session changes before merge"],
+            )?;
+        }
+    }
+
+    let range = format!("HEAD..{}", info.branch);
+    let ahead = run_git(&bin, repo_root, &["rev-list", "--count", &range])
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    if ahead == 0 {
+        remove_worktree(info, true)?;
+        return Ok("Worktree 中没有新改动，已清理临时分支与目录".to_string());
+    }
+
+    let merge_msg = format!("Merge worktree branch {}", info.branch);
+    if let Err(e) = run_git(&bin, repo_root, &["merge", "--no-ff", &info.branch, "-m", &merge_msg]) {
+        let conflicts = run_git(&bin, repo_root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+        let _ = run_git(&bin, repo_root, &["merge", "--abort"]);
+        if !conflicts.trim().is_empty() {
+            return Err(format!(
+                "合并存在冲突（已回滚主仓库状态，Worktree 分支 {} 已保留）：\n{}",
+                info.branch, conflicts
+            ));
+        }
+        return Err(format!("合并失败（Worktree 分支 {} 已保留）：{e}", info.branch));
+    }
+
+    remove_worktree(info, true)?;
+    Ok(format!("已将分支 {} 合并回主仓库并清理 Worktree", info.branch))
+}
+
+/// 清理 Worktree 目录；`delete_branch = true` 时同时删除临时分支，`false` 时保留分支。
+pub fn remove_worktree(info: &WorktreeInfo, delete_branch: bool) -> Result<(), String> {
+    let bin = git_bin()?;
+    let repo_root = Path::new(&info.repo_root);
+    let wt_path = Path::new(&info.path);
+    if repo_root.is_dir() {
+        let wt_str = wt_path.to_string_lossy().to_string();
+        if wt_path.exists() {
+            let _ = run_git(&bin, repo_root, &["worktree", "remove", "--force", &wt_str]);
+        }
+        if wt_path.exists() {
+            let _ = std::fs::remove_dir_all(wt_path);
+        }
+        let _ = run_git(&bin, repo_root, &["worktree", "prune"]);
+        if delete_branch {
+            let _ = run_git(&bin, repo_root, &["branch", "-D", &info.branch]);
+        }
+    } else if wt_path.exists() {
+        std::fs::remove_dir_all(wt_path).map_err(|e| format!("清理 Worktree 目录失败: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn init_repo(dir: &Path) -> bool {
+        let Ok(bin) = git_bin() else { return false };
+        std::fs::create_dir_all(dir).unwrap();
+        if run_git(&bin, dir, &["init"]).is_err() {
+            return false;
+        }
+        let _ = run_git(&bin, dir, &["config", "user.email", "test@pawch.local"]);
+        let _ = run_git(&bin, dir, &["config", "user.name", "Pawch Test"]);
+        std::fs::write(dir.join("README.md"), "hello\n").unwrap();
+        run_git(&bin, dir, &["add", "-A"]).unwrap();
+        run_git(&bin, dir, &["commit", "-m", "init"]).unwrap();
+        true
+    }
+
+    #[test]
+    fn create_status_and_merge_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("pawch-wt-merge-{}", uuid::Uuid::new_v4().simple()));
+        let repo = tmp.join("repo");
+        let wts = tmp.join("worktrees");
+        if !init_repo(&repo) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+        let info = create_worktree_at(&repo, "sess1234abcd", &wts).unwrap();
+        assert!(Path::new(&info.path).is_dir());
+        assert!(info.branch.starts_with("pawch/sess1234"));
+
+        // 在 worktree 中改文件，主仓库不可见
+        std::fs::write(Path::new(&info.path).join("feature.txt"), "from worktree\n").unwrap();
+        assert!(!repo.join("feature.txt").exists());
+
+        let st = status(&info);
+        assert!(st.exists);
+        assert_eq!(st.dirty_count, 1);
+
+        let msg = merge_worktree(&info).unwrap();
+        assert!(msg.contains("合并回主仓库"), "{msg}");
+        assert!(repo.join("feature.txt").is_file(), "合并后主仓库应包含新文件");
+        assert!(!Path::new(&info.path).exists(), "合并后 worktree 目录应已清理");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn discard_removes_worktree_and_branch() {
+        let tmp = std::env::temp_dir().join(format!("pawch-wt-drop-{}", uuid::Uuid::new_v4().simple()));
+        let repo = tmp.join("repo");
+        let wts = tmp.join("worktrees");
+        if !init_repo(&repo) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+        let info = create_worktree_at(&repo, "sessdrop99", &wts).unwrap();
+        std::fs::write(Path::new(&info.path).join("tmp.txt"), "discard me\n").unwrap();
+        remove_worktree(&info, true).unwrap();
+        assert!(!Path::new(&info.path).exists());
+        assert!(!repo.join("tmp.txt").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn merge_worktree_succeeds_when_agent_is_gitignored() {
+        let tmp = std::env::temp_dir().join(format!("pawch-wt-ign-{}", uuid::Uuid::new_v4().simple()));
+        let repo = tmp.join("repo");
+        let wts = tmp.join("worktrees");
+        if !init_repo(&repo) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+        let bin = git_bin().unwrap();
+        std::fs::write(repo.join(".gitignore"), ".agent\n").unwrap();
+        let _ = run_git(&bin, &repo, &["add", ".gitignore"]);
+        let _ = run_git(&bin, &repo, &["commit", "-m", "ignore .agent"]);
+
+        let info = create_worktree_at(&repo, "sessign1", &wts).unwrap();
+        let wt = Path::new(&info.path);
+        std::fs::create_dir_all(wt.join(".agent/memory")).unwrap();
+        std::fs::write(wt.join(".agent/memory/events.log"), "ev\n").unwrap();
+        std::fs::write(wt.join("b.txt"), "hello b\n").unwrap();
+
+        let st = status(&info);
+        assert_eq!(st.dirty_count, 1);
+
+        let msg = merge_worktree(&info).unwrap();
+        assert!(msg.contains("合并回主仓库"), "{msg}");
+        assert!(repo.join("b.txt").is_file(), "合并后主仓库应包含 b.txt");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

@@ -251,18 +251,20 @@ fn git_spawn(
     // 2026-10-08 修：CJK 路径默认被 quotepath 转义（中文.txt → \346\226\207.txt），
     // 解析 diff/status 输出时按转义串拼路径必然找不到文件（本机 ~/.gitconfig 恰好
     // 设了 core.quotepath=false 会掩盖，换机器/换用户即复现）。所有 git 调用统一关掉。
+    let ws = crate::worktree::strip_win_verbatim(ws.to_path_buf());
+    let gitdir = gitdir.map(|g| crate::worktree::strip_win_verbatim(g.to_path_buf()));
     cmd.arg("-c").arg("core.quotepath=false");
-    match gitdir {
+    match gitdir.as_deref() {
         Some(g) => {
             cmd.arg("--git-dir").arg(g);
-            cmd.arg("--work-tree").arg(ws);
+            cmd.arg("--work-tree").arg(&ws);
         }
         None => {
-            cmd.arg("-C").arg(ws);
+            cmd.arg("-C").arg(&ws);
         }
     }
     cmd.args(args)
-        .current_dir(ws)
+        .current_dir(&ws)
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1097,7 +1099,15 @@ fn repo_root_commit(bin: &Path, ws: &Path) -> Option<String> {
 /// 从累计里消失（2026-11-23 用户要求：累计提交后要常驻并标已提交），后来修改也看得到。
 /// 从未被记录过的文件按整文件新增算。
 /// 返回 (累计基线, 文件清单)；文件条目带 `base`（各自的比较基点）。
+#[cfg(test)]
 pub fn cumulative_files(ws: &Path) -> anyhow::Result<(String, Vec<ChangedFile>)> {
+    cumulative_files_with_base(ws, None)
+}
+
+pub fn cumulative_files_with_base(
+    ws: &Path,
+    worktree_base: Option<&str>,
+) -> anyhow::Result<(String, Vec<ChangedFile>)> {
     let bin = git_bin()?;
     let inside = git_ok(&bin, None, ws, &["rev-parse", "--is-inside-work-tree"])
         .map(|s| s.trim() == "true")
@@ -1106,16 +1116,25 @@ pub fn cumulative_files(ws: &Path) -> anyhow::Result<(String, Vec<ChangedFile>)>
         bail!("工作区不在 git 仓库中");
     }
     let st = status(ws);
-    // 稳定基线：有上游=分叉点（fetch/pull 前不动）；无上游=根提交（commit 不会移动它）。
-    let cum_base = if st.upstream.trim().is_empty() {
-        repo_root_commit(&bin, ws).unwrap_or_else(|| "HEAD".to_string())
+    let has_head = git_ok(&bin, None, ws, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
+    // 稳定基线：有上游=分叉点；Worktree 分支无上游=切出时的 base_branch 分叉点；其余=根提交；
+    // 0 提交空仓库无 HEAD，直接取工作区全部未跟踪/已暂存文件走同一套累计口径。
+    let (cum_base, mut files) = if !has_head {
+        (String::new(), unborn_workspace_files(&bin, ws))
     } else {
-        merge_base(ws, &st.upstream)
-            .or_else(|| repo_root_commit(&bin, ws))
-            .unwrap_or_else(|| "HEAD".to_string())
+        let base = if !st.upstream.trim().is_empty() {
+            merge_base(ws, &st.upstream)
+                .or_else(|| repo_root_commit(&bin, ws))
+                .unwrap_or_else(|| "HEAD".to_string())
+        } else if let Some(base) = worktree_base.map(str::trim).filter(|s| !s.is_empty()) {
+            merge_base(ws, base).unwrap_or_else(|| base.to_string())
+        } else {
+            repo_root_commit(&bin, ws).unwrap_or_else(|| "HEAD".to_string())
+        };
+        // 候选 = 相对稳定基线改过的全部文件（含已提交改动），不只是工作区脏文件。
+        let files = changed_files(ws, RepoOrigin::Workspace, &base)?;
+        (base, files)
     };
-    // 候选 = 相对稳定基线改过的全部文件（含已提交改动），不只是工作区脏文件。
-    let mut files = changed_files(ws, RepoOrigin::Workspace, &cum_base)?;
     // 二进制/生成物不进累计统计（2026-12-02 用户清单；产物账本走 raw changed_files）
     files.retain(|f| !stats_excluded(&f.path));
     let gitdir = shadow_gitdir(ws);
@@ -1207,25 +1226,36 @@ pub fn cumulative_files(ws: &Path) -> anyhow::Result<(String, Vec<ChangedFile>)>
         // 剩下的 = 自首见后没再改过：是不是「累计改动」取决于它当时在不在项目基线里
         missing.extend(pending.into_values());
     }
-    // 项目基线 B = 这批未提交文件里最早的首见提交。文件首见后没再改过、且 B 里
-    // 已经有它 = 项目早就有的文件、这期间没动过，不算累计改动；B 里没有它 =
-    // 它是项目开始之后才新建的，整文件算新增（不能因为「首见后没改」就从清单消失）。
+    // 项目基线 B = 影子仓库根提交（兜底取这批文件里最早的首见提交）。文件首见后
+    // 没再改过、且 B 里已经有它 = 项目早就有的文件、这期间没动过，不算累计改动；
+    // B 里没有它 = 它是项目开始之后才新建的，整文件算新增（若只取 group_bases，
+    // 仅新建一个文件时 B 会退化成它自己的首见提交，导致把自己过滤掉）。
     if !missing.is_empty() {
-        let mut oldest: Option<(i64, String)> = None;
-        for b in &group_bases {
-            if let Some(t) = commit_time_cached(&bin, &gitdir, ws, b)
-                && oldest.as_ref().map(|(o, _)| t < *o).unwrap_or(true)
-            {
-                oldest = Some((t, b.clone()));
+        let shadow_root = if shadow_ok {
+            git_ok(&bin, Some(&gitdir), ws, &["rev-list", "--max-parents=0", "HEAD"])
+                .ok()
+                .and_then(|s| s.lines().rfind(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()))
+        } else {
+            None
+        };
+        let baseline_id = shadow_root.or_else(|| {
+            let mut oldest: Option<(i64, String)> = None;
+            for b in &group_bases {
+                if let Some(t) = commit_time_cached(&bin, &gitdir, ws, b)
+                    && oldest.as_ref().map(|(o, _)| t < *o).unwrap_or(true)
+                {
+                    oldest = Some((t, b.clone()));
+                }
             }
-        }
-        let base_tree: std::collections::HashSet<String> = oldest
-            .as_ref()
-            .map(|(_, b)| commit_tree_cached(&bin, &gitdir, ws, b))
+            oldest.map(|(_, b)| b)
+        });
+        let base_tree: std::collections::HashSet<String> = baseline_id
+            .as_deref()
+            .map(|b| commit_tree_cached(&bin, &gitdir, ws, b))
             .unwrap_or_default();
         for f in missing {
-            if !base_tree.contains(&f.path) {
-                out.push(f); // 项目基线之后新建的文件：整文件新增
+            if worktree_base.is_some() || !base_tree.contains(&f.path) {
+                out.push(f); // Worktree 相对切出基线的新增，或项目基线之后新建的文件
             }
         }
     }
@@ -1292,7 +1322,17 @@ pub fn recent_restored_paths(ws: &Path) -> Vec<String> {
 }
 
 /// git 面板总览。`task_baseline` 是前端解析出的本任务起点（空=还没有任务基线）。
+#[cfg(test)]
 pub fn overview(ws: &Path, task_baseline: &str, task_end: &str) -> anyhow::Result<GitOverview> {
+    overview_with_base(ws, task_baseline, task_end, None)
+}
+
+pub fn overview_with_base(
+    ws: &Path,
+    task_baseline: &str,
+    task_end: &str,
+    worktree_base: Option<&str>,
+) -> anyhow::Result<GitOverview> {
     let st = status(ws);
     // status 的未跟踪是「目录折叠」形态（`?? android/`），面板要逐文件归属与计数：
     // 用 list_untracked 展开成文件清单（同一套排除/上限规则）。
@@ -1351,32 +1391,47 @@ pub fn overview(ws: &Path, task_baseline: &str, task_end: &str) -> anyhow::Resul
     // （2026-12-02 用户确认；此前按 dirty 过滤，Agent 提交完任务卡变 0，看着像
     // 改动丢了）。删除文件也如实计入，与未提交/累计两档保持同一口径。
     if !task_baseline.trim().is_empty() {
-        // 任务已收尾（有结束快照）→ 两个快照树之间；跑动中/没有结束快照 → 起点到工作区
+        let base_id = task_baseline.trim();
         let end = task_end.trim();
         let range = !end.is_empty();
-        let res = if range {
-            changed_files_between(ws, task_baseline, end)
-        } else {
-            changed_files(ws, RepoOrigin::Shadow, task_baseline)
-        };
-        match res {
-            Ok(files) => {
-                let mut files: Vec<ChangedFile> = files
-                    .into_iter()
-                    .filter(|f| !stats_excluded(&f.path))
-                    .collect();
-                if !range {
-                    fill_untracked_adds(ws, &mut files, 2000);
+        let sg = shadow_gitdir(ws);
+        let bin_opt = git_bin().ok();
+        let base_ok = sg.exists()
+            && bin_opt.as_deref().is_some_and(|bin| {
+                git_ok(bin, Some(&sg), ws, &["rev-parse", "--verify", "--quiet", &format!("{base_id}^{{commit}}")]).is_ok()
+            });
+        let end_ok = !range
+            || (sg.exists()
+                && bin_opt.as_deref().is_some_and(|bin| {
+                    git_ok(bin, Some(&sg), ws, &["rev-parse", "--verify", "--quiet", &format!("{end}^{{commit}}")]).is_ok()
+                }));
+        // 合并/丢弃 Worktree 后旧消息里仍带着 Worktree 影子提交 id，主仓库影子库里没有它属正常，跳过而不报 bad object。
+        if base_ok && end_ok {
+            // 任务已收尾（有结束快照）→ 两个快照树之间；跑动中/没有结束快照 → 起点到工作区
+            let res = if range {
+                changed_files_between(ws, base_id, end)
+            } else {
+                changed_files(ws, RepoOrigin::Shadow, base_id)
+            };
+            match res {
+                Ok(files) => {
+                    let mut files: Vec<ChangedFile> = files
+                        .into_iter()
+                        .filter(|f| !stats_excluded(&f.path))
+                        .collect();
+                    if !range {
+                        fill_untracked_adds(ws, &mut files, 2000);
+                    }
+                    ov.task = summary_of(base_id, &files);
                 }
-                ov.task = summary_of(task_baseline, &files);
+                Err(e) => warnings.push(format!("本任务改动读取失败：{e}")),
             }
-            Err(e) => warnings.push(format!("本任务改动读取失败：{e}")),
         }
     }
 
-    // 累计改动：已跟踪文件相对分叉点（无上游时相对仓库根提交）；未提交文件相对各自首见快照
+    // 累计改动：已跟踪文件相对分叉点（Worktree 相对 base_branch，无上游时相对根提交）；未提交文件相对各自首见快照
     let mut diff_base = cum_base;
-    match cumulative_files(ws) {
+    match cumulative_files_with_base(ws, worktree_base) {
         Ok((base, mut files)) => {
             fill_untracked_adds(ws, &mut files, 2000);
             ov.cumulative = summary_of(&base, &files);
@@ -1448,6 +1503,25 @@ pub fn restore_file(ws: &Path, id: &str, path: &str) -> anyhow::Result<Vec<Strin
     restore_filtered(ws, id, Some(&p))
 }
 
+/// 回滚删掉检查点后新建的文件时，如果主仓库暂存区还留着该新增文件的 `git add` 记录，
+/// 一并撤出暂存，避免留下 `AD`（暂存区有、工作区已删）导致面板残留与提交失败。
+fn unstage_newly_added_in_workspace(bin: &Path, ws: &Path, rel: &str) {
+    let Ok(out) = git_ok(
+        bin,
+        None,
+        ws,
+        &["diff", "--cached", "--diff-filter=A", "--name-only", "--", rel],
+    ) else {
+        return;
+    };
+    if out.trim().is_empty() {
+        return;
+    }
+    if git_ok(bin, None, ws, &["reset", "--quiet", "HEAD", "--", rel]).is_err() {
+        let _ = git_ok(bin, None, ws, &["rm", "--cached", "--quiet", "--", rel]);
+    }
+}
+
 fn restore_filtered(ws: &Path, id: &str, only: Option<&str>) -> anyhow::Result<Vec<String>> {
     if !id.chars().all(|c| c.is_ascii_hexdigit()) || !(7..=40).contains(&id.len()) {
         bail!("非法检查点 id: {id}");
@@ -1504,6 +1578,7 @@ fn restore_filtered(ws: &Path, id: &str, only: Option<&str>) -> anyhow::Result<V
             let full = ws.join(&path);
             let _ = std::fs::remove_file(&full);
             let _ = git_ok(&bin, Some(&gitdir), ws, &["reset", "--quiet", id, "--", &path]);
+            unstage_newly_added_in_workspace(&bin, ws, &path);
         } else if matches!(status0, 'R' | 'C') {
             // 检查点之后改名/复制：新路径在检查点里**不存在**，不能对它 checkout
             // （原来会报 pathspec 不匹配并中断，工作区停在半恢复态，审计 A6）。
@@ -1511,6 +1586,7 @@ fn restore_filtered(ws: &Path, id: &str, only: Option<&str>) -> anyhow::Result<V
             let full = ws.join(&path);
             let _ = std::fs::remove_file(&full);
             let _ = git_ok(&bin, Some(&gitdir), ws, &["reset", "--quiet", id, "--", &path]);
+            unstage_newly_added_in_workspace(&bin, ws, &path);
             if let Some(from) = renamed_from {
                 git_ok(&bin, Some(&gitdir), ws, &["checkout", id, "--", &from])?;
                 note(&from, &mut restored, &mut restored_seen);
@@ -1781,6 +1857,35 @@ pub fn changed_files_between(
     changed_files_range(ws, RepoOrigin::Shadow, start, Some(end))
 }
 
+/// 0 提交空仓库（HEAD 尚未诞生）下的工作区未提交文件清单：从 `git status --porcelain` 提取。
+fn unborn_workspace_files(bin: &Path, ws: &Path) -> Vec<ChangedFile> {
+    let Ok(raw) = git_ok(bin, None, ws, &["status", "--porcelain", "--untracked-files=all"]) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let xy = &line.as_bytes()[..2];
+        let path = line[3..].trim().trim_matches('"').replace('\\', "/");
+        if path.is_empty() {
+            continue;
+        }
+        let untracked = xy == b"??";
+        out.push(ChangedFile {
+            path,
+            status: if untracked { '?' } else { 'A' },
+            adds: 0,
+            dels: 0,
+            tracked: !untracked,
+            base: None,
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
 fn changed_files_range(
     ws: &Path,
     origin: RepoOrigin,
@@ -1807,6 +1912,16 @@ fn changed_files_range(
         _ => {}
     }
     let base = baseline.trim().to_string();
+    if end == Some(base.as_str()) {
+        return Ok(Vec::new());
+    }
+    if origin == RepoOrigin::Workspace
+        && base == "HEAD"
+        && end.is_none()
+        && git_ok(&bin, None, ws, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err()
+    {
+        return Ok(unborn_workspace_files(&bin, ws));
+    }
     // numstat：每行 "adds\tdels\tpath"；传了 end 就是两个快照树之间
     let mut numstat_args = vec!["diff".to_string(), "--numstat".to_string(), base.clone()];
     if let Some(e) = end {
@@ -3098,5 +3213,94 @@ mod tests {
         assert!(restored.iter().any(|p| p == "a.txt"), "回滚要返回路径: {restored:?}");
         let paths = recent_restored_paths(w);
         assert!(paths.iter().any(|p| p == "a.txt"), "回滚日志要能读出路径: {paths:?}");
+    }
+
+    #[test]
+    fn restore_unstages_newly_tracked_file_in_workspace_index() {
+        if !git_have() {
+            return;
+        }
+        let ws = temp_ws("restore-unstage");
+        let w = ws.path();
+        ws.git(&["init", "--quiet"]);
+        ws.git(&["config", "user.email", "t@example.com"]);
+        ws.git(&["config", "user.name", "Tester"]);
+        std::fs::write(w.join("init.txt"), "init\n").unwrap();
+        ws.git(&["add", "init.txt"]);
+        ws.git(&["commit", "-m", "init", "--quiet"]);
+
+        let cp = checkpoint(w, "任务起点", "s-u").unwrap().expect("任务起点");
+        std::fs::write(w.join("b.txt"), "new\n").unwrap();
+        ws.git(&["add", "b.txt"]);
+        let _ = checkpoint(w, "任务结束快照", "s-u").unwrap();
+
+        let restored = restore(w, &cp.id).unwrap();
+        assert!(restored.iter().any(|p| p == "b.txt"));
+        assert!(!w.join("b.txt").exists(), "磁盘上的 b.txt 应已删除");
+        let pending = changed_files(w, RepoOrigin::Workspace, "HEAD").unwrap();
+        assert!(pending.is_empty(), "回滚后主仓库不应残留 AD 态 b.txt: {pending:?}");
+    }
+
+    #[test]
+    fn unborn_repo_lists_untracked_and_staged_in_uncommitted() {
+        if !git_have() {
+            return;
+        }
+        let ws = temp_ws("unborn-head");
+        let w = ws.path();
+        ws.git(&["init", "--quiet"]);
+        std::fs::write(w.join(".gitignore"), ".agent/\n").unwrap();
+        std::fs::write(w.join("AGENTS.md"), "# rules\n").unwrap();
+
+        let ov = overview_with_base(w, "", "", None).unwrap();
+        assert_eq!(ov.uncommitted.files, 2, "0 提交空仓库未提交改动应包含 .gitignore 与 AGENTS.md: {ov:?}");
+        assert_eq!(ov.uncommitted.adds, 2);
+        assert_eq!(ov.cumulative.files, 2, "0 提交空仓库累计改动也应包含未提交文件: {ov:?}");
+        assert_eq!(ov.cumulative.adds, 2);
+    }
+
+    /// 干净仓库里仅新建一个文件并快照：group_bases 只有该文件自己的首见提交，
+    /// 累计改动必须使用影子仓库根提交作为基线，不能把自己过滤掉。
+    #[test]
+    fn cumulative_includes_newly_created_file_without_other_dirty_files() {
+        if !git_have() {
+            return;
+        }
+        let ws = temp_ws("cumulative-only-new-file");
+        let w = ws.path();
+        ws.git(&["init", "--quiet"]);
+        std::fs::write(w.join(".gitignore"), ".agent/\n").unwrap();
+        ws.git(&["add", ".gitignore"]);
+        ws.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init"]);
+
+        let _cp1 = checkpoint(w, "任务起点", "s-new").unwrap().expect("根快照");
+        std::fs::write(w.join("b.txt"), "hello\nworld\n").unwrap();
+        let _cp2 = checkpoint(w, "任务结束快照", "s-new").unwrap().expect("结束快照");
+
+        let (_, files) = cumulative_files(w).unwrap();
+        let f = files.iter().find(|f| f.path == "b.txt").expect("新建文件 b.txt 必须出现在累计改动中");
+        assert_eq!(f.status, '?');
+        let ov = overview_with_base(w, "", "", None).unwrap();
+        assert_eq!(ov.cumulative.files, 1, "累计改动应包含 b.txt: {ov:?}");
+        assert_eq!(ov.cumulative.adds, 2, "{ov:?}");
+    }
+
+    /// 合并/丢弃 Worktree 后，前端仍可能带着原 Worktree 影子提交 id 调 overview；
+    /// 主仓库影子库里不存在该 id 时应静默跳过，不能产生 `bad object` 黄色报错。
+    #[test]
+    fn overview_ignores_stale_worktree_shadow_baseline() {
+        if !git_have() {
+            return;
+        }
+        let ws = temp_ws("stale-wt-base");
+        let w = ws.path();
+        ws.git(&["init", "--quiet"]);
+        std::fs::write(w.join("a.txt"), "a\n").unwrap();
+        ws.git(&["add", "a.txt"]);
+        ws.git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init"]);
+        let _ = checkpoint(w, "任务起点", "s-main").unwrap();
+
+        let ov = overview_with_base(w, "13e6b660533ba2067c18ac9cde3475eac814bcae", "", None).unwrap();
+        assert!(ov.warning.is_empty(), "不存在的旧影子基线不应产生警告: {:?}", ov.warning);
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "pawch-agent"
-version = "2.0.1"
+version = "2.2.0"
 edition = "2024"
 license = "MIT"
 description = "Pawch Agent —— 跑在 Windows 上的自主办事 Agent（Rust + Svelte，本地优先，SSE 流式）"
@@ -70,6 +70,8 @@ tonic = { version = "0.14", default-features = false, features = ["channel", "co
 prost = "0.14"
 prost-types = "0.14"
 tonic-prost = "0.14"
+# SQLite 本地索引底座（bundled 内嵌编译，目标机器无需装 C 编译器/sqlite3）
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 [dev-dependencies]
 # HTTP 层契约测试（src/server/http_tests.rs）：直接 oneshot 打 router，不起真端口

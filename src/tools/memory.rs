@@ -216,7 +216,10 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
                     ));
                 }
             };
-            let mem = state.memory.read().unwrap_or_else(|e| e.into_inner()).clone();
+            let mem = match crate::tools::task_workspace() {
+                Some(ws) => state.memory_for(&ws),
+                None => state.memory.read().unwrap_or_else(|e| e.into_inner()).clone(),
+            };
             if !mem.enabled {
                 return Err("记忆层没开（设置→记忆里把开关打开），我写不了自动记忆。".into());
             }
@@ -438,6 +441,7 @@ mod tests {
                     user_legacy: log_dir.join("user-legacy"),
                 },
             )))),
+            memory_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             mem_cfg: Arc::new(MemoryConfig { enabled: mem_on, persist_sensitive: false, profile_max_chars: 2500 }),
             approvals: Arc::new(Mutex::new(std::collections::HashMap::new())),
             approval_meta: Arc::new(Mutex::new(std::collections::HashMap::new())),

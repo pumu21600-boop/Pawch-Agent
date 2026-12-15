@@ -13,7 +13,7 @@
   export let focusSeq = 0;
   export let focusTool = null;
 
-  export let source = 'task'; // 'task' 本任务改动 | 'cum' 累计改动（bind 双向到根）
+  export let source = 'work'; // 'work' 未提交改动 | 'cum' 累计改动（bind 双向到根）
   export let files = []; // [{ path, status, adds, dels }]
   export let open = {}; // path → 是否展开 diff
   export let diff = {}; // path → { loading, text, error }
@@ -249,7 +249,7 @@
         <span class="git-ab" title="相对上游的领先/落后提交数">{#if gitInfo.ahead}↑{gitInfo.ahead}{/if}{#if gitInfo.behind}↓{gitInfo.behind}{/if}</span>
       {/if}
       <span class="flex-sp"></span>
-      {#if dockCp && source === 'task' && baseline === dockCp.id}
+      {#if dockCp}
         <button class="rv-btn rv-undo" title="把本任务的全部文件改动回滚到任务起点（之后新建的已跟踪文件会被删除；shell 副作用不可回滚）" on:click={() => dispatch('undo')}>回滚到起点</button>
       {/if}
     </div>
@@ -306,10 +306,6 @@
     <div class="git-sec">
       <div class="git-sec-title">改动范围</div>
       <div class="git-box glide-tabs-y" use:glideIndicator={{ axis: 'y' }}>
-        <button class="git-src" class:active={source === 'task'} title="相对本次任务起点检查点；已提交和未提交的都列，徽标区分" on:click={() => pickSource('task')}>
-          <span class="git-src-t">本任务改动</span>
-          <span class="git-src-st"><span class="review-add">+{overview?.task?.adds || 0}</span><span class="review-del">-{overview?.task?.dels || 0}</span><span class="git-src-f">{overview?.task?.files || 0} 个文件</span></span>
-        </button>
         <button class="git-src" class:active={source === 'work'} title="工作区当前所有未提交的改动（暂存/未暂存/未跟踪），相对最后一次提交" on:click={() => pickSource('work')}>
           <span class="git-src-t">未提交改动</span>
           <span class="git-src-st"><span class="review-add">+{overview?.uncommitted?.adds || 0}</span><span class="review-del">-{overview?.uncommitted?.dels || 0}</span><span class="git-src-f">{overview?.uncommitted?.files || 0} 个文件</span></span>
@@ -335,7 +331,7 @@
       <div class="git-box git-commit">
         <textarea
           class="commit-msg"
-          rows="2"
+          rows="1"
           spellcheck="false"
           bind:value={commitMsg}
         ></textarea>
@@ -373,13 +369,6 @@
           agent 修改/创建文件后，这里会列出改动清单（相对本次任务起点）。
         {/if}
       </div>
-      {#if source === 'task' && (overview?.uncommitted?.files || 0) > 0}
-        <!-- 任务档只算本任务碰过的文件；用户自己/上一轮留下的未提交改动在这里看不见，
-             给一条明确入口，别让人以为改动丢了（2026-12-02 用户实锤） -->
-        <button class="rv-empty-link" on:click={() => pickSource('work')}>
-          工作区还有 {overview.uncommitted.files} 个未提交改动，查看
-        </button>
-      {/if}
     </div>
   {:else}
     <div class="git-sec">
@@ -455,7 +444,7 @@
             {/if}
             {#if open[f.path]}
               <div class="rv-diffwrap">
-                {#if dockCp && source === 'task' && baseline === dockCp.id}
+                {#if dockCp}
                   <div class="rv-diffbar">
                     <button class="rv-fileundo" title="只把这一个文件恢复到任务开始前，其它文件不动" on:click={() => dispatch('undofile', f.path)}>撤销此文件的改动</button>
                   </div>
@@ -570,16 +559,16 @@
     display: block;
     width: 100%;
     box-sizing: border-box;
-    min-height: 54px;
+    min-height: 36px;
     max-height: none;
     height: auto;
-    padding: 10px 12px;
+    padding: 8px 12px;
     border: 0;
     border-radius: 0;
     background: transparent;
     color: var(--g7);
-    font: 12.5px/1.6 inherit;
-    resize: none;
+    font: 12.5px/1.5 inherit;
+    resize: vertical;
     outline: none;
   }
   .git-commit-foot {

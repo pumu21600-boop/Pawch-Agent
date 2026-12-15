@@ -71,19 +71,36 @@ fn count_text_lines(path: &std::path::Path) -> Option<u64> {
 /// origin=workspace 且不传 baseline = 真仓库相对 HEAD（「未提交改动」档）。
 /// since：只保留**当前文件修改时间 ≥ since** 的条目（产物面板在非 git 工作区用会话开始时间过滤——
 /// 空树基线会把工作区里所有历史文件都算成"本会话产物"，含用户自己拷进来的；2026-11-03 真机实测）。
+fn resolve_git_ws(
+    state: &AppState,
+    session_id: Option<&String>,
+) -> (std::path::PathBuf, Option<String>) {
+    let sid = session_id.map(|s| s.trim()).unwrap_or("");
+    if !sid.is_empty()
+        && let Some(wt) = state.session.get(sid).and_then(|f| f.worktree)
+        && std::path::Path::new(&wt.path).is_dir()
+    {
+        return (
+            crate::worktree::strip_win_verbatim(std::path::PathBuf::from(&wt.path)),
+            Some(wt.base_branch),
+        );
+    }
+    (crate::tools::workspace_root().to_path_buf(), None)
+}
+
 pub(super) async fn list_changes(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let err = |e: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
     let origin = crate::recovery::RepoOrigin::from_query(params.get("origin").map(|s| s.as_str()));
     let since: u64 = params.get("since").and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-    let ws = crate::tools::workspace_root().to_path_buf();
-    // 累计档：已跟踪文件对上游分叉点，未提交文件对各自首见快照（每行带自己的 base）
+    let (ws, wt_base) = resolve_git_ws(&state, params.get("session_id").or_else(|| params.get("session")));
+    // 累计档：已跟踪文件对上游分叉点（Worktree 对 base_branch），未提交文件对各自首见快照（每行带自己的 base）
     if params.get("origin").map(|s| s.trim()) == Some("cumulative") {
         let ws2 = ws.clone();
         match tokio::task::spawn_blocking(move || {
-            let (_, mut files) = crate::recovery::cumulative_files(&ws2)?;
+            let (_, mut files) = crate::recovery::cumulative_files_with_base(&ws2, wt_base.as_deref())?;
             crate::recovery::fill_untracked_adds(&ws2, &mut files, 2000);
             Ok::<_, anyhow::Error>(files)
         })
@@ -267,13 +284,14 @@ pub(super) async fn tool_diff(
 /// GET /api/review/diff?baseline=xx[&path=xx][&origin=shadow|workspace] —— 相对基线的统一 diff 文本
 /// （git 面板逐文件看具体改动用；path 缺省 = 全量）。
 pub(super) async fn review_diff(
+    State(state): State<AppState>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let err = |e: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
     let origin = crate::recovery::RepoOrigin::from_query(params.get("origin").map(|s| s.as_str()));
     let mut baseline = params.get("baseline").map(|s| s.trim()).unwrap_or("").to_string();
     let end = params.get("end").map(|s| s.trim().to_string()).unwrap_or_default();
-    let ws = crate::tools::workspace_root().to_path_buf();
+    let (ws, _) = resolve_git_ws(&state, params.get("session_id").or_else(|| params.get("session")));
     let mut noupstream_fallback = false;
     if origin == crate::recovery::RepoOrigin::Branch {
         // 与清单同口径：基线=上游分支...HEAD（服务端自算）；无上游退化=按最后一次提交对比
@@ -327,12 +345,16 @@ pub(super) async fn git_status(State(state): State<AppState>) -> (StatusCode, Js
 /// GET /api/git/overview?baseline=<任务起点检查点> —— git 面板总览：
 /// 摘要（任务/分支/base）、状态计数、两张改动卡、归属路径集合、时间线。
 pub(super) async fn git_overview(
+    State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
     let baseline = params.get("baseline").map(|s| s.trim().to_string()).unwrap_or_default();
     let end = params.get("end").map(|s| s.trim().to_string()).unwrap_or_default();
-    let ws = crate::tools::workspace_root().to_path_buf();
-    match tokio::task::spawn_blocking(move || crate::recovery::overview(&ws, &baseline, &end)).await {
+    let (ws, wt_base) = resolve_git_ws(&state, params.get("session_id").or_else(|| params.get("session")));
+    match tokio::task::spawn_blocking(move || {
+        crate::recovery::overview_with_base(&ws, &baseline, &end, wt_base.as_deref())
+    })
+    .await {
         Ok(Ok(ov)) => (
             StatusCode::OK,
             Json(serde_json::to_value(ov).unwrap_or_else(|e| json!({ "error": e.to_string() }))),
@@ -348,11 +370,91 @@ pub(super) async fn git_runtime_info() -> Json<Value> {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct WorktreeActionReq {
+    pub session_id: String,
+    #[serde(default)]
+    pub keep_branch: bool,
+}
+
+/// GET /api/session/worktree?id=<session_id> —— 查询会话 Worktree 状态。
+pub(super) async fn session_worktree_status(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> (StatusCode, Json<Value>) {
+    let sid = params.get("id").map(|s| s.trim()).unwrap_or("");
+    if sid.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 id" })));
+    }
+    let Some(wt) = state.session.get(sid).and_then(|f| f.worktree) else {
+        return (StatusCode::OK, Json(json!({ "active": false })));
+    };
+    let st = tokio::task::spawn_blocking(move || crate::worktree::status(&wt))
+        .await
+        .unwrap_or_else(|_| crate::worktree::WorktreeStatus {
+            exists: false,
+            repo_root: String::new(),
+            path: String::new(),
+            branch: String::new(),
+            base_branch: String::new(),
+            dirty_count: 0,
+            ahead_commits: 0,
+        });
+    (
+        StatusCode::OK,
+        Json(json!({
+            "active": st.exists,
+            "status": st,
+        })),
+    )
+}
+
+/// POST /api/session/worktree/merge —— 将会话 Worktree 改动合并回主仓库并清理。
+pub(super) async fn session_worktree_merge(
+    State(state): State<AppState>,
+    Json(req): Json<WorktreeActionReq>,
+) -> (StatusCode, Json<Value>) {
+    let sid = req.session_id.trim().to_string();
+    let Some(wt) = state.session.get(&sid).and_then(|f| f.worktree) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "该会话未启用 Worktree" })));
+    };
+    match tokio::task::spawn_blocking(move || crate::worktree::merge_worktree(&wt)).await {
+        Ok(Ok(msg)) => {
+            let _ = state.session.set_worktree(&sid, None);
+            (StatusCode::OK, Json(json!({ "ok": true, "message": msg })))
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+/// POST /api/session/worktree/discard —— 清理会话 Worktree（默认同时删分支，keep_branch=true 时保留分支）。
+pub(super) async fn session_worktree_discard(
+    State(state): State<AppState>,
+    Json(req): Json<WorktreeActionReq>,
+) -> (StatusCode, Json<Value>) {
+    let sid = req.session_id.trim().to_string();
+    let Some(wt) = state.session.get(&sid).and_then(|f| f.worktree) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "该会话未启用 Worktree" })));
+    };
+    let delete_branch = !req.keep_branch;
+    match tokio::task::spawn_blocking(move || crate::worktree::remove_worktree(&wt, delete_branch)).await {
+        Ok(Ok(())) => {
+            let _ = state.session.set_worktree(&sid, None);
+            (StatusCode::OK, Json(json!({ "ok": true })))
+        }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
 pub struct GitCommitRequest {
     pub message: String,
     /// 要提交的路径；缺省/空数组 = 全部改动（add -A）
     #[serde(default)]
     pub files: Vec<String>,
+    #[serde(default)]
+    pub session_id: String,
 }
 
 /// POST /api/git/commit —— 用户手动提交：按选中路径 stage 后 commit，返回短哈希。
@@ -360,8 +462,8 @@ pub(super) async fn git_commit(
     State(state): State<AppState>,
     Json(req): Json<GitCommitRequest>,
 ) -> (StatusCode, Json<Value>) {
-    let _ = &state;
-    let ws = crate::tools::workspace_root().to_path_buf();
+    let sid = req.session_id.trim();
+    let (ws, _) = resolve_git_ws(&state, Some(&sid.to_string()));
     let msg = req.message.clone();
     let files = req.files.clone();
     let res = tokio::task::spawn_blocking(move || crate::recovery::commit(&ws, &msg, &files)).await;
@@ -387,9 +489,8 @@ pub(super) async fn create_checkpoint(
     State(state): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
-    let _ = &state;
     let session = q.get("session").map(|s| s.trim().to_string()).unwrap_or_default();
-    let ws = crate::tools::workspace_root().to_path_buf();
+    let (ws, _) = resolve_git_ws(&state, q.get("session_id").or_else(|| q.get("session")));
     let ws_for_list = ws.clone();
     match tokio::task::spawn_blocking(move || crate::recovery::checkpoint(&ws, "手动重拍基线", &session)).await {
         Ok(Ok(Some(cp))) => (StatusCode::OK, Json(json!({
@@ -424,10 +525,9 @@ pub(super) async fn list_checkpoints(
     State(state): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
-    let _ = &state;
     let want = q.get("session").map(|s| s.trim().to_string()).unwrap_or_default();
     let start = q.get("start").map(|s| s.trim().to_string()).unwrap_or_default();
-    let ws = crate::tools::workspace_root().to_path_buf();
+    let (ws, _) = resolve_git_ws(&state, q.get("session_id").or_else(|| q.get("session")));
     match tokio::task::spawn_blocking(move || crate::recovery::list(&ws, 500)).await {
         Ok(Ok(list)) => {
             let mine_all: Vec<_> = list.iter().filter(|c| !want.is_empty() && c.session == want).cloned().collect();
@@ -446,9 +546,19 @@ pub(super) async fn list_checkpoints(
             let task_end = start_ts.and_then(|t| {
                 mine_all
                     .iter()
-                    .filter(|c| c.reason == "任务结束快照" && c.ts > t)
-                    .max_by(|a, b| a.ts.cmp(&b.ts))
+                    .take_while(|c| start.is_empty() || c.id != start)
+                    .find(|c| c.reason == "任务结束快照" && c.ts > t)
                     .cloned()
+                    .or_else(|| {
+                        // 最后一步工具（如 git status/shell）若已把改动拍进检查点，
+                        // 收尾「任务结束快照」会因无新脏 diff 而跳过；此时取该任务起
+                        // 点之后的最新检查点作为闭区间终点，避免刷新后退回 [start..start] 归零。
+                        mine_all
+                            .iter()
+                            .take_while(|c| start.is_empty() || c.id != start)
+                            .find(|c| c.ts >= t && c.id != start)
+                            .cloned()
+                    })
             });
             let mine_top: Vec<_> = mine_all.iter().take(20).cloned().collect();
             (
@@ -480,13 +590,16 @@ pub(super) async fn restore_checkpoint(
     State(state): State<AppState>,
     Json(req): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let _ = &state;
     let Some(id) = req.get("id").and_then(Value::as_str) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 id" })));
     };
-    // 带 path = 只撤销这一个文件的改动（git 面板逐文件撤销）；不带 = 回滚整个任务
     let only = req.get("path").and_then(Value::as_str).map(|s| s.to_string());
-    let ws = crate::tools::workspace_root().to_path_buf();
+    let sid = req
+        .get("session_id")
+        .or_else(|| req.get("session"))
+        .and_then(Value::as_str)
+        .map(|s| s.to_string());
+    let (ws, _) = resolve_git_ws(&state, sid.as_ref());
     let id = id.to_string();
     match tokio::task::spawn_blocking(move || match only.as_deref() {
         Some(p) => crate::recovery::restore_file(&ws, &id, p),

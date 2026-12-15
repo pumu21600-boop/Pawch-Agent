@@ -414,6 +414,8 @@ pub(super) async fn read_workspace_doc_slides(
 #[derive(Deserialize)]
 pub struct ShellReq {
     pub command: String,
+    #[serde(default)]
+    pub session_id: String,
 }
 
 /// GET /api/workspace/doc?path=xx —— Office 文档文本抽取（预览面板用）。
@@ -460,13 +462,34 @@ pub(super) async fn run_shell(
     }
     let sandbox_cfg = (*state.sandbox_cfg).clone();
     let cpu_percent = crate::sandbox::SANDBOX_CPU_PERCENT; // 固定值（2026-10-06 撤可调项）
+    let ws = {
+        let sid = req.session_id.trim();
+        if !sid.is_empty()
+            && let Some(f) = state.session.get(sid)
+        {
+            if let Some(wt) = f.worktree.as_ref()
+                && std::path::Path::new(wt.path.trim()).is_dir()
+            {
+                std::path::PathBuf::from(wt.path.trim())
+            } else {
+                let sw = f.workspace.trim();
+                if !sw.is_empty() && std::path::Path::new(sw).is_dir() {
+                    std::path::PathBuf::from(sw)
+                } else {
+                    crate::tools::workspace_root()
+                }
+            }
+        } else {
+            crate::tools::workspace_root()
+        }
+    };
     let exec = crate::tools::ExecConfig {
         max_chars: 100_000,
         sandbox: sandbox_cfg,
         unsandboxed: false,
         fs_unconfined: false,
         cpu_percent,
-        workspace: crate::tools::workspace_root(),
+        workspace: ws,
         cancel: None,
         ask: None,
     };
@@ -518,12 +541,19 @@ pub(super) fn same_workspace(a: &str, b: &str) -> bool {
 /// → settings 持久化 + 最近列表 → MCP 同步 → 事件。调用方负责校验目录存在。
 pub(crate) fn apply_workspace(state: &AppState, canon: &std::path::Path) -> Result<(), String> {
     let old = crate::tools::set_workspace_root(canon);
+    // 后台异步预热新工作区代码索引（不阻塞切换响应，首次查询零等待）
+    crate::db::code_index::spawn_warmup(canon.to_path_buf());
     // 工具插件注册表跟着工作区换：<新工作区>/plugins 的工具插件即刻可用，旧工作区的退场
     crate::plugin::wasm::rescan();
     // 记忆层重开：新项目的双层存储/index 登记/AGENTS.md 模板
     let new_mem = Arc::new(crate::memory::Memory::open(canon, &state.mem_cfg));
     new_mem.ensure_agents_template(canon);
-    *state.memory.write().unwrap_or_else(|e| e.into_inner()) = new_mem;
+    *state.memory.write().unwrap_or_else(|e| e.into_inner()) = new_mem.clone();
+    state
+        .memory_cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(canon.to_path_buf(), new_mem);
     // 持久化 + 最近列表（去重、新→旧、最多 8）
     let cur = canon.display().to_string();
     // 2026-10-08 修：settings 写互斥（读-改-写整条链路持锁，防并发写者互覆盖）

@@ -19,11 +19,9 @@ use crate::tools::{self, ExecConfig};
 
 use rand::Rng;
 
-/// 每个渠道单步内的原地重试上限（不含首次请求）。对齐 ZCode「瞬态故障多试几次」
-/// 的口径，但不照抄它的 10 次：Pawch 每次重试是整轮重发（上下文全量再计费一次）
-/// 且界面走 StepReset（半截内容闪回），挂掉的渠道拖 10 次是几分钟白烧——取 3，
-/// 重试仍失败交给降级链的下一个渠道。
-const MAX_STREAM_RETRIES: u32 = 3;
+/// 每个渠道单步内的原地重试上限默认值（不含首次请求）；运行时以设置 `max_retries` 为准（默认 5，0–20）。
+#[allow(dead_code)]
+const MAX_STREAM_RETRIES: u32 = 5;
 
 
 mod checkpoint;
@@ -493,8 +491,9 @@ async fn run_chain(
                         // 网关对「发请求阶段网络失败」的人话包装（2026-11-02：原分类
                         // 只认英文子串，而网关把底层 cause 丢了 → 永远不重试）
                         || msg.contains("网络层不通");
+                    let max_retries = crate::config::settings::current_max_retries();
                     let retried = attempts_in_channel[i].load(std::sync::atomic::Ordering::Relaxed);
-                    if transient && retried < MAX_STREAM_RETRIES {
+                    if transient && retried < max_retries {
                         attempts_in_channel[i].store(retried + 1, std::sync::atomic::Ordering::Relaxed);
                         on_event(AgentEvent::StepReset {
                             content: streamed_content.swap(0, std::sync::atomic::Ordering::Relaxed),
@@ -511,11 +510,10 @@ async fn run_chain(
                         }
                         observability::event(
                             EventType::State,
-                            json!({ "kind": "gateway.stream_retry", "step": step, "channel": ch.model, "attempt": retried + 1, "max": MAX_STREAM_RETRIES }),
+                            json!({ "kind": "gateway.stream_retry", "step": step, "channel": ch.model, "attempt": retried + 1, "max": max_retries }),
                         );
-                        // 退避 2s/4s/8s + 一半以内抖动（对齐 ZCode 的指数退避；等待可被
-                        // 「停止」打断，「立即发送」的打断随下一次流式开头自然生效）
-                        let backoff_ms = 2000u64 << retried.min(2);
+                        // 退避 2s/4s/8s/16s（封顶）+ 一半以内抖动
+                        let backoff_ms = 2000u64 << retried.min(3);
                         let jitter: u64 = rand::thread_rng().gen_range(0..=backoff_ms / 2);
                         tokio::select! {
                             () = cancel.cancelled() => {

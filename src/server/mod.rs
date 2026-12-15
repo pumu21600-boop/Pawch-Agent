@@ -131,8 +131,10 @@ pub struct AppState {
     /// 日志目录（记忆库索引 <log_dir>/memory/library.json 的落点）
     pub log_dir: Arc<PathBuf>,
     /// 记忆层（events.log / AGENTS.md / index；开关在 [memory]）
-    /// 工作区可切换 → 记忆层跟着重开，用 RwLock 换引用
+    /// 工作区可切换 → 当前界面工作区用 RwLock 换引用，后台并发会话通过 memory_cache 按工作区隔离
     pub memory: Arc<std::sync::RwLock<Arc<crate::memory::Memory>>>,
+    /// 按工作区路径缓存的 Memory 实例（多会话跨项目并发时互不串记忆）
+    pub memory_cache: Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<crate::memory::Memory>>>>,
     /// 记忆配置（切换工作区时重开 Memory 用）
     pub mem_cfg: Arc<crate::config::MemoryConfig>,
     /// 挂起的工具审批：approval id → 决定通道
@@ -154,6 +156,27 @@ pub struct AppState {
     pub gateway_cfg: Arc<crate::config::GatewayConfig>,
     /// 子代理并行度（config.toml [subagent]：max_concurrent / per_parent）
     pub subagent_cfg: Arc<crate::config::SubagentConfig>,
+}
+
+impl AppState {
+    /// 获取指定工作区绑定的 Memory 实例（并发多会话跨项目时互不串记忆）。
+    pub fn memory_for(&self, ws: &std::path::Path) -> Arc<crate::memory::Memory> {
+        let cur = self.memory.read().unwrap_or_else(|e| e.into_inner()).clone();
+        if cur.ws_path() == ws {
+            return cur;
+        }
+        let key = std::fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+        if cur.ws_path() == key {
+            return cur;
+        }
+        let mut cache = self.memory_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = cache.get(&key) {
+            return m.clone();
+        }
+        let m = Arc::new(crate::memory::Memory::open(&key, &self.mem_cfg));
+        cache.insert(key, m.clone());
+        m
+    }
 }
 
 /// 进程级共享 AppState（2026-10-03 agent 自改设置轮）：settings/schedule 等工具要触达
@@ -218,6 +241,9 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         // 完成记录 × 掉一条（落盘；壳重启/弹窗重开都不复活）
         .route("/api/schedules/notice", delete(dismiss_schedule_notice))
         .route("/api/session", get(get_session).delete(clear_session))
+        .route("/api/session/worktree", get(git::session_worktree_status))
+        .route("/api/session/worktree/merge", post(git::session_worktree_merge))
+        .route("/api/session/worktree/discard", post(git::session_worktree_discard))
         // 压缩失败后手动重试：清「暂停」标记，下一轮收尾重新走触发判定（2026-11-10）
         .route("/api/compact/retry", post(crate::server::compact::retry))
         .route("/api/sessions", get(list_sessions))

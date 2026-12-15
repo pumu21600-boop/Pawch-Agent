@@ -607,6 +607,12 @@
                         </div>
                         {#if st.text}<span class="s-state {st.cls}"><span class="s-dot"></span>{st.text}</span>{/if}
                         <div class="s-ctrl">
+                          <button class="s-act" title="编辑" aria-label="编辑" on:click={() => editSchedule(t)}>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
+                          </button>
+                          <button class="s-act del" title="删除" aria-label="删除" on:click={() => deleteSchedule(t.id)}>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+                          </button>
                           <button
                             class="switch"
                             class:on={t.enabled !== false}
@@ -617,12 +623,6 @@
                             on:click={() => toggleSchedule(t)}
                           >
                             <span class="knob"></span>
-                          </button>
-                          <button class="s-act" title="编辑" aria-label="编辑" on:click={() => editSchedule(t)}>
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
-                          </button>
-                          <button class="s-act del" title="删除" aria-label="删除" on:click={() => deleteSchedule(t.id)}>
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
                           </button>
                           <svg
                             class="s-caret"
@@ -886,7 +886,7 @@
     0%, 100% { opacity: 0.5; transform: scale(0.85); }
     50% { opacity: 1; transform: scale(1.15); }
   }
-  .s-ctrl { grid-column: 3; display: flex; align-items: center; justify-self: end; gap: 4px; }
+  .s-ctrl { grid-column: 3; display: flex; align-items: center; justify-self: end; gap: 10px; }
   .s-act {
     display: grid;
     place-items: center;

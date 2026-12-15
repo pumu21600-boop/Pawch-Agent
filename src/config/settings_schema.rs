@@ -422,6 +422,15 @@ pub const SCHEMA: &[SchemaEntry] = &[
         risk: "normal",
         desc: "分钟（1–1440）；仅 browser_idle_reclaim=true 生效",
     },
+    SchemaEntry {
+        path: "max_retries",
+        label: "报错重试次数",
+        ty: "integer",
+        enum_values: &[],
+        default: Some("5"),
+        risk: "normal",
+        desc: "瞬态报错/429/5xx 自动重试次数（0–20，0 表示不重试）",
+    },
     // —— android.* 点号子路径（安卓模拟器；SDK 路径必须工作区之外）——
     SchemaEntry {
         path: "android.sdk_path",
@@ -691,6 +700,16 @@ pub(crate) fn apply_entry_value(s: &mut Settings, path: &str, v: &Value) -> Resu
             }
             s.browser_idle_reclaim_minutes = Some(n);
             Ok("browser_idle_reclaim_minutes".into())
+        }
+        "max_retries" => {
+            let Some(n) = v.as_u64() else {
+                return Err("max_retries 需要整数次数（0–20）".into());
+            };
+            if n > 20 {
+                return Err(format!("max_retries={n} 不在 0–20"));
+            }
+            s.max_retries = Some(n as u32);
+            Ok("max_retries".into())
         }
         p if p.starts_with("roles.") => {
             let key = &p["roles.".len()..];

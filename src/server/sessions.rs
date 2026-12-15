@@ -213,6 +213,7 @@ pub(super) async fn open_session(
             "summary": f.summary,
             "messages": f.messages,
             "workspace": f.workspace,
+            "worktree": f.worktree,
             // 用量快照：重启/重开后恢复圆环与缓存行（无快照的旧会话为 null，前端按零兜底）
             "usage": f.usage,
             "current_workspace": crate::tools::workspace_root().display().to_string(),
@@ -227,8 +228,12 @@ pub(super) async fn clear_session(State(state): State<AppState>, axum::extract::
     let Some(id) = q.get("id") else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 id" })));
     };
+    let wt_to_clean = state.session.get(id).and_then(|f| f.worktree);
     match state.session.delete(id) {
         Ok(()) => {
+            if let Some(wt) = wt_to_clean {
+                let _ = crate::worktree::remove_worktree(&wt, true);
+            }
             // A3：删会话即撤销其「会话内同类允许」记忆（仅内存，从不落盘）
             if let Ok(mut m) = state.approved_scopes.lock() {
                 m.remove(id);

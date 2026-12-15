@@ -13,6 +13,7 @@
   export let askTimeoutSecs = 300;
   export let browserReclaim = false;
   export let browserReclaimMinutes = 10;
+  export let maxRetries = 5;
   export let onChange = () => {};
   export let onLanguage = () => {};
   export let onCompactEnabled = () => {};
@@ -21,6 +22,7 @@
   export let onAskTimeout = () => {};
   export let onBrowserReclaim = () => {};
   export let onBrowserReclaimMinutes = () => {};
+  export let onMaxRetries = () => {};
 
   const LANGS = [
     { value: 'zh', label: '简体中文' },
@@ -118,6 +120,24 @@
             </span>
           </div>
         {/if}
+        <div class="g-item">
+          <span class="g-label">报错重试次数</span>
+          <span class="g-threshold">
+            <input
+              type="number"
+              min="0"
+              max="20"
+              value={maxRetries}
+              title="遇到瞬态报错、429 限流或 5xx 时的自动重试次数（0 表示不重试，默认 5，范围 0–20）"
+              on:change={(e) => {
+                const el = e.currentTarget;
+                onMaxRetries(el.value);
+                tick().then(() => { el.value = String(maxRetries); });
+              }}
+            />
+            <span class="pct">次</span>
+          </span>
+        </div>
         <div class="g-item">
           <span class="g-label">ask提问后是否一直等待</span>
           <div class="g-ctrl g-ctrl-short">

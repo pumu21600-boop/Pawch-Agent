@@ -125,6 +125,9 @@ pub struct SessionFile {
     /// 会话文件始终存**完整历史**，压缩只影响请求侧；标记行随消息落盘（display_only）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<crate::compact::CompactRecord>,
+    /// 可选 Git Worktree 隔离信息（同仓库多对话并发改代码时启用）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktree::WorktreeInfo>,
 }
 
 /// 列表条目（不携带消息体）。
@@ -137,6 +140,8 @@ pub struct SessionMeta {
     pub count: usize,
     pub workspace: String,
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktree::WorktreeInfo>,
 }
 
 pub struct SessionManager {
@@ -419,26 +424,97 @@ impl SessionManager {
             archived: false,
             usage: None,
                 compact: None,
+                worktree: None,
         };
         self.write(&f)?;
         Ok(f)
+    }
+
+    fn log_dir(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
+    }
+
+    fn is_subagent_file(f: &SessionFile) -> bool {
+        f.title.trim_start().starts_with("【子代理任务")
+            || f.messages.iter().any(|m| {
+                m.get("role").and_then(|r| r.as_str()) == Some("user")
+                    && m.get("content")
+                        .and_then(|c| c.as_str())
+                        .is_some_and(|s| s.trim_start().starts_with("【子代理任务"))
+            })
+    }
+
+    fn meta_from_file(f: &SessionFile) -> (SessionMeta, bool) {
+        let is_subagent = Self::is_subagent_file(f);
+        let title = if !f.title.trim().is_empty() && !is_placeholder_title(&f.title) {
+            f.title.clone()
+        } else {
+            first_user_title(&f.messages)
+        };
+        (
+            SessionMeta {
+                id: f.id.clone(),
+                title,
+                created_at: f.created_at.clone(),
+                updated_at: f.updated_at.clone(),
+                count: f.messages.len(),
+                workspace: f.workspace.clone(),
+                pinned: f.pinned,
+                worktree: f.worktree.clone(),
+            },
+            is_subagent,
+        )
+    }
+
+    fn upsert_meta_db(&self, f: &SessionFile) {
+        let Ok(conn) = crate::db::open_log_db(self.log_dir()) else { return };
+        let (m, is_sub) = Self::meta_from_file(f);
+        let wt = m.worktree.as_ref().and_then(|w| serde_json::to_string(w).ok());
+        let _ = conn.execute(
+            "INSERT INTO sessions_meta(id, title, created_at, updated_at, count, workspace, pinned, worktree_json, is_subagent)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+               title = excluded.title,
+               created_at = excluded.created_at,
+               updated_at = excluded.updated_at,
+               count = excluded.count,
+               workspace = excluded.workspace,
+               pinned = excluded.pinned,
+               worktree_json = excluded.worktree_json,
+               is_subagent = excluded.is_subagent",
+            rusqlite::params![
+                m.id,
+                m.title,
+                m.created_at,
+                m.updated_at,
+                m.count as i64,
+                m.workspace,
+                if m.pinned { 1i64 } else { 0i64 },
+                wt,
+                if is_sub { 1i64 } else { 0i64 },
+            ],
+        );
     }
 
     /// 原子写（临时文件 + rename），save / rename / set_meta / fork 共用。
     /// 存储一门：会话落盘只走 `storage::write_session`（仓内唯一入口 + 审计）。
     fn write(&self, f: &SessionFile) -> anyhow::Result<()> {
         let text = serde_json::to_string(f).context("会话序列化失败")?;
-        crate::storage::write_session(&self.path(&f.id), &text)
+        crate::storage::write_session(&self.path(&f.id), &text)?;
+        self.upsert_meta_db(f);
+        Ok(())
     }
 
     /// 落盘（原子写）：已存在则保留 created_at/标题/置顶/归档/工作区，否则标题取首条
     /// 用户消息、工作区记为当前工作区。summary 传 Some 才更新（None 保留旧值）。
+    #[cfg(test)]
     pub fn save(&self, id: &str, messages: &[Value], summary: Option<&str>) -> anyhow::Result<()> {
         self.save_with_workspace(id, messages, summary, None)
     }
 
     /// save 的 brief 版：首轮 brief 随这次落盘一起持久化（下一轮从文件重放，
     /// 保缓存前缀）。None/空串=保留盘上旧值。
+    #[cfg(test)]
     pub fn save_with_brief(
         &self,
         id: &str,
@@ -496,7 +572,7 @@ impl SessionManager {
         let path = self.path(id);
         let existed = path.exists();
         // 用量快照随文件保留：save 由消息侧高频调用，不能把 update_usage 写的快照抹掉
-        let (title, created_at, old_summary, workspace, pinned, old_usage, old_compact, old_brief) = match self.get(id) {
+        let (title, created_at, old_summary, workspace, pinned, old_usage, old_compact, old_brief, old_worktree) = match self.get(id) {
             Some(old) => (
                 // 空会话先落盘（标题=占位），首条消息到了就把标题补成前 10 字并持久化；
                 // 不再靠 list() 的显示兜底，打开会话的顶栏也能拿到同一个标题。
@@ -513,6 +589,7 @@ impl SessionManager {
                 old.usage,
                 old.compact,
                 old.brief,
+                old.worktree,
             ),
             None if !existed => (
                 first_user_title(messages),
@@ -522,6 +599,7 @@ impl SessionManager {
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| crate::tools::workspace_root().display().to_string()),
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -552,6 +630,7 @@ impl SessionManager {
             archived: false,
             usage: old_usage,
             compact: old_compact,
+            worktree: old_worktree,
         };
         // 快照覆写保护（2026-11-07）：运行中的轮次拿的是压缩前的全量历史，它的快照
         // 不含压缩标记行——记录还在而标记丢了时按记录补回，别让「压缩后上下文」行
@@ -622,6 +701,96 @@ impl SessionManager {
     /// 占位判定要同时认「新对话」（2026-10-30 起的统一叫法）与「新会话」（旧占位，
     /// 盘上存量会话还是这个值）——只认新值的话，老空会话会带着旧名一路显示下去。
     pub fn list(&self) -> Vec<SessionMeta> {
+        if let Some(metas) = self.list_from_db() {
+            return metas;
+        }
+        self.list_from_disk()
+    }
+
+    fn list_from_db(&self) -> Option<Vec<SessionMeta>> {
+        let mut conn = crate::db::open_log_db(self.log_dir()).ok()?;
+        let backfilled = crate::db::get_meta(&conn, "sessions_backfilled")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1");
+        if !backfilled {
+            let tx = conn.transaction().ok()?;
+            if let Ok(entries) = std::fs::read_dir(&self.dir) {
+                let mut stmt = tx
+                    .prepare(
+                        "INSERT INTO sessions_meta(id, title, created_at, updated_at, count, workspace, pinned, worktree_json, is_subagent)
+                         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                         ON CONFLICT(id) DO UPDATE SET
+                           title = excluded.title,
+                           created_at = excluded.created_at,
+                           updated_at = excluded.updated_at,
+                           count = excluded.count,
+                           workspace = excluded.workspace,
+                           pinned = excluded.pinned,
+                           worktree_json = excluded.worktree_json,
+                           is_subagent = excluded.is_subagent",
+                    )
+                    .ok()?;
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                        continue;
+                    }
+                    let Ok(text) = std::fs::read_to_string(&p) else { continue };
+                    let Ok(f) = serde_json::from_str::<SessionFile>(&text) else { continue };
+                    let (m, is_sub) = Self::meta_from_file(&f);
+                    let wt = m.worktree.as_ref().and_then(|w| serde_json::to_string(w).ok());
+                    let _ = stmt.execute(rusqlite::params![
+                        m.id,
+                        m.title,
+                        m.created_at,
+                        m.updated_at,
+                        m.count as i64,
+                        m.workspace,
+                        if m.pinned { 1i64 } else { 0i64 },
+                        wt,
+                        if is_sub { 1i64 } else { 0i64 },
+                    ]);
+                }
+            }
+            let _ = crate::db::set_meta(&tx, "sessions_backfilled", "1");
+            tx.commit().ok()?;
+        }
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, created_at, updated_at, count, workspace, pinned, worktree_json
+                 FROM sessions_meta
+                 WHERE is_subagent = 0
+                 ORDER BY pinned DESC, updated_at DESC",
+            )
+            .ok()?;
+        let rows = stmt
+            .query_map([], |r| {
+                let count_i: i64 = r.get(4)?;
+                let pinned_i: i64 = r.get(6)?;
+                let wt_json: Option<String> = r.get(7)?;
+                let worktree = wt_json.and_then(|s| serde_json::from_str(&s).ok());
+                Ok(SessionMeta {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    created_at: r.get(2)?,
+                    updated_at: r.get(3)?,
+                    count: count_i.max(0) as usize,
+                    workspace: r.get(5)?,
+                    pinned: pinned_i != 0,
+                    worktree,
+                })
+            })
+            .ok()?;
+        let mut metas = Vec::new();
+        for row in rows.flatten() {
+            metas.push(row);
+        }
+        Some(metas)
+    }
+
+    fn list_from_disk(&self) -> Vec<SessionMeta> {
         let mut metas: Vec<SessionMeta> = Vec::new();
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return metas;
@@ -633,20 +802,11 @@ impl SessionManager {
             }
             let Ok(text) = std::fs::read_to_string(&p) else { continue };
             let Ok(f) = serde_json::from_str::<SessionFile>(&text) else { continue };
-            let title = if !f.title.trim().is_empty() && !is_placeholder_title(&f.title) {
-                f.title
-            } else {
-                first_user_title(&f.messages)
-            };
-            metas.push(SessionMeta {
-                id: f.id,
-                title,
-                created_at: f.created_at,
-                updated_at: f.updated_at,
-                count: f.messages.len(),
-                workspace: f.workspace,
-                pinned: f.pinned,
-            });
+            let (meta, is_subagent) = Self::meta_from_file(&f);
+            if is_subagent {
+                continue;
+            }
+            metas.push(meta);
         }
         metas.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated_at.cmp(&a.updated_at)));
         metas
@@ -670,6 +830,9 @@ impl SessionManager {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
+        }
+        if let Ok(conn) = crate::db::open_log_db(self.log_dir()) {
+            let _ = conn.execute("DELETE FROM sessions_meta WHERE id = ?1", rusqlite::params![id]);
         }
         match std::fs::remove_file(self.path(id)) {
             Ok(()) => Ok(()),
@@ -706,6 +869,20 @@ impl SessionManager {
         if let Some(p) = pinned {
             f.pinned = p;
         }
+        self.write(&f)
+    }
+
+    /// 写入或清除会话绑定的 Worktree 元数据。
+    pub fn set_worktree(&self, id: &str, wt: Option<crate::worktree::WorktreeInfo>) -> anyhow::Result<()> {
+        if !safe_id(id) {
+            anyhow::bail!("非法 session id: {id}");
+        }
+        let lock = self.session_lock(id);
+        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut f) = self.get(id) else {
+            anyhow::bail!("会话不存在: {id}");
+        };
+        f.worktree = wt;
         self.write(&f)
     }
 
@@ -978,6 +1155,7 @@ impl SessionManager {
             // 分叉不带用量快照：台账记录归属原会话 id，分叉从零攒自己的账
             usage: None,
             compact,
+            worktree: None,
         };
         self.write(&file)?;
         Ok(new_id)
@@ -1046,6 +1224,25 @@ mod tests {
             !f.messages.iter().any(|x| x.get("role").and_then(serde_json::Value::as_str) == Some("tool")),
             "tool 结果不能留下孤儿"
         );
+    }
+
+    #[test]
+    fn list_excludes_subagent_child_sessions() {
+        let (_d, m) = mgr("subagent-list");
+        let p1 = m.new_id();
+        m.save(&p1, &[json!({"role":"user","content":"主对话"})], None).unwrap();
+        let c1 = m.new_id();
+        m.save(
+            &c1,
+            &[json!({"role":"user","content":"【子代理任务：空转探针】空转 60 秒"})],
+            None,
+        )
+        .unwrap();
+
+        let listed = m.list();
+        assert_eq!(listed.len(), 1, "子代理子会话不应出现在左侧会话列表: {listed:?}");
+        assert_eq!(listed[0].id, p1);
+        assert!(m.get(&c1).is_some(), "按 id 直接打开子会话仍需可用");
     }
 
     #[test]
@@ -1943,6 +2140,7 @@ mod concurrency_tests {
             archived: false,
             usage: None,
                 compact: None,
+                worktree: None,
         };
         // 4 条消息里只有 2 条进转写，但一条都没丢 → 不该报 omitted
         let (kept, omitted) = transcript(&f, 16_000, 2_500);

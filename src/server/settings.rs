@@ -90,6 +90,9 @@ pub struct SettingsUpdate {
     /// 浏览器空闲回收分钟数（1–1440；仅开关打开时生效）
     #[serde(default)]
     pub browser_idle_reclaim_minutes: Option<u64>,
+    /// 瞬态报错/限流/5xx 自动重试次数上限（0–20，缺省 5）
+    #[serde(default)]
+    pub max_retries: Option<u32>,
 }
 
 /// 供应商预设列表（数据驱动自 providers.json）。
@@ -181,6 +184,12 @@ pub(crate) fn apply_settings_update(s: &mut Settings, req: &SettingsUpdate) -> R
             return Err(format!("browser_idle_reclaim_minutes={v} 不在 1–1440"));
         }
         s.browser_idle_reclaim_minutes = Some(v);
+    }
+    if let Some(v) = req.max_retries {
+        if v > 20 {
+            return Err(format!("max_retries={v} 不在 0–20"));
+        }
+        s.max_retries = Some(v);
     }
     let mut result = (false, "deepseek".to_string(), "deepseek-chat".to_string());
     if let Some(c) = s.active_mut() {
@@ -620,6 +629,7 @@ fn config_state_json(s: &Settings, global_budget: u64) -> Value {
                 "top_p": c.top_p,
                 "thinking": c.thinking,
                 "thinking_style": c.thinking_style,
+                "effective_thinking_style": effective_thinking_style(c, gateway::providers::find(&c.provider_id)),
                 "protocol": c.effective_protocol().as_settings_str(),
                 "auto_suffix": c.auto_suffix,
                 "capabilities": c.capabilities,
@@ -643,6 +653,7 @@ fn config_state_json(s: &Settings, global_budget: u64) -> Value {
             .context_length
             .filter(|v| *v > 0)
             .unwrap_or(global_budget),
+        "global_context_budget": global_budget,
         "max_output_tokens": active.max_output_tokens,
         "temperature": active.temperature,
         "top_p": active.top_p,
@@ -674,6 +685,7 @@ fn config_state_json(s: &Settings, global_budget: u64) -> Value {
         "ask_timeout_secs": s.ask_timeout_secs,
         "browser_idle_reclaim": s.browser_idle_reclaim,
         "browser_idle_reclaim_minutes": s.browser_idle_reclaim_minutes,
+        "max_retries": s.max_retries,
     })
 }
 

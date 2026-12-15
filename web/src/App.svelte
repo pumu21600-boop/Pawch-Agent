@@ -66,6 +66,7 @@
   import GeneralTab from './lib/GeneralTab.svelte';
   import PreviewPane from './lib/panel/PreviewPane.svelte';
   import GitPane from './lib/panel/GitPane.svelte';
+  import SubagentPane from './lib/panel/SubagentPane.svelte';
   import WebPane from './lib/panel/WebPane.svelte';
   import PluginHostPane from './lib/panel/PluginHostPane.svelte';
   import TodoDock from './lib/composer/TodoDock.svelte';
@@ -133,16 +134,67 @@
   // 圆环分母的唯一事实源。不能跟着某一轮的 context_usage 走——跑着的时候改设置，
   // 那一轮手里还是旧窗口，每个 step 的 context_usage 会把圆环打回旧值（真机 2026-11-07）。
   let ctxWindow = 0;
+  let globalCtxBudget = 0; // 全局上下文预算兜底（仅当设置页当前配置未覆盖 context_length 时学习）
   let compactPercent = 85; // 上下文压缩线（% 窗口，0–100；settings.compact_percent 缺省=85）
   let compactEnabled = true; // 自动压缩总开关（settings.compact_enabled，缺省开）
   let askWaitForever = true; // ask 提问是否一直等待（settings.ask_wait_forever，缺省 true）
   let askTimeoutSecs = 300; // ask 提问超时秒数（settings.ask_timeout_secs，仅否时生效）
   let browserReclaim = false; // 浏览器空闲回收总开关（settings.browser_idle_reclaim，缺省关）
   let browserReclaimMinutes = 10; // 空闲回收分钟数（settings.browser_idle_reclaim_minutes，缺省 10）
+  let maxRetries = 5; // 瞬态报错/限流/5xx 自动重试次数（settings.max_retries，缺省 5，范围 0–20）
   let thinking = ''; // 思考开关：''=渠道默认 / on / off
   let thinkingStyle = 'auto'; // 生效的思考参数形态（thinkingFormat 词表）
   let capabilities = { tools: true, vision: false, video: false, audio: false }; //  模型能力标记（配置级：未覆盖模型的继承值）
   let modelParams = {}; // 每模型参数覆盖（键=模型 id）：同渠道不同模型各自调参
+  // 输入框独立选择的配置、模型与思考档位（完全与设置页当前激活配置解耦，存 localStorage）
+  const COMPOSER_MODEL_KEY = 'pawchComposerModel';
+  let composerConfigId = '';
+  let composerModel = '';
+  let composerThinking = null; // null=尚未初始化（首次用配置默认值）；''/on/off/low/medium/high/max=显式选择
+  let composerThinkingStyle = 'auto';
+  try {
+    const saved = JSON.parse(localStorage.getItem(COMPOSER_MODEL_KEY) || 'null');
+    if (saved && typeof saved === 'object') {
+      composerConfigId = typeof saved.configId === 'string' ? saved.configId : '';
+      composerModel = typeof saved.model === 'string' ? saved.model : '';
+      if (typeof saved.thinking === 'string') composerThinking = saved.thinking;
+    }
+  } catch {}
+  function composerCtxWindowOf(cfg, m, fallback) {
+    if (!cfg) return fallback;
+    const mp = cfg.model_params && m && cfg.model_params[m];
+    const mLen = Number(mp && mp.context_length) || 0;
+    if (mLen > 0) return mLen;
+    const cLen = Number(cfg.context_length) || 0;
+    if (cLen > 0) return cLen;
+    return fallback;
+  }
+  function applyComposerCtxWindow(win) {
+    if (!win) return;
+    ctxWindow = win;
+    if (win !== ctxUsage.window) ctxUsage = { ...ctxUsage, window: win };
+    const k = curKey();
+    if (usageBySession[k]) {
+      usageBySession = { ...usageBySession, [k]: { ...usageBySession[k], ctx: { ...usageBySession[k].ctx, window: win } } };
+    }
+  }
+  function syncComposerFromConfig(cfg) {
+    if (!cfg) return;
+    composerThinkingStyle = cfg.effective_thinking_style || 'auto';
+    if (composerThinking === null) {
+      composerThinking = typeof cfg.thinking === 'string' ? cfg.thinking : '';
+    }
+    const win = composerCtxWindowOf(cfg, composerModel, globalCtxBudget || ctxWindow || 96000);
+    applyComposerCtxWindow(win);
+  }
+  function persistComposerModel() {
+    try {
+      localStorage.setItem(
+        COMPOSER_MODEL_KEY,
+        JSON.stringify({ configId: composerConfigId, model: composerModel, thinking: composerThinking })
+      );
+    } catch {}
+  }
   let roles = {}; //  角色路由映射
   // 内置功能开关（插件页「内置」组功能行；后端 settings.features，缺省全开）
   let features = { roles: true, css_tool: true, galaxy: true, computer: true };
@@ -419,6 +471,24 @@
       nextOut[to] = q;
       outbox = nextOut;
     }
+    if (worktreeBySession[from]) {
+      const next = { ...worktreeBySession };
+      next[to] = next[from];
+      delete next[from];
+      worktreeBySession = next;
+    }
+    if (worktreeOptIn[from]) {
+      const next = { ...worktreeOptIn };
+      next[to] = next[from];
+      delete next[from];
+      worktreeOptIn = next;
+    }
+    if (termBySession[from]) {
+      const next = { ...termBySession };
+      next[to] = next[from];
+      delete next[from];
+      termBySession = next;
+    }
     // 电脑操作流水跟着会话 key 走（'@new' → 真 id 时不丢）
     if (computerLogBySession[from]) {
       const nextLog = { ...computerLogBySession };
@@ -564,7 +634,7 @@
       rpTabs = [...rpTabs, { key: 'att', kind: 'attachment', title: att.name }];
     }
     rightPanelOpen = true;
-    terminalOpen = false;
+    setTerminalOpen(false);
     activateRpTab('att');
   }
   async function openAttachmentExternal(att) {
@@ -849,7 +919,7 @@
     const open = !modelMenuOpen;
     closeBarMenus(open ? 'model' : '');
     modelMenuOpen = open;
-    if (open) menuExpandedCfg = activeConfigId;
+    if (open) menuExpandedCfg = composerConfigId || activeConfigId;
   }
   function toggleThinkMenu() {
     const open = !thinkMenuOpen;
@@ -894,6 +964,14 @@
     n = Math.min(1440, Math.max(1, n));
     browserReclaimMinutes = n;
     autoSave({ browser_idle_reclaim_minutes: n }, 0);
+  }
+  function maxRetriesSaved(v) {
+    const raw = String(v ?? '').trim();
+    let n = raw === '' ? 5 : Math.round(Number(raw));
+    if (!Number.isFinite(n)) n = 5;
+    n = Math.min(20, Math.max(0, n));
+    maxRetries = n;
+    autoSave({ max_retries: n }, 0);
   }
 
 
@@ -1232,7 +1310,8 @@
   // 开 = 'on'（渠道默认强度）或显式档位；切到「开」菜单不收起，下面才出现档位滑杆；
   // 档位到线上参数的映射在网关：anthropic=预算比例（低20%/中50%/高80%，GLM 端点归 effort 档）
   const THINKING_ON_VALUES = ['on', 'low', 'medium', 'high', 'max', 'xhigh', 'minimal'];
-  $: thinkingOn = THINKING_ON_VALUES.includes(thinking);
+  $: composerThinkVal = composerThinking ?? '';
+  $: thinkingOn = THINKING_ON_VALUES.includes(composerThinkVal);
   // 档位滑杆的档位表（按生效形态给；没有表 = 该渠道无档位，滑杆不出现）。
   // deepseek 官方规范档只有 低/高/最大（「中」是假档，发出去会被折算成 high）；
   // zai（GLM-5.3+）官方 reasoning_effort 三档 low/high/max，官方用词「最高」；
@@ -1259,11 +1338,11 @@
       { v: 'high', label: '高' },
     ],
   };
-  $: thinkLevels = THINK_LEVELS[thinkingStyle] || null;
+  $: thinkLevels = THINK_LEVELS[composerThinkingStyle] || null;
   // 滑杆当前位置：显式档位按值定位；'on'（渠道默认强度）停在中间档
   $: thinkLevelIdx = (() => {
     if (!thinkLevels || !thinkLevels.length) return 0;
-    const i = thinkLevels.findIndex((l) => l.v === thinking);
+    const i = thinkLevels.findIndex((l) => l.v === composerThinkVal);
     return i >= 0 ? i : Math.floor((thinkLevels.length - 1) / 2);
   })();
   // ZCode 同款几何（ComposerModelMenu 原样移植）：行程=100%-28px（圆钮宽），
@@ -1283,42 +1362,42 @@
   // 药丸显示：显式档位用该渠道自己的档位名（GLM 官方用词「最高」、DeepSeek「最大」）；
   // 若底层存的是 'on' 且该渠道有档位表，与面板滑杆默认停靠档位一致，显示具体档位名而非「开」
   $: pillThinkLabel =
-    (thinkLevels && thinkLevels.find((l) => l.v === thinking))?.label ||
-    (thinking === 'on' && thinkLevels && thinkLevels.length ? thinkLevels[thinkLevelIdx].label : null) ||
-    THINK_LABELS[thinking] ||
+    (thinkLevels && thinkLevels.find((l) => l.v === composerThinkVal))?.label ||
+    (composerThinkVal === 'on' && thinkLevels && thinkLevels.length ? thinkLevels[thinkLevelIdx].label : null) ||
+    THINK_LABELS[composerThinkVal] ||
     '默认';
   // Ctrl+T：思考三态轮换 关→默认→开→关（ZCode 同款快捷键，滑杆面板角上有提示）
   function thinkHotkey(e) {
     if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
     if ((e.key || '').toLowerCase() !== 't') return;
     e.preventDefault();
-    if (thinking === 'off') pickThinking('');
-    else if (thinking === '') pickThinking('on', true);
+    if (composerThinkVal === 'off') pickThinking('');
+    else if (composerThinkVal === '') pickThinking('on', true);
     else pickThinking('off');
   }
-  // 提示按「生效形态」给（覆盖 > 端点探测），auto/无参数渠道给可操作指引
+  // 提示按输入框独立配置的「生效形态」给（覆盖 > 端点探测），auto/无参数渠道给可操作指引
   $: thinkHint =
-    thinkingStyle === 'zai'
+    composerThinkingStyle === 'zai'
       ? 'GLM/豆包 thinking 对象参数'
-      : thinkingStyle === 'deepseek'
+      : composerThinkingStyle === 'deepseek'
         ? 'DeepSeek thinking 对象参数'
-        : thinkingStyle === 'qwen'
+        : composerThinkingStyle === 'qwen'
           ? 'Qwen 系 enable_thinking 布尔'
-          : thinkingStyle === 'anthropic'
+          : composerThinkingStyle === 'anthropic'
             ? 'Anthropic Messages thinking：低/中/高=预算 20%/50%/80%'
-            : thinkingStyle === 'qwen-chat-template'
+            : composerThinkingStyle === 'qwen-chat-template'
             ? '本地推理服务 chat_template_kwargs（Qwen3 系模板）'
-            : thinkingStyle === 'openai'
+            : composerThinkingStyle === 'openai'
               ? 'OpenAI 风格 reasoning_effort 档位'
-              : thinkingStyle === 'none'
+              : composerThinkingStyle === 'none'
                 ? '形态=不发参数，思考由渠道决定'
                 : '该渠道无标准开关参数——关不掉到设置改「思考参数形态」';
   function pickThinking(v, keepOpen = false) {
-    thinking = v;
+    composerThinking = v;
     // 「开启」不收起菜单——档位要等开启后才出现（三态机制）
     if (!keepOpen) thinkMenuOpen = false;
-    // 同步进设置（持久化到当前配置，刷新/切会话不丢）
-    autoSave({ thinking: v }, 0);
+    // 只写输入框独立状态并持久化，绝不改动设置页激活配置
+    persistComposerModel();
   }
 
   // —— 输入栏下拉菜单 ——
@@ -1564,20 +1643,9 @@
     browserReclaim = s.browser_idle_reclaim === true;
     const brm = Number(s.browser_idle_reclaim_minutes);
     browserReclaimMinutes = Number.isFinite(brm) && brm > 0 ? Math.min(1440, Math.max(1, Math.round(brm))) : 10;
-    // 圆环分母 = 当前生效的上下文窗口（服务端算好：渠道 context_length > 全局预算）。
-    // 之前只看 s.context_length：跑着的时候改设置，那一轮每个 step 的 context_usage
-    // 又带着旧窗口把它打回去；清空长度（0）更是永远停在旧值（真机 2026-11-07
-    // 「改完圆环一直是旧的」）。这里存成常驻值，后面所有恢复/事件都向它对表。
-    {
-      const win = Number(s.context_window) || Number(s.context_length) || 0;
-      if (win) {
-        ctxWindow = win;
-        if (win !== ctxUsage.window) ctxUsage = { ...ctxUsage, window: win };
-        const k = curKey();
-        if (usageBySession[k])
-          usageBySession = { ...usageBySession, [k]: { ...usageBySession[k], ctx: { ...usageBySession[k].ctx, window: win } } };
-      }
-    }
+    const mr = s.max_retries;
+    maxRetries = mr !== undefined && mr !== null && Number.isFinite(Number(mr)) ? Math.min(20, Math.max(0, Math.round(Number(mr)))) : 5;
+    // 圆环分母改为跟随输入框独立配置/模型（见下方 configs 校验后的 applyComposerCtxWindow）
     providerId = s.provider_id || 'deepseek';
     protocol = s.protocol || 'openai';
     autoSuffix = s.auto_suffix !== false;
@@ -1598,6 +1666,31 @@
     }
     configs = s.configs || [];
     activeConfigId = s.active_config_id || '';
+    if (Number(s.global_context_budget) > 0) {
+      globalCtxBudget = Number(s.global_context_budget);
+    }
+    // 输入框模型/配置/思考/圆环全部与设置页激活配置解耦：
+    // 仅在首次未选、原配置已删除，或原模型已从该配置移除时回退
+    {
+      const c = configs.find((x) => x.id === composerConfigId);
+      if (!c) {
+        composerConfigId = activeConfigId;
+        composerModel = model;
+        composerThinking = thinking;
+        persistComposerModel();
+      } else {
+        const list = Array.isArray(c.models) ? c.models : [];
+        if (list.length && !list.includes(composerModel)) {
+          composerModel = list[0];
+          persistComposerModel();
+        } else if (!composerModel && c.model) {
+          composerModel = c.model;
+          persistComposerModel();
+        }
+      }
+      const compCfg = configs.find((x) => x.id === composerConfigId);
+      syncComposerFromConfig(compCfg);
+    }
     // key 按配置独占：hint 直接用当前激活配置的，与其他配置无关
     savedKeyUrl = s.key_hint || '';
   }
@@ -1858,15 +1951,16 @@
     }
   }
 
-  // 快选菜单里跨配置选模型：先切激活配置，再把该配置的模型设为目标
-  async function pickCrossModel(cfg, m) {
+  // 输入框快选模型：独立于设置页激活配置，只更新输入框自己的配置/模型/思考/圆环并持久化
+  function pickCrossModel(cfg, m) {
     modelMenuOpen = false;
-    if (cfg.id === activeConfigId) {
-      await pickModel(m);
-      return;
+    if (cfg.id !== composerConfigId) {
+      composerThinking = typeof cfg.thinking === 'string' ? cfg.thinking : '';
     }
-    await manageConfig('apply', cfg.id);
-    if (model !== m) await sendSettings({ model: m });
+    composerConfigId = cfg.id;
+    composerModel = m;
+    persistComposerModel();
+    syncComposerFromConfig(cfg);
   }
 
   // —— 输入框引用高亮（引用能力/技能后那段文字要用强调色）——
@@ -2058,10 +2152,106 @@
   let pluginMenu = ''; // 展开中的插件名（/ 菜单）
 
   // —— 顶栏右侧：终端面板 + 产物/预览右侧栏 ——
-  let terminalOpen = false;
-  let termLines = []; // { cmd, out, ok }
+  let worktreeBySession = {}; // session_id → { repo_root, path, branch, base_branch }
+  let worktreeOptIn = {}; // key → boolean（发送前勾选 Worktree）
+  let worktreeBusy = false;
+  $: activeWorktree = worktreeBySession[currentSessionId || '@new'] || null;
+  $: worktreeEnabled = !!activeWorktree || !!worktreeOptIn[currentSessionId || '@new'];
+
+  function toggleWorktreeOpt() {
+    const k = curKey();
+    if (worktreeBySession[k]) return;
+    worktreeOptIn = { ...worktreeOptIn, [k]: !worktreeOptIn[k] };
+    plusMenuOpen = false;
+  }
+
+  async function mergeSessionWorktree() {
+    if (!currentSessionId || worktreeBusy) return;
+    worktreeBusy = true;
+    try {
+      const r = await fetch('/api/session/worktree/merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: currentSessionId }),
+      }).then((x) => x.json());
+      if (!r.ok) {
+        await confirmAsk(r.error || '合并 Worktree 失败', true);
+        return;
+      }
+      const next = { ...worktreeBySession };
+      delete next[currentSessionId];
+      worktreeBySession = next;
+      rvBaseline = '';
+      rvTaskEnd = '';
+      rvOverview = null;
+      rvFiles = [];
+      rvDiff = {};
+      refreshGitPane(false);
+    } catch (e) {
+      await confirmAsk(`合并失败：${e.message || e}`, true);
+    } finally {
+      worktreeBusy = false;
+    }
+  }
+
+  async function discardSessionWorktree(keepBranch = false) {
+    if (!currentSessionId || worktreeBusy) return;
+    if (!keepBranch) {
+      const ok = await confirmAsk('确定丢弃该隔离分支及其中所有未合并改动吗？');
+      if (!ok) return;
+    }
+    worktreeBusy = true;
+    try {
+      const r = await fetch('/api/session/worktree/discard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: currentSessionId, keep_branch: !!keepBranch }),
+      }).then((x) => x.json());
+      if (!r.ok) {
+        await confirmAsk(r.error || '清理 Worktree 失败', true);
+        return;
+      }
+      const next = { ...worktreeBySession };
+      delete next[currentSessionId];
+      worktreeBySession = next;
+      rvBaseline = '';
+      rvTaskEnd = '';
+      rvOverview = null;
+      rvFiles = [];
+      rvDiff = {};
+      refreshGitPane(false);
+    } catch (e) {
+      await confirmAsk(`清理失败：${e.message || e}`, true);
+    } finally {
+      worktreeBusy = false;
+    }
+  }
+
+  let termBySession = {}; // key（currentSessionId || '@new'）→ { lines, input, running, open }
   let termInput = '';
-  let termRunning = false;
+  let termLastKey = null;
+  function termStateOf(k) {
+    return termBySession[k] || { lines: [], input: '', running: false, open: false };
+  }
+  function patchTermState(k, fn) {
+    const cur = termStateOf(k);
+    termBySession = { ...termBySession, [k]: fn(cur) };
+  }
+  function setTerminalOpen(v, key = currentSessionId || '@new') {
+    patchTermState(key, (s) => ({ ...s, open: !!v }));
+  }
+  $: termKey = currentSessionId || '@new';
+  $: if (termKey !== termLastKey) {
+    if (termLastKey !== null) {
+      patchTermState(termLastKey, (s) => ({ ...s, input: termInput }));
+    }
+    termLastKey = termKey;
+    termInput = termStateOf(termKey).input;
+  }
+  $: termCurState = termBySession[termKey] || { lines: [], input: '', running: false, open: false };
+  $: termLines = termCurState.lines;
+  $: termRunning = termCurState.running;
+  $: terminalOpen = !!termCurState.open;
   // 右侧面板开合：**打开软件默认关着**（面板吃屏幕）——
   // 会话内刷新保持（sessionStorage 跟标签页同生命），重开软件从关着开始。
   // 旧 localStorage 键清掉：那套是"找不到内置浏览器"时期的默认开+持久化，
@@ -2130,7 +2320,7 @@
   // 两张汇总卡切换文件树：
   // task=本任务改动（影子仓库相对任务起点检查点）
   // cum=累计改动（真仓库相对上游分叉点/HEAD，含已提交+工作区+未跟踪）
-  let rvSource = 'task';
+  let rvSource = 'work';
   let rvBaseline = ''; // source='task' 时的基线；点「审查」进面板会带上它自己的
   // 任务结束快照：和 rvBaseline 组成任务闭区间；已完成任务用两个快照之间的
   // diff，避免后来别的会话改工作区后把历史改动算进本任务（2026-12-04）。
@@ -2168,6 +2358,15 @@
   function normRelPath(p) {
     return String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
   }
+  function openGitPanel() {
+    if (!rpTabs.some((t) => t.kind === 'git')) {
+      rpTabs = [...rpTabs, { kind: 'git', key: 'git', title: 'git' }];
+    }
+    rightPanelOpen = true;
+    setTerminalOpen(false);
+    activateRpTab('git', true);
+  }
+
   async function openReviewDiff(rawPath, baseline, fallbackTool = null) {
     const path = normRelPath(rawPath);
     if (!path) return;
@@ -2175,7 +2374,7 @@
       rpTabs = [...rpTabs, { kind: 'git', key: 'git', title: 'git' }];
     }
     rightPanelOpen = true;
-    terminalOpen = false;
+    setTerminalOpen(false);
     activateRpTab('git', false);
 
     const matchFile = () => rvFiles.find((x) => normRelPath(x.path) === path);
@@ -2297,7 +2496,7 @@
   async function loadReview(keepBaseline = false, presolvedBase = '') {
     const seq = ++rvLoadSeq;
     const stale = () => seq !== rvLoadSeq;
-    rvLoading = true;
+    rvLoading = !rvFiles.length;
     rvError = '';
     rvWarn = '';
     try {
@@ -2306,16 +2505,20 @@
         // 未提交档：工作区相对 HEAD 的全部未提交改动（暂存 + 未暂存 + 未跟踪），
         // 行数按当前文件算——「Agent 说还没提交」的那批文件必须能在这里看见。
         try {
-          const url = rvSource === 'cum' ? '/api/changes?origin=cumulative' : '/api/changes?origin=workspace';
+          const sidQ = currentSessionId ? `&session_id=${encodeURIComponent(currentSessionId)}` : '';
+          const url = rvSource === 'cum' ? `/api/changes?origin=cumulative${sidQ}` : `/api/changes?origin=workspace${sidQ}`;
           const r = await gitFetchJson(url);
           if (stale()) return;
           if (r.error) {
             rvFiles = [];
             rvError = r.error;
           } else {
-            rvFiles = r.files || [];
+            const nextFiles = r.files || [];
             rvWarn = r.warning || '';
-            initCommitSel(rvFiles, rvOverview); // 清单换了，勾选态跟着重建（未提交文件默认勾）
+            if (JSON.stringify(nextFiles) !== JSON.stringify(rvFiles)) {
+              rvFiles = nextFiles;
+              initCommitSel(rvFiles, rvOverview); // 清单换了，勾选态跟着重建（未提交文件默认勾）
+            }
           }
         } catch (e) {
           if (stale()) return;
@@ -2386,9 +2589,11 @@
   // 与文件清单共用同一个基线，避免两处各查一次 /api/checkpoints。
   async function loadGitOverview(taskBase = '', taskEnd = '') {
     try {
-      const q = taskBase
-        ? `?baseline=${encodeURIComponent(taskBase)}${taskEnd ? `&end=${encodeURIComponent(taskEnd)}` : ''}`
-        : '';
+      const qs = [];
+      if (taskBase) qs.push(`baseline=${encodeURIComponent(taskBase)}`);
+      if (taskBase && taskEnd) qs.push(`end=${encodeURIComponent(taskEnd)}`);
+      if (currentSessionId) qs.push(`session_id=${encodeURIComponent(currentSessionId)}`);
+      const q = qs.length ? `?${qs.join('&')}` : '';
       const r = await gitFetchJson(`/api/git/overview${q}`);
       if (r.error) {
         rvOverview = null;
@@ -2473,7 +2678,7 @@
           : `/api/review/diff?origin=workspace&baseline=${encodeURIComponent(rvCumBase || 'HEAD')}&path=${encodeURIComponent(f.path)}`
         : rvSource === 'work'
           ? `/api/review/diff?origin=workspace&baseline=HEAD&path=${encodeURIComponent(f.path)}`
-          : `/api/review/diff?baseline=${encodeURIComponent(rvBaseline)}${taskRunning() ? '' : `&end=${encodeURIComponent(rvTaskEnd || rvBaseline)}`}&path=${encodeURIComponent(f.path)}`;
+          : `/api/review/diff?baseline=${encodeURIComponent(rvBaseline)}${currentSessionId ? `&session_id=${encodeURIComponent(currentSessionId)}` : ''}${taskRunning() ? '' : `&end=${encodeURIComponent(rvTaskEnd || rvBaseline)}`}&path=${encodeURIComponent(f.path)}`;
     try {
       const r = await gitFetchJson(url, 30000);
       rvDiff = { ...rvDiff, [f.path]: r.ok ? { loading: false, text: r.diff || '', error: '' } : { loading: false, text: '', error: r.error || '读取失败' } };
@@ -2589,7 +2794,9 @@
   // 桌面壳在跑时，页面是壳窗口里的 child webview（真页面真交互）——面板只留
   //      占位区并把矩形报给后端（壳里的 webview 摆到这块）；浏览器直开 5173 时
   //      仍是 screencast 帧流，两条路径由后端 state.mode + 是否在 Tauri 里共同决定。
-  let webTabs = []; // { id, agent, title, url, loading, suspended, visible }
+  let allWebTabs = []; // 后端全量标签（含 session_id）
+  let webTabs = []; // 当前会话可见标签：{ id, agent, title, url, loading, suspended, visible, session_id }
+  let webLastSessionKey = null;
   // 服务端标签清单按 target id 唯一；建页竞态（2026-11-20 并发 agent 建页，日志里
   // 两条 browser.tab.new 同毫秒、同 id）会漏出重复 id。标签条按 id 做 keyed each，
   // 重复 key 抛 each_key_duplicate 会中断整轮 Svelte 更新——右栏面板不渲染、窗口
@@ -2601,6 +2808,49 @@
       seen.add(t.id);
       return true;
     });
+  }
+  function filterWebTabsForSession(list, sid) {
+    const arr = uniqWebTabs(list);
+    return arr.filter((t) => !t.session_id || (sid && t.session_id === sid));
+  }
+  function applyFilteredWebTabs(keepActive = true) {
+    const tabs = filterWebTabsForSession(allWebTabs, currentSessionId);
+    const stale =
+      tabs.length !== webTabs.length ||
+      tabs.some((t, i) => {
+        const o = webTabs[i];
+        return (
+          !o ||
+          o.id !== t.id ||
+          o.title !== t.title ||
+          o.url !== t.url ||
+          o.agent !== t.agent ||
+          o.session_id !== t.session_id
+        );
+      });
+    if (stale || !keepActive) {
+      webTabs = tabs;
+    }
+    if (!keepActive || !tabs.some((t) => t.id === webActiveId)) {
+      webActiveId = tabs.length ? tabs[tabs.length - 1].id : '';
+    }
+    const act = tabs.find((t) => t.id === webActiveId) || null;
+    const addrEl = document.querySelector('.web-address');
+    if (document.activeElement !== addrEl) {
+      webAddress = act ? (act.url === 'about:blank' ? '' : act.url || '') : '';
+    }
+    return { tabs, act, stale };
+  }
+  $: if ((currentSessionId || '') !== webLastSessionKey) {
+    webLastSessionKey = currentSessionId || '';
+    if (allWebTabs.length || webTabs.length) {
+      const { act } = applyFilteredWebTabs(true);
+      const actBlank = !act || !act.url || act.url === 'about:blank';
+      if (rpTab === 'web' && rightPanelOpen) {
+        if (webActiveId && !actBlank) webActivate(webActiveId);
+        else if (webNative) webNotifyHidden();
+      }
+    }
   }
   // —— 思考/工具：过程块的展开态（2026-10-30 排布重做）——
   // —— 任务清单 dock（贴输入框上方、展开向上、与提问上下堆叠）——
@@ -2703,10 +2953,19 @@
   /// 轮收尾：停表（工作用时冻结；还开着的思考阶段也关表累加），过程块默认收起、留结尾语
   function endTurn(m) {
     const closed = m.thinkPhaseStart ? Date.now() - m.thinkPhaseStart : 0;
+    const settled = settleThinking(m.parts || [], closed).map((p) =>
+      p.type === 'tool' && p.status === 'running'
+        ? { ...p, status: 'fail', preview: p.preview || '已中断' }
+        : p,
+    );
+    const tools = Array.isArray(m.tools)
+      ? m.tools.map((t) => (t.status === 'running' ? { ...t, status: 'fail' } : t))
+      : m.tools;
     return {
       ...m,
       streaming: false,
-      parts: closed ? settleThinking(m.parts, closed) : m.parts,
+      parts: settled,
+      tools,
       workMs: m.workMs || (m.workStartedAt ? Date.now() - m.workStartedAt : 0),
       thinkMs: (m.thinkMs || 0) + closed,
       thinkPhaseStart: 0,
@@ -3054,7 +3313,7 @@
   async function loadWebState(keepActive = true) {
     try {
       const s = await webApi('/api/browser/state', { cache: 'no-store' });
-      webTabs = uniqWebTabs(s.tabs);
+      allWebTabs = uniqWebTabs(s.tabs);
       webMode = resolveWebMode(s);
       webDialog = s.dialog || null;
       // 就绪门：状态到手后 web-tabbar 行才定型（有标签 = 多一行，无标签 = 整行消失），
@@ -3064,17 +3323,7 @@
         webStateReady = true;
         webQueueViewport();
       }
-      if (!keepActive || !webTabs.some((t) => t.id === webActiveId)) {
-        webActiveId = webTabs.length ? webTabs[webTabs.length - 1].id : '';
-      }
-      // 地址栏跟随当前标签页。注意不能读 $: webActive（函数内拿到的是本帧旧值），
-      // 就地重查；用户正在地址栏打字时（聚焦中）不覆盖。
-      // 无活动标签页（最后一个被关）时清空地址栏——否则还挂着已关标签的地址（bug 修复）。
-      const act = webTabs.find((t) => t.id === webActiveId) || null;
-      const addrEl = document.querySelector('.web-address');
-      if (document.activeElement !== addrEl) {
-        webAddress = act ? (act.url === 'about:blank' ? '' : act.url || '') : '';
-      }
+      const { act } = applyFilteredWebTabs(keepActive);
       // 上报可见页：后端据此只给这一页跑 screencast 帧流、挂起其余后台页。
       // 空白页不上报「在看」而是上报隐藏：原生托管下 activate 会让壳把 webview 显示到
       // 这块区域上，about:blank 在深色下画成一块黑，把「网页 / 粘贴 URL」空态引导整个盖住
@@ -3085,6 +3334,7 @@
       if (webActiveId && !actBlank) webActivate(webActiveId);
       else if (webNative) webNotifyHidden();
     } catch (e) {
+      allWebTabs = [];
       webTabs = [];
       webError = String((e && e.message) || e);
     }
@@ -3126,7 +3376,11 @@
     // （插件开关=能力总闸，关了就什么都不该动）
     if (!browserOn) return;
     if (webAgentWatch) return;
+    let webAgentWatchBusy = false;
     webAgentWatch = setInterval(async () => {
+      // 防重入：上一发 /api/browser/state 没回来前不叠新请求（否则卡住时 12s 内占满 6 条连接池）
+      if (webAgentWatchBusy) return;
+      webAgentWatchBusy = true;
       try {
         const s = await webApi('/api/browser/state', { cache: 'no-store' });
         // 这条轮询也刷新浏览器状态——就绪门在这里同样要放行：agent 自动唤起面板
@@ -3142,26 +3396,8 @@
         // 标签清单随时同步：agent 开新页/导航之后，页签条上的标题和地址必须跟着变。
         // 以前只有 loadWebState 才刷这份清单——agent 操作完面板里留着旧标题，用户看到的
         // 就是「一个 DeepSeek 标签显示着 Google」这种灵异现象
-        const tabs = uniqWebTabs(s.tabs);
-        const stale =
-          tabs.length !== webTabs.length ||
-          tabs.some((t, i) => {
-            const o = webTabs[i];
-            return !o || o.id !== t.id || o.title !== t.title || o.url !== t.url || o.agent !== t.agent;
-          });
-        if (stale) {
-          webTabs = tabs;
-          // 活动页兜底：onMount 那条加载路径漏了时（面板开着但状态没加载过）、或服务重启后
-          // 老 tab id 已失效时，这里补上——不补的话 webActive 一直是 null，面板显示空态、
-          // 视口同步也永远不发（壳里 webview 跟着一直藏着）
-          if (!tabs.some((t) => t.id === webActiveId)) {
-            webActiveId = tabs.length ? tabs[tabs.length - 1].id : '';
-          }
-          const act = tabs.find((t) => t.id === webActiveId);
-          if (act && document.activeElement !== document.querySelector('.web-address')) {
-            webAddress = act.url === 'about:blank' ? '' : act.url || '';
-          }
-        }
+        allWebTabs = uniqWebTabs(s.tabs);
+        applyFilteredWebTabs(true);
         if (!webStateReady) {
           webStateReady = true;
           webQueueViewport();
@@ -3183,7 +3419,9 @@
           }
           webActivate(webActiveId);
         }
-      } catch {}
+      } catch {} finally {
+        webAgentWatchBusy = false;
+      }
     }, 2000);
   }
   webStartAgentWatch();
@@ -3418,7 +3656,7 @@
       const r = await webApi('/api/browser/new', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ native: !!webNative }),
+        body: JSON.stringify({ native: !!webNative, session_id: currentSessionId || undefined }),
       });
       if (r.id) {
         webActiveId = r.id;
@@ -3442,7 +3680,7 @@
       const r = await webApi('/api/browser/new', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: norm, native: !!webNative }),
+        body: JSON.stringify({ url: norm, native: !!webNative, session_id: currentSessionId || undefined }),
       });
       if (r.id) {
         webActiveId = r.id;
@@ -3490,7 +3728,7 @@
         const r = await webApi('/api/browser/new', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url, native: !!webNative }),
+          body: JSON.stringify({ url, native: !!webNative, session_id: currentSessionId || undefined }),
         });
         if (r.id) webActiveId = r.id;
         else webError = r.error || '打开网页失败';
@@ -3575,22 +3813,39 @@
   }
 
   async function runTerm(cmd) {
-    termRunning = true;
-    termLines = [...termLines, { cmd, out: '', ok: true }];
-    termInput = '';
+    const skey = currentSessionId || '@new';
+    const idx = termStateOf(skey).lines.length;
+    if (skey === termKey) termInput = '';
+    patchTermState(skey, (s) => ({
+      ...s,
+      running: true,
+      input: '',
+      lines: [...s.lines, { cmd, out: '', ok: true }],
+    }));
     try {
       const r = await fetch('/api/shell', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ command: cmd }),
+        body: JSON.stringify({
+          command: cmd,
+          session_id: skey === '@new' ? '' : skey,
+        }),
       }).then((r) => r.json());
-      termLines = termLines.map((l, i) =>
-        i === termLines.length - 1 ? { ...l, out: (r.output || '').trim(), ok: r.ok !== false } : l
-      );
+      patchTermState(skey, (s) => ({
+        ...s,
+        lines: s.lines.map((l, i) =>
+          i === idx ? { ...l, out: (r.output || '').trim(), ok: r.ok !== false } : l
+        ),
+      }));
     } catch (e) {
-      termLines = termLines.map((l, i) => (i === termLines.length - 1 ? { ...l, out: `请求失败: ${e.message || e}`, ok: false } : l));
+      patchTermState(skey, (s) => ({
+        ...s,
+        lines: s.lines.map((l, i) =>
+          i === idx ? { ...l, out: `请求失败: ${e.message || e}`, ok: false } : l
+        ),
+      }));
     }
-    termRunning = false;
+    patchTermState(skey, (s) => ({ ...s, running: false }));
   }
 
   // 当前任务基线 = 消息流里**当前这一轮**的检查点（口径与单测见 lib/baseline.js）。
@@ -3821,7 +4076,7 @@
     }
     rpPreviewPath = path;
     rightPanelOpen = true;
-    terminalOpen = false;
+    setTerminalOpen(false);
     activateRpTab(key);
   }
   // —— 文件预览标签：文本可编辑保存；文档类（docx/xlsx/pptx/pdf）只做排版预览 ——
@@ -3987,7 +4242,7 @@
       const r = await fetch('/api/git/commit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: msg, files }),
+        body: JSON.stringify({ message: msg, files, session_id: currentSessionId || '' }),
       }).then((x) => x.json());
       if (!r.ok) {
         commitBusy = false;
@@ -5155,14 +5410,18 @@
               messages: history,
               message: effectiveMsg,
               attachments: atts.length > 0 ? atts.map((a) => ({ name: a.name, mime: a.mime, data: a.data })) : undefined,
-              model,
-              base_url: baseUrl,
+              config_id: composerConfigId || activeConfigId,
+              model: composerModel || model,
+              base_url: (configs.find((c) => c.id === composerConfigId)?.base_url) || baseUrl,
+              thinking: composerThinkVal,
               approval_mode: approvalBySession[key] || approvalMode,
               session_id: skey === '@new' ? '' : skey,
               steer: opts.steer === true,
               interrupt: opts.interrupt === true,
               // 排队气泡原地升级（服务端把同文本 Queued 改档，不再排新的一条）
               promote: opts.promote === true,
+              workspace: skey === '@new' ? (workspace || '') : '',
+              worktree: !!worktreeOptIn[key] && !worktreeBySession[key],
             }),
             signal: ac.signal,
           });
@@ -5214,6 +5473,11 @@
                 // 新会话：服务端分配了 id → 缓冲 / 流 / 队列挪到真 id 下（显示中的话直接切过去）
                 rekey(skey, d.session);
                 skey = d.session;
+                if (d.worktree) {
+                  worktreeBySession = { ...worktreeBySession, [skey]: d.worktree };
+                }
+              } else if (d.worktree) {
+                worktreeBySession = { ...worktreeBySession, [skey]: d.worktree };
               } else if (d.queued && !resume) {
                 // 服务端判成「这个会话在跑」（流断了/别的窗口刚起了一轮）：本条转排队、撤掉空回答气泡。
                 // **服务端接管了这条的投递**（本轮收尾它自己排水跑掉）——必须把它从出队队列摘掉：
@@ -6588,6 +6852,13 @@
       }
       setCurSession(id);
       currentTitle = r.title || (sessions.find((x) => x.id === id)?.title ?? '');
+      if (r.worktree) {
+        worktreeBySession = { ...worktreeBySession, [id]: r.worktree };
+      } else if (worktreeBySession[id]) {
+        const next = { ...worktreeBySession };
+        delete next[id];
+        worktreeBySession = next;
+      }
       // 服务端用量快照（会话文件里随事件落盘的那份）：重启/重开程序后圆环和缓存行
       // 从这里恢复，不用等下一轮请求再攒。活数据优先，这里只兜底
       if (r.usage) serverUsage = { ...serverUsage, [id]: usageFromServer(r.usage) };
@@ -7138,7 +7409,7 @@
       const r = await fetch('/api/checkpoints/restore', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: cp.id }),
+        body: JSON.stringify({ id: cp.id, session_id: currentSessionId }),
       });
       const d = await r.json();
       pushMsg(curKey(), {
@@ -7161,7 +7432,7 @@
       const r = await fetch('/api/checkpoints/restore', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: cp.id, path }),
+        body: JSON.stringify({ id: cp.id, path, session_id: currentSessionId }),
       });
       const d = await r.json();
       pushMsg(curKey(), {
@@ -7870,6 +8141,7 @@
     android: '<path d="M2.5 18.7a9.5 9.5 0 0 1 19 0z"/><path d="M7.2 9.1 5.4 5.3"/><path d="M16.8 9.1 18.6 5.3"/><circle cx="7.8" cy="14.3" r="1.4" fill="currentColor" stroke="none"/><circle cx="16.2" cy="14.3" r="1.4" fill="currentColor" stroke="none"/>',
     file: '<path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/><path d="M9.5 12h5M9.5 15h5"/>',
     diff: '<rect x="3.5" y="4.5" width="7" height="15" rx="1.2"/><rect x="13.5" y="4.5" width="7" height="15" rx="1.2"/><path d="M5.3 12h3.4"/><path d="M15.3 12h3.4M17 10.3v3.4"/>',
+    subagent: '<circle cx="8" cy="7.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/><path d="M8 10v3.5a3 3 0 0 0 3 3h3"/>',
   };
   function rpTabIcon(t) {
     return t.kind === 'ext' ? menuExtIcon(t.name) : RP_TAB_ICONS[t.kind] || RP_TAB_ICONS.file;
@@ -7921,14 +8193,14 @@
       if (!androidOn) return;
       addRpTab({ key: 'android', kind: 'android', title: '安卓模拟器' });
       rightPanelOpen = true;
-      if (terminalOpen) terminalOpen = false;
+      if (terminalOpen) setTerminalOpen(false);
       return;
     }
     const b = RP_BUILTIN.find((x) => x.kind === name);
     if (b) {
       addRpTab(b);
       rightPanelOpen = true;
-      if (terminalOpen) terminalOpen = false;
+      if (terminalOpen) setTerminalOpen(false);
       return;
     }
     rpOpenExtByName(name);
@@ -7970,7 +8242,7 @@
       run(m) {
         if (m.side === 'right') {
           if (m.open) {
-            terminalOpen = false;
+            setTerminalOpen(false);
             rightPanelOpen = true;
             openRightPanel();
           } else {
@@ -7986,10 +8258,10 @@
       args: 'open: true=弹终端并收起右侧面板 false=收起终端',
       run(m) {
         if (m.open) {
-          terminalOpen = true;
+          setTerminalOpen(true);
           rightPanelOpen = false;
         } else {
-          terminalOpen = false;
+          setTerminalOpen(false);
         }
       },
     },
@@ -8046,7 +8318,7 @@
         if (b) {
           addRpTab(b);
           rightPanelOpen = true;
-          if (terminalOpen) terminalOpen = false;
+          if (terminalOpen) setTerminalOpen(false);
         }
       },
     },
@@ -8744,17 +9016,149 @@
     'subagent.spawned': {
       kind: 'subagent.spawned', title: '（内部）子代理派发', risk: 'safe', internal: true,
       args: 'dispatch/parent/child/label/model/task',
-      run(m) { subagentUpsert(m, 'running'); },
+      run(m) {
+        subagentUpsert(m, 'running');
+        if (m.child) subagentStreamInit(m.child, m.task || m.label || '');
+      },
+    },
+    'subagent.stream.reasoning': {
+      kind: 'subagent.stream.reasoning', title: '（内部）子代理思考流', risk: 'safe', internal: true,
+      args: 'child/text',
+      run(m) {
+        if (m.child && m.text) subagentStreamPatch(m.child, (a) => ({ ...a, parts: appendThinking(a.parts || [], m.text), streaming: true }));
+      },
+    },
+    'subagent.stream.content': {
+      kind: 'subagent.stream.content', title: '（内部）子代理正文流', risk: 'safe', internal: true,
+      args: 'child/text',
+      run(m) {
+        if (m.child && m.text) {
+          subagentStreamPatch(m.child, (a) => ({
+            ...a,
+            content: (a.content || '') + m.text,
+            parts: appendContent(a.parts || [], m.text),
+            streaming: true,
+          }));
+        }
+      },
+    },
+    'subagent.stream.tool_call': {
+      kind: 'subagent.stream.tool_call', title: '（内部）子代理工具调用', risk: 'safe', internal: true,
+      args: 'child/id/name/args',
+      run(m) {
+        if (m.child && m.name) {
+          subagentStreamPatch(m.child, (a) => {
+            const tools = a.tools || [];
+            const cid = m.id || '';
+            const dup = cid ? tools.findIndex((t) => t.id === cid) : -1;
+            if (dup >= 0) {
+              const nextTools = tools.slice();
+              nextTools[dup] = { ...nextTools[dup], name: m.name, args: m.args || '' };
+              return {
+                ...a,
+                tools: nextTools,
+                parts: settleToolArgs(a.parts || [], dup, m.name, m.args || ''),
+                streaming: true,
+              };
+            }
+            const toolIndex = tools.length;
+            return {
+              ...a,
+              tools: [...tools, { id: cid, name: m.name, args: m.args || '', status: 'running' }],
+              parts: addToolPart(settleThinking(a.parts || []), {
+                toolIndex,
+                id: cid,
+                name: m.name,
+                args: m.args || '',
+                status: 'running',
+              }),
+              streaming: true,
+            };
+          });
+        }
+      },
+    },
+    'subagent.stream.tool_args': {
+      kind: 'subagent.stream.tool_args', title: '（内部）子代理工具参数', risk: 'safe', internal: true,
+      args: 'child/id/name/args',
+      run(m) {
+        if (m.child && m.name) {
+          subagentStreamPatch(m.child, (a) => {
+            const tools = a.tools || [];
+            const cid = m.id || '';
+            let hit = cid ? tools.findIndex((t) => t.id === cid) : -1;
+            if (hit < 0) {
+              for (let i = tools.length - 1; i >= 0; i--) {
+                if (tools[i].name === m.name && tools[i].status === 'running') { hit = i; break; }
+              }
+            }
+            if (hit < 0) {
+              const toolIndex = tools.length;
+              return {
+                ...a,
+                tools: [...tools, { id: cid, name: m.name, args: m.args || '', status: 'running' }],
+                parts: addToolPart(settleThinking(a.parts || []), {
+                  toolIndex,
+                  id: cid,
+                  name: m.name,
+                  args: m.args || '',
+                  status: 'running',
+                }),
+                streaming: true,
+              };
+            }
+            const nextTools = tools.slice();
+            nextTools[hit] = { ...nextTools[hit], args: m.args || '' };
+            return {
+              ...a,
+              tools: nextTools,
+              parts: settleToolArgs(a.parts || [], hit, m.name, m.args || ''),
+              streaming: true,
+            };
+          });
+        }
+      },
+    },
+    'subagent.stream.tool_result': {
+      kind: 'subagent.stream.tool_result', title: '（内部）子代理工具结果', risk: 'safe', internal: true,
+      args: 'child/id/name/ok/preview',
+      run(m) {
+        if (m.child && m.name) {
+          subagentStreamPatch(m.child, (a) => ({
+            ...a,
+            parts: settleToolPart(a.parts || [], m.name, !!m.ok, m.preview || '', m.id || ''),
+            streaming: true,
+          }));
+        }
+      },
+    },
+    'subagent.stream.step_reset': {
+      kind: 'subagent.stream.step_reset', title: '（内部）子代理步回退', risk: 'safe', internal: true,
+      args: 'child/content/reasoning',
+      run(m) {
+        if (m.child) {
+          subagentStreamPatch(m.child, (a) => ({
+            ...a,
+            parts: trimParts(a.parts || [], m.content || 0, m.reasoning || 0),
+          }));
+        }
+      },
     },
     'subagent.done': {
       kind: 'subagent.done', title: '（内部）子代理完成', risk: 'safe', internal: true,
       args: 'dispatch/parent/child/label/status/tokens/duration_ms',
-      run(m) { subagentUpsert(m, m.status || 'done'); },
+      run(m) {
+        subagentUpsert(m, m.status || 'done');
+        if (m.child) subagentStreamSettle(m.child);
+      },
     },
     'subagent.cancelled': {
       kind: 'subagent.cancelled', title: '（内部）子代理取消', risk: 'safe', internal: true,
       args: 'dispatch/parent/child',
-      run(m) { subagentUpsert(m, 'cancelled'); },
+      run(m) {
+        subagentUpsert(m, 'cancelled');
+        if (m.child) subagentStreamSettle(m.child);
+      },
     },
 
     // —— 安卓模拟器插件面板（2026-11-22 改 dock）：帧快照轮询 + 动作直发 ——
@@ -8836,10 +9240,78 @@
     subagentChipHidden = [...subagentChipHidden, key].slice(-40);
     saveSubagentChipHidden();
   }
+  // 已忽略的子代理派发（按 dispatch id 持久化到 localStorage：点「忽略」后刷新也不再出现）
+  const SUBAGENT_DISMISSED_KEY = 'pawchSubagentDismissed';
+  function loadSubagentDismissed() {
+    try {
+      const a = JSON.parse(localStorage.getItem(SUBAGENT_DISMISSED_KEY) || '[]');
+      return Array.isArray(a) ? a.filter((x) => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+  let subagentDismissed = loadSubagentDismissed();
+  function dismissSubagentDispatch(dispatchId) {
+    if (!dispatchId) return;
+    if (!subagentDismissed.includes(dispatchId)) {
+      subagentDismissed = [...subagentDismissed, dispatchId].slice(-200);
+      try {
+        localStorage.setItem(SUBAGENT_DISMISSED_KEY, JSON.stringify(subagentDismissed));
+      } catch {}
+    }
+    const key = 'subagent:' + dispatchId;
+    if (rpTabs.some((t) => t.key === key)) closeRpTab(key);
+  }
+
   function revealSubagentChip(sid) {
     if (!sid || !subagentChipHidden.includes(sid)) return;
     subagentChipHidden = subagentChipHidden.filter((x) => x !== sid);
     saveSubagentChipHidden();
+  }
+
+  let subagentStreamMsgs = {};
+  function subagentStreamInit(child, taskText) {
+    if (!child || subagentStreamMsgs[child]) return;
+    subagentStreamMsgs = {
+      ...subagentStreamMsgs,
+      [child]: [
+        { id: 'sub-u-' + child, role: 'user', content: taskText || '' },
+        { id: 'sub-a-' + child, role: 'assistant', content: '', parts: [], streaming: true },
+      ],
+    };
+  }
+  function subagentStreamPatch(child, fn) {
+    const cur = subagentStreamMsgs[child] || [
+      { id: 'sub-a-' + child, role: 'assistant', content: '', parts: [], streaming: true },
+    ];
+    const last = cur[cur.length - 1];
+    const next =
+      last && last.role === 'assistant'
+        ? [...cur.slice(0, -1), fn(last)]
+        : [...cur, fn({ id: 'sub-a-' + child, role: 'assistant', content: '', parts: [], streaming: true })];
+    subagentStreamMsgs = { ...subagentStreamMsgs, [child]: next };
+  }
+  function subagentStreamSettle(child) {
+    if (!child || !subagentStreamMsgs[child]) return;
+    subagentStreamPatch(child, (a) => ({
+      ...a,
+      parts: settleThinking(a.parts || []).map((p) =>
+        p.type === 'tool' && p.status === 'running'
+          ? { ...p, status: 'fail', preview: p.preview || '已中断' }
+          : p,
+      ),
+      tools: Array.isArray(a.tools)
+        ? a.tools.map((t) => (t.status === 'running' ? { ...t, status: 'fail' } : t))
+        : a.tools,
+      streaming: false,
+    }));
+  }
+
+  function fmtSubagentTime(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${p(d.getHours())}:${p(d.getMinutes())}`;
   }
 
   function subagentUpsert(m, status) {
@@ -8859,6 +9331,7 @@
         model: m.model || prev.model || '',
         task: m.task || prev.task || '',
         status,
+        started_at: m.started_at || prev.started_at || Date.now(),
         tokens: m.tokens ?? prev.tokens ?? 0,
         duration_ms: m.duration_ms ?? prev.duration_ms ?? 0,
       },
@@ -8870,7 +9343,7 @@
   $: subagentPanelRows = (() => {
     const liveIds = new Set(subagentSessionLive.map((d) => d.dispatch));
     const hist = (subagentHistory || []).filter((d) => d.parent === currentSessionId && !liveIds.has(d.dispatch));
-    return [...subagentSessionLive, ...hist];
+    return [...subagentSessionLive, ...hist].filter((d) => !subagentDismissed.includes(d.dispatch));
   })();
   // 实时条只露排队中/执行中；终态不占常驻位（要回看走面板）
   $: subagentActive = subagentSessionLive.filter((d) => d.status === 'queued' || d.status === 'running');
@@ -8881,6 +9354,26 @@
     !subagentActive.length &&
     subagentPanelRows.length > 0 &&
     !subagentChipHidden.includes(currentSessionId || '@new');
+
+  function openSubagentTab(d) {
+    if (!d || !d.dispatch) return;
+    const key = 'subagent:' + d.dispatch;
+    if (!rpTabs.some((t) => t.key === key)) {
+      rpTabs = [
+        ...rpTabs,
+        {
+          key,
+          kind: 'subagent',
+          dispatch: d.dispatch,
+          title: d.label || '子代理',
+          snapshot: { ...d },
+        },
+      ];
+    }
+    rightPanelOpen = true;
+    setTerminalOpen(false);
+    activateRpTab(key);
+  }
 
   async function openSubagentPanel() {
     subagentPanelOpen = true;
@@ -9129,7 +9622,7 @@
     extOpen = true;
     settingsOpen = false;
     rightPanelOpen = false;
-    terminalOpen = false;
+    setTerminalOpen(false);
     extReloadSeq += 1;
   }
 
@@ -9699,8 +10192,13 @@
   function setCurSession(id, skipComposer = false) {
     const prev = currentSessionId || '@new';
     const next = id || '@new';
-    // 子代理回看面板按对话归属：切走就收，不跨对话常驻
-    if (prev !== next) subagentPanelOpen = false;
+    // 子代理回看面板与临时子会话标签按对话归属：切走就收，不跨对话常驻
+    if (prev !== next) {
+      subagentPanelOpen = false;
+      if (rpTabs.some((t) => t.kind === 'subagent')) {
+        rpTabs = rpTabs.filter((t) => t.kind !== 'subagent');
+      }
+    }
     if (!skipComposer && prev !== next) {
       // 编辑态跟着会话走：切走就退出编辑（输入区按草稿保存，编辑目标消息不动）
       editTarget = null;
@@ -9878,8 +10376,9 @@
           class:active={terminalOpen}
           title="终端（沙箱内执行命令）"
           on:click={() => {
-            terminalOpen = !terminalOpen;
-            if (terminalOpen) rightPanelOpen = false;
+            const next = !terminalOpen;
+            setTerminalOpen(next);
+            if (next) rightPanelOpen = false;
           }}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="3.2"/><path d="m7.5 9.5 3.2 2.8-3.2 2.8"/><path d="M12.8 15.4h4"/></svg>
@@ -9891,7 +10390,7 @@
           on:click={() => {
             rightPanelOpen = !rightPanelOpen;
             if (rightPanelOpen) {
-              terminalOpen = false;
+              setTerminalOpen(false);
               openRightPanel();
             }
           }}
@@ -9967,6 +10466,7 @@
         on:attexternal={(e) => openAttachmentExternal(e.detail)}
         on:openpreview={(e) => openPreviewTab(e.detail)}
         on:opengitdiff={(e) => openToolDiff(e.detail)}
+        on:opengitpanel={openGitPanel}
         on:stats={(e) => (statsModal = e.detail)}
       />
     </div>
@@ -10046,6 +10546,26 @@
           on:toggle={toggleTodoDock}
           on:dismiss={dismissTodoDock}
         />
+        {#if activeWorktree}
+          <div class="wt-banner">
+            <span class="wt-info">
+              <span class="wt-ico">⎇</span>
+              <span class="wt-branch">隔离分支 <code>{activeWorktree.branch}</code></span>
+              <span class="wt-base">基线 {activeWorktree.base_branch}</span>
+            </span>
+            <span class="wt-actions">
+              <button class="wt-btn wt-merge" disabled={worktreeBusy || streaming} on:click={mergeSessionWorktree} title="提交并合并回主分支，随后清理 Worktree">
+                合并回主分支
+              </button>
+              <button class="wt-btn" disabled={worktreeBusy || streaming} on:click={() => discardSessionWorktree(true)} title="删除 Worktree 目录但保留分支">
+                保留分支
+              </button>
+              <button class="wt-btn wt-drop" disabled={worktreeBusy || streaming} on:click={() => discardSessionWorktree(false)} title="删除 Worktree 目录及临时分支">
+                丢弃
+              </button>
+            </span>
+          </div>
+        {/if}
         <ApprovalDock
           pendingApprovals={pendingApprovals}
           pendingQuestions={pendingQuestions}
@@ -10107,6 +10627,8 @@
           menuExtIcon={menuExtIcon}
           approvalEffective={approvalEffective}
           approvalMenuOpen={approvalMenuOpen}
+          worktreeEnabled={worktreeEnabled}
+          worktreeLocked={!!activeWorktree}
           ctxUsage={ctxUsage}
           ctxColor={ctxColor}
           ctxCirc={ctxCirc}
@@ -10118,11 +10640,11 @@
           modelMenuOpen={modelMenuOpen}
           menuExpandedCfg={menuExpandedCfg}
           configs={configs}
-          activeConfigId={activeConfigId}
-          model={model}
+          activeConfigId={composerConfigId || activeConfigId}
+          model={composerModel || model}
           thinkMenuOpen={thinkMenuOpen}
           thinkingOn={thinkingOn}
-          thinking={thinking}
+          thinking={composerThinkVal}
           thinkHint={thinkHint}
           pillThinkLabel={pillThinkLabel}
           thinkLevels={thinkLevels}
@@ -10130,6 +10652,7 @@
           thinkMax={thinkMax}
           thinkProgress={thinkProgress}
           on:toggleplus={togglePlusMenu}
+          on:toggleworktree={toggleWorktreeOpt}
           on:toggleapproval={toggleApprovalMenu}
           on:togglemodel={toggleModelMenu}
           on:togglethink={toggleThinkMenu}
@@ -10159,8 +10682,8 @@
       bind:value={termInput}
       on:resizestart={(e) => startTermResize(e.detail)}
       on:run={(e) => runTerm(e.detail)}
-      on:clear={() => (termLines = [])}
-      on:close={() => (terminalOpen = false)}
+      on:clear={() => patchTermState(termKey, (s) => ({ ...s, lines: [] }))}
+      on:close={() => setTerminalOpen(false)}
     />
   </main>
 
@@ -10350,12 +10873,9 @@
                   focusTool={rvFocusTool}
                   on:rangechanged={(e) => {
                     if (e.detail) rvSource = e.detail;
-                    rvFiles = [];
                     rvOpen = {};
                     rvDiff = {};
-                    rvLoading = true;
-                    // 切卡片只换清单档，总览/计数不跟着变——直接拉清单，别先等
-                    // 1~2 秒的 overview（真机反馈「未提交改动死活刷不出来」）
+                    // 切卡片只换清单档，保留旧列表直到新结果返回，避免「加载中…」闪屏
                     loadReview();
                   }}
                   on:refresh={() => refreshGitPane(true)}
@@ -10381,6 +10901,16 @@
                   on:opengit={(e) => openReviewDiff(e.detail, dockCp ? dockCp.id : '')}
                   on:mediaerror={() =>
                     rpSet(t.path, { error: '浏览器解不了这个音视频（编码不支持或文件已损坏；视频可转为 H.264，音频可转为 mp3 / m4a 再预览）' })}
+                />
+              {:else if t.kind === 'subagent'}
+                {@const subRec = subagentPanelRows.find((r) => r.dispatch === t.dispatch) || t.snapshot}
+                <SubagentPane
+                  record={subRec}
+                  liveMsgs={subRec?.child ? subagentStreamMsgs[subRec.child] || null : null}
+                  {nowTick}
+                  buildMessages={rebuildFromSession}
+                  on:contentclick={(e) => onContentClick(e.detail)}
+                  on:openpreview={(e) => openPreviewTab(e.detail)}
                 />
               {:else if t.kind === 'attachment'}
                 <!-- 输入栏附件统一在右栏预览（2026-12-06 去掉附件预览弹窗） -->
@@ -10619,6 +11149,7 @@
         askTimeoutSecs={askTimeoutSecs}
         browserReclaim={browserReclaim}
         browserReclaimMinutes={browserReclaimMinutes}
+        maxRetries={maxRetries}
         onChange={setGeneralFeature}
         onLanguage={setUiLanguage}
         onCompactEnabled={compactEnabledToggle}
@@ -10627,6 +11158,7 @@
         onAskTimeout={askTimeoutSaved}
         onBrowserReclaim={browserReclaimSaved}
         onBrowserReclaimMinutes={browserReclaimMinutesSaved}
+        onMaxRetries={maxRetriesSaved}
       />
       <AppearanceTab
         tab={settingsTab}
@@ -10804,19 +11336,19 @@
               {:else if d.status === 'running' || d.status === 'queued'}
                 <span class="subagent-dot running" title={subagentStatusText(d.status)} aria-label={subagentStatusText(d.status)}></span>
               {:else}
-                <span class="subagent-badge {d.status}">{subagentStatusText(d.status)}</span>
+                <span class="subagent-dot error" title={subagentStatusText(d.status)} aria-label={subagentStatusText(d.status)}></span>
               {/if}
               <span class="subagent-label">{d.label}</span>
               {#if d.model}<span class="subagent-model" title={d.model}>{d.model}</span>{/if}
+              {#if d.started_at}<span class="subagent-time">{fmtSubagentTime(d.started_at)}</span>{/if}
             </div>
-            <div class="subagent-item-meta">
-              {#if d.tokens}<span class="subagent-meta">token {d.tokens}</span>{/if}
-              {#if d.duration_ms}<span class="subagent-meta">{(d.duration_ms / 1000).toFixed(1)}s</span>{/if}
-              <span class="subagent-meta dim">{d.child ? d.child.slice(0, 8) : ''}</span>
+            <div class="subagent-item-actions">
               {#if d.status === 'queued' || d.status === 'running'}
-                <button class="subagent-item-cancel" on:click={() => cancelSubagent(d.dispatch)}>取消</button>
-              {:else if d.child}
-                <button class="subagent-item-open" on:click={() => { subagentPanelOpen = false; loadSession(d.child); }}>打开子会话</button>
+                <button class="subagent-item-open" on:click={() => { subagentPanelOpen = false; openSubagentTab(d); }}>打开</button>
+                <button class="subagent-item-cancel" on:click={() => cancelSubagent(d.dispatch)}>中断</button>
+              {:else}
+                <button class="subagent-item-open" on:click={() => { subagentPanelOpen = false; openSubagentTab(d); }}>打开</button>
+                <button class="subagent-item-cancel" on:click={() => dismissSubagentDispatch(d.dispatch)}>忽略</button>
               {/if}
             </div>
           </div>
@@ -12107,13 +12639,13 @@
     margin: 4px 0;
   }
   :global(.content .md-code) {
-    /* 代码块也走透明+描边（2026-11-11 用户拍板） */
-    background: transparent;
-    border: 1px solid var(--g3);
+    /* 行内代码去掉生硬边框，改用极轻柔和底 tint，不割裂正文也不抢眼 */
+    background: color-mix(in srgb, var(--g7) 7%, transparent);
+    border: none;
     border-radius: 5px;
-    padding: 1px 5px;
+    padding: 1px 5.5px;
     font: 12.5px/1.5 Consolas, 'Cascadia Code', monospace;
-    color: var(--g7);
+    color: var(--g8);
   }
   /* 代码块：独立卡片 + 语言标签 + 复制按钮（md.js 生成结构，点击委托在 onContentClick） */
   :global(.content .md-codeblock) {
@@ -12171,20 +12703,16 @@
     overflow-x: auto;
     white-space: normal;
     border-radius: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.45);
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.08) 100%);
+    border: 1px solid rgba(0, 0, 0, 0.18);
+    background: rgba(255, 255, 255, 0.14);
     backdrop-filter: blur(8px) saturate(125%);
     -webkit-backdrop-filter: blur(8px) saturate(125%);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.5),
-      0 2px 10px rgba(0, 0, 0, 0.05);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
   }
   :global([data-theme='dark'] .content .md-table) {
     border-color: rgba(255, 255, 255, 0.11);
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.015) 100%);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.12),
-      0 4px 14px rgba(0, 0, 0, 0.2);
+    background: rgba(255, 255, 255, 0.03);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
   }
   :global(.content .md-table th),
   :global(.content .md-table td) {
@@ -12199,13 +12727,13 @@
     border-left: 1px solid color-mix(in srgb, var(--settings-nav-line) 65%, transparent);
   }
   :global(.content .md-table th) {
-    background: rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.1);
     font-weight: 600;
     font-size: 12.5px;
     color: var(--g7);
   }
   :global([data-theme='dark'] .content .md-table th) {
-    background: rgba(255, 255, 255, 0.045);
+    background: rgba(255, 255, 255, 0.025);
   }
   :global(.content .md-table tbody tr:last-child td) {
     border-bottom: 0;
@@ -13251,41 +13779,54 @@
     text-align: center;
   }
   .subagent-item {
-    padding: 10px 12px;
+    padding: 8px 12px;
     display: flex;
-    flex-direction: column;
-    gap: 3px;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
     position: relative;
   }
-  .subagent-item + .subagent-item {
-    border-top: 1px solid var(--settings-nav-line);
+  .subagent-item + .subagent-item::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 10px;
+    right: 10px;
+    height: 1px;
+    background: var(--divider-fade);
+    pointer-events: none;
   }
   .subagent-item-head {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex: 1;
+    min-width: 0;
     font-size: 13px;
   }
   .subagent-model {
-    margin-left: auto;
+    flex: 0 1 auto;
+    min-width: 0;
     font-size: 11px;
     color: var(--g5);
     font-family: Consolas, monospace;
-    max-width: 180px;
+    max-width: 170px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .subagent-item-meta {
-    display: flex;
-    align-items: center;
-    gap: 10px;
+  .subagent-time {
+    flex: none;
     font-size: 11px;
     color: var(--g5);
+    font-variant-numeric: tabular-nums;
   }
-  .subagent-meta.dim {
-    font-family: Consolas, monospace;
-    opacity: 0.7;
+  .subagent-item-actions {
+    flex: none;
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
   .subagent-dot {
     flex: none;
@@ -13302,6 +13843,10 @@
     background: var(--think-live-fg);
     box-shadow: 0 0 6px var(--think-live-fg);
   }
+  .subagent-dot.error {
+    background: var(--tint-red-fg);
+    box-shadow: 0 0 6px var(--tint-red-fg);
+  }
   @keyframes subagent-breathe {
     0%, 100% {
       opacity: 0.45;
@@ -13314,7 +13859,6 @@
   }
   .subagent-item-cancel,
   .subagent-item-open {
-    margin-left: auto;
     border-radius: 7px;
     font-size: 11.5px;
     line-height: 1.3;
@@ -14098,6 +14642,79 @@
   /* —— 插件页（紧凑行——单行 + 开关，Git/沙箱并入「内置能力」，撤独立「运行状态」卡） ——
      plug-row / switch 一族样式已下沉 ui.css 全局：技能页、MCP 页（
      与插件页同形式）也在用，跨组件共用 */
+  .wt-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 4px 2px 7px;
+    margin: 0 0 6px;
+    border: none;
+    border-bottom: 1px solid var(--settings-nav-line);
+    background: transparent;
+    font-size: 12px;
+    color: var(--g7);
+  }
+  .wt-info {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .wt-ico {
+    color: var(--tint-blue-fg);
+    font-size: 13px;
+  }
+  .wt-branch code {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--g9);
+  }
+  .wt-base {
+    color: var(--g5);
+    font-size: 11px;
+  }
+  .wt-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .wt-btn {
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 7px;
+    border: 1.25px solid color-mix(in srgb, var(--g7) 55%, transparent);
+    background: transparent;
+    color: var(--g7);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .wt-btn:hover:not(:disabled) {
+    background: transparent;
+    border-color: var(--g7);
+    color: var(--g9);
+  }
+  .wt-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .wt-btn.wt-merge {
+    border-color: color-mix(in srgb, var(--tint-blue-fg) 55%, transparent);
+    color: var(--tint-blue-fg);
+  }
+  .wt-btn.wt-merge:hover:not(:disabled) {
+    border-color: var(--tint-blue-fg);
+    color: var(--tint-blue-fg);
+  }
+  .wt-btn.wt-drop {
+    border-color: color-mix(in srgb, var(--tint-red-fg) 55%, transparent);
+    color: var(--tint-red-fg);
+  }
+  .wt-btn.wt-drop:hover:not(:disabled) {
+    border-color: var(--tint-red-fg);
+    color: var(--tint-red-fg);
+  }
 </style>
 
 

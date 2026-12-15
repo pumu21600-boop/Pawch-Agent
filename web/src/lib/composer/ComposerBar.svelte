@@ -28,6 +28,8 @@
   export let menuExtIcon = (name) => ''; // 根上的 EXT_ICONS 图标函数（rpTabIcon 也在用）
   export let approvalEffective = 'auto';
   export let approvalMenuOpen = false;
+  export let worktreeEnabled = false;
+  export let worktreeLocked = false;
   // —— 右侧：上下文圆环卡 ——
   export let ctxUsage = { window: 0, projected: 0 };
   export let ctxColor = '';
@@ -202,6 +204,16 @@
                 </div>
               {/if}
             </div>
+            <button
+              class="pill wt-toggle-pill"
+              class:active={worktreeEnabled || worktreeLocked}
+              disabled={worktreeLocked}
+              on:click={() => dispatch('toggleworktree')}
+              title={worktreeLocked ? '本会话已在独立 Worktree 分支中运行' : (worktreeEnabled ? '已开启 Worktree 隔离分支（点击取消）' : '开启独立 Git Worktree 分支，与主工作区隔离')}
+            >
+              <svg class="wt-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>
+              <span>Worktree</span>
+            </button>
           </div>
           <div class="composer-right">
             {#if ctxUsage.window > 0}
@@ -1389,6 +1401,26 @@
     white-space: nowrap;
     color: var(--g5);
     font-size: 11.5px;
+  }
+  .wt-toggle-pill {
+    padding: 4px 7px;
+    font-size: 12px;
+    color: var(--g6);
+    background: transparent;
+    border: none;
+  }
+  .wt-toggle-pill .wt-ico {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+  .wt-toggle-pill.active {
+    background: transparent;
+    color: var(--think-accent);
+  }
+  .wt-toggle-pill:disabled {
+    opacity: 0.85;
+    cursor: default;
   }
 </style>
 

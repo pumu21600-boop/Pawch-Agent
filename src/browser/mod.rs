@@ -150,6 +150,8 @@ pub struct WebTab {
     pub cdp: cdp::Cdp,
     /// shell 模式下的 child webview label（关/挪/显隐都靠它；无头模式为 None）
     pub shell_label: Option<String>,
+    /// 所属对话 session_id（用于网页面板按当前对话过滤标签页；None 表示未绑定会话）
+    pub session_id: Option<String>,
     /// agent 快照的增量 diff 基线（仅 agent 标签页使用）
     last_outline: Mutex<Vec<OutlineNode>>,
     /// ref → selector 映射（ref 失效后 selector 兜底定位）
@@ -207,6 +209,7 @@ impl WebTab {
             agent: AtomicBool::new(agent),
             cdp,
             shell_label,
+            session_id: crate::tools::task_session_id(),
             last_outline: Mutex::new(Vec::new()),
             ref_selectors: Mutex::new(HashMap::new()),
             last_active_ms: AtomicU64::new(now_ms()),
@@ -279,6 +282,8 @@ pub(crate) struct BrowserSession {
     /// 与 visible_tab（面板自己的视图）分开：agent 切页不再抢用户的视图，但界面要
     /// 能看见 agent 在哪儿干活。
     agent_tab_id: std::sync::Mutex<Option<String>>,
+    /// 按对话 session_id 隔离的 agent 默认操作页（并发多会话各自用各自的标签页，互不抢页）。
+    session_agent_tabs: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// shell 模式 webview label 的单调计数器（2026-10-08 修）：原先是
     /// `wv-{tabs.len()+1}`——关掉一个再建就复用同名 label，而壳侧关闭是异步的
     /// （无 ack），短暂窗口里两个 webview 同名，close/visible/rect 作用对象歧义。
@@ -319,12 +324,25 @@ impl BrowserSession {
     fn clear_shell_tab(&self) {
         *self.shell_tab.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
-    /// 记 agent 当前操作的页（面板据此跟随；agent 的切页不抢面板自己的视图）。
+    /// 记 agent 当前操作的页（面板据此跟随；有会话上下文时同时绑定到该会话名下）。
     fn set_agent_tab(&self, id: &str) {
         *self.agent_tab_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
+        if let Some(sid) = crate::tools::task_session_id() {
+            self.session_agent_tabs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(sid, id.to_string());
+        }
     }
     fn agent_tab_now(&self) -> Option<String> {
         self.agent_tab_id.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    fn agent_tab_for_session(&self, sid: &str) -> Option<String> {
+        self.session_agent_tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(sid)
+            .cloned()
     }
     /// 最近 agent 是否碰过浏览器。截图/点击依赖页面真的在渲染：窗口失焦时不能把
     /// agent 正在操作的那一页藏起来（隐藏的 WebView2 不产帧，captureScreenshot 会挂住）。
@@ -366,6 +384,7 @@ impl BrowserSession {
                 loading: false,
                 suspended: t.suspended.load(Ordering::Relaxed),
                 shell_label: t.shell_label.clone(),
+                session_id: t.session_id.clone(),
             });
         }
         dedupe_briefs(out)
@@ -425,6 +444,7 @@ mod tests {
             loading: false,
             suspended: false,
             shell_label: None,
+            session_id: None,
         };
         let out = dedupe_briefs(vec![mk("A", "first"), mk("B", "b"), mk("A", "second")]);
         assert_eq!(out.len(), 2);
@@ -599,6 +619,21 @@ mod tests {
         let tab2 = WebTab::new("T2".into(), true, cdp2, None);
         let url2 = current_page_url(&tab2).await.unwrap();
         assert_eq!(url2, "https://www.google.com/");
+    }
+
+    #[tokio::test]
+    async fn expired_idle_tabs_reclaims_each_tab_independently() {
+        let ws_a = spawn_mock_cdp(false).await;
+        let ws_b = spawn_mock_cdp(false).await;
+        let cdp_a = cdp::Cdp::connect(&ws_a).await.unwrap();
+        let cdp_b = cdp::Cdp::connect(&ws_b).await.unwrap();
+        let tab_a = WebTab::new("tab-a".into(), true, cdp_a, None);
+        let tab_b = WebTab::new("tab-b".into(), true, cdp_b, None);
+        tab_a.last_active_ms.store(now_ms().saturating_sub(90_000), Ordering::Relaxed);
+        tab_b.last_active_ms.store(now_ms().saturating_sub(10_000), Ordering::Relaxed);
+        let (expired, remaining) = session::expired_idle_tabs(&[tab_a, tab_b], 60);
+        assert_eq!(expired, vec!["tab-a".to_string()]);
+        assert_eq!(remaining, 1);
     }
 
     /// 系统代理解析：reg query 输出 → (开关, 地址)；分号形态的 ProxyServer 也能取。

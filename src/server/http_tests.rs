@@ -43,6 +43,7 @@ fn test_state(root: &std::path::Path) -> AppState {
         session: Arc::new(crate::session::SessionManager::new(root)),
         log_dir: Arc::new(root.to_path_buf()),
         memory,
+        memory_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         mem_cfg,
         approvals: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         approval_meta: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),

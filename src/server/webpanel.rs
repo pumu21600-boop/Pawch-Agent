@@ -17,7 +17,17 @@ pub(super) async fn browser_state() -> Json<Value> {
 pub(super) async fn browser_new(headers: HeaderMap, Json(req): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let url = req.get("url").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let native = panel_native(&req, &headers);
-    match crate::browser::panel_new(url.map(str::to_string), native).await {
+    let sid = req
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let res = match sid {
+        Some(s) => crate::tools::with_session(s, crate::browser::panel_new(url.map(str::to_string), native)).await,
+        None => crate::browser::panel_new(url.map(str::to_string), native).await,
+    };
+    match res {
         Ok(v) => Ok(Json(v)),
         Err(e) => Err(bad(e)),
     }

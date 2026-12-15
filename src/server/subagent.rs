@@ -175,6 +175,8 @@ pub(super) struct SubagentDispatcher {
     pub parent_model: String,
     pub parent_base_url: String,
     pub parent_api_key: String,
+    /// 父会话绑定的工作区根路径（并发切工作区时子代理仍钉在父工作区）
+    pub parent_workspace: std::path::PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -281,7 +283,7 @@ fn depth_of(session: &str) -> u32 {
 
 /// 父任务被取消 → 取消它的全部活跃子代理。返回取消数。
 pub fn cancel_children(parent: &str) -> usize {
-    let children: Vec<Dispatch> = {
+    let children: Vec<(String, Dispatch)> = {
         let mut running = running_slot().lock().unwrap_or_else(|e| e.into_inner());
         let hit: Vec<(String, Dispatch)> = running
             .iter()
@@ -301,11 +303,31 @@ pub fn cancel_children(parent: &str) -> usize {
         for (k, _) in &hit {
             running.remove(k);
         }
-        hit.into_iter().map(|(_, d)| d).collect()
+        hit
     };
     let mut n = 0;
-    for d in &children {
+    let mut cancelled_ids = std::collections::HashSet::new();
+    for (dispatch_id, d) in &children {
         d.registry.cancel(&d.child);
+        mark_dispatch_cancelled(dispatch_id, &d.parent, &d.child);
+        cancelled_ids.insert(dispatch_id.clone());
+        n += 1;
+    }
+    // 排队阶段还没进 running_slot 的同父派发一并标成 cancelled，防弹窗残留蓝灯
+    let extra: Vec<(String, String)> = {
+        let h = history_slot().lock().unwrap_or_else(|e| e.into_inner());
+        h.iter()
+            .filter(|r| {
+                r.parent == parent
+                    && (r.status == "queued" || r.status == "running")
+                    && !cancelled_ids.contains(&r.dispatch)
+            })
+            .map(|r| (r.dispatch.clone(), r.child.clone()))
+            .collect()
+    };
+    for (dispatch_id, child) in extra {
+        stop_slot().lock().unwrap_or_else(|e| e.into_inner()).insert(dispatch_id.clone());
+        mark_dispatch_cancelled(&dispatch_id, parent, &child);
         n += 1;
     }
     if n > 0 {
@@ -685,7 +707,7 @@ impl SubagentDispatcher {
                 config_id: String::new(),
                 purpose: "subagent".into(),
                 parent_session: parent.to_string(),
-                workspace: String::new(),
+                workspace: self.parent_workspace.display().to_string(),
             },
         )
         .await;
@@ -1011,6 +1033,48 @@ mod tests {
             "排队中的派发要留下 stop 标记，循环下一拍退出"
         );
         assert!(!cancel_dispatch("done-404"), "不存在的 dispatch 仍是 false");
+        clear_all();
+    }
+
+    /// 级联取消父会话时，必须同步把历史记录里该派发标为 cancelled，不能让弹窗继续挂蓝灯。
+    #[test]
+    fn cancel_children_marks_history_cancelled() {
+        let _g = lock();
+        clear_all();
+        let reg = Arc::new(crate::core::cancel::CancelRegistry::new());
+        let _flag = reg.try_begin("c-run").unwrap();
+        running_slot().lock().unwrap_or_else(|e| e.into_inner()).insert(
+            "d-run".into(),
+            Dispatch {
+                parent: "p-cas".into(),
+                child: "c-run".into(),
+                label: "write-f".into(),
+                registry: reg.clone(),
+            },
+        );
+        history_push(SubagentRecord {
+            dispatch: "d-run".into(),
+            parent: "p-cas".into(),
+            child: "c-run".into(),
+            label: "write-f".into(),
+            model: String::new(),
+            task_chars: 10,
+            status: "running".into(),
+            tokens: 0,
+            duration_ms: 0,
+            started_at: 1,
+            finished_at: None,
+        });
+        assert_eq!(cancel_children("p-cas"), 1);
+        assert!(reg.is_set("c-run"));
+        let rec = history_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|r| r.dispatch == "d-run")
+            .cloned()
+            .unwrap();
+        assert_eq!(rec.status, "cancelled", "级联取消后历史状态必须立刻变成 cancelled");
         clear_all();
     }
 }
