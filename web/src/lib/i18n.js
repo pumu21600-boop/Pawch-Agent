@@ -1458,7 +1458,7 @@ function translate(src) {
   let cur = src;
   for (let pass = 0; pass < 3; pass++) {
     const hit = EN[cur];
-    if (hit) return hit;
+    if (hit !== undefined) return hit;
     let changed = false;
     for (const [re, rep] of RULES) {
       if (!re.test(cur)) continue;
