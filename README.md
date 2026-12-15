@@ -104,7 +104,7 @@
 
 ## 界面预览
 
-![工作状态预览](docs/assets/ui-chat-v6.jpg)
+![工作状态预览](docs/assets/ui-chat-v6.png)
 
 ![记忆库星图](docs/assets/ui-galaxy-v5.jpg)
 
