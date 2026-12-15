@@ -308,7 +308,6 @@ const EN = {
   '次': 'times',
   '运行数量上限': 'Max concurrent subagents',
   '最多同时运行的子代理数量（超出自动排队等待，0 表示禁止派发，默认 10，范围 0–20）': 'Maximum number of subagents running at the same time (excess subagents wait in queue; 0 disables dispatching; default 10, range 0–20)',
-  '个': '',
   '运行超时时间': 'Runtime timeout',
   '0 即表示无超时限制': '0 means no timeout limit',
   '秒：单个子代理最长运行时间，0 表示无限制，范围 0–86400': 'Seconds: maximum runtime for a single subagent (0 means unlimited, range 0–86400)',

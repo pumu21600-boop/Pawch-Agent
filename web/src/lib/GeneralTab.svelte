@@ -193,7 +193,6 @@
                 tick().then(() => { el.value = String(subagentMaxConcurrent); });
               }}
             />
-            <span class="pct">个</span>
           </span>
         </div>
         <div class="g-item">
