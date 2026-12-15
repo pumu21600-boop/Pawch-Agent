@@ -11774,7 +11774,7 @@
   .win-rz-n { top: 0; left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
   .win-rz-s { bottom: 0; left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
   .win-rz-w { left: 0; top: 10px; bottom: 10px; width: 6px; cursor: ew-resize; }
-  .win-rz-e { right: 0; top: 10px; bottom: 10px; width: 6px; cursor: ew-resize; }
+  .win-rz-e { right: 0; top: 10px; bottom: 10px; width: 4px; cursor: ew-resize; }
   .win-rz-nw { top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; }
   .win-rz-ne { top: 0; right: 0; width: 10px; height: 10px; cursor: nesw-resize; }
   .win-rz-sw { bottom: 0; left: 0; width: 10px; height: 10px; cursor: nesw-resize; }
@@ -11841,13 +11841,13 @@
     border-left: 1px solid var(--g3);
     min-height: 0;
   }
-  /* 左缘拖拽调宽手柄 */
+  /* 左缘拖拽调宽手柄：从面板左缘起算，不向左探出遮挡主对话区滚动条 */
   .rp-resize {
     position: absolute;
-    left: -3px;
+    left: 0;
     top: 0;
     bottom: 0;
-    width: 7px;
+    width: 6px;
     cursor: col-resize;
     z-index: 6;
     touch-action: none;
@@ -12364,6 +12364,8 @@
   .chat-body {
     flex: 1;
     overflow-y: auto;
+    /* 右侧让出 4px，避开无边框窗口右缘拉伸热区 (.win-rz-e) 与右面板左缘，保证 6px 滚动条可直接拖动 */
+    margin-right: 4px;
     /* 2026-12-04 用户：输入框与正文左边界对齐——滚动条槽常驻，消息列宽永远扣 15px，
        输入框按同一列宽定位，不会因为有没有滚动条左右跳 */
     scrollbar-gutter: stable;
