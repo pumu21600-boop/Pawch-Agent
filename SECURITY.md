@@ -30,6 +30,6 @@ Pawch Agent 是在你本机运行的桌面 Agent：服务只绑定 `127.0.0.1`�
 - **默认沙箱不隔离网络**：`restricted` 档只隔离进程树与权限面（Job Objects + 受限 token + 环境白名单），沙箱内的命令仍可联网、可读当前用户可读的文件并外传。需要断网请用 `appcontainer` 实验档。
 - **完全访问档**：脱沙箱、以你的完整用户权限运行，**默认全免审**（`[agent] unsandboxed_approval = false`）——切到这个档就等于接受风险，只读档/自动档的审批保护不再生效；想保留执行审批把 `unsandboxed_approval` 改成 `true`。
 - **API Key**：按配置用 Windows DPAPI 加密保存在本机，日志不含明文；但本机上以你的账户运行的其他程序可调用 DPAPI 解密，这是 Windows 的信任模型，不是本项目的隔离面。
-- **第三方插件与 MCP server**：插件面板跑在 `sandbox="allow-scripts"` 的 iframe 里、只能走 postMessage 白名单桥；WASM 工具插件运行在带超时中断的 wasmtime 运行时内，但 WASM 插件与 MCP server 仍属于你主动启用的第三方代码，请只启用可信来源。
+- **第三方插件与 MCP server**：前端扩展插件以 ES 模块直接挂载在宿主页面内（**无 iframe 沙箱隔离**，可访问宿主 DOM 与同源本地 API），视同用户本地可信代码；WASM 工具插件运行在带超时中断的 wasmtime 运行时内；MCP server 以本地子进程或远端服务运行。三者均由你主动启用，请只安装并启用可信来源。
 - **桌面 / 浏览器 / 安卓模拟器操控**：电脑操控（键鼠与截屏）、内置浏览器自动化与安卓模拟器接管均在你的当前会话上下文中执行真实交互；切勿在包含敏感已登录会话的窗口或页面上无人值守运行。
 - **定时任务与 Hooks**：定时任务（Schedule）和本机 Hooks 会按配置自动触发命令或 Agent 执行，请勿导入来源不明的配置。
