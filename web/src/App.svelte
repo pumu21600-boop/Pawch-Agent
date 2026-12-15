@@ -142,6 +142,8 @@
   let browserReclaim = false; // 浏览器空闲回收总开关（settings.browser_idle_reclaim，缺省关）
   let browserReclaimMinutes = 10; // 空闲回收分钟数（settings.browser_idle_reclaim_minutes，缺省 10）
   let maxRetries = 5; // 瞬态报错/限流/5xx 自动重试次数（settings.max_retries，缺省 5，范围 0–20）
+  let subagentMaxConcurrent = 10; // 子代理同时运行数量上限（settings.subagent_max_concurrent，缺省 10，范围 0–20，0=禁止）
+  let subagentTimeoutSecs = 0; // 单个子代理最长运行秒数（settings.subagent_timeout_secs，缺省 0=无限制，范围 0–86400）
   let thinking = ''; // 思考开关：''=渠道默认 / on / off
   let thinkingStyle = 'auto'; // 生效的思考参数形态（thinkingFormat 词表）
   let capabilities = { tools: true, vision: false, video: false, audio: false }; //  模型能力标记（配置级：未覆盖模型的继承值）
@@ -973,6 +975,22 @@
     maxRetries = n;
     autoSave({ max_retries: n }, 0);
   }
+  function subagentMaxConcurrentSaved(v) {
+    const raw = String(v ?? '').trim();
+    let n = raw === '' ? 10 : Math.round(Number(raw));
+    if (!Number.isFinite(n)) n = 10;
+    n = Math.min(20, Math.max(0, n));
+    subagentMaxConcurrent = n;
+    autoSave({ subagent_max_concurrent: n }, 0);
+  }
+  function subagentTimeoutSaved(v) {
+    const raw = String(v ?? '').trim();
+    let n = raw === '' ? 0 : Math.round(Number(raw));
+    if (!Number.isFinite(n)) n = 0;
+    n = Math.min(86400, Math.max(0, n));
+    subagentTimeoutSecs = n;
+    autoSave({ subagent_timeout_secs: n }, 0);
+  }
 
 
   // —— 工作区切换 ——
@@ -1645,6 +1663,10 @@
     browserReclaimMinutes = Number.isFinite(brm) && brm > 0 ? Math.min(1440, Math.max(1, Math.round(brm))) : 10;
     const mr = s.max_retries;
     maxRetries = mr !== undefined && mr !== null && Number.isFinite(Number(mr)) ? Math.min(20, Math.max(0, Math.round(Number(mr)))) : 5;
+    const smc = s.subagent_max_concurrent;
+    subagentMaxConcurrent = smc !== undefined && smc !== null && Number.isFinite(Number(smc)) ? Math.min(20, Math.max(0, Math.round(Number(smc)))) : 10;
+    const sto = s.subagent_timeout_secs;
+    subagentTimeoutSecs = sto !== undefined && sto !== null && Number.isFinite(Number(sto)) ? Math.min(86400, Math.max(0, Math.round(Number(sto)))) : 0;
     // 圆环分母改为跟随输入框独立配置/模型（见下方 configs 校验后的 applyComposerCtxWindow）
     providerId = s.provider_id || 'deepseek';
     protocol = s.protocol || 'openai';
@@ -11180,6 +11202,8 @@
         browserReclaim={browserReclaim}
         browserReclaimMinutes={browserReclaimMinutes}
         maxRetries={maxRetries}
+        subagentMaxConcurrent={subagentMaxConcurrent}
+        subagentTimeoutSecs={subagentTimeoutSecs}
         onChange={setGeneralFeature}
         onLanguage={setUiLanguage}
         onCompactEnabled={compactEnabledToggle}
@@ -11189,6 +11213,8 @@
         onBrowserReclaim={browserReclaimSaved}
         onBrowserReclaimMinutes={browserReclaimMinutesSaved}
         onMaxRetries={maxRetriesSaved}
+        onSubagentMaxConcurrent={subagentMaxConcurrentSaved}
+        onSubagentTimeout={subagentTimeoutSaved}
       />
       <AppearanceTab
         tab={settingsTab}

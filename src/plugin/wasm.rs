@@ -53,33 +53,52 @@ use crate::plugin::{contract, ToolBrief};
 pub const PREFIX: &str = "wasm__";
 pub const SEP: &str = "__";
 
-/// 插件实例资源闸（2026-10-08 修）：此前 Store 无任何资源上限——插件导出超大
-/// memory 时 read_cstr 会跟着分配；死循环只能等 30s 墙钟超时，而 spawn_blocking
-/// 的任务超时后仍在跑，反复调用可耗尽 blocking 池。两道闸：
+/// 插件实例资源闸：
 /// ① StoreLimits：memory 64MB / 1 个实例 / 1 个 memory / 表 1 万元素，超限的
-///    grow 按 spec 返回 -1（不 trap 不崩，实测）；
-/// ② 并发信号量：同时最多 4 个 WASM 调用占 blocking 池（见 call_tool）。
-///
-/// **为什么不设燃料 / epoch 中断**（实测结论，2026-10-08，勿「顺手修好」）：
-/// wasmtime 24.0.13 在本机（Windows）上，`consume_fuel` 耗尽与 `epoch_interruption`
-/// 触发都走 libcall 陷阱路径，会以 "panic in a function that cannot unwind" 直接
-/// 炸掉整个进程（debug/release 均复现；内联陷阱如 unreachable 正常）。开燃料
-/// =死循环插件从「空转 30s」升级为「炸宿主」，比不加更糟，故弃用。
-/// 死循环的兜底是 30s 墙钟超时 + 信号量封顶；**许可由执行线程持有**（2026-12-01
-/// 审计 B8）：超时只是不再等结果，线程本身停不下来（Rust 不能强杀线程），所以
-/// 名额必须等线程真正结束才还——否则每次超时都新开一条永不结束的线程，反复
-/// 调用能把整个 blocking 池拖满。最坏情况：4 条死循环线程永久占住 4 个名额，
-/// WASM 工具全部排队到服务重启（宁可插件不可用，也不能拖垮宿主）。
+///    grow 按 spec 返回 -1（不 trap 不崩）；
+/// ② 并发信号量：同时最多 4 个 WASM 调用占 blocking 池（见 call_tool）；
+/// ③ Epoch 中断（2026-12-15 升级 wasmtime 50 后启用并实测 Windows debug/release 均通过）：
+///    后台轻量时钟线程每 100ms 递增一次 epoch；每次调用给 Store 设相对 deadline，
+///    死循环在回边处自动以 `Trap::Interrupt` 真正终止执行并退出 blocking 线程、
+///    归还并发信号量名额（不再永久占死线程）；async 侧仍保留墙钟兜底超时以防
+///    宿主函数阻塞。
 pub(crate) const WASM_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 /// 0 终止返回值最多扫 1MB（len==0 的老路径；v1 ABI 都带显式长度）。
 const WASM_CSTR_SCAN_MAX: usize = 1024 * 1024;
 /// 同时执行的 WASM 调用上限（纯计算沙箱，4 并发对合法插件绰绰有余；
 /// 封顶则恶意插件最坏也只能占住 4 条 blocking 线程，且许可随线程释放）。
 const WASM_MAX_CONCURRENT: usize = 4;
+/// Epoch 时钟步进周期（毫秒）。
+const WASM_EPOCH_TICK_MS: u64 = 100;
+/// `describe()` 清单读取超时（防恶意插件在加载阶段死循环卡死扫描）。
+const WASM_DESCRIBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// `call_tool()` 默认执行超时。
+const WASM_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(crate) fn engine() -> &'static Engine {
     static E: OnceLock<Engine> = OnceLock::new();
-    E.get_or_init(Engine::default)
+    E.get_or_init(|| {
+        let mut cfg = wasmtime::Config::new();
+        cfg.epoch_interruption(true);
+        let engine = Engine::new(&cfg).expect("init wasmtime engine");
+        let tick_engine = engine.clone();
+        let _ = std::thread::Builder::new()
+            .name("pawch-wasm-epoch".into())
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(WASM_EPOCH_TICK_MS));
+                tick_engine.increment_epoch();
+            });
+        engine
+    })
+}
+
+fn epoch_ticks_for(timeout: std::time::Duration) -> u64 {
+    let ms = timeout.as_millis() as u64;
+    ms.div_ceil(WASM_EPOCH_TICK_MS).max(1).saturating_add(1)
+}
+
+fn is_epoch_interrupt(err: &wasmtime::Error) -> bool {
+    err.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::Interrupt)
 }
 
 /// WASM 调用并发闸（进程级）：拿不到许可的调用在 async 侧排队等待，
@@ -381,7 +400,7 @@ fn compile_tools(bytes: &[u8], perms: &HostPerms, stem: &str) -> Result<Compiled
         ws: crate::tools::workspace_root().to_path_buf(),
         handle: tokio::runtime::Handle::try_current().ok(),
     };
-    let result = with_instance(&module, perms, &ctx, |store, inst| {
+    let result = with_instance(&module, perms, &ctx, WASM_DESCRIBE_TIMEOUT, |store, inst| {
         let mem = inst
             .get_export(&mut *store, "memory")
             .and_then(|e| e.into_memory())
@@ -390,7 +409,13 @@ fn compile_tools(bytes: &[u8], perms: &HostPerms, stem: &str) -> Result<Compiled
         let describe = inst
             .get_typed_func::<(), i64>(&mut *store, "describe")
             .map_err(|e| format!("缺少 describe 导出: {e}"))?;
-        let packed = describe.call(&mut *store, ()).map_err(|e| format!("describe trap: {e}"))?;
+        let packed = describe.call(&mut *store, ()).map_err(|e| {
+            if is_epoch_interrupt(&e) {
+                format!("describe 超时（{}s）", WASM_DESCRIBE_TIMEOUT.as_secs())
+            } else {
+                format!("describe trap: {e}")
+            }
+        })?;
         let (ptr, len) = unpack(packed);
         let text = read_cstr(&mem, store, ptr, len)?;
         // 解析工具清单
@@ -442,13 +467,14 @@ pub fn remove_inline(stem: &str) {
 }
 
 /// 实例化并执行（每次调用全新 Store/Instance：无状态、无并发、崩不连坐）。
-/// 资源闸：StoreLimits 钉死内存/实例数（燃料不可用，见常量区注释）。
+/// 资源闸：StoreLimits 钉死内存/实例数 + epoch deadline 钉死执行时间。
 /// 宿主函数授予见 scan/load_inline（盘上插件全量、draft 空）——draft 导入
 /// 宿主函数在此实例化失败。
 fn with_instance<T>(
     module: &Module,
     perms: &HostPerms,
     ctx: &HostCtx,
+    timeout: std::time::Duration,
     f: impl FnOnce(&mut wasmtime::Store<wasmtime::StoreLimits>, &Instance) -> Result<T, String>,
 ) -> Result<T, String> {
     let limits = wasmtime::StoreLimitsBuilder::new()
@@ -459,6 +485,7 @@ fn with_instance<T>(
         .build();
     let mut store = Store::new(engine(), limits);
     store.limiter(|l| l); // StoreLimits: ResourceLimiter——超限的 grow/实例化直接失败
+    store.set_epoch_deadline(epoch_ticks_for(timeout));
     let linker = wasm_host::build_linker(perms, ctx);
     let instance = linker
         .instantiate(&mut store, module)
@@ -480,6 +507,15 @@ fn with_instance<T>(
 /// `ws_root` = 本任务钉住的工作区（fs_read 宿主函数判界用它——后台任务运行中
 /// 用户切了全局工作区不会串界，与判级基准同一条纪律）。
 pub async fn call_tool(full_name: &str, args_json: &str, ws_root: &Path) -> Result<String, String> {
+    call_tool_with_timeout(full_name, args_json, ws_root, WASM_CALL_TIMEOUT).await
+}
+
+async fn call_tool_with_timeout(
+    full_name: &str,
+    args_json: &str,
+    ws_root: &Path,
+    timeout: std::time::Duration,
+) -> Result<String, String> {
     let (stem, tool) = split_full_name(full_name).ok_or("非法插件工具名")?;
     if is_disabled(&stem) {
         return Err(format!("插件已停用（{stem}）：不接受新调用，可在设置里重新启用"));
@@ -513,16 +549,22 @@ pub async fn call_tool(full_name: &str, args_json: &str, ws_root: &Path) -> Resu
     let payload = json!({ "tool": tool, "args": args }).to_string();
 
     // 并发闸：最多 WASM_MAX_CONCURRENT 个调用同时占 blocking 池。许可在 async 侧等，
-    // 不占线程；拿到后 **move 进闭包** 由执行线程持有——超时后线程还在死转，
-    // 名额不能提前还（审计 B8）。
+    // 不占线程；拿到后 move 进闭包由执行线程持有——epoch 中断让死循环线程真退出，
+    // 许可随闭包 drop 归还。
     let permit = wasm_semaphore()
         .acquire()
         .await
         .map_err(|e| format!("WASM 并发闸已关闭: {e}"))?;
-    // 阻塞执行（WASM 纯计算）丢 blocking 池 + 超时 30s
+    let timeout_label = if timeout.as_secs() > 0 && timeout.subsec_millis() == 0 {
+        format!("{}s", timeout.as_secs())
+    } else {
+        format!("{}ms", timeout.as_millis())
+    };
+    let label_for_err = timeout_label.clone();
+    // 阻塞执行（WASM 纯计算）丢 blocking 池 + epoch 中断 + 墙钟兜底超时
     let fut = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        with_instance(&module, &perms, &ctx, |store, inst| {
+        with_instance(&module, &perms, &ctx, timeout, |store, inst| {
             let mem = inst
                 .get_export(&mut *store, "memory")
                 .and_then(|e| e.into_memory())
@@ -535,9 +577,13 @@ pub async fn call_tool(full_name: &str, args_json: &str, ws_root: &Path) -> Resu
                 .map_err(|e| format!("缺少 run 导出: {e}"))?;
             // ABI v1：一次 alloc 申请 action+payload 连续区，四个参数各指其位
             let (a_off, a_len, p_off, p_len, buf) = abi_layout("call", &payload);
-            let ptr = alloc
-                .call(&mut *store, buf.len() as i32)
-                .map_err(|e| format!("alloc trap: {e}"))?;
+            let ptr = alloc.call(&mut *store, buf.len() as i32).map_err(|e| {
+                if is_epoch_interrupt(&e) {
+                    format!("WASM 调用超时（{label_for_err}，已强制中断）")
+                } else {
+                    format!("alloc trap: {e}")
+                }
+            })?;
             pipe_write(&mem, &mut *store, ptr, &buf).map_err(|e| format!("写 action/payload: {e}"))?;
             let packed = run
                 .call(
@@ -549,7 +595,13 @@ pub async fn call_tool(full_name: &str, args_json: &str, ws_root: &Path) -> Resu
                         p_len as i32,
                     ),
                 )
-                .map_err(|e| format!("run trap: {e}"))?;
+                .map_err(|e| {
+                    if is_epoch_interrupt(&e) {
+                        format!("WASM 调用超时（{label_for_err}，已强制中断）")
+                    } else {
+                        format!("run trap: {e}")
+                    }
+                })?;
             let (rptr, rlen) = unpack(packed);
             let text = read_cstr(&mem, store, rptr, rlen)?;
             // v1.1 透传语义：run 返回首选 JSON {"text":"..."} / {"error":"..."}；
@@ -568,9 +620,12 @@ pub async fn call_tool(full_name: &str, args_json: &str, ws_root: &Path) -> Resu
                 .unwrap_or(text))
         })
     });
-    match tokio::time::timeout(std::time::Duration::from_secs(30), fut).await {
+    // 墙钟兜底比 epoch 宽裕 2s，避免抢在 epoch 真正终止线程前提前返回；
+    // 若卡在宿主函数阻塞里仍能按墙钟兜底返回。
+    let wall_timeout = timeout.saturating_add(std::time::Duration::from_secs(2));
+    match tokio::time::timeout(wall_timeout, fut).await {
         Ok(r) => r.map_err(|e| format!("WASM 调用任务失败: {e}"))?,
-        Err(_) => Err("WASM 调用超时（30s）".into()),
+        Err(_) => Err(format!("WASM 调用超时（{timeout_label}）")),
     }
 }
 
@@ -933,8 +988,7 @@ mod tests {
             reg.clear();
         }
     }
-    /// （不 trap 不崩——实测；燃料/epoch 在本平台会炸进程，见常量区注释故不设）。
-    /// 直接走 with_instance 验证限额接线，不经插件注册表。
+    /// 直接走 with_instance 验证 StoreLimits 限额接线，不经插件注册表。
     #[test]
     fn memory_limit_denies_growth_past_64mb() {
         let wat = "(module (memory (export \"memory\") 1) \
@@ -942,7 +996,7 @@ mod tests {
              (func (export \"size\") (result i32) (memory.size)))";
         let module = Module::new(engine(), wat).unwrap();
         let ctx = HostCtx { stem: String::new(), ws: std::env::temp_dir(), handle: None };
-        with_instance(&module, &HostPerms::default(), &ctx, |store, inst| {
+        with_instance(&module, &HostPerms::default(), &ctx, WASM_DESCRIBE_TIMEOUT, |store, inst| {
             let grow = inst
                 .get_typed_func::<i32, i32>(&mut *store, "grow")
                 .map_err(|e| e.to_string())?;
@@ -1109,6 +1163,77 @@ mod tests {
         holder.join().expect("持锁线程异常");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(all_ok, "并发调用应全部成功");
+    }
+
+    const INFINITE_LOOP_WAT: &str = r#"(module
+        (memory (export "memory") 1)
+        (data (i32.const 1024) "{\"tools\":[{\"name\":\"spin\",\"description\":\"infinite loop\",\"schema\":{\"type\":\"object\"}}]}\00")
+        (func (export "alloc") (param $n i32) (result i32) (i32.const 4096))
+        (func $pack (param $p i32) (param $l i32) (result i64)
+          (i64.or (i64.shl (i64.extend_i32_u (local.get $p)) (i64.const 32))
+                  (i64.extend_i32_u (local.get $l))))
+        (func (export "describe") (result i64) (call $pack (i32.const 1024) (i32.const 0)))
+        (func (export "run") (param i32 i32 i32 i32) (result i64)
+          (loop $l (br $l))
+          (i64.const 0)))"#;
+
+    /// Epoch 中断回归：wasmtime 50 在 Windows 上应能干净中断死循环，不炸进程，
+    /// 且多次超过 WASM_MAX_CONCURRENT 的死循环超时后，信号量名额必须全部归还、
+    /// 后续正常插件调用不受影响。
+    #[tokio::test]
+    async fn epoch_interruption_terminates_infinite_loop_and_releases_permits() {
+        let dir = std::env::temp_dir().join(format!("agent-wasm-epoch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("spin.wat"), INFINITE_LOOP_WAT).unwrap();
+        std::fs::write(dir.join("echo.wat"), ECHO_WAT).unwrap();
+
+        let dir2 = dir.clone();
+        let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<usize>();
+        let holder = std::thread::spawn(move || {
+            let _g = crate::plugin::REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let n = scan_and_load(&dir2);
+            let _ = ready_tx.send(n);
+            let _ = hold_rx.recv();
+        });
+        assert_eq!(ready_rx.recv().unwrap(), 2, "应装载 spin + echo");
+
+        // 连续触发 WASM_MAX_CONCURRENT + 2 个死循环：如果线程没真退出，
+        // 第 5 个就会永久卡死在 wasm_semaphore().acquire() 上。
+        let mut handles = Vec::new();
+        for _ in 0..(WASM_MAX_CONCURRENT + 2) {
+            handles.push(tokio::spawn(async {
+                call_tool_with_timeout(
+                    "wasm__spin__spin",
+                    "{}",
+                    &std::env::temp_dir(),
+                    std::time::Duration::from_millis(250),
+                )
+                .await
+            }));
+        }
+        for h in handles {
+            let err = h
+                .await
+                .unwrap()
+                .expect_err("死循环插件必须因 epoch 中断报错");
+            assert!(err.contains("已强制中断"), "应由 epoch 中断而非墙钟兜底: {err}");
+        }
+
+        // 所有死循环线程都已退出并归还许可：正常 echo 应立刻成功
+        let ok = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            call_tool("wasm__echo__echo", r#"{"ok":true}"#, &std::env::temp_dir()),
+        )
+        .await
+        .expect("正常插件不应被前面超时的死循环阻塞")
+        .expect("echo 应成功");
+        assert!(ok.contains("ok"), "echo 返回值: {ok}");
+
+        let _ = hold_tx.send(());
+        holder.join().expect("持锁线程异常");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

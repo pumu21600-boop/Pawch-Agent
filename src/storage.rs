@@ -24,6 +24,11 @@ pub fn plugin_root() -> PathBuf {
     crate::config::data_root().join("plugin_data")
 }
 
+/// 工具超长输出落盘目录（External Artifacts 层：截断时保留原文供 read_page/search 回查）。
+pub fn tool_outputs_dir() -> PathBuf {
+    crate::config::data_root().join("tool-outputs")
+}
+
 /// 单个插件的命名空间目录（`<root>/<插件名>/`）。
 pub fn plugin_dir(root: &Path, name: &str) -> PathBuf {
     root.join(name)

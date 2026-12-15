@@ -1,85 +1,20 @@
 <script>
-  // 时间线面板（2026-12-05 从 plugins/trace 的 iframe 页迁成宿主 Svelte 组件）。
-  // 数据直接取 /api/trace（宿主同源，不再走 trace.recent 桥）；只显示当前对话。
+  // 时间线面板（2026-12-15 M4 定稿）：统一采用玻璃质感调用树（/api/tasks/tree），
+  // 支持多条任务同时展开，主任务 → 工具 Span / 子代理子树一目了然。
   import { onMount } from 'svelte';
 
   export let sessionId = '';
   export let reloadToken = 0;
 
-  let tasks = [];
-  let note = '';
+  let trees = [];
   let loading = true;
   let error = '';
-  let expandedTs = null; // 展开态按 start_ts 认，不按数组下标（刷新后任务会挤位）
+  let expandedTrees = {}; // { [taskId]: boolean }，支持多条同时展开
+  let expandedSubs = {}; // { [subId]: boolean }
   let loadSeq = 0;
   let booted = false;
   let lastSid = null;
 
-  // 内部 plumbing：会话存储 / 网关握手 / 沙箱 spawn / 检查点跳过这类对「任务发生了什么」
-  // 没有信息量的事件，折叠成一行计数；数量照实报。
-  const PLUMBING_KINDS = new Set([
-    'storage.write',
-    'session.saved',
-    'gateway.request',
-    'gateway.response',
-    'gateway.stream_end',
-    'gateway.max_tokens_inflated',
-    'sandbox.spawn',
-    'sandbox.exit',
-    'sandbox.tier.resolved',
-    'tools.parallel',
-    'checkpoint.skipped',
-  ]);
-  function isPlumbing(ev) {
-    return ev.etype === 'state' && PLUMBING_KINDS.has((ev.payload || {}).kind);
-  }
-
-  // 事件摘要（一行）
-  function summary(ev) {
-    const p = ev.payload || {};
-    switch (ev.etype) {
-      case 'state': return p.kind || JSON.stringify(p).slice(0, 90);
-      case 'tool_call': return `${p.name}  ${String(p.arguments || '').slice(0, 90)}`;
-      case 'tool_result': return `${p.ok ? '[成功] ' : '[失败] '}${String(p.preview || '').slice(0, 90)}`;
-      case 'model_chunk': return p.aggregated ? `${p.count} 个模型流式分片（聚合展示）` : '模型分片';
-      case 'thought': return String(p.text || '').slice(0, 90);
-      case 'error': return String(p.message || p.error || JSON.stringify(p)).slice(0, 90);
-      default: return JSON.stringify(p).slice(0, 90);
-    }
-  }
-
-  // tool_call → tool_result 配对耗时（毫秒）。先按 id 配（并行工具各带不同 id），
-  // id 缺失的老日志回落到按 name FIFO。返回 Map：tool_call 事件下标 → 耗时。
-  function pairDurations(events) {
-    const out = new Map();
-    const byId = new Map();
-    const byName = new Map();
-    events.forEach((ev, i) => {
-      const p = ev.payload || {};
-      if (ev.etype === 'tool_call') {
-        if (p.id) byId.set(p.id, { i, offset: ev.offset_ms });
-        const q = byName.get(p.name) || [];
-        q.push({ i, offset: ev.offset_ms });
-        byName.set(p.name, q);
-      } else if (ev.etype === 'tool_result') {
-        let hit = null;
-        if (p.id && byId.has(p.id)) {
-          hit = byId.get(p.id);
-          byId.delete(p.id);
-          byName.set(p.name, (byName.get(p.name) || []).filter((c) => c.i !== hit.i));
-        } else {
-          const q = byName.get(p.name) || [];
-          hit = q.length ? q.shift() : null;
-        }
-        if (hit) out.set(hit.i, ev.offset_ms - hit.offset);
-      }
-    });
-    return out;
-  }
-
-  function badge(ev) {
-    return { state: 'st', tool_call: 'call', tool_result: ev.payload?.ok === false ? 'fail' : 'res', model_chunk: 'chunk', thought: 'th', error: 'err' }[ev.etype] || 'st';
-  }
   function fmtClock(ts) {
     const d = new Date(ts);
     if (isNaN(d)) return ts;
@@ -87,16 +22,34 @@
     return d.toDateString() === new Date().toDateString() ? hm : `${d.getMonth() + 1}-${d.getDate()} ${hm}`;
   }
   function fmtDur(ms) {
-    return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+    const n = Number(ms) || 0;
+    return n >= 1000 ? `${(n / 1000).toFixed(1)}s` : `${n}ms`;
   }
-  // payload 全量进 title 会灌几十 KB：截到 1KB，尾部标省略（完整见 logs/agent.jsonl）
-  function tip(ev) {
-    const s = JSON.stringify(ev.payload);
-    if (!s) return '';
-    return s.length > 1000 ? s.slice(0, 1000) + ' …（已截断，完整见 logs/agent.jsonl）' : s;
+  function fmtTokens(n) {
+    if (!n) return '';
+    return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
   }
-  function visible(task) {
-    return task.events.map((ev, ei) => ({ ev, ei })).filter((x) => !isPlumbing(x.ev));
+  function barMetrics(node, rootDur) {
+    const total = Math.max(Number(rootDur) || 1, 1);
+    const left = Math.min(95, Math.max(0, Math.round(((Number(node.offset_ms) || 0) / total) * 100)));
+    const width = Math.min(100 - left, Math.max(5, Math.round(((Number(node.duration_ms) || 0) / total) * 100)));
+    return `margin-left:${left}%;width:${width}%`;
+  }
+  function statusTag(status) {
+    return {
+      completed: '',
+      running: '运行中',
+      queued: '等待中',
+      failed: '失败',
+      cancelled: '已取消',
+      incomplete: '已中断',
+    }[status] || '';
+  }
+  function toggleTree(id) {
+    expandedTrees = { ...expandedTrees, [id]: !expandedTrees[id] };
+  }
+  function toggleSub(id) {
+    expandedSubs = { ...expandedSubs, [id]: !expandedSubs[id] };
   }
 
   async function load() {
@@ -104,23 +57,26 @@
     loading = true;
     error = '';
     try {
-      const q = new URLSearchParams({ limit: '10' });
-      if (sessionId) q.set('session', sessionId);
-      const r = await fetch('/api/trace?' + q, { cache: 'no-store' }).then((x) => x.json());
+      if (!sessionId) {
+        trees = [];
+        return;
+      }
+      const q = new URLSearchParams({ limit: '15', session: sessionId });
+      const res = await fetch('/api/tasks/tree?' + q, { cache: 'no-store' }).then((x) => x.json());
       if (my !== loadSeq) return;
-      if (r.error) {
-        error = r.error;
-        tasks = [];
-        note = '';
+      if (res.error) {
+        error = res.error;
+        trees = [];
       } else {
-        tasks = r.tasks || [];
-        note = r.note || '';
+        trees = res.trees || [];
+        if (trees.length > 0 && Object.keys(expandedTrees).length === 0) {
+          expandedTrees = { [trees[0].id]: true };
+        }
       }
     } catch (e) {
       if (my === loadSeq) {
         error = String(e.message || e);
-        tasks = [];
-        note = '';
+        trees = [];
       }
     } finally {
       if (my === loadSeq) loading = false;
@@ -130,7 +86,8 @@
   function reloadFor(sid) {
     if (sid !== lastSid) {
       lastSid = sid;
-      expandedTs = null;
+      expandedTrees = {};
+      expandedSubs = {};
     }
     load();
   }
@@ -139,10 +96,8 @@
     booted = true;
   });
   $: if (booted) reloadFor(sessionId);
-  // reloadToken 变化 = 本轮任务收尾 / 切回页签；只是借它触发一次重拉
+  // reloadToken 变化 = 本轮任务收尾 / 切回页签；触发一次重拉
   $: if (booted && reloadToken) load();
-
-  $: scopeText = tasks.length ? `当前对话${tasks[0].session_title ? ' · ' + tasks[0].session_title : ''}` : '';
 </script>
 
 <div class="trace-wrap">
@@ -150,45 +105,80 @@
     <div class="trace-empty">加载中…</div>
   {:else if error}
     <div class="trace-empty">读取失败: {error}</div>
-  {:else if !tasks.length}
-    <div class="trace-empty">{note || '当前对话还没有任务记录（跑一次对话后这里会出现事件流）'}</div>
+  {:else if !trees.length}
+    <div class="trace-empty">当前对话还没有任务树记录（跑一次对话后这里会出现调用树）</div>
   {:else}
     <div class="trace-list">
-    {#each tasks as task, ti (task.start_ts)}
-      {@const open = expandedTs === task.start_ts}
-      {@const vis = visible(task)}
-      {@const hidden = task.events.length - vis.length}
-      {@const pairs = open ? pairDurations(task.events) : new Map()}
-      <div class="task">
-        <button class="task-head" class:open on:click={() => (expandedTs = open ? null : task.start_ts)}>
-          <span class="idx">#{ti + 1}</span>
-          <span class="time">
-            {fmtClock(task.start_ts)}
-            {#if task.lost_start}
-              <span class="stale" title="任务起点事件被日志轮转冲掉了：这个时间是兜底边界的时刻，不是任务真正的开始">起点缺失</span>
+      {#each trees as root, ti (root.id)}
+        {@const open = !!expandedTrees[root.id]}
+        {@const st = statusTag(root.status)}
+        {@const subCount = root.children.filter((c) => c.kind === 'subagent').length}
+        <div class="task">
+          <button class="task-head" class:open on:click={() => toggleTree(root.id)}>
+            <span class="idx">#{ti + 1}</span>
+            <span class="time">{fmtClock(root.started_at)}</span>
+            <span class="tree-title" title={root.label}>{root.label}</span>
+            {#if st}
+              <span class="st-tag" class:err={root.status === 'failed' || root.status === 'incomplete'}>{st}</span>
             {/if}
-          </span>
-          <span class="meta">{fmtDur(task.duration_ms)} · {vis.length} 事件{#if hidden} · 折叠 {hidden}{/if}</span>
-          <svg class="caret" class:open viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><path d="m9 6 6 6-6 6" /></svg>
-        </button>
-        {#if open}
-          <div class="events">
-            {#each vis as { ev, ei } (ei)}
-              {@const ms = pairs.get(ei)}
-              <div class="ev">
-                <span class="offset">{(ev.offset_ms / 1000).toFixed(1)}s</span>
-                <span class="badge b-{badge(ev)}">{ev.etype}</span>
-                <span class="sum" title={tip(ev)}>{summary(ev)}</span>
-                {#if ms !== undefined}<span class="pair">{fmtDur(ms)}</span>{/if}
-              </div>
-            {/each}
-            {#if hidden}
-              <div class="folded">另有 {hidden} 条内部事件已折叠（会话存储 / 网关握手 / 沙箱 spawn / 检查点跳过等，logs/agent.jsonl 里有全量）</div>
-            {/if}
-          </div>
-        {/if}
-      </div>
-    {/each}
+            <span class="meta">
+              {fmtDur(root.duration_ms)}{#if root.tokens} · {fmtTokens(root.tokens)}{/if}{#if subCount} · {subCount} 子代理{/if}
+            </span>
+            <svg class="caret" class:open viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><path d="m9 6 6 6-6 6" /></svg>
+          </button>
+          {#if open}
+            <div class="tree-body">
+              {#if !root.children.length}
+                <div class="tree-empty-row">本轮无工具或子代理调用</div>
+              {:else}
+                {#each root.children as child (child.id)}
+                  {@const isSub = child.kind === 'subagent'}
+                  {@const subOpen = isSub && (expandedSubs[child.id] ?? (child.status === 'failed' || child.status === 'running'))}
+                  {@const cst = statusTag(child.status)}
+                  <div class="tree-branch">
+                    {#if isSub}
+                      <button type="button" class="tree-row clickable" class:err={child.status === 'failed'} on:click={() => toggleSub(child.id)} title={child.error || child.detail || child.label}>
+                        <span class="t-caret">{subOpen ? '▾' : '▸'}</span>
+                        <span class="t-kind k-sub">子代理</span>
+                        <span class="t-name">{child.label}</span>
+                        {#if cst}<span class="st-tag" class:err={child.status === 'failed'}>{cst}</span>{/if}
+                        <span class="t-bar"><span class="t-fill f-sub" class:f-err={child.status === 'failed'} style={barMetrics(child, root.duration_ms)}></span></span>
+                        <span class="t-dur">{fmtDur(child.duration_ms)}</span>
+                        {#if child.tokens}<span class="t-tok">{fmtTokens(child.tokens)}</span>{/if}
+                      </button>
+                      {#if subOpen}
+                        <div class="tree-kids">
+                          {#if !child.children.length}
+                            <div class="tree-empty-row">无工具调用</div>
+                          {:else}
+                            {#each child.children as kid (kid.id)}
+                              <div class="tree-row" class:err={kid.status === 'failed'} title={kid.detail || kid.label}>
+                                <span class="t-caret">·</span>
+                                <span class="t-kind" class:k-err={kid.status === 'failed'} class:k-tool={kid.status !== 'failed'}>工具</span>
+                                <span class="t-name">{kid.label}{#if kid.detail}<span class="t-arg"> {kid.detail}</span>{/if}</span>
+                                <span class="t-bar"><span class="t-fill" class:f-err={kid.status === 'failed'} style={barMetrics(kid, root.duration_ms)}></span></span>
+                                <span class="t-dur">{fmtDur(kid.duration_ms)}</span>
+                              </div>
+                            {/each}
+                          {/if}
+                        </div>
+                      {/if}
+                    {:else}
+                      <div class="tree-row" class:err={child.status === 'failed'} title={child.detail || child.label}>
+                        <span class="t-caret">·</span>
+                        <span class="t-kind" class:k-err={child.status === 'failed'} class:k-tool={child.status !== 'failed'}>工具</span>
+                        <span class="t-name">{child.label}{#if child.detail}<span class="t-arg"> {child.detail}</span>{/if}</span>
+                        <span class="t-bar"><span class="t-fill" class:f-err={child.status === 'failed'} style={barMetrics(child, root.duration_ms)}></span></span>
+                        <span class="t-dur">{fmtDur(child.duration_ms)}</span>
+                      </div>
+                    {/if}
+                  </div>
+                {/each}
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/each}
     </div>
   {/if}
 </div>
@@ -201,38 +191,6 @@
     padding: 0;
     font-size: 13px;
   }
-  .trace-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
-    flex: none;
-  }
-  .scope {
-    color: var(--g5);
-    font-size: 12px;
-    flex: 1;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .trace-refresh {
-    padding: 4px 10px;
-    border-radius: 7px;
-    border: 1px solid var(--g4);
-    background: transparent;
-    color: var(--g6);
-    font-size: 12px;
-    cursor: pointer;
-    flex: none;
-  }
-  .trace-refresh:hover {
-    color: var(--g7);
-    border-color: var(--g5);
-  }
-  .trace-refresh:disabled {
-    opacity: 0.55;
-  }
   .trace-empty {
     margin: auto;
     text-align: center;
@@ -240,17 +198,7 @@
     font-size: 12.5px;
     padding: 24px 12px;
   }
-  .trace-note {
-    font-size: 12px;
-    color: var(--t-yellow-fg);
-    background: var(--t-yellow-bg);
-    border-radius: 6px;
-    padding: 6px 10px;
-    margin-bottom: 8px;
-    flex: none;
-  }
-  /* 任务列表：一个大框，任务之间用分隔线（与设置页 .list-box 同口径），
-     不再每个任务各带一圈卡片边框 */
+  /* 任务列表：一个大框，任务间的羽化分隔线由 ui.css .trace-list > * + *::before 统一绘制 */
   .trace-list {
     border: 1.5px solid var(--g3);
     border-radius: 10px;
@@ -261,20 +209,10 @@
     position: relative;
     flex: none;
   }
-  .task + .task::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 12px;
-    right: 12px;
-    height: 1px;
-    background: var(--settings-nav-line);
-    pointer-events: none;
-  }
   .task-head {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     width: 100%;
     background: transparent;
     border: none;
@@ -294,34 +232,40 @@
   .idx {
     color: var(--t-orange-fg);
     font-weight: 600;
+    flex: none;
   }
-  /* 展开（选中）的那一轮：序号与时间转蓝，与侧栏/其它面板选中态统一 */
   .task-head.open .idx,
   .task-head.open .time {
     color: var(--ref-fg);
   }
-  /* 「起点缺失」是状态徽标，跟着变蓝会误读成选中态——保持原黄色 */
-  .task-head.open .time .stale {
-    color: var(--tint-yellow-fg);
-  }
   .time {
     font-variant-numeric: tabular-nums;
     color: var(--g6);
+    flex: none;
   }
-  .time .stale {
-    margin-left: 6px;
-    padding: 1px 5px;
-    border-radius: 4px;
-    /* 金色文字，不铺底色（2026-12-09 用户） */
-    background: transparent;
+  .tree-title {
+    color: var(--g7);
+    font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+  }
+  .st-tag {
+    font-size: 11px;
     color: var(--tint-yellow-fg);
-    font-size: 10.5px;
-    font-weight: 600;
+    flex: none;
+  }
+  .st-tag.err {
+    color: var(--tint-red-fg);
   }
   .meta {
     color: var(--g5);
     font-size: 12px;
-    flex: 1;
+    font-variant-numeric: tabular-nums;
+    flex: none;
+    margin-left: auto;
   }
   .caret {
     color: var(--g5);
@@ -331,79 +275,152 @@
   .caret.open {
     transform: rotate(90deg);
   }
-  .events {
+  /* 展开区顶部与行间均使用羽化分隔线；底部不额外画线，避免与下一条任务的顶部分隔线重叠 */
+  .tree-body {
+    position: relative;
     display: flex;
     flex-direction: column;
-    margin: 0 12px;
-    border-top: 1px solid var(--settings-nav-line);
-    padding: 6px 6px 10px 0;
-    max-height: 280px;
+    padding: 6px 12px 8px;
+    max-height: 300px;
     overflow-y: auto;
+    border: none;
   }
-  .ev {
+  .tree-body::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    height: 1px;
+    background: var(--divider-fade);
+    pointer-events: none;
+  }
+  .tree-branch {
+    position: relative;
+    border: none;
+  }
+  .tree-branch + .tree-branch::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 10px;
+    right: 10px;
+    height: 1px;
+    background: var(--divider-fade);
+    pointer-events: none;
+  }
+  .tree-row {
     display: flex;
-    align-items: baseline;
-    gap: 8px;
-    padding: 3px 0;
-    border-bottom: 1px dashed var(--g3);
-    font-size: 12px;
-    color: var(--g6);
-  }
-  .ev:last-child {
-    border-bottom: none;
-  }
-  .offset {
-    color: var(--g5);
-    font-variant-numeric: tabular-nums;
-    min-width: 52px;
-    text-align: right;
-    flex: none;
-  }
-  .badge {
-    min-width: 78px;
-    text-align: center;
-    padding: 0 4px;
-    font-size: 11px;
-    flex: none;
-    /* 事件类型只用文字颜色区分，不铺底色（用户口径：有背景的地方去掉背景） */
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 5px 4px;
     background: transparent;
+    border: none;
+    color: var(--g6);
+    font-size: 12px;
+    text-align: left;
+    border-radius: 6px;
   }
-  /* 多色区分事件类型：状态=蓝、工具调用=绿、工具结果=青、模型分片=紫、思考=橙、失败=红 */
-  .b-st {
-    color: var(--think-live-fg);
+  .tree-row.clickable {
+    cursor: pointer;
   }
-  .b-call {
-    color: var(--tint-green-fg);
+  .tree-row.clickable:hover {
+    color: var(--g8);
   }
-  .b-res {
-    color: var(--tint-cyan-fg);
-  }
-  .b-fail {
+  .tree-row.err {
     color: var(--tint-red-fg);
   }
-  .b-chunk {
-    color: var(--tint-purple-fg);
+  .tree-kids {
+    position: relative;
+    padding-left: 16px;
+    margin-bottom: 2px;
   }
-  .b-th {
-    color: var(--tint-orange-fg);
+  .tree-kids::before {
+    content: "";
+    position: absolute;
+    left: 7px;
+    top: 2px;
+    bottom: 6px;
+    width: 1px;
+    background: var(--divider-fade);
+    pointer-events: none;
   }
-  .b-err {
-    color: var(--tint-pink-fg);
-  }
-  .sum {
-    flex: 1;
-    word-break: break-all;
-  }
-  .pair {
-    color: var(--t-orange-fg);
-    font-variant-numeric: tabular-nums;
+  .t-caret {
+    width: 12px;
+    text-align: center;
+    color: var(--g5);
     flex: none;
   }
-  .folded {
-    margin-top: 6px;
-    font-size: 12px;
+  .t-kind {
+    font-size: 11px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--g3);
+    background: transparent;
+    color: var(--g6);
+    flex: none;
+    line-height: 1.5;
+  }
+  .t-kind.k-sub {
+    color: var(--ref-fg);
+    border-color: color-mix(in srgb, var(--ref-fg) 40%, transparent);
+  }
+  .t-kind.k-tool {
+    color: var(--tint-green-fg);
+    border-color: color-mix(in srgb, var(--tint-green-fg) 35%, transparent);
+  }
+  .t-kind.k-err {
+    color: var(--tint-red-fg);
+    border-color: color-mix(in srgb, var(--tint-red-fg) 45%, transparent);
+  }
+  .t-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .t-arg {
     color: var(--g5);
-    border-top: 1px solid var(--g3);
-    padding-top: 6px;
+    font-size: 11.5px;
+  }
+  .t-bar {
+    width: 56px;
+    height: 4px;
+    border-radius: 99px;
+    border: 1px solid var(--g3);
+    background: transparent;
+    overflow: hidden;
+    flex: none;
+  }
+  .t-fill {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: var(--tint-green-fg);
+    opacity: 0.8;
+  }
+  .t-fill.f-sub {
+    background: var(--ref-fg);
+  }
+  .t-fill.f-err {
+    background: var(--tint-red-fg);
+  }
+  .t-dur,
+  .t-tok {
+    font-variant-numeric: tabular-nums;
+    color: var(--g5);
+    font-size: 11.5px;
+    flex: none;
+    text-align: right;
+  }
+  .t-dur {
+    min-width: 38px;
+  }
+  .tree-empty-row {
+    color: var(--g5);
+    font-size: 11.5px;
+    padding: 6px 4px;
   }
 </style>

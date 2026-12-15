@@ -134,6 +134,14 @@ async fn main() -> anyhow::Result<()> {
     // 再走默认 stderr；否则 spawn 里的 panic 只让流静默结束、日志一片空白。
     observability::install_panic_hook();
 
+    // —— 任务账本（M1）：注册 <log_dir>/pawch.db，并把上次崩溃遗留的未完成任务翻成 incomplete ——
+    crate::db::tasks::install_log_dir(&log_dir);
+    if let Ok(n) = crate::db::tasks::mark_unfinished_incomplete_at(&log_dir)
+        && n > 0
+    {
+        observability::debug(&format!("[tasks] 启动时将 {n} 条未完成任务标记为 incomplete"));
+    }
+
     // —— 设置：settings.json 持久化；首次用 config.toml 的 gateway 节作种子 ——
     let user_settings = config::settings::Settings::load(&config.gateway.base_url, &config.gateway.model);
     crate::mcp::sync_configs(&user_settings.mcp_servers); // 启动同步 MCP server 配置

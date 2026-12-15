@@ -286,6 +286,10 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         // 子代理（2026-10-20 免打扰模式第 2 轮）：派发历史（UI 面板数据源）+ 手动取消
         .route("/api/subagents", get(crate::server::subagent::list_subagents))
         .route("/api/subagents/cancel", post(crate::server::subagent::cancel_subagent))
+        // 任务账本（M1/M4）：持久化任务列表、单任务事件与调用树查询
+        .route("/api/tasks", get(crate::server::subagent::list_tasks))
+        .route("/api/tasks/events", get(crate::server::subagent::task_events))
+        .route("/api/tasks/tree", get(crate::server::subagent::task_tree))
         // 数据管理（2026-11-02）：安装目录/数据目录展示、迁移、导出、导入
         .route("/api/data/info", get(data_admin::data_info))
         .route("/api/data/pick", post(data_admin::data_pick))

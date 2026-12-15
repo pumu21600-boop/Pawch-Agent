@@ -753,10 +753,27 @@ pub async fn run_task(
     // 会话落盘：任务一开始就把用户消息存住（崩溃也丢不了这轮请求）
     on_event(AgentEvent::Snapshot { messages: snapshot_msgs(&msgs) });
     // 事件流水：任务开始
+    let user_prompt_text: String = messages
+        .iter()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let user_preview: String = user_prompt_text.chars().take(120).collect();
     mem.record(
         "task.start",
-        json!({ "text": messages.iter().rev().find(|m| m.get("role").and_then(Value::as_str) == Some("user")).and_then(|m| m.get("content")).and_then(Value::as_str).map(|s| s.chars().take(200).collect::<String>()).unwrap_or_default() }),
+        json!({ "text": user_prompt_text.chars().take(200).collect::<String>() }),
     );
+    let mut task_ledger = TaskLedgerGuard::begin(
+        &sid,
+        gate.usage_parent_session().is_some(),
+        &primary.model,
+        &user_preview,
+        user_prompt_text.chars().count(),
+    );
+    let mut task_tokens: u64 = 0;
     // 改动统计条基线：任务起点当场拍一个快照（提交当前工作树状态），
     // 结束时的 diff 就只包含本任务的改动，不会把历史漂移算进来
     let baseline: Option<String> = if rec_cfg.checkpoint_enabled {
@@ -848,6 +865,7 @@ pub async fn run_task(
             observability::event(EventType::State, json!({ "kind": "cancel", "phase": "loop", "step": step }));
             on_event(AgentEvent::Snapshot { messages: snapshot_msgs(&msgs) });
             emit_checkpoint_bar(baseline, gate.session_id(), &ws, task_started_wall, &on_event).await;
+            task_ledger.cancel(task_tokens);
             return Ok(LoopOutcome::Cancelled);
         }
         // N1/025 运行中追加消息：下一步决策前并入（模型这一步就能看到），原轮不打断。
@@ -973,6 +991,7 @@ pub async fn run_task(
             on_event(AgentEvent::Snapshot { messages: snapshot_msgs(&msgs) });
             emit_checkpoint_bar(baseline, gate.session_id(), &ws, task_started_wall, &on_event).await;
             mem.record("task.finish", json!({ "reason": "cancelled", "phase": "streaming", "step": step }));
+            task_ledger.cancel(task_tokens);
             return Ok(LoopOutcome::Cancelled);
         }
         // 换渠道的提示实时已推给前端，这里补进上下文随快照落盘（重启后气泡还在）
@@ -982,7 +1001,10 @@ pub async fn run_task(
         let outcome = outcome?;
 
         let turn = match outcome {
-            ChatOutcome::Cancelled(_) => return Ok(LoopOutcome::Cancelled),
+            ChatOutcome::Cancelled(_) => {
+                task_ledger.cancel(task_tokens);
+                return Ok(LoopOutcome::Cancelled);
+            }
             ChatOutcome::Interrupted(t) => {
                 // 「立即发送」打断（2026-10-22）：流式被用户插话让位——半截回答
                 // 落地（有内容才落），**本轮继续**：下一个决策点（循环顶部
@@ -1016,6 +1038,9 @@ pub async fn run_task(
             "provider_id": used_provider,
         });
         on_event(AgentEvent::TurnStats { stats: turn_stats.clone() });
+        task_tokens = task_tokens
+            .saturating_add(turn.prompt_tokens.unwrap_or(0))
+            .saturating_add(turn.completion_tokens.unwrap_or(0));
 
         // 渠道真实用量：锚点更新 + 缓存行累计在回复落地后报（见下面两处 report_api_usage），
         // 这样服务端那一次 usage 落盘就是含本条回复的终态。
@@ -1157,6 +1182,7 @@ pub async fn run_task(
             );
             // 事件流水：任务完成
             mem.record("task.finish", json!({ "steps": step + 1, "chars": final_text.chars().count() }));
+            task_ledger.complete(task_tokens);
             // 会话标题不再在这里生成（2026-11-06 起由 session::save 用首条用户消息
             // 前 10 字落盘）：不占一次辅助渠道往返，也不再有「辅助渠道挂死拖着不收尾」。
             return Ok(LoopOutcome::Done);
@@ -1273,11 +1299,20 @@ pub async fn run_task(
                 on_event(AgentEvent::Snapshot { messages: snapshot_msgs(&msgs) });
                 emit_checkpoint_bar(baseline, gate.session_id(), &ws, task_started_wall, &on_event).await;
                 mem.record("task.finish", json!({ "reason": "cancelled", "step": step }));
+                task_ledger.cancel(task_tokens);
                 return Ok(LoopOutcome::Cancelled);
             }
             observability::event(
                 EventType::ToolCall,
-                json!({ "step": step, "id": call.id, "name": call.name, "arguments": call.arguments }),
+                json!({
+                    "step": step,
+                    "id": call.id,
+                    "span_id": call.id,
+                    "parent_span_id": task_ledger.id,
+                    "task_id": task_ledger.id,
+                    "name": call.name,
+                    "arguments": call.arguments
+                }),
             );
             on_event(AgentEvent::ToolCall {
                 id: call_ev_ids[idx].clone(),
@@ -1372,18 +1407,45 @@ pub async fn run_task(
                 }
             }
         }
+        let parallel_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_PARALLEL_TOOLS));
         let mut futs = futures_util::stream::FuturesUnordered::new();
         for &i in &parallel {
             let call = &turn.tool_calls[i];
             let cfg = exec_cfg.clone();
             let name = call.name.clone();
             let args = call.arguments.clone();
+            let call_id = call.id.clone();
+            let danger = tools::find(&call.name).map(|s| s.danger_level).unwrap_or(2);
+            let ledger_id = task_ledger.id.clone();
             let runner = subagent_runner.clone();
             let parent = parent_sid.clone();
             let interrupt = interrupt.clone();
+            let sem = parallel_sem.clone();
             futs.push(Box::pin(async move {
+                // subagent_spawn 有独立的用户可控并发上限（设置→通用→子代理），不受 8 路工具闸限制
+                let _permit = if name == "subagent_spawn" {
+                    None
+                } else {
+                    match acquire_tool_permit(&sem, cancel, &interrupt).await {
+                        Ok(p) => Some(p),
+                        Err(e) => return (i, Err(e)),
+                    }
+                };
+                if !ledger_id.is_empty() {
+                    crate::db::tasks::record_tool_started(
+                        &ledger_id,
+                        &call_id,
+                        &name,
+                        danger,
+                        &short_args(&args, 200),
+                    );
+                }
                 let exec = exec_tool_call(&cfg, &name, &args, runner.as_ref(), &parent);
-                (i, exec_with_cancel(cancel, &interrupt, exec).await)
+                let res = exec_with_cancel(cancel, &interrupt, exec).await;
+                if !ledger_id.is_empty() {
+                    crate::db::tasks::record_tool_completed(&ledger_id, &call_id, &name, res.is_ok());
+                }
+                (i, res)
             }));
         }
         // 并行完成即发 result 事件（时间线可见并发；进度与完成顺序一致）
@@ -1401,7 +1463,18 @@ pub async fn run_task(
             let preview: String = content.chars().take(300).collect();
             observability::event(
                 EventType::ToolResult,
-                json!({ "step": step, "id": call.id, "name": call.name, "ok": ok, "chars": content.chars().count(), "truncated": content.contains(context::OMITTED_MARK), "preview": preview }),
+                json!({
+                    "step": step,
+                    "id": call.id,
+                    "span_id": call.id,
+                    "parent_span_id": task_ledger.id,
+                    "task_id": task_ledger.id,
+                    "name": call.name,
+                    "ok": ok,
+                    "chars": content.chars().count(),
+                    "truncated": content.contains(context::OMITTED_MARK),
+                    "preview": preview
+                }),
             );
             on_event(AgentEvent::ToolResult {
                 id: call_ev_ids[i].clone(),
@@ -1426,6 +1499,7 @@ pub async fn run_task(
                 on_event(AgentEvent::Snapshot { messages: snapshot_msgs(&msgs) });
                 emit_checkpoint_bar(baseline, gate.session_id(), &ws, task_started_wall, &on_event).await;
                 mem.record("task.finish", json!({ "reason": "cancelled", "step": step }));
+                task_ledger.cancel(task_tokens);
                 return Ok(LoopOutcome::Cancelled);
             }
             let call = &turn.tool_calls[i];
@@ -1473,6 +1547,15 @@ pub async fn run_task(
                 if rec_cfg.checkpoint_enabled && danger >= 1 && call.name != "subagent_spawn" {
                     checkpoint_before(&ws, &call.name, &call.arguments, gate.session_id(), mem).await;
                 }
+                if !task_ledger.id.is_empty() {
+                    crate::db::tasks::record_tool_started(
+                        &task_ledger.id,
+                        &call.id,
+                        &call.name,
+                        danger,
+                        &short_args(&call.arguments, 200),
+                    );
+                }
                 let exec = exec_tool_call(
                     &exec_cfg,
                     &call.name,
@@ -1480,7 +1563,11 @@ pub async fn run_task(
                     channels.subagents.as_ref(),
                     gate.session_id(),
                 );
-                match exec_with_cancel(cancel, &interrupt, exec).await {
+                let out = exec_with_cancel(cancel, &interrupt, exec).await;
+                if !task_ledger.id.is_empty() {
+                    crate::db::tasks::record_tool_completed(&task_ledger.id, &call.id, &call.name, out.is_ok());
+                }
+                match out {
                     Ok(mut s) => {
                         // 截图标记同并行路径：剥出单放，回填时升级多模态
                         if let Some(img) = crate::computer::take_image(&mut s) {
@@ -1495,7 +1582,18 @@ pub async fn run_task(
             let preview: String = content.chars().take(300).collect();
             observability::event(
                 EventType::ToolResult,
-                json!({ "step": step, "id": call.id, "name": call.name, "ok": ok, "chars": content.chars().count(), "truncated": content.contains(context::OMITTED_MARK), "preview": preview }),
+                json!({
+                    "step": step,
+                    "id": call.id,
+                    "span_id": call.id,
+                    "parent_span_id": task_ledger.id,
+                    "task_id": task_ledger.id,
+                    "name": call.name,
+                    "ok": ok,
+                    "chars": content.chars().count(),
+                    "truncated": content.contains(context::OMITTED_MARK),
+                    "preview": preview
+                }),
             );
             on_event(AgentEvent::ToolResult {
                 id: call_ev_ids[i].clone(),
@@ -1583,6 +1681,7 @@ pub async fn run_task(
     mem.record("task.finish", json!({ "steps": cfg.max_steps, "reason": "step_limit", "max_steps": cfg.max_steps }));
     observability::event(EventType::Error, json!({ "message": format!("已达步数上限 {}，强制终止", cfg.max_steps) }));
     on_event(AgentEvent::StepLimit(cfg.max_steps));
+    task_ledger.complete(task_tokens);
     Ok(LoopOutcome::Done)
 }
 
@@ -1640,6 +1739,116 @@ async fn describe_screenshot(
 ///   模型同轮连发多步（如 click → type → screenshot）时必须按发出顺序串行执行，避免竞态。
 fn is_serial_tool(name: &str) -> bool {
     matches!(name, "ask" | "computer" | "browser" | "android")
+}
+
+/// 本轮任务在 `pawch.db` 任务账本中的生命周期守卫：
+/// - 主对话轮次自建 `turn-*` 记录并在退出时收口（`Drop` 兜底把提前 `?` 返回的错误标成 `failed`）；
+/// - 子代理轮次复用外层 `subagent.rs` 创建的派发记录 ID，只向其追加 `tool.started/completed` 事件，
+///   终态由 `subagent.rs` 统一收口，不产生重复行。
+struct TaskLedgerGuard {
+    id: String,
+    owns_lifecycle: bool,
+    started: std::time::Instant,
+    finished: bool,
+}
+
+impl TaskLedgerGuard {
+    fn begin(session_id: &str, is_subagent: bool, model: &str, label: &str, task_chars: usize) -> Self {
+        if is_subagent {
+            let id = crate::db::tasks::active_subagent_task_for_child(session_id).unwrap_or_default();
+            return Self {
+                id,
+                owns_lifecycle: false,
+                started: std::time::Instant::now(),
+                finished: true,
+            };
+        }
+        let id = format!("turn-{}", uuid::Uuid::new_v4().simple());
+        crate::db::tasks::create_task(&crate::db::tasks::NewTask {
+            id: id.clone(),
+            parent_id: None,
+            session_id: session_id.to_string(),
+            child_session_id: String::new(),
+            kind: crate::db::tasks::TaskKind::Turn,
+            label: label.to_string(),
+            model: model.to_string(),
+            task_chars,
+            status: crate::db::tasks::TaskStatus::Running,
+        });
+        Self {
+            id,
+            owns_lifecycle: true,
+            started: std::time::Instant::now(),
+            finished: false,
+        }
+    }
+
+    fn complete(&mut self, tokens: u64) {
+        if !self.owns_lifecycle || self.finished {
+            return;
+        }
+        self.finished = true;
+        crate::db::tasks::transition_task(
+            &self.id,
+            crate::db::tasks::TaskStatus::Completed,
+            &crate::db::tasks::TaskPatch {
+                tokens: Some(tokens),
+                duration_ms: Some(self.started.elapsed().as_millis().min(u64::MAX as u128) as u64),
+                ..Default::default()
+            },
+        );
+    }
+
+    fn cancel(&mut self, tokens: u64) {
+        if !self.owns_lifecycle || self.finished {
+            return;
+        }
+        self.finished = true;
+        crate::db::tasks::transition_task(
+            &self.id,
+            crate::db::tasks::TaskStatus::Cancelled,
+            &crate::db::tasks::TaskPatch {
+                tokens: Some(tokens),
+                duration_ms: Some(self.started.elapsed().as_millis().min(u64::MAX as u128) as u64),
+                ..Default::default()
+            },
+        );
+    }
+}
+
+impl Drop for TaskLedgerGuard {
+    fn drop(&mut self) {
+        if self.owns_lifecycle && !self.finished {
+            crate::db::tasks::transition_task(
+                &self.id,
+                crate::db::tasks::TaskStatus::Failed,
+                &crate::db::tasks::TaskPatch {
+                    duration_ms: Some(self.started.elapsed().as_millis().min(u64::MAX as u128) as u64),
+                    error: Some("执行出错"),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+}
+
+/// 单轮工具并行的最大同时执行数：避免模型单条回复发出几十个工具调用时同时打满
+/// CPU / 子进程 / 外部接口；超出的调用在 async 侧排队，取消/打断时立即退出。
+pub const MAX_PARALLEL_TOOLS: usize = 8;
+
+/// 工具并行组里的一条任务在获取并发名额后执行：排队期间同样响应取消与打断信号。
+async fn acquire_tool_permit(
+    sem: &std::sync::Arc<tokio::sync::Semaphore>,
+    cancel: &CancelFlag,
+    interrupt: &CancelFlag,
+) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+    tokio::select! {
+        r = sem.clone().acquire_owned() => r.map_err(|_| "工具并发闸已关闭".to_string()),
+        () = cancel.cancelled() => Err("已取消：用户点了结束回答".to_string()),
+        () = interrupt.cancelled() => Err(
+            "已中断：用户发来新指令（「立即发送」），本操作未完成。请结合新指令决定下一步。".to_string(),
+        ),
+    }
 }
 
 fn parallel_flags(flags: &[(bool, bool, bool, bool)]) -> Vec<usize> {
@@ -1701,6 +1910,53 @@ mod tests {
             ]),
             vec![4]
         );
+    }
+
+    #[tokio::test]
+    async fn parallel_tool_semaphore_bounds_concurrency_and_cancels_waiters() {
+        use futures_util::StreamExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let limit = 3usize;
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(limit));
+        let cancel = std::sync::Arc::new(CancelFlag::default());
+        let interrupt = std::sync::Arc::new(CancelFlag::default());
+        let active = std::sync::Arc::new(AtomicUsize::new(0));
+        let peak = std::sync::Arc::new(AtomicUsize::new(0));
+
+        // 12 个并发任务过 limit=3 信号量：峰值活跃数绝不超过 3
+        let mut futs = futures_util::stream::FuturesUnordered::new();
+        for _ in 0..12 {
+            let sem = sem.clone();
+            let cancel = cancel.clone();
+            let interrupt = interrupt.clone();
+            let active = active.clone();
+            let peak = peak.clone();
+            futs.push(async move {
+                let _p = acquire_tool_permit(&sem, &cancel, &interrupt).await.unwrap();
+                let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(cur, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                active.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+        while futs.next().await.is_some() {}
+        assert!(peak.load(Ordering::SeqCst) <= limit, "峰值并发不应超过上限 {limit}");
+        assert_eq!(sem.available_permits(), limit, "全部完成后名额必须归还");
+
+        // 满员排队期间置取消位：等待方立即退出，不死等
+        let _hold: Vec<_> = (0..limit).map(|_| sem.clone().try_acquire_owned().unwrap()).collect();
+        let cancel2 = cancel.clone();
+        let interrupt2 = interrupt.clone();
+        let waiter = tokio::spawn(async move {
+            acquire_tool_permit(&sem, &cancel2, &interrupt2).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        cancel.set();
+        let res = tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
+            .await
+            .expect("取消后排队方应立即返回")
+            .unwrap();
+        assert!(res.is_err(), "取消应返回 Err");
     }
 
     /// ask 与共享交互端（computer/browser/android）必须串行，其余工具直接并行。

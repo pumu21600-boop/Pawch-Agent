@@ -868,8 +868,13 @@ pub fn resolve_workspace_path(rel: &str) -> Result<PathBuf, String> {
 }
 
 fn cap(s: &str, max: usize) -> String {
-    // 工具结果统一走头尾压缩（替代旧的单向硬截断）
-    crate::context::compress(s, max)
+    // 工具结果统一走头尾压缩；达到正常工具结果阈值（>= 1000 字符）且发生截断时，
+    // 把完整原文落盘到 tool-outputs/ 并在省略标记中附上路径，供 read_page/search 回查。
+    if max >= 1000 {
+        crate::context::compress_with_spill(s, max, &crate::storage::tool_outputs_dir())
+    } else {
+        crate::context::compress(s, max)
+    }
 }
 
 /// 自改闸（2026-10-03 定为 B/A/A/A；2026-12-05 插件瘦身后改为通用页开关）：
@@ -892,6 +897,24 @@ pub(crate) fn selfmod_gate() -> Result<(), String> {
 /// 解析路径并做工作目录穿越校验，返回 canonicalize 后的绝对路径。
 /// `must_exist=false` 时对不存在的路径校验其父目录（写文件用）。
 /// `unconfined=true`（auto/full-access 档）允许绝对路径越出工作区——整台电脑可读写；
+/// 只读工具路径解析（read_file / read_page / search）：
+/// 在常规工作区边界检查之外，额外放行 Pawch 自己的工具超长输出落盘目录
+/// (`storage::tool_outputs_dir()`)，保证即便在只读/沙箱档位下模型也能回查被截断的原文；
+/// 写类工具（write_file / edit_file）仍只走 `resolve_in_workspace`，永不放行。
+pub(crate) fn resolve_readable_path(root: &Path, rel: &str, unconfined: bool) -> Result<PathBuf, String> {
+    if !unconfined
+        && Path::new(rel).is_absolute()
+        && let (Ok(canon), Ok(spill_root)) = (
+            Path::new(rel).canonicalize(),
+            crate::storage::tool_outputs_dir().canonicalize(),
+        )
+        && canon.starts_with(&spill_root)
+    {
+        return Ok(canon);
+    }
+    resolve_in_workspace(root, rel, true, unconfined)
+}
+
 /// read-only / sandbox 档传 false，工作区边界照旧硬拦。
 fn resolve_in_workspace(root: &Path, rel: &str, must_exist: bool, unconfined: bool) -> Result<PathBuf, String> {
     if rel.trim().is_empty() {
@@ -1531,5 +1554,28 @@ mod tests {
         }));
         assert_eq!(t1.await.unwrap(), a);
         assert_eq!(t2.await.unwrap(), b);
+    }
+
+    #[test]
+    fn spilled_tool_output_is_readable_but_not_writable_in_confined_mode() {
+        let ws = std::env::temp_dir().join(format!("agent-spill-ws-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&ws).unwrap();
+        let spill_dir = crate::storage::tool_outputs_dir();
+        std::fs::create_dir_all(&spill_dir).unwrap();
+        let spill_file = spill_dir.join(format!("test-spill-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&spill_file, "line1\nline2\nline3\n").unwrap();
+        let path_str = spill_file.to_string_lossy().to_string();
+
+        // confined (unconfined=false) 下：read_file / read_page 允许回读落盘文件
+        let resolved = resolve_readable_path(&ws, &path_str, false).expect("应允许只读回查落盘原文");
+        assert_eq!(resolved, spill_file.canonicalize().unwrap());
+
+        // confined 下：write_file 走的 resolve_in_workspace 仍必须拒绝
+        let write_err = resolve_in_workspace(&ws, &path_str, false, false)
+            .expect_err("写类工具绝不能修改 tool-outputs 目录");
+        assert!(write_err.contains("拒绝访问工作目录外"), "{write_err}");
+
+        let _ = std::fs::remove_file(&spill_file);
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }

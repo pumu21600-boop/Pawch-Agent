@@ -14,6 +14,8 @@
   export let browserReclaim = false;
   export let browserReclaimMinutes = 10;
   export let maxRetries = 5;
+  export let subagentMaxConcurrent = 10;
+  export let subagentTimeoutSecs = 0;
   export let onChange = () => {};
   export let onLanguage = () => {};
   export let onCompactEnabled = () => {};
@@ -23,6 +25,8 @@
   export let onBrowserReclaim = () => {};
   export let onBrowserReclaimMinutes = () => {};
   export let onMaxRetries = () => {};
+  export let onSubagentMaxConcurrent = () => {};
+  export let onSubagentTimeout = () => {};
 
   const LANGS = [
     { value: 'zh', label: '简体中文' },
@@ -172,6 +176,51 @@
     </section>
 
     <section class="g-sec">
+      <div class="g-sec-title">子代理</div>
+      <div class="g-box">
+        <div class="g-item">
+          <span class="g-label">运行数量上限</span>
+          <span class="g-threshold">
+            <input
+              type="number"
+              min="0"
+              max="20"
+              value={subagentMaxConcurrent}
+              title="最多同时运行的子代理数量（超出自动排队等待，0 表示禁止派发，默认 10，范围 0–20）"
+              on:change={(e) => {
+                const el = e.currentTarget;
+                onSubagentMaxConcurrent(el.value);
+                tick().then(() => { el.value = String(subagentMaxConcurrent); });
+              }}
+            />
+            <span class="pct">个</span>
+          </span>
+        </div>
+        <div class="g-item">
+          <div class="g-label-col">
+            <span class="g-label">运行超时时间</span>
+            <span class="g-sub-hint">0 即表示无超时限制</span>
+          </div>
+          <span class="g-threshold">
+            <input
+              type="number"
+              min="0"
+              max="86400"
+              value={subagentTimeoutSecs}
+              title="秒：单个子代理最长运行时间，0 表示无限制，范围 0–86400"
+              on:change={(e) => {
+                const el = e.currentTarget;
+                onSubagentTimeout(el.value);
+                tick().then(() => { el.value = String(subagentTimeoutSecs); });
+              }}
+            />
+            <span class="pct">秒</span>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section class="g-sec">
       <div class="g-sec-title">压缩</div>
       <div class="g-box">
         <div class="g-item">
@@ -248,6 +297,21 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .g-label-col {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+  }
+  .g-label-col .g-label {
+    flex: none;
+  }
+  .g-sub-hint {
+    font-size: 11px;
+    color: var(--g5);
+    line-height: 1.3;
   }
   .g-ctrl {
     flex: none;

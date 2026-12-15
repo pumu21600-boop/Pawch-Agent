@@ -611,6 +611,14 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_retries: Option<u32>,
 
+    /// 子代理同时派发数量上限（0–20；0=禁止派发；未设回落 config.toml [subagent] max_concurrent）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_max_concurrent: Option<usize>,
+
+    /// 单个子代理最长运行时间（秒，0–86400；0=不限时）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_timeout_secs: Option<u64>,
+
     // —— 历史迁移源（仅在反序列化旧版 settings.json 时读入，序列化时不写出） ——
     #[serde(default, skip_serializing)]
     pub keys: BTreeMap<String, String>,

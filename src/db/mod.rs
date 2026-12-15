@@ -6,8 +6,10 @@
 //!   1. `sessions_meta`：会话元数据索引（替代 `SessionManager::list()` 全盘遍历解析 JSON）。
 //!   2. `memory_lib_meta` / `memory_entries`：记忆库摘要与向量 BLOB 索引（替代整份 `library.json` 读写）。
 //!   3. `code_index`：工作区代码索引（`<workspace>/.agent/index.db`，含 `files` + FTS5 + `symbols`）。
+//!   4. `tasks` / `task_events`：统一任务账本与生命周期事件（主对话、子代理、定时任务）。
 
 pub mod code_index;
+pub mod tasks;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -169,6 +171,42 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
             fp         TEXT NOT NULL DEFAULT '',
             vec_blob   BLOB NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS tasks (
+            id               TEXT PRIMARY KEY,
+            parent_id        TEXT NULL,
+            session_id       TEXT NOT NULL,
+            child_session_id TEXT NOT NULL DEFAULT '',
+            kind             TEXT NOT NULL,
+            label            TEXT NOT NULL DEFAULT '',
+            model            TEXT NOT NULL DEFAULT '',
+            task_chars       INTEGER NOT NULL DEFAULT 0,
+            status           TEXT NOT NULL,
+            attempt          INTEGER NOT NULL DEFAULT 1,
+            tokens           INTEGER NOT NULL DEFAULT 0,
+            duration_ms      INTEGER NOT NULL DEFAULT 0,
+            started_at       INTEGER NOT NULL,
+            updated_at       INTEGER NOT NULL,
+            finished_at      INTEGER NULL,
+            error            TEXT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tasks_session
+            ON tasks(session_id, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_tasks_kind_started
+            ON tasks(kind, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_tasks_status
+            ON tasks(status);
+
+        CREATE TABLE IF NOT EXISTS task_events (
+            seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id      TEXT NOT NULL,
+            event_type   TEXT NOT NULL,
+            operation_id TEXT NULL,
+            payload      TEXT NOT NULL DEFAULT '{}',
+            created_at   INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_task_events_task_seq
+            ON task_events(task_id, seq);
         ",
     )
 }

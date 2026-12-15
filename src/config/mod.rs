@@ -277,11 +277,11 @@ pub struct SubagentConfig {
 }
 
 fn default_max_concurrent() -> usize {
-    3
+    10
 }
 
 fn default_per_parent() -> usize {
-    2
+    10
 }
 
 impl Default for SubagentConfig {

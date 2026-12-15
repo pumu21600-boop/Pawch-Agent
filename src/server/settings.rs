@@ -93,6 +93,10 @@ pub struct SettingsUpdate {
     /// 瞬态报错/限流/5xx 自动重试次数上限（0–20，缺省 5）
     #[serde(default)]
     pub max_retries: Option<u32>,
+    #[serde(default)]
+    pub subagent_max_concurrent: Option<usize>,
+    #[serde(default)]
+    pub subagent_timeout_secs: Option<u64>,
 }
 
 /// 供应商预设列表（数据驱动自 providers.json）。
@@ -190,6 +194,18 @@ pub(crate) fn apply_settings_update(s: &mut Settings, req: &SettingsUpdate) -> R
             return Err(format!("max_retries={v} 不在 0–20"));
         }
         s.max_retries = Some(v);
+    }
+    if let Some(v) = req.subagent_max_concurrent {
+        if v > 20 {
+            return Err(format!("subagent_max_concurrent={v} 不在 0–20"));
+        }
+        s.subagent_max_concurrent = Some(v);
+    }
+    if let Some(v) = req.subagent_timeout_secs {
+        if v > 86_400 {
+            return Err(format!("subagent_timeout_secs={v} 不在 0–86400"));
+        }
+        s.subagent_timeout_secs = Some(v);
     }
     let mut result = (false, "deepseek".to_string(), "deepseek-chat".to_string());
     if let Some(c) = s.active_mut() {
@@ -686,6 +702,8 @@ fn config_state_json(s: &Settings, global_budget: u64) -> Value {
         "browser_idle_reclaim": s.browser_idle_reclaim,
         "browser_idle_reclaim_minutes": s.browser_idle_reclaim_minutes,
         "max_retries": s.max_retries,
+        "subagent_max_concurrent": s.subagent_max_concurrent,
+        "subagent_timeout_secs": s.subagent_timeout_secs,
     })
 }
 

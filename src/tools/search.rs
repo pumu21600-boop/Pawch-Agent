@@ -23,7 +23,7 @@ pub(crate) fn search(ws: &Path, args: &str, max_chars: usize, unconfined: bool) 
         return Err("query 为空".to_string());
     }
     let sub = v.get("path").and_then(Value::as_str).unwrap_or(".");
-    let target = resolve_in_workspace(ws, sub, true, unconfined)?;
+    let target = resolve_readable_path(ws, sub, unconfined)?;
     // path 指到文件时别报错（模型经常把文件当目录传）——直接对该文件内容搜索
     if target.is_file() {
         let output = if rg_available() {

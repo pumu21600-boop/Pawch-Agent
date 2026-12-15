@@ -22,7 +22,7 @@ fn read_text_err(full: &std::path::Path, e: std::io::Error) -> String {
 
 pub(crate) fn read_file(ws: &Path, args: &str, max_chars: usize, unconfined: bool) -> Result<String, String> {    let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
     let rel = v.get("path").and_then(Value::as_str).ok_or("缺少 path 参数")?;
-    let full = resolve_in_workspace(ws, rel, true, unconfined)?;
+    let full = resolve_readable_path(ws, rel, unconfined)?;
     let meta = full.metadata().map_err(|e| format!("读取失败: {e}"))?;
     if meta.is_dir() {
         return Err("目标是目录，不是文件".to_string());
@@ -36,7 +36,8 @@ pub(crate) fn read_file(ws: &Path, args: &str, max_chars: usize, unconfined: boo
         ));
     }
     let text = std::fs::read_to_string(&full).map_err(|e| read_text_err(&full, e))?;
-    Ok(cap(&text, max_chars))
+    // read_file 读的本来就是磁盘上已有的文件，无需再复制一份到 tool-outputs/
+    Ok(crate::context::compress(&text, max_chars))
 }
 
 /// 分页读取大文件：按行分页，页码越界自动钳到最后/第一页。
@@ -77,7 +78,7 @@ pub(crate) fn read_page(ws: &Path, args: &str, max_chars: usize, unconfined: boo
         return Err("page 从 1 开始".to_string());
     }
     let page_size = v.get("page_size").and_then(Value::as_u64).unwrap_or(200).clamp(10, 1000) as usize;
-    let full = resolve_in_workspace(ws, rel, true, unconfined)?;
+    let full = resolve_readable_path(ws, rel, unconfined)?;
     if full.metadata().map_err(|e| format!("读取失败: {e}"))?.is_dir() {
         return Err("目标是目录，不是文件".to_string());
     }
@@ -147,7 +148,7 @@ pub(crate) fn read_page(ws: &Path, args: &str, max_chars: usize, unconfined: boo
         end,
         body
     );
-    Ok(cap(&out, max_chars))
+    Ok(crate::context::compress(&out, max_chars))
 }
 
 /// 文件类工具的统一体积上限：`write_file` 的 content、`edit_file` 的目标文件与编辑结果

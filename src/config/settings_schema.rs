@@ -431,6 +431,24 @@ pub const SCHEMA: &[SchemaEntry] = &[
         risk: "normal",
         desc: "瞬态报错/429/5xx 自动重试次数（0–20，0 表示不重试）",
     },
+    SchemaEntry {
+        path: "subagent_max_concurrent",
+        label: "运行数量上限",
+        ty: "integer",
+        enum_values: &[],
+        default: Some("10"),
+        risk: "normal",
+        desc: "最多同时运行的子代理数量（0–20，默认 10，超出自动排队等待事件唤醒，0 表示禁止派发）",
+    },
+    SchemaEntry {
+        path: "subagent_timeout_secs",
+        label: "运行超时时间",
+        ty: "integer",
+        enum_values: &[],
+        default: Some("0"),
+        risk: "normal",
+        desc: "单个子代理最长运行秒数（0–86400，0 表示不限时）",
+    },
     // —— android.* 点号子路径（安卓模拟器；SDK 路径必须工作区之外）——
     SchemaEntry {
         path: "android.sdk_path",
@@ -710,6 +728,26 @@ pub(crate) fn apply_entry_value(s: &mut Settings, path: &str, v: &Value) -> Resu
             }
             s.max_retries = Some(n as u32);
             Ok("max_retries".into())
+        }
+        "subagent_max_concurrent" => {
+            let Some(n) = v.as_u64() else {
+                return Err("subagent_max_concurrent 需要整数（0–20）".into());
+            };
+            if n > 20 {
+                return Err(format!("subagent_max_concurrent={n} 不在 0–20"));
+            }
+            s.subagent_max_concurrent = Some(n as usize);
+            Ok("subagent_max_concurrent".into())
+        }
+        "subagent_timeout_secs" => {
+            let Some(n) = v.as_u64() else {
+                return Err("subagent_timeout_secs 需要整数秒（0–86400）".into());
+            };
+            if n > 86_400 {
+                return Err(format!("subagent_timeout_secs={n} 不在 0–86400"));
+            }
+            s.subagent_timeout_secs = Some(n);
+            Ok("subagent_timeout_secs".into())
         }
         p if p.starts_with("roles.") => {
             let key = &p["roles.".len()..];

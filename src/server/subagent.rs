@@ -37,10 +37,16 @@ fn tokens_slot() -> &'static Mutex<HashMap<String, u64>> {
 }
 
 /// 排队中的派发 → 已收到停止请求。排队循环还没进 running_slot，取消按钮/tool
-/// 先打标记，循环下一拍看到就退出（否则排队条目要等它真正开始才能停）。
+/// 先打标记，事件唤醒后立刻退出。
 fn stop_slot() -> &'static Mutex<HashSet<String>> {
     static STOP: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     STOP.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// 排队事件唤醒器：有子代理结束或被取消时立刻唤醒所有等待槽位的派发。
+fn queue_notify() -> &'static tokio::sync::Notify {
+    static N: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    N.get_or_init(tokio::sync::Notify::new)
 }
 
 /// 派发历史（UI「子代理」面板的数据源；有界环形，新→旧）。
@@ -85,13 +91,113 @@ fn ui_push(v: Value) {
 }
 
 /// 近期派发历史（新→旧；UI 面板拉全量自己按 parent 过滤）。
+/// 优先从 `<log_dir>/pawch.db` 任务账本读取（重启后仍可回看历史）；单测未注册 log_dir 时回落内存环形缓冲。
 pub(crate) fn recent_dispatches() -> Vec<SubagentRecord> {
+    if let Some(dir) = crate::db::tasks::installed_log_dir()
+        && let Ok(rows) = crate::db::tasks::list_tasks_at(
+            dir,
+            None,
+            Some(crate::db::tasks::TaskKind::Subagent),
+            HISTORY_CAP,
+        )
+    {
+        return rows.into_iter().map(task_to_subagent_record).collect();
+    }
     history_slot()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .cloned()
         .collect()
+}
+
+fn task_to_subagent_record(t: crate::db::tasks::TaskRecord) -> SubagentRecord {
+    use crate::db::tasks::TaskStatus;
+    let status = match t.status {
+        TaskStatus::Queued => "queued",
+        TaskStatus::Running | TaskStatus::WaitingUser => "running",
+        TaskStatus::Completed => "done",
+        TaskStatus::Cancelled => "cancelled",
+        TaskStatus::Failed => {
+            if t.error.as_deref() == Some("timeout") {
+                "timeout"
+            } else {
+                "error"
+            }
+        }
+        TaskStatus::Incomplete => "error",
+    };
+    SubagentRecord {
+        dispatch: t.id,
+        parent: t.session_id,
+        child: t.child_session_id,
+        label: t.label,
+        model: t.model,
+        task_chars: t.task_chars,
+        status: status.into(),
+        tokens: t.tokens,
+        duration_ms: t.duration_ms as u128,
+        started_at: t.started_at,
+        finished_at: t.finished_at,
+    }
+}
+
+fn sync_subagent_create(rec: &SubagentRecord) {
+    use crate::db::tasks::{NewTask, TaskKind, TaskStatus};
+    crate::db::tasks::create_task(&NewTask {
+        id: rec.dispatch.clone(),
+        parent_id: Some(rec.parent.clone()),
+        session_id: rec.parent.clone(),
+        child_session_id: rec.child.clone(),
+        kind: TaskKind::Subagent,
+        label: rec.label.clone(),
+        model: rec.model.clone(),
+        task_chars: rec.task_chars,
+        status: TaskStatus::Queued,
+    });
+}
+
+fn sync_subagent_update(rec: &SubagentRecord) {
+    use crate::db::tasks::TaskStatus;
+    let (next, err) = match rec.status.as_str() {
+        "queued" => (TaskStatus::Queued, None),
+        "running" => (TaskStatus::Running, None),
+        "done" => (TaskStatus::Completed, None),
+        "cancelled" => (TaskStatus::Cancelled, None),
+        "timeout" => (TaskStatus::Failed, Some("timeout")),
+        other => (TaskStatus::Failed, Some(other)),
+    };
+    let child = if rec.child.is_empty() {
+        None
+    } else {
+        Some(rec.child.as_str())
+    };
+    let model = if rec.model.is_empty() {
+        None
+    } else {
+        Some(rec.model.as_str())
+    };
+    let tokens = if next.is_terminal() {
+        Some(rec.tokens)
+    } else {
+        None
+    };
+    let dur = if next.is_terminal() {
+        Some(rec.duration_ms.min(u64::MAX as u128) as u64)
+    } else {
+        None
+    };
+    crate::db::tasks::transition_task(
+        &rec.dispatch,
+        next,
+        &crate::db::tasks::TaskPatch {
+            child_session_id: child,
+            model,
+            tokens,
+            duration_ms: dur,
+            error: err,
+        },
+    );
 }
 
 /// 按 dispatch id 取消一个活跃子代理（UI「取消」按钮 / `subagent_stop` 工具）。
@@ -105,17 +211,23 @@ pub(crate) fn cancel_dispatch(dispatch_id: &str) -> bool {
         let mut running = running_slot().lock().unwrap_or_else(|e| e.into_inner());
         let removed = running.remove(dispatch_id);
         // 同步历史状态：排队/执行中的记录翻成 cancelled
+        let mut updated_snap: Option<SubagentRecord> = None;
         if removed.is_some() {
             let mut hist = history_slot().lock().unwrap_or_else(|e| e.into_inner());
             if let Some(rec) = hist.iter_mut().find(|r| r.dispatch == dispatch_id) {
                 rec.status = "cancelled".into();
                 rec.finished_at = Some(now_ms());
+                updated_snap = Some(rec.clone());
             }
         }
-        removed
+        (removed, updated_snap)
     };
-    if let Some(d) = hit {
+    if let Some(snap) = hit.1 {
+        sync_subagent_update(&snap);
+    }
+    if let Some(d) = hit.0 {
         d.registry.cancel(&d.child);
+        queue_notify().notify_waiters();
         ui_push(json!({
             "kind": "subagent.cancelled",
             "dispatch": dispatch_id,
@@ -135,6 +247,7 @@ pub(crate) fn cancel_dispatch(dispatch_id: &str) -> bool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(dispatch_id.to_string());
+        queue_notify().notify_waiters();
         return true;
     }
     false
@@ -331,6 +444,7 @@ pub fn cancel_children(parent: &str) -> usize {
         n += 1;
     }
     if n > 0 {
+        queue_notify().notify_waiters();
         // try_event：单测会直跑这条路径，logger 未初始化时不该 panic（生产环境必已初始化）
         observability::try_event(
             EventType::State,
@@ -358,8 +472,9 @@ fn add_tokens(parent: &str, n: u64) {
     *t.entry(parent.to_string()).or_insert(0) += n;
 }
 
-/// 历史入队（新→旧，超容 pop_back）。
+/// 历史入队（新→旧，超容 pop_back），并同步落盘到 pawch.db 任务账本。
 fn history_push(rec: SubagentRecord) {
+    sync_subagent_create(&rec);
     let mut h = history_slot().lock().unwrap_or_else(|e| e.into_inner());
     h.push_front(rec);
     while h.len() > HISTORY_CAP {
@@ -367,11 +482,19 @@ fn history_push(rec: SubagentRecord) {
     }
 }
 
-/// 按 dispatch id 更新历史记录（queued→running→终态 全生命周期同一段）。
+/// 按 dispatch id 更新历史记录（queued→running→终态 全生命周期同一段），并同步更新 pawch.db。
 fn history_update(dispatch: &str, f: impl FnOnce(&mut SubagentRecord)) {
-    let mut h = history_slot().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(rec) = h.iter_mut().find(|r| r.dispatch == dispatch) {
-        f(rec);
+    let snap = {
+        let mut h = history_slot().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rec) = h.iter_mut().find(|r| r.dispatch == dispatch) {
+            f(rec);
+            Some(rec.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(rec) = snap {
+        sync_subagent_update(&rec);
     }
 }
 
@@ -478,8 +601,17 @@ impl SubagentDispatcher {
             );
             return "派发失败：子代理不能再派子代理（v1 不支持嵌套）。请把任务合并成一个子代理，或自己直接做。".to_string();
         }
-        if self.limits.max_concurrent == 0 {
-            return "派发失败：子代理并行未启用（config.toml [subagent] max_concurrent = 0）。".to_string();
+        let (eff_max_concurrent, eff_per_parent, default_timeout_secs) = {
+            let s = self.state.settings.read().unwrap_or_else(|e| e.into_inner());
+            let (mc, pp) = match s.subagent_max_concurrent {
+                Some(n) => (n, n),
+                None => (self.limits.max_concurrent, self.limits.per_parent.max(1)),
+            };
+            let to = s.subagent_timeout_secs.unwrap_or(0);
+            (mc, pp, to)
+        };
+        if eff_max_concurrent == 0 {
+            return "派发失败：子代理派发已禁用（可在「设置 → 通用 → 子代理」调整派发数量上限）。".to_string();
         }
         // 派发模型模式：显式 model 参数永远优先；parent=跟随父对话，custom=专用配置
         // （旧设置里可能残留的 ask 档已下线，按 parent 走）。
@@ -505,9 +637,7 @@ impl SubagentDispatcher {
             args.label.trim().to_string()
         };
         let task_preview = task.chars().take(80).collect::<String>();
-        // 并发度：全局上限 + 单父任务上限，满员等待（轮询式 FIFO 近似，200ms 粒度）。
-        // 等待期间父任务被取消 / 收到 subagent_stop → 直接返回，不派发。
-        // 记录先落 queued（停止工具在排队阶段也能按 id/label 找到它）。
+        // 派发数量不限制：超出「运行数量上限」的子代理进入 queued，等待事件唤醒立即补位。
         history_push(SubagentRecord {
             dispatch: dispatch_id.clone(),
             parent: parent.to_string(),
@@ -521,8 +651,13 @@ impl SubagentDispatcher {
             started_at: now_ms(),
             finished_at: None,
         });
+        let child = self.state.session.new_id();
         let mut queued_pushed = false;
         loop {
+            let notified = queue_notify().notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
             if stop_slot()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -535,9 +670,27 @@ impl SubagentDispatcher {
                 mark_dispatch_cancelled(&dispatch_id, parent, "");
                 return "派发失败：父任务已取消，未派发。".to_string();
             }
-            if running_total() < self.limits.max_concurrent
-                && running_for(parent) < self.limits.per_parent.max(1)
-            {
+            // 原子校验并发上限并占坑，避免多个等待者同时唤醒后超发
+            let acquired = {
+                let mut running = running_slot().lock().unwrap_or_else(|e| e.into_inner());
+                let cur_total = running.len();
+                let cur_parent = running.values().filter(|d| d.parent == parent).count();
+                if cur_total < eff_max_concurrent && cur_parent < eff_per_parent.max(1) {
+                    running.insert(
+                        dispatch_id.clone(),
+                        Dispatch {
+                            parent: parent.to_string(),
+                            child: child.clone(),
+                            label: label.clone(),
+                            registry: self.state.cancel.clone(),
+                        },
+                    );
+                    true
+                } else {
+                    false
+                }
+            };
+            if acquired {
                 break;
             }
             if !queued_pushed {
@@ -554,36 +707,18 @@ impl SubagentDispatcher {
                 EventType::State,
                 json!({ "kind": "subagent.queued", "parent": parent, "running": running_total(), "per_parent": running_for(parent) }),
             );
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            tokio::select! {
+                () = &mut notified => {}
+                () = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+            }
         }
-        // 刚从排队循环出来、还没注册 running：这一拍收到停止也要拦住
-        if stop_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&dispatch_id)
-        {
-            mark_dispatch_cancelled(&dispatch_id, parent, "");
-            return "派发已取消：收到停止请求（尚未开始执行）。".to_string();
-        }
-
-        // 子会话：独立会话文件（工作区继承——全局 workspace_root 本来就是共享的）
-        let child = self.state.session.new_id();
         // 先算深度再上锁：depth_of 自己也要锁 depth_slot，持锁调用会自锁死（std Mutex 不可重入）
         let child_depth = depth_of(parent) + 1;
         depth_slot()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(child.clone(), child_depth);
-        running_slot().lock().unwrap_or_else(|e| e.into_inner()).insert(
-            dispatch_id.clone(),
-            Dispatch {
-                parent: parent.to_string(),
-                child: child.clone(),
-                label: label.clone(),
-                registry: self.state.cancel.clone(),
-            },
-        );
-        // 注册 running 的同一瞬收到 stop（检查与 insert 之间的窗口）：立即撤销
+        // 占坑瞬间收到 stop：立即撤销并唤醒下一位
         if stop_slot()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -597,6 +732,7 @@ impl SubagentDispatcher {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&child);
+            queue_notify().notify_waiters();
             mark_dispatch_cancelled(&dispatch_id, parent, &child);
             return "派发已取消：收到停止请求（尚未开始执行）。".to_string();
         }
@@ -664,6 +800,8 @@ impl SubagentDispatcher {
             EventType::State,
             json!({
                 "kind": "subagent.spawned",
+                "task_id": dispatch_id,
+                "span_id": dispatch_id,
                 "parent": parent,
                 "child": child,
                 "model": model,
@@ -691,6 +829,13 @@ impl SubagentDispatcher {
             .or_else(|| self.state.approval_mode.read().ok().map(|m| m.clone()))
             .unwrap_or_default();
 
+        // 生效超时：模型未指定时取「设置 → 通用 → 子代理超时时间」；
+        // 若用户设了正数上限且模型传了更大值，不突破用户上限。
+        let effective_timeout = match (args.timeout_secs, default_timeout_secs) {
+            (0, d) => d,
+            (a, 0) => a,
+            (a, d) => a.min(d),
+        };
         let result = crate::server::run_headless_inner(
             self.state.clone(),
             crate::server::HeadlessRequest {
@@ -702,7 +847,7 @@ impl SubagentDispatcher {
                 approval_mode: child_mode,
                 plan_mode: false,
                 on_approval: "deny".to_string(),
-                timeout_secs: args.timeout_secs,
+                timeout_secs: effective_timeout,
                 budget_tokens: 0,
                 config_id: String::new(),
                 purpose: "subagent".into(),
@@ -712,11 +857,12 @@ impl SubagentDispatcher {
         )
         .await;
 
-        // 收尾：注销派发 + 成本并入父任务 + 历史终结态 + UI/审计事件
+        // 收尾：注销派发 + 立刻唤醒等待中的下一个子代理 + 成本并入父任务 + 历史终结态 + UI/审计事件
         running_slot()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&dispatch_id);
+        queue_notify().notify_waiters();
         // 迟到的停止标记不能留到下一个派发（清掉即可；已经跑完的不追认）
         stop_slot()
             .lock()
@@ -747,6 +893,8 @@ impl SubagentDispatcher {
             EventType::State,
             json!({
                 "kind": "subagent.done",
+                "task_id": dispatch_id,
+                "span_id": dispatch_id,
                 "parent": parent,
                 "child": child,
                 "status": status_kind,
@@ -777,9 +925,84 @@ pub(super) async fn list_subagents() -> Json<Value> {
     Json(json!({ "dispatches": recent_dispatches() }))
 }
 
+#[derive(Deserialize, Default)]
+pub(super) struct TasksQuery {
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// GET /api/tasks — 查询持久化任务账本（可按 session_id / kind 过滤）。
+pub(super) async fn list_tasks(
+    State(state): State<AppState>,
+    Query(q): Query<TasksQuery>,
+) -> Json<Value> {
+    let sid = q.session_id.trim();
+    let sid = if sid.is_empty() { None } else { Some(sid) };
+    let kind = match q.kind.trim() {
+        "turn" => Some(crate::db::tasks::TaskKind::Turn),
+        "subagent" => Some(crate::db::tasks::TaskKind::Subagent),
+        "schedule" => Some(crate::db::tasks::TaskKind::Schedule),
+        _ => None,
+    };
+    let limit = q.limit.unwrap_or(100);
+    let tasks = crate::db::tasks::list_tasks_at(&state.log_dir, sid, kind, limit).unwrap_or_default();
+    Json(json!({ "tasks": tasks }))
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct TaskEventsQuery {
+    #[serde(default)]
+    id: String,
+}
+
+/// GET /api/tasks/events?id=<task_id> — 查询单条任务的详情、生命周期事件与未确认副作用清单。
+pub(super) async fn task_events(
+    State(state): State<AppState>,
+    Query(q): Query<TaskEventsQuery>,
+) -> Json<Value> {
+    let id = q.id.trim();
+    if id.is_empty() {
+        return Json(json!({ "task": null, "events": [], "unconfirmed_tools": [] }));
+    }
+    let task = crate::db::tasks::get_task_at(&state.log_dir, id).ok().flatten();
+    let events = crate::db::tasks::list_events_at(&state.log_dir, id).unwrap_or_default();
+    let unconfirmed = crate::db::tasks::unconfirmed_tool_calls_at(&state.log_dir, id).unwrap_or_default();
+    Json(json!({
+        "task": task,
+        "events": events,
+        "unconfirmed_tools": unconfirmed,
+    }))
+}
+
 #[derive(Deserialize)]
 pub(super) struct CancelSubagentReq {
     dispatch: String,
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct TaskTreeQuery {
+    #[serde(default)]
+    session: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// GET /api/tasks/tree?session=<sid>&limit=10 — 按会话返回任务调用树（主任务 → 工具 + 子代理子树）。
+pub(super) async fn task_tree(
+    State(state): State<AppState>,
+    Query(q): Query<TaskTreeQuery>,
+) -> Json<Value> {
+    let sid = q.session.trim();
+    if sid.is_empty() {
+        return Json(json!({ "trees": [] }));
+    }
+    let limit = q.limit.unwrap_or(10).clamp(1, 50);
+    let trees = crate::db::tasks::list_task_tree_at(&state.log_dir, sid, limit).unwrap_or_default();
+    Json(json!({ "trees": trees }))
 }
 
 /// POST /api/subagents/cancel — 取消一个活跃子代理（UI「取消」按钮；

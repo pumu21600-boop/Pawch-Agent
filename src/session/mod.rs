@@ -1132,8 +1132,8 @@ impl SessionManager {
     }
 
     /// 分叉会话：复制消息/摘要/工作区为新会话，标题加「（分叉）」。
-    /// `user_index = Some(n)` 时只复制到第 n 条用户消息（含）为止——消息操作条上的
-    /// 「从这条消息分叉」；None = 复制整条会话（侧栏旧行为/agent 工具仍可用）。
+    /// `user_index = Some(n)` 时复制到第 n 条用户消息及其完整模型回答（到下一条用户消息之前，
+    /// 含工具调用与回执）为止——消息操作条上的「从这条消息分叉」；None = 复制整条会话。
     /// 附件跟着消息 JSON 原样复制（path 是工作区相对路径，同一工作区可直接读回）。
     /// 返回新会话 id；分叉不带走置顶/归档状态。
     pub fn fork(&self, id: &str, user_index: Option<usize>) -> anyhow::Result<String> {
@@ -1145,19 +1145,25 @@ impl SessionManager {
         let mut compact = f.compact.clone();
         if let Some(ui) = user_index {
             let mut seen = 0usize;
-            let mut end = None;
+            let mut found = false;
+            let mut end = messages.len();
             for (i, m) in messages.iter().enumerate() {
                 if m.get("role").and_then(Value::as_str) == Some("user") {
-                    if seen == ui {
-                        end = Some(i + 1);
+                    if !found {
+                        if seen == ui {
+                            found = true;
+                        } else {
+                            seen += 1;
+                        }
+                    } else {
+                        end = i;
                         break;
                     }
-                    seen += 1;
                 }
             }
-            let Some(end) = end else {
+            if !found {
                 anyhow::bail!("找不到第 {ui} 条用户消息");
-            };
+            }
             messages.truncate(end);
             // 摘要/压缩记录只在这段前缀完整覆盖压缩边界时保留；否则摘要会把
             // 分叉点之后的历史也带进来（跨任务延续的 summary 必须清掉）。
@@ -1910,8 +1916,8 @@ mod tests {
 
     #[test]
     fn fork_at_user_message_keeps_prefix_and_attachments() {
-        // 消息操作条的「从这条消息分叉」：复制到该条用户消息（含），附件元数据
-        // 原样跟着走，原会话不动；越界索引报错。
+        // 消息操作条的「从这条消息分叉」：复制到该条用户消息及其完整模型回答（到下一条用户消息之前），
+        // 附件元数据原样跟着走，原会话不动；越界索引报错。
         let (_d, m) = mgr("fork_at");
         let a = m.new_id();
         let msgs = vec![
@@ -1922,14 +1928,20 @@ mod tests {
                 "attachments":[{"name":"x.png","mime":"image/png","size":3,"path":".attachments/x.png"}]
             }),
             json!({"id":"a2","role":"assistant","content":"第二答"}),
+            json!({"id":"u3","role":"user","content":"第三问"}),
+            json!({"id":"a3","role":"assistant","content":"第三答"}),
         ];
         m.save(&a, &msgs, None).unwrap();
         let forked = m.fork(&a, Some(1)).unwrap();
         let ff = m.get(&forked).unwrap();
-        assert_eq!(ff.messages.len(), 3, "只复制到第二条用户消息（含），不带它的回答");
+        assert_eq!(ff.messages.len(), 4, "应包含第二条用户消息及其模型回答，不含第三轮");
         assert_eq!(ff.messages[2]["content"], "第二问");
         assert_eq!(ff.messages[2]["attachments"][0]["path"], ".attachments/x.png");
-        assert_eq!(m.get(&a).unwrap().messages.len(), 4, "原会话不动");
+        assert_eq!(ff.messages[3]["content"], "第二答");
+        // 分叉最后一轮：一直保留到末尾
+        let forked_last = m.fork(&a, Some(2)).unwrap();
+        assert_eq!(m.get(&forked_last).unwrap().messages.len(), 6);
+        assert_eq!(m.get(&a).unwrap().messages.len(), 6, "原会话不动");
         assert!(m.fork(&a, Some(9)).is_err(), "越界 user_index 要报错");
     }
 
