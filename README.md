@@ -12,12 +12,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078d6?style=flat-square&logo=windows11)](https://github.com/pumu21600-boop/Pawch-Agent/releases)
 [![Backend](https://img.shields.io/badge/Backend-Rust%20%2B%20axum-dea584?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Frontend](https://img.shields.io/badge/Frontend-Svelte%20%2B%20Tauri-ff3e00?style=flat-square&logo=svelte)](https://tauri.app/)
-<div align="center">
-
-### 🌐 [official website ](https://pawchagent.top)
-
-</div>
-
+[![Website](https://img.shields.io/badge/Website-pawchagent.top-0078d6?style=flat-square&logo=googlechrome&logoColor=white)](https://pawchagent.top)
 [下载安装包](https://github.com/pumu21600-boop/Pawch-Agent/releases) · [快速开始](#快速开始) · [核心能力](#核心能力) · [扩展生态](#扩展生态) · [安全模型](#安全模型)
 
 </div>
