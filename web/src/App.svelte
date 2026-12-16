@@ -11,6 +11,7 @@
   import { createMicroEngine } from './lib/micro/microEngine.js';
   import { createHostBridge, extTip, sandboxProbeTip } from './lib/plugins/hostBridge.js';
   import { createWebBrowserController, resolveWebModeFrom, clampWebViewport, webViewportKeyOf } from './lib/panel/webBrowserController.js';
+  import { touchMapKey, pruneSessionMsgs, prunePreviewCache } from './lib/session/memoryCache.js';
   import {
     LIVE_SID_KEY,
     COMPOSER_KEY,
@@ -378,7 +379,13 @@
   }
   function setMsgs(key, arr) {
     const clean = dedupeMsgs(arr);
-    sessionMsgs = { ...sessionMsgs, [key]: clean };
+    const protectedKeys = [
+      '@new',
+      curKey(),
+      ...Object.keys(streams || {}),
+      ...Object.keys(outbox || {}).filter((k) => (outbox[k] || []).length > 0),
+    ];
+    sessionMsgs = pruneSessionMsgs(touchMapKey(sessionMsgs, key, clean), protectedKeys);
     if (key === curKey()) messages = clean;
   }
   // 同一 id 出现两行会让键控列表（消息分块 key=块首 id、块内 each key=m.id）在下一轮
@@ -3934,7 +3941,9 @@
   // —— 文件预览标签：文本可编辑保存；文档类（docx/xlsx/pptx/pdf）只做排版预览 ——
   // 预览形态判定（extOf/previewKind/previewTruncated）已迁 lib/panel/preview.js（2026-11-14 阶段 A-2）
   function rpSet(path, patch) {
-    rpPreviewCache = { ...rpPreviewCache, [path]: { ...(rpPreviewCache[path] || {}), ...patch } };
+    const merged = { ...(rpPreviewCache[path] || {}), ...patch };
+    const openPaths = (rpTabs || []).filter((t) => t && t.kind === 'file').map((t) => t.path);
+    rpPreviewCache = prunePreviewCache(touchMapKey(rpPreviewCache, path, merged), openPaths);
   }
   async function loadPreview(path, force) {
     const kind = previewKind(path);

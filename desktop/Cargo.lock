@@ -2481,6 +2481,8 @@ dependencies = [
  "tauri-build",
  "tauri-runtime",
  "toml_edit 0.22.27",
+ "webview2-com",
+ "windows",
  "windows-sys 0.52.0",
 ]
 

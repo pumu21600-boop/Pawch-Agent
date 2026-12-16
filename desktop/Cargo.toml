@@ -20,6 +20,9 @@ log = { version = "0.4", features = ["std"] }
 rfd = "0.15"
 # 写 config.toml 的 [paths] data_dir 时保留注释与其余内容
 toml_edit = "0.22"
+# WebView2 后台降内存（托盘/隐藏时切换 MemoryUsageTargetLevel=LOW，复用 Cargo.lock 已有版本）
+webview2-com = "0.38"
+windows = { version = "0.61", features = ["Win32_Foundation"] }
 # 壳里打开资源管理器后把新窗口顶到前台（只有前台进程有 SetForegroundWindow 权限）
 windows-sys = { version = "0.52", features = [
   "Win32_Foundation",

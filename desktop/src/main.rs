@@ -634,9 +634,37 @@ fn schedule_orphan_cleanup(app: &tauri::AppHandle) {
     });
 }
 
+/// 后台/隐藏时切换主 WebView2 内存目标级别：LOW 触发 V8 堆与图片/合成缓存回收，
+/// 恢复可见时切回 NORMAL，不销毁页面状态也不影响内置浏览器标签页。
+fn set_main_webview_low_memory(app: &tauri::AppHandle, low: bool) {
+    let app_h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(w) = app_h.get_webview_window("main") else { return };
+        let _ = w.with_webview(move |wv| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use windows::core::Interface;
+            unsafe {
+                let ctrl = wv.controller();
+                let Ok(core) = ctrl.CoreWebView2() else { return };
+                let Ok(core19) = core.cast::<ICoreWebView2_19>() else { return };
+                let level = if low {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                };
+                let _ = core19.SetMemoryUsageTargetLevel(level);
+            }
+        });
+    });
+}
+
 /// 显示并聚焦主窗口（托盘左键/菜单「打开主窗口」与「第二个壳敲守卫端口」共用）。
 fn show_main_window() {
     let Some(app) = APP_HANDLE.get() else { return };
+    set_main_webview_low_memory(app, false);
     match app.get_webview_window("main") {
         Some(w) => {
             let _ = w.show();
@@ -1473,14 +1501,29 @@ fn main() {
                     let vis_app = app.handle().clone();
                     std::thread::spawn(move || {
                         let mut last: Option<bool> = None;
+                        let mut hidden_since: Option<std::time::Instant> = None;
+                        let mut low_mem = false;
                         loop {
                             let visible = main_window_on_screen(main);
                             if last != Some(visible) {
                                 last = Some(visible);
                                 notify_focus(visible);
                                 if visible {
+                                    hidden_since = None;
+                                    if low_mem {
+                                        low_mem = false;
+                                        set_main_webview_low_memory(&vis_app, false);
+                                    }
                                     schedule_orphan_cleanup(&vis_app);
+                                } else {
+                                    hidden_since = Some(std::time::Instant::now());
                                 }
+                            } else if !visible
+                                && !low_mem
+                                && hidden_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
+                            {
+                                low_mem = true;
+                                set_main_webview_low_memory(&vis_app, true);
                             }
                             thread::sleep(Duration::from_millis(500));
                         }
