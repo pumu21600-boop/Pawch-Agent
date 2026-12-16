@@ -60,7 +60,14 @@ fn read_port_file(data_dir: &Path, filename: &str) -> Option<u16> {
 
 fn write_port_file(data_dir: &Path, filename: &str, port: u16) {
     let _ = std::fs::create_dir_all(data_dir);
-    let _ = std::fs::write(data_dir.join(filename), format!("{port}\n"));
+    let path = data_dir.join(filename);
+    let tmp = data_dir.join(format!("{filename}.tmp.{}", std::process::id()));
+    if std::fs::write(&tmp, format!("{port}\n")).is_ok()
+        && std::fs::rename(&tmp, &path).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::write(&path, format!("{port}\n"));
+    }
 }
 
 /// 优先选用 `preferred` 端口；若已被占用则让 OS 分配空闲端口。

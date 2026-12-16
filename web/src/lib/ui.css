@@ -875,6 +875,54 @@ button:is(
   gap: 10px;
   flex-shrink: 0;
 }
+/* 弹窗右上角关闭：保留 1.5px 描边，只把「关闭」文字换成叉号 */
+.modal-x {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  line-height: 0;
+}
+.modal-x svg {
+  width: 14px;
+  height: 14px;
+}
+/* 弹窗顶部页签（@ 弹窗 / StatsModal 等）：无大框无背景，选中变蓝 + 底部平滑平移蓝标 */
+.ctx-tabs {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 6px;
+  margin-bottom: 0;
+}
+.ctx-tab {
+  border: 0;
+  background: transparent;
+  color: var(--g5);
+  border-radius: 6px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+.ctx-tab:hover {
+  color: var(--g7);
+}
+.ctx-tab.active {
+  background: transparent;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+[data-theme='dark'] .ctx-tab.active {
+  color: #8cb6ff;
+}
+.menu-empty {
+  color: var(--g5);
+  font-size: 12px;
+  padding: 8px 10px;
+}
 .modal-head .hint {
   flex: 1;
   text-align: right;

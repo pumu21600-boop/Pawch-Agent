@@ -82,6 +82,46 @@ function normalizeServer(name, raw, existingSet) {
  * 3) { "<name>": { "command": ... } }
  * 4) { "name": "<name>", "command": ... } 或 [ { "name": ... } ]
  */
+// 轻量剥离 JSONC 注释（双斜杠行注释与块注释）及尾逗号，不破坏字符串字面量内部内容。
+function stripJsonc(input) {
+  let out = '';
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    const next = input[i + 1];
+    if (inStr) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < input.length && input[i] !== '\n') i++;
+      if (i < input.length) out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
 export function parseMcpImportJson(text, existingNames = []) {
   const trimmed = String(text || '').trim();
   if (!trimmed) {
@@ -89,7 +129,7 @@ export function parseMcpImportJson(text, existingNames = []) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(stripJsonc(trimmed));
   } catch (e) {
     return { servers: [], errors: [`JSON 格式有误：${e.message}`], empty: false };
   }
@@ -114,7 +154,10 @@ export function parseMcpImportJson(text, existingNames = []) {
     }
   } else if (
     typeof parsed.name === 'string' &&
-    (typeof parsed.command === 'string' || typeof parsed.url === 'string' || typeof parsed.serverUrl === 'string')
+    (typeof parsed.command === 'string' ||
+      typeof parsed.url === 'string' ||
+      typeof parsed.serverUrl === 'string' ||
+      typeof parsed.httpUrl === 'string')
   ) {
     entries.push([parsed.name, parsed]);
   } else {

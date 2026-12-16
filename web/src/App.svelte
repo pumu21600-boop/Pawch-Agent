@@ -1,10 +1,34 @@
 <script>
   import { onMount, afterUpdate, onDestroy, tick } from 'svelte';
   import { glideIndicator } from './lib/glide.js';
+  import './lib/chatview/chat.css';
+  import './lib/composer/composer.css';
   import Galaxy from './Galaxy.svelte';
   // Office 预览（2026-12-05 对齐 ZCode）：docx-preview / pptx-renderer / SheetJS canvas，
   // 全部在 PreviewPane 里按文件类型动态 import；首包不带这些大依赖。
   import ImagePreview from './lib/ImagePreview.svelte';
+  import MicroTweakOverlay from './lib/micro/MicroTweakOverlay.svelte';
+  import { createMicroEngine } from './lib/micro/microEngine.js';
+  import { createHostBridge, extTip, sandboxProbeTip } from './lib/plugins/hostBridge.js';
+  import { createWebBrowserController, resolveWebModeFrom, clampWebViewport, webViewportKeyOf } from './lib/panel/webBrowserController.js';
+  import {
+    LIVE_SID_KEY,
+    COMPOSER_KEY,
+    FILE_DRAFT_KEY,
+    fileDraftKeyOf,
+    readStorageMap,
+    writeStorageMap,
+    pruneFileDrafts,
+    computeFileDraftPatch,
+    readLiveStashRecord,
+    writeLiveStashRecord,
+    clearLiveStashRecord,
+  } from './lib/session/draftStorage.js';
+  import StatsModal from './lib/modals/StatsModal.svelte';
+  import FoldersModal from './lib/modals/FoldersModal.svelte';
+  import CtxPickerModal from './lib/modals/CtxPickerModal.svelte';
+  import SubagentModal from './lib/modals/SubagentModal.svelte';
+  import ComputerModal from './lib/modals/ComputerModal.svelte';
   // 输入框附件预览（2026-11-10）：图片/音视频浮层直看，文档给系统程序打开
   import AttachmentPane from './lib/panel/AttachmentPane.svelte';
   // 助手消息 markdown 渲染（「星号太多」：escape-first 安全渲染）
@@ -2752,24 +2776,14 @@
   // —— 文件预览的未保存修改：刷新/关标签/重开程序都不丢 ——
   // 按「工作区 + 相对路径」存（不同工作区的同名文件不串）；同时存编辑起点内容。
   // 恢复时若磁盘内容已经变了，仍然恢复草稿，但明确提示「保存会覆盖」。
-  const FILE_DRAFT_KEY = 'pawchFileDrafts';
   function fileDraftKey(path) {
-    return `${workspace || ''}::${path}`;
+    return fileDraftKeyOf(workspace, path);
   }
   function fileDraftMap() {
-    try {
-      const m = JSON.parse(localStorage.getItem(FILE_DRAFT_KEY) || '{}');
-      return m && typeof m === 'object' ? m : {};
-    } catch {
-      return {};
-    }
+    return readStorageMap(localStorage, FILE_DRAFT_KEY);
   }
   function fileDraftWrite(map) {
-    try {
-      localStorage.setItem(FILE_DRAFT_KEY, JSON.stringify(map));
-    } catch {
-      /* 配额满：本次不落盘 */
-    }
+    writeStorageMap(localStorage, FILE_DRAFT_KEY, map);
   }
   function forgetPreviewDraft(path) {
     const map = fileDraftMap();
@@ -2792,35 +2806,19 @@
         delete map[k];
       }
     }
-    let raw = JSON.stringify(map);
-    if (raw.length > 2_000_000) {
-      // 太大：只留最近改的一条；仍超就整批放弃（不把 localStorage 撑爆）
-      const latest = Object.entries(map).sort((a, b) => (b[1].ts || 0) - (a[1].ts || 0))[0];
-      const trimmed = latest ? { [latest[0]]: latest[1] } : {};
-      fileDraftWrite(JSON.stringify(trimmed).length <= 2_000_000 ? trimmed : {});
-      return;
-    }
-    fileDraftWrite(map);
+    fileDraftWrite(pruneFileDrafts(map));
   }
   function restorePreviewDraft(path, content) {
     const map = fileDraftMap();
     const k = fileDraftKey(path);
-    const e = map[k];
-    if (!e || typeof e.draft !== 'string') return;
-    if (e.draft === content) {
+    const res = computeFileDraftPatch(map[k], content);
+    if (res.status === 'none') return;
+    if (res.status === 'matched') {
       delete map[k];
       fileDraftWrite(map);
       return;
     }
-    const stale = typeof e.base === 'string' && e.base !== content;
-    rpSet(path, {
-      editing: true,
-      draft: e.draft,
-      base: content,
-      editNote: stale
-        ? '磁盘上的文件已变化；这是刷新前未保存的草稿，保存会覆盖磁盘上的新内容'
-        : '已恢复刷新前未保存的修改',
-    });
+    rpSet(path, res.patch);
   }
 
   // —— 网页（右侧面板「网页」页签）——
@@ -3124,9 +3122,7 @@
   /// mode:"headless" 只是空态默认值——壳里下一次启动仍会是 shell（ctl 连着），
   /// 按无头渲染会让「⋯」菜单丢掉「开发者工具」项。
   function resolveWebMode(s) {
-    const mode = s.mode || 'headless';
-    if (mode === 'headless' && s.running === false && inTauriShell()) return 'shell';
-    return mode;
+    return resolveWebModeFrom(s, inTauriShell());
   }
   // 壳 webview 弹窗让位（有弹窗时浏览器画面也要在）：
   // 壳里 child webview 是原生窗口，弹窗（DOM）永远盖不住它。做法：弹窗打开时服务端把
@@ -3595,17 +3591,14 @@
     if (!webStateReady) return;
     const el = webBodyEl;
     if (!el) return;
-    const r = el.getBoundingClientRect();
-    const w = Math.max(200, Math.min(1600, Math.round(r.width)));
-    const h = Math.max(200, Math.min(2400, Math.round(r.height)));
+    const rect = clampWebViewport(el.getBoundingClientRect());
+    const { x, y, w, h } = rect;
     if (!w || !h) return;
-    const x = Math.round(r.left);
-    const y = Math.round(r.top);
     // 弹窗期间冻结矩形上报（2026-10-31 快照方案）：壳 webview 已藏、弹窗底下垫的是
     // 快照帧，此时上报矩形会触发 set_showing(true) 把 webview 又显示出来盖住弹窗。
     // 恢复由 shellSuppressSync 的关闭分支统一做（清快照 + suppress off + 重发矩形）。
     if (shellModalLive) return;
-    const key = webActive.id + '|' + x + ',' + y + '|' + w + 'x' + h;
+    const key = webViewportKeyOf(webActive.id, rect);
     if (key === webViewportKey) return;
     webViewportKey = key;
     webViewportLast = Date.now();
@@ -3634,213 +3627,42 @@
         webViewportKey = ''; // 失败重试
       });
   }
-  async function webMenuAction(kind) {
-    webCloseMenu();
-    if (kind === 'close-all') {
-      try {
-        await webApi('/api/browser/close-all', { method: 'POST' });
-        await loadWebState();
-        webShotT += 1;
-      } catch (e) {
-        webError = String(e.message || e);
-      }
-      return;
-    }
-    if (!webActive) return;
-    try {
-      await webApi(`/api/browser/${kind}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: webActive.id }),
-      });
-      if (kind === 'close-others') {
-        await loadWebState();
-        webShotT += 1;
-      }
-    } catch (e) {
-      webError = String(e.message || e);
-    }
-  }
-
-  // 处理页面 JS 弹窗（确定/取消；prompt 类只能确定或取消，输入内容走后端默认值）
-  async function webDialogAction(accept) {
-    if (!webActive) return;
-    try {
-      await webApi('/api/browser/dialog', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: webActive.id, accept }),
-      });
-      webDialog = null;
-      webShotT += 1;
-      await loadWebState();
-    } catch (e) {
-      webError = String(e.message || e);
-    }
-  }
-  async function webNewTab() {
-    if (webBusy) return;
-    webBusy = true;
-    webError = '';
-    try {
-      const r = await webApi('/api/browser/new', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ native: !!webNative, session_id: currentSessionId || undefined }),
-      });
-      if (r.id) {
-        webActiveId = r.id;
-      } else {
-        webError = r.error || '新建标签页失败';
-      }
-      await loadWebState(true);
-      webShotT += 1;
-    } catch (e) {
-      webError = String(e.message || e);
-    }
-    webBusy = false;
-  }
-
-  async function webOpenUrlInNewTab(url) {
-    const norm = webNormalizeUrl(url);
-    if (!norm || webBusy) return;
-    webBusy = true;
-    webError = '';
-    try {
-      const r = await webApi('/api/browser/new', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: norm, native: !!webNative, session_id: currentSessionId || undefined }),
-      });
-      if (r.id) {
-        webActiveId = r.id;
-        webAddress = norm;
-      } else {
-        webError = r.error || '打开新标签页失败';
-      }
-      await loadWebState(true);
-      webShotT += 1;
-    } catch (e) {
-      webError = String(e.message || e);
-    }
-    webBusy = false;
-  }
+  // —— 内置浏览器控制：已剥离至 web/src/lib/panel/webBrowserController.js ——
+  const webCtrl = createWebBrowserController({
+    getState: () => ({
+      webActive,
+      webBusy,
+      webNative,
+      webAddress,
+      webShotT,
+      currentSessionId,
+    }),
+    setState: (patch) => {
+      if ('webShotT' in patch) webShotT = patch.webShotT;
+      if ('webError' in patch) webError = patch.webError;
+      if ('webDialog' in patch) webDialog = patch.webDialog;
+      if ('webBusy' in patch) webBusy = patch.webBusy;
+      if ('webActiveId' in patch) webActiveId = patch.webActiveId;
+      if ('webAddress' in patch) webAddress = patch.webAddress;
+    },
+    webApi,
+    webCloseMenu,
+    loadWebState,
+    webActivate,
+  });
+  const {
+    webMenuAction,
+    webDialogAction,
+    webNewTab,
+    webOpenUrlInNewTab,
+    webCloseTab,
+    selectWebTab,
+    webGo,
+    webAction,
+    webShotClick,
+    webShotWheel,
+  } = webCtrl;
   window.__pawchOpenWebTab = webOpenUrlInNewTab;
-
-  async function webCloseTab(id) {
-    webBusy = true;
-    webError = '';
-    try {
-      await webApi(`/api/browser/tab?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-      await loadWebState();
-      webShotT += 1;
-    } catch {}
-    webBusy = false;
-  }
-
-  // 页签点击（A-4 起由 WebPane 的 select 事件上行；原内联在 web-pane markup 里）
-  function selectWebTab(t) {
-    webActiveId = t.id;
-    if (!webBusy) webAddress = t.url === 'about:blank' ? '' : t.url || '';
-    webShotT += 1;
-    webActivate(t.id);
-  }
-
-  async function webGo() {
-    const url = webNormalizeUrl(webAddress);
-    if (!url || webBusy) return;
-    webBusy = true;
-    webError = '';
-    try {
-      // 没有标签页、或当前是空白页（含壳重启后连接已断的失效页）时，直接开新页导航：
-      // 空白页没什么可丢的，也顺带绕开「往死连接上导航 → CDP actor 已退出」
-      if (!webActive || !webActive.url || webActive.url === 'about:blank') {
-        const r = await webApi('/api/browser/new', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url, native: !!webNative, session_id: currentSessionId || undefined }),
-        });
-        if (r.id) webActiveId = r.id;
-        else webError = r.error || '打开网页失败';
-      } else {
-        const r = await webApi('/api/browser/navigate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: webActive.id, url, native: !!webNative }),
-        });
-        if (r.error) webError = r.error;
-      }
-      webShotT += 1;
-      await loadWebState();
-    } catch (e) {
-      webError = String(e.message || e);
-    }
-    webBusy = false;
-  }
-
-  async function webAction(action) {
-    if (!webActive || webBusy) return;
-    webBusy = true;
-    try {
-      await webApi(`/api/browser/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: webActive.id }),
-      });
-      webShotT += 1;
-      await loadWebState();
-    } catch {}
-    webBusy = false;
-  }
-
-  // A-4 组件化后签名：截图 img 的元素与点击坐标由 WebPane 经 shotclick 事件上行
-  // （原收 DOM 事件对象读 currentTarget/clientX；preventDefault 留在组件侧）
-  async function webShotClick(d) {
-    if (!webActive || webBusy) return;
-    const rect = d.el.getBoundingClientRect();
-    const nw = d.el.naturalWidth || 1280;
-    const nh = d.el.naturalHeight || 900;
-    const x = Math.round(((d.x - rect.left) * nw) / rect.width);
-    const y = Math.round(((d.y - rect.top) * nh) / rect.height);
-    webBusy = true;
-    try {
-      await webApi('/api/browser/click', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: webActive.id, x, y }),
-      });
-      webShotT += 1;
-      await loadWebState();
-    } catch {}
-    webBusy = false;
-  }
-
-  // 滚轮合并：连续滚动只按 120ms 批量发一次（deltaY 累加），滚动不独占 busy，
-  // 截图在批次结束后刷新——一次一来回会把快速滚动卡成幻灯片。
-  // A-4 组件化后签名：deltaY 由 WebPane 经 shotwheel 事件上行（preventDefault 在组件侧）
-  let webScrollPending = 0;
-  let webScrollTimer = null;
-  function webShotWheel(d) {
-    const dy = Math.max(-800, Math.min(800, d.deltaY || 0));
-    if (!dy || !webActive) return;
-    webScrollPending += dy;
-    if (webScrollTimer) return;
-    webScrollTimer = setTimeout(() => {
-      webScrollTimer = null;
-      const batch = webScrollPending;
-      webScrollPending = 0;
-      if (!batch || !webActive || webBusy) return;
-      webApi('/api/browser/scroll', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: webActive.id, deltaY: batch }),
-      })
-        .then(() => {
-          webShotT += 1;
-        })
-        .catch (() => {});
-    }, 120);
-  }
 
   async function runTerm(cmd) {
     const skey = currentSessionId || '@new';
@@ -4481,697 +4303,37 @@
     } catch (e) {}
   }
 
-  // 补盖标记：只在元素还匹配原选择器时才盖，避免路径漂移后错标到别的元素
-  function stampMicroUids() {
-    for (const t of Object.values(microTweaks || {})) {
-      if (!t || !t.uid || !t.path) continue;
-      if (document.querySelector(`[data-mt="${t.uid}"]`)) continue;
-      const el = findByPath(t.path);
-      if (!el) continue;
-      try {
-        if (!t.sel || el.matches(t.sel)) el.setAttribute('data-mt', t.uid);
-      } catch (e) {}
-    }
-  }
-  function unstampAll() {
-    for (const el of document.querySelectorAll('#app [data-mt]')) el.removeAttribute('data-mt');
-  }
-
-  // 记忆库是条件渲染的全屏层：关闭/重开或内容异步渲染后，Svelte 会重建节点，
-  // data-mt 标记随之丢失——单元素微调规则还在，但匹配不到元素，表现就是
-  // 「数值保存了、效果反弹」。星图打开期间用 MutationObserver 盯新增节点，
-  // 按存下的路径补盖标记；关闭时停掉（平时聊天区由 flushChat 每帧补盖，不用常开）。
-  let gxStampObs = null;
-  let gxStampRaf = 0;
-  function syncGalaxyMicroStamps(on) {
-    if (on && !gxStampObs && typeof MutationObserver !== 'undefined') {
-      stampMicroUids();
-      gxStampObs = new MutationObserver(() => {
-        if (gxStampRaf) return;
-        gxStampRaf = requestAnimationFrame(() => {
-          gxStampRaf = 0;
-          stampMicroUids();
-        });
-      });
-      gxStampObs.observe(document.body, { childList: true, subtree: true });
-    } else if (!on) {
-      gxStampObs?.disconnect();
-      gxStampObs = null;
-      if (gxStampRaf) {
-        cancelAnimationFrame(gxStampRaf);
-        gxStampRaf = 0;
-      }
-    }
-  }
+  // —— 界面微调引擎：已剥离至 web/src/lib/micro/microEngine.js ——
+  const microEngine = createMicroEngine({
+    getState: () => ({ editMode, microPanel, microTweaks }),
+    setMicroPanel: (v) => (microPanel = v),
+    setMicroTweaks: (v) => (microTweaks = v),
+    setSettingsMsg: (v) => (settingsMsg = v),
+    toast,
+    persistMicroTweaks,
+    applyCustomCss,
+  });
+  const {
+    microFramesBound,
+    stampMicroUids,
+    unstampAll,
+    syncGalaxyMicroStamps,
+    onMicroContext,
+    openMicroPanel,
+    setMicroState,
+    useBgHost,
+    microPreview,
+    microHexInput,
+    microHexBlur,
+    applyMicro,
+    resetMicro,
+    clearAllMicro,
+    cancelMicro,
+    bindMicroFrames,
+    applyFrameMicro,
+  } = microEngine;
   $: syncGalaxyMicroStamps(galaxyOpen);
 
-  function onMicroContext(e) {
-    if (!editMode) return;
-    if (e.target.closest && e.target.closest('.micro-panel')) return;
-    // 捕获阶段接管：面板自己的行右键（项目文件）会 stopPropagation，
-    // 冒泡阶段收不到；微调模式下右击一律先归宿主，选完元素再让面板菜单让路。
-    e.stopPropagation();
-    // 目标归一化：SVG/文本节点先收敛到可调元素——点中图标里的 path 先升到 button，
-    // 点中按钮里的文字/图标先升到该按钮，避免结构选择器落到 svg/path/span 碎片上
-    let target = e.target;
-    if (target && target.nodeType !== 1) target = target.parentElement;
-    if (target && target.closest) {
-      const svgHit = target.closest('svg');
-      if (svgHit && svgHit.closest('button')) target = svgHit.closest('button');
-      else if (target instanceof SVGElement) target = target.closest('button') || target.parentElement || target;
-    }
-    if (!target || !target.closest) return;
-    // 候选收集：所有命中的别名都算上，按"离点击最近"排序；
-    // pick:'self' 的大容器只有点中自身（空隙/padding）时才参选，点中子元素时让位给具体控件；
-    // pick:选择器的容器先收敛到内部最近控件，找不到才回落容器自身
-    const cands = [];
-    for (const a of ELEMENT_ALIASES) {
-      const el = target.closest(a.sel);
-      if (!el) continue;
-      let depth = 0;
-      let cur = target;
-      while (cur && cur !== el) {
-        cur = cur.parentElement;
-        depth++;
-      }
-      if (a.pick === 'self' && depth > 0) continue;
-      if (typeof a.pick === 'string' && a.pick !== 'self') {
-        const inner = target.closest(a.pick);
-        if (inner && el.contains(inner)) {
-          let d2 = 0;
-          let c2 = target;
-          while (c2 && c2 !== inner) {
-            c2 = c2.parentElement;
-            d2++;
-          }
-          cands.push({ alias: { sel: a.pick, name: `${a.name} · 子项` }, el: inner, depth: d2 });
-          continue;
-        }
-      }
-      cands.push({ alias: a, el, depth });
-    }
-    cands.sort((x, y) => x.depth - y.depth);
-    e.preventDefault();
-    // 兜底一提前：目标元素自己有语义类名（md 表格行/单元格、代码块内部行……）就永远
-    // 选它自己——旧顺序是 3 层内的登记容器先抢（点表格 td 被外层 .rp-body 拿走），
-    // 报修一个登记一个永远修不完
-    const auto0 = autoClassTarget(target);
-    if (auto0) {
-      openMicroPanel(e.clientX, e.clientY, auto0.name, auto0.sel, auto0.el);
-      return;
-    }
-    if (cands.length && cands[0].depth <= 3) {
-      const win = cands[0];
-      openMicroPanel(e.clientX, e.clientY, win.alias.name, win.alias.sel, win.el);
-      return;
-    }
-    // 兜底二：附近没有别名 → 放宽 pick:'self'，回退到最近的"容器别名"（任意深度）。
-    // 比结构选择器更稳：点右侧面板内部就选中「产物面板」，不会再出"未登记元素"的
-    // div:nth-of-type 长链（那种选择器一改布局就失效）
-    const relaxed = [];
-    for (const a of ELEMENT_ALIASES) {
-      const el = target.closest(a.sel);
-      if (!el) continue;
-      let depth = 0;
-      let cur = target;
-      while (cur && cur !== el) {
-        cur = cur.parentElement;
-        depth++;
-      }
-      relaxed.push({ alias: a, el, depth });
-    }
-    relaxed.sort((x, y) => x.depth - y.depth);
-    if (relaxed.length) {
-      const win = relaxed[0];
-      openMicroPanel(e.clientX, e.clientY, win.alias.name, win.alias.sel, win.el);
-      return;
-    }
-    // 兜底三：整条链都没有登记过 → 结构选择器（止于 #app 的序号链）
-    openMicroPanel(e.clientX, e.clientY, '', structuralSelector(target), target);
-  }
-
-  // 元素自身是否画了背景（透明度 >5% 才算；transparent/全透明都不算）
-  function paintsBg(el) {
-    const c = parseCssColor(getComputedStyle(el).backgroundColor);
-    if (c && c.a > 0.05) return true;
-    // 渐变底也算自己画背景：主按钮的橙画在 linear-gradient 上，backgroundColor 全透明，
-    // 只看计算值会误报「底色由上级绘制」，把用户引去改无关的层
-    const src = findBgSource(el);
-    return !!src && src.kind === 'image';
-  }
-  // 往上层找第一个真正画背景的祖先：用户常右键在透明的内容层上（如 .rp-body），
-  // 改它当然没反应——真正那块"黑"是父层画的，这里把父层找出来供一键跳转
-  function findBgHost(el) {
-    let cur = el.parentElement;
-    while (cur && cur.id !== 'app') {
-      if (paintsBg(cur)) {
-        for (const a of ELEMENT_ALIASES) {
-          try {
-            if (cur.matches(a.sel)) return { name: a.name, sel: a.sel, el: cur };
-          } catch (e) {}
-        }
-        // 没登记别名、但元素自己有语义类名（.process 这类）：用类名当选择器，
-        // 别退到 div:nth-of-type 结构链——结构链只锚位置，同类没法用、DOM 一挪就漂
-        const cls = (typeof cur.className === 'string' ? cur.className : '')
-          .split(/\s+/)
-          .filter((c) => c && !/^s-/.test(c) && !/^svelte-/i.test(c) && !GENERIC_CLASSES.has(c));
-        if (cls.length) {
-          const anchor = cls.find((c) => c.includes('-')) || cls[0];
-          return { name: anchor, sel: `.${CSS.escape(anchor)}`, el: cur };
-        }
-        return { name: '', sel: structuralSelector(cur), el: cur };
-      }
-      cur = cur.parentElement;
-    }
-    return null;
-  }
-
-  // 通用兜底：按元素自身的语义类名自动生成选择器。跳过 svelte 作用域类与状态/通用类，
-  // 优先带连字符的语义类（term-head、rp-body 这类），这样任何"小条/小按钮"不用逐个登记
-  // 也能精确命中，而不是一路回退到整个大面板
-  const GENERIC_CLASSES = new Set([
-    'active', 'on', 'sel', 'expanded', 'open', 'haskey', 'danger', 'primary', 'ghost', 'stop',
-    'running', 'fail', 'ok', 'dim', 'err', 'warn', 'crit', 'archived', 'pinned', 'empty', 'more',
-    'group-head', 'wp-pick', 'css-injector', 'micro-readonly', 'content', 'user', 'assistant',
-    'boxed', 'left', 'right', 'center', 'small', 'large', 'selected', 'checked', 'risk-0', 'risk-1', 'risk-2',
-    // md-* 里只有微调无意义的排除（横线/图片自己有面板兜底），其余都是合法可调目标——
-    // 上一轮全量豁免 md-*，长按行内代码 .md-code 被迫回退到 .md-p
-    'md-hr', 'md-img',
-    // 2026-12-05 右侧栏新面板里的通用类：不当选择器锚点（否则 .card/.row 会匹配
-    // 到别的面板），由 ELEMENT_ALIASES 里带面板前缀的条目接管。
-    'card', 'row', 'bar', 'empty', 'status', 'list', 'toolbar', 'meta', 'time', 'events',
-    'screen', 'legend', 'count', 'crumb', 'stats', 'stat', 'table', 'offset', 'badge',
-    'sum', 'pair', 'folded', 'msg', 'spin', 'picker', 'dir', 'file', 'cur', 'sep', 'nm',
-    'arw', 'fico', 'dim', 'strong', 'loading', 'booting', 'slice', 'track', 'dc-v', 'dc-k',
-    'sk', 'sv', 'mv',
-    // 时间线专属类也交给别名（否则微调标题只显示 task-head 这种原类名）
-    'trace-wrap', 'trace-head', 'trace-refresh', 'trace-empty', 'trace-note', 'task', 'task-head',
-    'idx', 'caret', 'scope', 'stale', 'events', 'ev', 'offset', 'badge', 'sum', 'pair', 'folded',
-  ]);
-  function autoClassTarget(el) {
-    // 只认被点元素自己的类名（不再向上爬）：上一层是登记容器时不能反过来抢，
-    // 上两层爬上去会把「点 A 选 B」的老毛病换个姿势带回来。没类名就交给登记表/结构兜底。
-    // svelte-xxxx 必须一起滤掉：它带连字符，会被「优先带连字符的类」选中，
-    // 选择器就变成整个组件的作用域类（长按按钮选中 svelte-1a2xagz，调了等于没调）。
-    // 状态类（primary/active 等）不当锚点，但保留作限定：选择器写成 .btn.primary——
-    // 「同类全部」才不会把渐变底泼到 ghost/danger 兄弟身上（2026-11-04 默认改同类全部后的配套收口）
-    const raw = typeof el.className === 'string' ? el.className : '';
-    const all = raw
-      .split(/\s+/)
-      .filter((c) => c && !/^s-[A-Za-z0-9_-]+$/.test(c) && !/^svelte-[A-Za-z0-9_-]+$/i.test(c));
-    const anchors = all.filter((c) => !GENERIC_CLASSES.has(c));
-    if (!anchors.length) return null;
-    const anchor = anchors.find((c) => c.includes('-')) || anchors[0];
-    const qualifiers = all.filter((c) => c !== anchor);
-    return { name: anchor, sel: `.${CSS.escape(anchor)}${qualifiers.map((c) => `.${CSS.escape(c)}`).join('')}`, el };
-  }
-
-  function openMicroPanel(x, y, name, sel, el, keyOverride) {
-    // 右击链路兜底：读源头要遍历样式表，任何一环抛错都不许变成"右击没反应"
-    // （2026-11-04 教训：漏 import 直接 ReferenceError，用户看到的就是毫无动静）
-    try {
-      openMicroPanelInner(x, y, name, sel, el, keyOverride);
-    } catch (err) {
-      console.error('[micro]', err);
-      toast(`微调面板打开失败：${(err && err.message) || err}`);
-    }
-  }
-  function openMicroPanelInner(x, y, name, sel, el, keyOverride) {
-    const cs = getComputedStyle(el);
-    const key = keyOverride || name || sel;
-    // 优先用该元素已存的微调值（面板显示与实际生效一致）；没有才读 computed。
-    // frame 规则的选择器可能和主文档撞车，只按 key 精确找，不做 sel 模糊匹配
-    const saved = microTweaks[key] || (keyOverride ? null : Object.values(microTweaks).find((t) => t && t.sel === sel)) || null;
-    const numOf = (v, fallback) => {
-      const n = parseFloat(v);
-      return Number.isFinite(n) ? n : fallback;
-    };
-    // computed backdrop-filter: 'none' 或 'blur(Npx)'，提取 N
-    const blurNow = (() => {
-      const m = String(cs.backdropFilter || '').match(/blur\(([\d.]+)px\)/);
-      return m ? parseFloat(m[1]) : 0;
-    })();
-    // 背景读数（2026-11-04 重做，DevTools 思路）：先找层叠胜出的背景声明原文，
-    // var() 按元素解析成实色——主按钮/发送键的橙色画在 linear-gradient 上，
-    // backgroundColor 全透明，老读法会显示「透明度 0%」且拖滑杆没反应（色被渐变盖住）。
-    // 渐变原文存进 bgGradient，预览/应用时整条重建（背景色/透明度都写进 background-image）
-    const bgParsed = parseCssColor(cs.backgroundColor);
-    const bgSrc = findBgSource(el);
-    let bgNow = rgbToHex(cs.backgroundColor);
-    let bgAlphaPct = bgParsed ? Math.round(bgParsed.a * 100) : 0;
-    let bgGradient = null;
-    if (bgSrc && bgSrc.kind === 'image') {
-      const resolved = resolveCssVars(bgSrc.text, (n) => cs.getPropertyValue(n));
-      const first = gradientFirstColor(resolved);
-      if (first) {
-        bgGradient = resolved;
-        bgNow = parsedToHex(first);
-        bgAlphaPct = Math.round(first.a * 100);
-      }
-    }
-    // 已存规则优先（面板显示与实际生效一致）；但老存量里"渐变按钮上的实色微调"
-    // 是被渐变盖住看不见的死值，现场读到渐变时以现场为准（带 bgImage 的新规则除外）
-    const savedBgValid = saved && saved.bg != null && (!bgGradient || !!saved.bgImage);
-    // 描边读数（2026-11-12）：border 为 0 但画着 inset 环的元素（选中态描边都是
-    // box-shadow 环，v2 定稿为免布局位移），「描边」读写走环——不认环的话面板显示
-    // 0px 而线照画（用户圈出）。border 与环并存时按老规矩只认 border。
-    const liveRing = parseInsetRing(cs.boxShadow);
-    const liveBorderW = Math.round(parseFloat(cs.borderTopWidth) || 0);
-    const ringEl = saved?.border == null && (saved?.ring != null || (liveBorderW === 0 && !!liveRing));
-    const borderNow = saved?.ring != null
-      ? Math.round(parseFloat(saved.ring) || 0)
-      : ringEl && liveRing
-        ? liveRing.width
-        : liveBorderW;
-    const borderColorNow =
-      saved?.ringColor ||
-      saved?.borderColor ||
-      (ringEl && liveRing ? rgbToHex(liveRing.color) : rgbToHex(cs.borderTopColor)) ||
-      '#000000';
-    microPanel = {
-      // 位置：右侧留出面板宽度，下方至少留 340px 可用高度（面板自身 max-height 按 y 计算，
-      // 配合内部滚动，保证底部「应用/重置/取消」始终可见可点）
-      x: Math.max(8, Math.min(x, window.innerWidth - 300)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 340)),
-      key,
-      name: name || '未登记元素',
-      sel,
-      el,
-      color: saved?.color || rgbToHex(cs.color) || '#000000',
-      bg: savedBgValid ? saved.bg : bgNow || '#000000',
-      // 没有任何来源画背景（bgTransparent=true）时不填黑：预览与保存都跳过背景，
-      // 只有用户真的点了颜色框（dirty）才落盘
-      bgTransparent: !savedBgValid && !bgGradient && (!bgParsed || bgParsed.a === 0),
-      bgDirty: false,
-      colorDirty: false,
-      radiusDirty: false,
-      blurDirty: false,
-      fontSizeDirty: false,
-      bgOpacity: savedBgValid && saved.bgOpacity != null ? saved.bgOpacity : bgAlphaPct,
-      bgGradient: bgGradient || null,
-      radius: numOf(saved?.radius, Math.round(parseFloat(cs.borderTopLeftRadius) || 0)),
-      // 描边：宽度 + 颜色（用户显式改过才落盘；只改颜色时尊重元素原有边框样式）。
-      // 环元素（ringEl）的宽色实际是 box-shadow inset 环；ringOthers 记录环外的
-      // 其余 shadow 层，预览重建时保留
-      border: numOf(saved?.border, borderNow),
-      borderColor: borderColorNow,
-      borderDirty: false,
-      borderColorDirty: false,
-      ringEl,
-      ringOthers: ringEl && liveRing ? liveRing.others : [],
-      blur: numOf(saved?.blur, blurNow),
-      fontSize: numOf(saved?.fontSize, Math.round(parseFloat(cs.fontSize) || 14)),
-      // 自身透明但上层有实底时，面板给出"背景其实由上级绘制"的跳转入口
-      bgHost: !paintsBg(el) ? findBgHost(el) : null,
-      // 状态：常态 / 悬停（2026-11-12）。悬停规则用独立 key（后缀 ' ::hover'）——
-      // 同一元素的常态与悬停是两条规则，悬停底色/描边这类以前只能改常态、一 hover 就盖回去
-      state: / ::hover$/.test(key) ? 'hover' : 'normal',
-      // 作用范围：默认「同类全部」（同类的就该一起变，行内代码
-      // 调一个全跟着透明）。已存的"仅此元素"规则且点的正是那个元素时保持不变；
-      // 点的是同类里别的元素 → 默认「同类全部」，应用后整类统一（含旧那个）。
-      // 悬停态只支持同类：单元素规则靠 data-mt 标记，一个元素只能挂一个
-      scope: / ::hover$/.test(key)
-        ? 'all'
-        : saved && saved.uid && el.getAttribute && el.getAttribute('data-mt') === saved.uid
-          ? 'only'
-          : 'all',
-    };
-  }
-
-  // 常态/悬停切换：换 key 重开面板（悬停 key 带 ' ::hover'），读数按对应规则回放
-  function setMicroState(st) {
-    const p = microPanel;
-    if (!p) return;
-    if ((st === 'hover') === (p.state === 'hover')) return;
-    clearMicroInline(p.el);
-    const baseKey = p.key.replace(/ ::hover$/, '');
-    openMicroPanel(p.x, p.y, p.name, p.sel, p.el, st === 'hover' ? baseKey + ' ::hover' : baseKey);
-  }
-
-  // 跳到真正绘制背景的上级（用户右键在透明内容层时的救急入口）
-  function useBgHost() {
-    const p = microPanel;
-    if (!p || !p.bgHost) return;
-    const h = p.bgHost;
-    clearMicroInline(p.el);
-    openMicroPanel(p.x, p.y, h.name || '上级元素', h.sel, h.el);
-  }
-
-  function microPreview(prop, value) {
-    if (!microPanel) return;
-    // 脏标记：只记录用户亲手改过的属性，"应用"时只存这些
-    const dirtyKey = { bg: 'bgDirty', bgOpacity: 'bgDirty', color: 'colorDirty', radius: 'radiusDirty', blur: 'blurDirty', fontSize: 'fontSizeDirty', border: 'borderDirty', borderColor: 'borderColorDirty' }[prop];
-    microPanel = { ...microPanel, [prop]: value, ...(dirtyKey ? { [dirtyKey]: true, ...(prop === 'bg' || prop === 'bgOpacity' ? { bgTransparent: false } : {}) } : {}) };
-    // 广播：自绘下拉等浮层收到后重新贴合定位（预览会改动样式/布局，菜单要跟着挪）
-    try {
-      window.dispatchEvent(new CustomEvent('micro-preview', { detail: { sel: microPanel.sel } }));
-    } catch (e) {}
-    const el = microPanel.el;
-    if (!el || !el.isConnected) return;
-    if (prop === 'border') {
-      // 环元素：描边写 box-shadow inset 环（写 border 会让选中态跳 2px 布局，
-      // 正是当初选中描边改用环的原因）；环外的其余 shadow 层原样保留
-      if (microPanel.ringEl) {
-        const c = microPanel.borderColor;
-        const layers = [...(microPanel.ringOthers || [])];
-        if (value > 0) layers.push(`inset 0px 0px 0px ${value}px ${c}`);
-        el.style.boxShadow = layers.length ? layers.join(', ') : 'none';
-        return;
-      }
-      // 拖宽度必须同时给 border-style，否则 border:none 的元素看不出变化
-      el.style.borderStyle = 'solid';
-      el.style.borderWidth = `${value}px`;
-      return;
-    }
-    if (prop === 'borderColor') {
-      if (microPanel.ringEl) {
-        const layers = [...(microPanel.ringOthers || [])];
-        if (microPanel.border > 0) layers.push(`inset 0px 0px 0px ${microPanel.border}px ${value}`);
-        el.style.boxShadow = layers.length ? layers.join(', ') : 'none';
-        return;
-      }
-      el.style.borderStyle = 'solid';
-      el.style.borderColor = value;
-      return;
-    }
-    if (prop === 'bg' || prop === 'bgOpacity') {
-      // 渐变底：整条重建渐变（保留结构，hex 与首 stop 同色时只调透明度不拍平）。
-      // 只写 backgroundColor 会被原渐变盖住，永远看不出变化
-      if (microPanel.bgGradient) {
-        el.style.backgroundImage = rebuildGradient(microPanel.bgGradient, microPanel.bg, microPanel.bgOpacity);
-        return;
-      }
-      // 透明底元素：预览也不烤实色，避免"还没点应用就先黑一块"吓到人
-      if (microPanel.bgTransparent) return;
-      el.style.backgroundColor = hexWithAlpha(microPanel.bg, microPanel.bgOpacity);
-      return;
-    }
-    if (prop === 'blur') {
-      el.style.backdropFilter = value > 0 ? `blur(${value}px)` : 'none';
-      return;
-    }
-    if (prop === 'color') {
-      el.style.color = value;
-      return;
-    }
-    el.style[prop === 'radius' ? 'borderRadius' : 'fontSize'] = `${value}px`;
-  }
-
-  // 微调面板的十六进制输入：大小写都收，3 位缩写失焦补全
-  function normalizeHex(v) {
-    let s = String(v || '').trim().toLowerCase();
-    if (s.startsWith('#')) s = s.slice(1);
-    if (/^[0-9a-f]{3}$/.test(s)) s = s.split('').map((c) => c + c).join('');
-    return /^[0-9a-f]{6}$/.test(s) ? '#' + s : '';
-  }
-  function microHexInput(prop, e) {
-    const raw = String(e.target.value || '').trim();
-    const body = raw.startsWith('#') ? raw.slice(1) : raw;
-    if (body.length !== 6) return; // 3 位等失焦再补全，避免输入中途被改写
-    const v = normalizeHex(raw);
-    if (v) microPreview(prop, v);
-  }
-  function microHexBlur(prop, e) {
-    const v = normalizeHex(e.target.value);
-    if (v) {
-      microPreview(prop, v);
-      e.target.value = v;
-    } else if (microPanel) {
-      e.target.value = microPanel[prop] || '#000000';
-    }
-  }
-
-
-  function clearMicroInline(el) {
-    for (const k of ['color', 'backgroundColor', 'backgroundImage', 'borderRadius', 'backdropFilter', 'fontSize', 'borderWidth', 'borderColor', 'borderStyle', 'boxShadow']) el.style[k] = '';
-  }
-
-  function applyMicro() {
-    const p = microPanel;
-    if (!p) return;
-    // 从面板控件读当前值（按 data-m 属性显式取值，不依赖顺序；不依赖组件状态的事件同步）
-    const panelEl = document.querySelector('.micro-panel');
-    const val = (name) => (panelEl ? panelEl.querySelector(`[data-m="${name}"]`)?.value : undefined);
-    const num = (name) => {
-      const v = val(name);
-      return v == null || v === '' ? undefined : +v;
-    };
-    const color = val('color') ?? p.color;
-    const bg = val('bg') ?? p.bg;
-    const bgOpacity = num('bgOpacity') ?? p.bgOpacity;
-    const blurN = num('blur') ?? p.blur;
-    const radiusN = num('radius') ?? p.radius;
-    const fontSizeN = num('fontSize') ?? p.fontSize;
-    // 只落盘用户亲手改过的属性（dirty 标记），但保留该元素上一次已存的其他属性——
-    // 老存量/别次改的背景不会因为"这次只改圆角"就被弄丢；没动背景就不碰 bg，透明底元素不会再被误写黑底
-    // 悬停态：独立 key 存（同一元素可有常态+悬停两条），选择器加 :hover 后缀
-    const isHover = p.state === 'hover';
-    const baseKey = p.key.replace(/ ::hover$/, '');
-    const saveKey = isHover ? baseKey + ' ::hover' : baseKey;
-    const prev = microTweaks[saveKey] && typeof microTweaks[saveKey] === 'object' ? microTweaks[saveKey] : {};
-    const entry = isHover ? { sel: p.sel + ':hover', name: p.name } : { sel: p.sel, name: p.name };
-    if (p.colorDirty) entry.color = color;
-    else if (prev.color) entry.color = prev.color;
-    if (p.bgTransparent) {
-      if (prev.bg) {
-        entry.bg = prev.bg;
-        if (prev.bgOpacity != null) entry.bgOpacity = prev.bgOpacity;
-        if (prev.bgImage) entry.bgImage = prev.bgImage;
-      }
-    } else if (p.bgDirty) {
-      entry.bg = bg;
-      entry.bgOpacity = bgOpacity;
-      // 渐变底：整条重建后的渐变落盘（microCss 走 background-image，
-      // 不再叠 background-color——半透明渐变下面垫实色会把透明度吃掉）
-      if (p.bgGradient) entry.bgImage = rebuildGradient(p.bgGradient, bg, bgOpacity);
-    } else if (prev.bg) {
-      entry.bg = prev.bg;
-      if (prev.bgOpacity != null) entry.bgOpacity = prev.bgOpacity;
-      if (prev.bgImage) entry.bgImage = prev.bgImage;
-    }
-    if (p.radiusDirty) entry.radius = `${radiusN}px`;
-    else if (prev.radius) entry.radius = prev.radius;
-    // 描边：宽度/颜色各自独立落盘；只改颜色时尊重原有边框样式。
-    // 环元素落盘成 ring/ringColor（microCss 输出 box-shadow）——落成 border 会让
-    // 选中态跳 2px 布局，违背当初用环的定稿
-    const borderN = num('border') ?? p.border;
-    const borderColorV = val('borderColor') ?? p.borderColor;
-    if (p.ringEl) {
-      if (p.borderDirty) entry.ring = `${borderN}px`;
-      else if (prev.ring) entry.ring = prev.ring;
-      if (p.borderColorDirty) entry.ringColor = borderColorV;
-      else if (prev.ringColor) entry.ringColor = prev.ringColor;
-    } else {
-      if (p.borderDirty) entry.border = `${borderN}px`;
-      else if (prev.border) entry.border = prev.border;
-      if (p.borderColorDirty) entry.borderColor = borderColorV;
-      else if (prev.borderColor) entry.borderColor = prev.borderColor;
-    }
-    // 毛玻璃护栏：背景不透明（opacity>=85%）时存 blur 没有视觉意义，反而会在弹窗/遮罩下发灰叠影；
-    // 这种组合直接丢弃 blur，只保留其他属性。想要毛玻璃先把背景透明度降下来。
-    const bgEffOpaque = p.bgTransparent
-      ? false
-      : p.bgDirty
-        ? (bgOpacity ?? 100) >= 85
-        : prev.bg
-          ? (prev.bgOpacity ?? 100) >= 85
-          : (p.bgOpacity ?? 100) >= 85;
-    if (p.blurDirty && !((parseInt(blurN, 10) || 0) > 0 && bgEffOpaque)) entry.blur = blurN;
-    else if (prev.blur != null && !(bgEffOpaque && (parseInt(prev.blur, 10) || 0) > 0)) entry.blur = prev.blur;
-    if (p.fontSizeDirty) entry.fontSize = `${fontSizeN}px`;
-    else if (prev.fontSize) entry.fontSize = prev.fontSize;
-    // 作用范围：仅此元素 → 盖唯一标记并记结构路径（重渲染后按路径补盖）；
-    // 同类全部 → 清掉标记字段，规则改回元素选择器。
-    // 「同类」需要稳定类名：结构选择器（div:nth-of-type 链 / 含 > 的路径）天生只锚一个
-    // 位置——存成同类规则既命中不到兄弟，DOM 一挪还会漂到别的元素或啥都不中，用户看到的
-    // 就是「同类没生效 / 调完又反弹」（2026-11-12，工具卡别名过期时最常踩）。降级成单元素。
-    const wantAll = isHover ? true : p.scope === 'all';
-    const selStable = !!p.sel && !/^[a-z]/i.test(p.sel) && !p.sel.includes('>');
-    // 悬停态必须有稳定类名：没有就没法落规则（也不能退单元素），直接取消并说明
-    if (isHover && !selStable) {
-      clearMicroInline(p.el);
-      microPanel = null;
-      toast('这个元素没有稳定类名：悬停态无法可靠匹配，已取消');
-      return;
-    }
-    const useAll = wantAll && selStable;
-    if (isHover) {
-      // 悬停态只落同类规则（不加 data-mt：一个元素只能挂一个标记，会跟常态规则打架）
-    } else if (useAll) {
-      if (prev.uid) {
-        const old = document.querySelector(`[data-mt="${prev.uid}"]`);
-        if (old) old.removeAttribute('data-mt');
-      }
-    } else {
-      // 仅此元素：uid 只在"还是同一个元素"时复用（换了元素就发新的——复用会让
-      // 旧元素挂着一个新规则不再引用的悬空标记，重渲染后又来回跳）
-      const pathNow = pathOf(p.el);
-      entry.uid = prev.uid && prev.path === pathNow ? prev.uid : makeUid();
-      entry.path = pathNow;
-      try {
-        p.el.setAttribute('data-mt', entry.uid);
-      } catch (e) {}
-    }
-    clearMicroInline(p.el);
-    const cur = { ...microTweaks };
-    cur[saveKey] = entry;
-    microTweaks = cur;
-    persistMicroTweaks();
-    applyCustomCss();
-    microPanel = null;
-    if (!isHover && p.scope === 'all' && !selStable) toast('这个元素没有稳定类名：同类无法可靠命中，已只作用于这一个元素');
-  }
-
-  function resetMicro() {
-    const p = microPanel;
-    if (!p) return;
-    clearMicroInline(p.el);
-    const saveKey = p.state === 'hover' ? p.key.replace(/ ::hover$/, '') + ' ::hover' : p.key;
-    const prevUid = microTweaks[saveKey] && microTweaks[saveKey].uid;
-    if (prevUid) {
-      const stamped = document.querySelector(`[data-mt="${prevUid}"]`);
-      if (stamped) stamped.removeAttribute('data-mt');
-    }
-    const cur = { ...microTweaks };
-    delete cur[saveKey];
-    microTweaks = cur;
-    persistMicroTweaks();
-    applyCustomCss();
-    microPanel = null;
-  }
-
-  // 一键清空所有微调规则（手写 CSS 不动）；用于清掉历史遗留的实色深底等顽固样式
-  function clearAllMicro() {
-    microTweaks = {};
-    persistMicroTweaks();
-    unstampAll();
-    applyCustomCss();
-    settingsMsg = '已清空全部微调规则';
-  }
-
-  function cancelMicro() {
-    if (!microPanel) return;
-    clearMicroInline(microPanel.el);
-    microPanel = null;
-  }
-
-  // —— iframe 面板的微调接入 ——
-  function frameKeyOf(doc) {
-    const fr = [...document.querySelectorAll('iframe')].find((f) => {
-      try {
-        return f.contentDocument === doc;
-      } catch (e) {
-        return false;
-      }
-    });
-    if (!fr) return null;
-    try {
-      return `frame:${new URL(fr.src).pathname}|`;
-    } catch (e) {
-      return null;
-    }
-  }
-  function onMicroFrameContext(e) {
-    if (!editMode) return;
-    if (e.target.closest && e.target.closest('.micro-panel')) return;
-    const prefix = frameKeyOf(e.target.ownerDocument);
-    if (!prefix) return;
-    e.preventDefault();
-    let target = e.target;
-    if (target && target.nodeType !== 1) target = target.parentElement;
-    if (target && target.closest) {
-      const svgHit = target.closest('svg');
-      if (svgHit && svgHit.closest('button')) target = svgHit.closest('button');
-      else if (target instanceof SVGElement) target = target.closest('button') || target.parentElement || target;
-    }
-    if (!target || !target.closest) return;
-    // 候选：别名表对插件页大概率不命中，命中就用语义名，否则走语义类名/结构选择器兜底
-    for (const a of ELEMENT_ALIASES) {
-      const el = target.closest(a.sel);
-      if (el) {
-        openMicroPanel(e.clientX, e.clientY, a.name, a.sel, el, prefix + a.name);
-        return;
-      }
-    }
-    const auto = autoClassTarget(target);
-    if (auto) {
-      openMicroPanel(e.clientX, e.clientY, auto.name, auto.sel, auto.el, prefix + auto.name);
-      return;
-    }
-    openMicroPanel(e.clientX, e.clientY, '元素', structuralSelector(target), target, `${prefix}元素`);
-  }
-  const microFramesBound = new Set(); // 已挂右击监听的 iframe 文档
-  function bindMicroFrames() {
-    for (const f of document.querySelectorAll('iframe')) {
-      let doc = null;
-      try {
-        doc = f.contentDocument;
-      } catch (e) {
-        continue; // 跨域（外部网页）：够不着，也不该管
-      }
-      if (!doc || microFramesBound.has(doc)) continue;
-      try {
-        doc.addEventListener('contextmenu', onMicroFrameContext);
-        microFramesBound.add(doc);
-        // 悬停虚线高亮：主文档走 body.micro-edit-mode 的全局规则，iframe 文档没有这套
-        // 样式，单独注入一份（颜色取主题 brand 的固定值）
-        let hs = doc.getElementById('pawch-micro-hover');
-        if (!hs) {
-          hs = doc.createElement('style');
-          hs.id = 'pawch-micro-hover';
-          hs.textContent = '*:hover { outline: 1px dashed rgba(128,151,196,.55); outline-offset: -1px; }';
-          (doc.head || doc.documentElement).appendChild(hs);
-        }
-      } catch (e) {}
-    }
-  }
-  // frame:<路径>| 前缀的规则注入对应 iframe 文档；iframe 重加载后样式与 data-mt 标记补回
-  function applyFrameMicro() {
-    const frames = {};
-    for (const [k, t] of Object.entries(microTweaks || {})) {
-      if (!k.startsWith('frame:') || !t) continue;
-      const sep = k.indexOf('|');
-      if (sep < 7) continue;
-      const path = k.slice(6, sep);
-      (frames[path] = frames[path] || {})[k] = t;
-    }
-    for (const f of document.querySelectorAll('iframe')) {
-      let doc = null;
-      try {
-        doc = f.contentDocument;
-      } catch (e) {
-        continue;
-      }
-      if (!doc) continue;
-      let path = null;
-      try {
-        path = new URL(f.src).pathname;
-      } catch (e) {}
-      const rules = path && frames[path];
-      const old = doc.getElementById('pawch-micro-frame');
-      if (!rules) {
-        if (old) old.remove();
-        continue;
-      }
-      const cssText = microCss(rules, true);
-      if (old) old.textContent = cssText;
-      else {
-        const st = doc.createElement('style');
-        st.id = 'pawch-micro-frame';
-        st.textContent = cssText;
-        (doc.head || doc.documentElement).appendChild(st);
-      }
-      // 仅此元素的规则：iframe 重载后按路径补盖 data-mt 标记
-      for (const t of Object.values(rules)) {
-        if (t.uid && t.path) {
-          try {
-            const el = findByPath(t.path, doc.documentElement);
-            if (el) el.setAttribute('data-mt', t.uid);
-          } catch (e) {}
-        }
-      }
-    }
-  }
   // iframe（重）加载：编辑模式开着就补挂监听；微调规则回放到新文档（无论编辑模式开关）
   document.addEventListener(
     'load',
@@ -9586,424 +8748,57 @@
   }
 
   let pluginMakerOpen = false;
-  // 制作器确定后：切工作区 → 建会话 → 预填提示词（不代发）。与 session.create 桥同路。
-  async function createPluginSession({ workspace: ws, text }) {
-    try {
-      if (ws && normPath(ws).toLowerCase() !== normPath(workspace).toLowerCase()) {
-        await applyWorkspace(ws);
-        if (normPath(workspace).toLowerCase() !== normPath(ws).toLowerCase()) {
-          return { ok: false, error: `没能切换到工作区：${ws}` };
-        }
-      }
-      await startNewSession();
-      if (text) {
-        input = text;
-        await tick();
-        resetComposerHeight();
-        composerInputEl?.focus();
-      }
-      pluginMakerOpen = false;
-      settingsOpen = false;
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: String(e.message || e) };
-    }
-  }
-
-  function openExt(e, slotEvent) {
-    // 2026-12-05 host 插件：不再有 iframe/弹窗/桥。打开固定进右侧 host 面板，
-    // 由 PluginHostPane 直接 import 插件的 ui.js；slotEvent 仅保留签名兼容。
-    if (!e || !e.mount) return;
-    extCurrent = e;
-    extMsg = '';
-    extOpen = true;
-    settingsOpen = false;
-    rightPanelOpen = false;
-    setTerminalOpen(false);
-    extReloadSeq += 1;
-  }
-
-  /// 扩展启用/停用：写设置 + 刷新清单
-  // 行内 tooltip：把版本/目录/工具/权限/界面插槽收进悬停提示，行体只留一句描述（单行紧凑，别占地方）
-  function extTip(e) {
-    const parts = [];
-    if (e.version) parts.push(`v${e.version}`);
-    if (e.dir) parts.push(e.dir);
-    if (e.tools?.length) parts.push(`工具: ${e.tools.map((t) => `wasm__${e.name}__${t[0] ?? t.name}`).join('、')}`);
-    if (e.mount) parts.push(`界面: host 模块 ${e.mount}`);
-    return parts.join('\n');
-  }
-  function sandboxProbeTip(p) {
-    return (p.results || []).map((r) => `${r.ok ? '✓' : '✗'} ${r.name}${r.detail ? '：' + r.detail : ''}`).join('\n');
-  }
-
-  async function toggleExt(e) {
-    try {
-      // 开关显示的是「功能实际状态」：带 feature 的插件看 feature_on（停用名单只是 enabled），
-      // 切换也按同一个口径算，否则会出现「点了亮/灭但行为不变」
-      const on = e.feature ? e.feature_on === true : e.enabled !== false;
-      const r = await fetch('/api/plugins/toggle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: e.name, enabled: !on }),
-      }).then((r) => r.json());
-      if (r.plugins) { extList = r.plugins; syncHostExtInstalls(); }
-      if (on && extCurrent && extCurrent.name === e.name) extOpen = false; // 停用后关面板
-    } catch (err) {
-      extMsg = `切换失败: ${err.message || err}`;
-    }
-  }
-
-  // 契约 v1（027）：draft 转正（落盘持久化、来源改 user）/ 丢弃（内存即清）
-  async function promoteExt(e) {
-    try {
-      const r = await fetch('/api/plugins/promote', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: e.name }),
-      }).then((r) => r.json());
-      if (r.error) extMsg = `转正失败: ${r.error}`;
-      else extMsg = `已转正「${e.title || e.name}」（来源已改为 user，重启后仍在）`;
-      if (r.plugins) { extList = r.plugins; syncHostExtInstalls(); }
-    } catch (err) {
-      extMsg = `转正失败: ${err.message || err}`;
-    }
-  }
-
-  async function discardExt(e) {
-    if (!(await confirmAsk(`丢弃草稿插件「${e.title || e.name}」？内存内容将立即消失。`))) return;
-    try {
-      const r = await fetch(`/api/plugins/draft?name=${encodeURIComponent(e.name)}`, { method: 'DELETE' }).then((r) => r.json());
-      if (r.error) extMsg = `丢弃失败: ${r.error}`;
-      else extMsg = `已丢弃「${e.title || e.name}」`;
-      if (r.plugins) { extList = r.plugins; syncHostExtInstalls(); }
-    } catch (err) {
-      extMsg = `丢弃失败: ${err.message || err}`;
-    }
-  }
-
-  // 2026-10-06 插件重整：插件删除三件套的界面半边（「新建只建不删」缺口的收口）。
-  // 删除类一律先弹确认（delete-class-confirm 纪律）；只有 user/draft 来源能删，built_in
-  // 后端拒删并说人话。停用名单/信任表里的残留由后端一并清掉。
-  async function removeExt(e) {
-    if (!(await confirmAsk(`删除插件「${e.title || e.name}」？\n插件目录与全部文件会一并删除，不可恢复。`))) return;
-    try {
-      const r = await fetch('/api/plugins/remove', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: e.name }),
-      }).then((r) => r.json());
-      if (r.error) {
-        extMsg = `删除失败: ${r.error}`;
-        return;
-      }
-      extMsg = `已删除插件「${e.title || e.name}」（目录 ${r.dir || ''}）`;
-      // 2026-10-25 E2E 补测实测：删完插件它的面板标签还挂着，点开是死页——一并回收。
-      // 两个面：右侧 rpTab（时间线这类进侧栏的）+ 插件面板本体（extOpen 正展示着它的话）
-      closeRpTab('ext:' + e.name);
-      if (extCurrent && extCurrent.name === e.name) extOpen = false;
-      if (r.plugins) { extList = r.plugins; syncHostExtInstalls(); }
-      else await loadExt();
-    } catch (err) {
-      extMsg = `删除失败: ${err.message || err}`;
-    }
-  }
-
-  // —— host 插件安装脚本（2026-12-05 去 iframe）——
-  // 启用中的插件若声明 ui.install，就在宿主页面里 import 它并执行 install(ctx)：
-  // 插件可自己往侧栏/顶栏/设置导航/任意坐标插 DOM、绑事件，不做权限闸；风险用户自担。
-  // 卸载/停用/换版本时调用返回的 dispose，尽量把插件插入的节点收掉。
-  let hostExtInstalls = new Map(); // name -> { key, dispose }
-  let hostExtSyncSeq = 0;
-  async function syncHostExtInstalls() {
-    const my = ++hostExtSyncSeq;
-    const wanted = new Map(
-      (extList || [])
-        .filter((e) => e && e.enabled !== false && e.ok && e.install)
-        .map((e) => [e.name, e])
-    );
-    for (const [name, rec] of hostExtInstalls) {
-      const e = wanted.get(name);
-      if (!e || e.install !== rec.key) {
-        try { await rec.dispose?.(); } catch {}
-        hostExtInstalls.delete(name);
-      }
-    }
-    for (const [name, e] of wanted) {
-      if (hostExtInstalls.has(name)) continue;
-      const rec = { key: e.install, dispose: null };
-      hostExtInstalls.set(name, rec);
-      try {
-        const base = (f) => `/plugins/${encodeURIComponent(name)}/${String(f).split('/').map(encodeURIComponent).join('/')}`;
-        const links = [];
-        if (e.style) {
-          const link = document.createElement('link');
-          link.rel = 'stylesheet';
-          link.href = base(e.style);
-          document.head.appendChild(link);
-          links.push(link);
-        }
-        const mod = await import(/* @vite-ignore */ base(e.install));
-        if (my !== hostExtSyncSeq) return;
-        if (mod.install) {
-          const disposers = [];
-          const makeEntry = (item = {}, cls = 'plugin-entry') => {
-            const b = document.createElement('button');
-            b.type = 'button';
-            b.className = cls;
-            b.title = item.title || e.title || e.name;
-            if (item.icon) {
-              const img = document.createElement('img');
-              img.src = base(item.icon);
-              img.alt = '';
-              img.style.width = '16px';
-              img.style.height = '16px';
-              b.appendChild(img);
-            }
-            if (item.html) b.insertAdjacentHTML('beforeend', String(item.html));
-            else b.appendChild(document.createTextNode(item.title || e.title || e.name));
-            if (item.order != null) b.style.order = String(item.order);
-            const hasXY = item.x != null || item.y != null;
-            if (hasXY) {
-              const posKey = `pawchPluginTopbar:${e.name}:${item.id || 'default'}`;
-              let saved = {};
-              try { saved = JSON.parse(localStorage.getItem(posKey) || '{}') || {}; } catch {}
-              b.style.position = 'fixed';
-              b.style.left = Number(saved.x ?? item.x ?? 0) + 'px';
-              b.style.top = Number(saved.y ?? item.y ?? 0) + 'px';
-              b.style.zIndex = String(Number(item.z) || 40);
-              if (item.w != null) b.style.width = Number(item.w) + 'px';
-              if (item.h != null) b.style.height = Number(item.h) + 'px';
-              if (item.draggable !== false) {
-                let sx = 0, sy = 0, ox = 0, oy = 0, drag = false;
-                b.addEventListener('pointerdown', (ev) => {
-                  drag = true; sx = ev.clientX; sy = ev.clientY; ox = b.offsetLeft; oy = b.offsetTop;
-                  b.setPointerCapture(ev.pointerId);
-                });
-                b.addEventListener('pointermove', (ev) => {
-                  if (!drag) return;
-                  b.style.left = Math.max(0, ox + ev.clientX - sx) + 'px';
-                  b.style.top = Math.max(0, oy + ev.clientY - sy) + 'px';
-                });
-                const end = () => {
-                  if (!drag) return;
-                  drag = false;
-                  try { localStorage.setItem(posKey, JSON.stringify({ x: b.offsetLeft, y: b.offsetTop })); } catch {}
-                };
-                b.addEventListener('pointerup', end);
-                b.addEventListener('pointercancel', end);
-              }
-            }
-            b.onclick = () => { if (typeof item.onClick === 'function') item.onClick(ctx); else ctx.open(); };
-            return b;
-          };
-          // 宿主容器可能被 Svelte 重建（设置弹窗/侧栏），observer 保证插件入口跟着回来
-          const attachTo = (selector, item, cls) => {
-            let btn = null;
-            const sync = () => {
-              const host = document.querySelector(selector);
-              if (!host) {
-                if (btn) btn.remove();
-                btn = null;
-                return;
-              }
-              if (!btn || !btn.isConnected || btn.parentElement !== host) {
-                if (btn) btn.remove();
-                btn = makeEntry(item, cls);
-                host.appendChild(btn);
-                if (item.order != null) btn.style.order = String(item.order);
-              }
-            };
-            sync();
-            const mo = new MutationObserver(sync);
-            mo.observe(document.body, { childList: true, subtree: true });
-            return () => { mo.disconnect(); if (btn) btn.remove(); };
-          };
-          // 侧栏：默认进独立插件行容器；带 index/anchor 时直接插进会话列表（宿主 Svelte
-          // 重排后由 observer 补回，位置按 data-sid / index 重新找）。
-          const attachSidebarRow = (item = {}) => {
-            let btn = null;
-            const anchored = item.anchor != null || item.index != null;
-            const sync = () => {
-              const scroll = document.querySelector('.side-scroll');
-              if (!scroll) {
-                if (btn) btn.remove();
-                btn = null;
-                return;
-              }
-              if (!btn || !btn.isConnected) {
-                if (btn) btn.remove();
-                btn = makeEntry(item, 'plugin-side-row');
-              }
-              if (!anchored) {
-                const host = scroll.querySelector('#pawch-plugin-rows');
-                if (!host) return;
-                if (btn.parentElement !== host) host.appendChild(btn);
-                return;
-              }
-              let anchor = null;
-              const a = item.anchor == null ? '' : String(item.anchor);
-              if (a === 'current' || a === 'active') {
-                anchor = scroll.querySelector('.conv.active');
-              }
-              const sid = a.startsWith('session:') ? a.slice('session:'.length) : a;
-              if (!anchor && sid && sid !== 'current' && sid !== 'active') {
-                try {
-                  anchor = scroll.querySelector(`.conv[data-sid="${CSS.escape(sid)}"]`);
-                } catch {
-                  anchor = null;
-                }
-              }
-              if (!anchor && item.index != null) {
-                const rows = [...scroll.children].filter((el) => el.classList && (el.classList.contains('conv') || el.classList.contains('proj')));
-                anchor = rows[Math.max(0, Number(item.index) || 0)] || null;
-              }
-              if (anchor) {
-                if (btn.parentElement !== scroll || btn.nextSibling !== anchor) scroll.insertBefore(btn, anchor);
-              } else if (btn.parentElement !== scroll) {
-                scroll.appendChild(btn);
-              }
-            };
-            sync();
-            const mo = new MutationObserver(sync);
-            mo.observe(document.body, { childList: true, subtree: true });
-            return () => { mo.disconnect(); if (btn) btn.remove(); };
-          };
-          const ctx = {
-            ext: { name: e.name, title: e.title, version: e.version },
-            placements: e.placements || [],
-            root: document.body,
-            get session() { return currentSessionId; },
-            get workspace() { return workspace; },
-            get theme() { return document.documentElement.dataset.theme || 'dark'; },
-            api: (url, opts) => fetch(url, opts),
-            call: (method, params) => hostExtCall(e, method, params),
-            open: () => openExt(e),
-            addSidebarRow: (item = {}) => attachSidebarRow(item),
-            addSettingsNav: (item = {}) => attachTo('#pawch-plugin-settings-nav', item),
-            addTopbarButton: (item = {}) => attachTo('.chat-head', item),
-            float: (item = {}) => {
-              const key = `pawchPluginFloat:${e.name}:${item.id || 'default'}`;
-              let saved = {};
-              try { saved = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}
-              const box = document.createElement('div');
-              box.className = 'plugin-float';
-              const x = Number(saved.x ?? item.x ?? 80);
-              const y = Number(saved.y ?? item.y ?? 80);
-              const w = Number(saved.w ?? item.w ?? 360);
-              const h = Number(saved.h ?? item.h ?? 260);
-              box.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px;z-index:${Number(item.z) || 50};`;
-              if (item.resizable !== false) box.style.resize = 'both';
-              const bar = document.createElement('div');
-              bar.className = 'plugin-float-bar';
-              bar.textContent = item.title || e.title || e.name;
-              const xbtn = document.createElement('button');
-              xbtn.type = 'button';
-              xbtn.className = 'plugin-float-x';
-              xbtn.textContent = '×';
-              xbtn.onclick = () => box.remove();
-              bar.appendChild(xbtn);
-              const body = document.createElement('div');
-              body.className = 'plugin-float-body';
-              box.appendChild(bar);
-              box.appendChild(body);
-              document.body.appendChild(box);
-              if (item.draggable !== false) {
-                let sx = 0, sy = 0, ox = 0, oy = 0, drag = false;
-                bar.addEventListener('pointerdown', (ev) => {
-                  if (ev.target === xbtn) return;
-                  drag = true; sx = ev.clientX; sy = ev.clientY; ox = box.offsetLeft; oy = box.offsetTop;
-                  bar.setPointerCapture(ev.pointerId);
-                });
-                bar.addEventListener('pointermove', (ev) => {
-                  if (!drag) return;
-                  box.style.left = Math.max(0, ox + ev.clientX - sx) + 'px';
-                  box.style.top = Math.max(0, oy + ev.clientY - sy) + 'px';
-                });
-                const end = () => {
-                  if (!drag) return;
-                  drag = false;
-                  try { localStorage.setItem(key, JSON.stringify({ x: box.offsetLeft, y: box.offsetTop, w: box.offsetWidth, h: box.offsetHeight })); } catch {}
-                };
-                bar.addEventListener('pointerup', end);
-                bar.addEventListener('pointercancel', end);
-              }
-              let ro = null;
-              if (item.resizable !== false && typeof ResizeObserver !== 'undefined') {
-                ro = new ResizeObserver(() => {
-                  try { localStorage.setItem(key, JSON.stringify({ x: box.offsetLeft, y: box.offsetTop, w: box.offsetWidth, h: box.offsetHeight })); } catch {}
-                });
-                ro.observe(box);
-              }
-              const close = () => { try { ro?.disconnect(); } catch {} box.remove(); };
-              return { root: body, box, close, dispose: close };
-            },
-            addStyle: (href) => {
-              const link = document.createElement('link');
-              link.rel = 'stylesheet';
-              link.href = base(href);
-              document.head.appendChild(link);
-              return () => link.remove();
-            },
-            when: (selector, cb) => {
-              const run = () => {
-                const el = document.querySelector(selector);
-                return el ? cb(el) : null;
-              };
-              const hit = run();
-              if (hit) return hit;
-              const mo = new MutationObserver(() => {
-                const r = run();
-                if (r) { mo.disconnect(); if (typeof r === 'function') disposers.push(r); }
-              });
-              mo.observe(document.body, { childList: true, subtree: true });
-              return () => mo.disconnect();
-            },
-            dispose: (fn) => { if (typeof fn === 'function') disposers.push(fn); },
-            onDispose: (fn) => { if (typeof fn === 'function') disposers.push(fn); },
-          };
-          const ret = await mod.install(ctx);
-          if (typeof ret === 'function') disposers.push(ret);
-          for (const l of links) disposers.push(() => l.remove());
-          rec.dispose = async () => {
-            try { await mod.uninstall?.(); } catch {}
-            for (const d of disposers.reverse()) { try { await d(); } catch {} }
-          };
-        } else {
-          for (const l of links) l.remove();
-        }
-      } catch (err) {
-        console.error(`[plugin:${name}] install 失败`, err);
-        extMsg = `插件 ${name} 安装脚本失败：${err && err.message ? err.message : err}`;
-      }
-    }
-  }
-
-  // 插件页「新建插件」= 宿主 Svelte 模态（2026-12-05 起不再生成空壳/走插件弹窗）
-
-  function extInitPayload(ext) {
-    return {
-      version: appVersion?.version || '',
-      root: appVersion?.root || '',
-      theme: theme, // 已解析的实际主题（dark/light），system 模式也下发真值，插件别自己猜
-      theme_mode: themeMode,
-      selStyle: selStyle, // 选中态口径（hl=文字高亮/bg=背景高亮），插件树选中行同口径
-      sessionId: currentSessionId,
-      title: displayTitle,
-      // 告诉扩展「你是谁」（权限 / 插槽声明它自己在 manifest 里写）
-      ext: ext ? { name: ext.name, title: ext.title } : null,
-    };
-  }
+  // —— host 插件生命周期与安装脚本桥：已剥离至 web/src/lib/plugins/hostBridge.js ——
+  const hostBridge = createHostBridge({
+    getState: () => ({
+      workspace,
+      composerInputEl,
+      extReloadSeq,
+      extCurrent,
+      extList,
+      currentSessionId,
+      appVersion,
+      theme,
+      themeMode,
+      selStyle,
+      displayTitle,
+    }),
+    setState: (patch) => {
+      if ('input' in patch) input = patch.input;
+      if ('pluginMakerOpen' in patch) pluginMakerOpen = patch.pluginMakerOpen;
+      if ('settingsOpen' in patch) settingsOpen = patch.settingsOpen;
+      if ('extCurrent' in patch) extCurrent = patch.extCurrent;
+      if ('extMsg' in patch) extMsg = patch.extMsg;
+      if ('extOpen' in patch) extOpen = patch.extOpen;
+      if ('rightPanelOpen' in patch) rightPanelOpen = patch.rightPanelOpen;
+      if ('extReloadSeq' in patch) extReloadSeq = patch.extReloadSeq;
+      if ('extList' in patch) extList = patch.extList;
+    },
+    applyWorkspace,
+    startNewSession,
+    resetComposerHeight,
+    setTerminalOpen,
+    confirmAsk,
+    closeRpTab,
+    loadExt,
+    hostExtCall,
+  });
+  const {
+    hostExtInstalls,
+    createPluginSession,
+    openExt,
+    toggleExt,
+    promoteExt,
+    discardExt,
+    removeExt,
+    syncHostExtInstalls,
+    extInitPayload,
+  } = hostBridge;
 
   /// 刷新/重载时把「正在跑的会话」的内存消息打个快照：整页导航会丢内存态，
   /// 服务端此刻通常只落了用户消息（助手内容还在流里），不兜这一层用户会以为内容丢了。
   /// 只存当前标签页（sessionStorage），只认 10 分钟内、同一会话、且服务端仍 running。
   /// 排队待发的消息（outbox）一起存：服务端文件里没有它们，不存就永远发不出去了。
-  const LIVE_STASH_KEY = 'pawchLiveStash';
-  /// 刷新认领标记：sessionStorage 跨刷新保留、关页签即清——正好区分「刷新」与
-  /// 「关页面」。断线取消开着时，刷新会断开 SSE；新页面在 30 秒宽限内凭它认领，
-  /// 本轮继续跑（刷新不能把在跑的任务终止）。
-  const LIVE_SID_KEY = 'pawchLiveSid';
   function reviveAfterReload() {
     try {
       const sid = sessionStorage.getItem(LIVE_SID_KEY);
@@ -10022,16 +8817,11 @@
       // 草稿与文件预览的未保存修改跟「有没有流」无关：每次离开页面都落一次
       persistComposer(key);
       persistFileDrafts();
-      // 有本页流，或「本页已收到过直播 seq + 最后一个回答还是流式」都算在跑：
-      // 重新附着期间没有 streams 登记，但快照/seq 必须继续兜，否则再刷一次就断链
-      //（连续快速刷新时 serverRunning 可能还没轮询到，不能拿它当条件）。
       const liveHit = !!streams[key] || ((chatSeq[key] || 0) > 0 && (sessionMsgs[key] || []).some((m) => m.role === 'assistant' && m.streaming));
       if (!liveHit) {
-        // 没有在跑的流：清掉可能残留的认领标记，别让下次打开误认领
         try { sessionStorage.removeItem(LIVE_SID_KEY); } catch {}
         return;
       }
-      // 有流在跑：写下认领标记（会话 id 未知的 @new 没法认领，跳过）
       try {
         if (key !== '@new') sessionStorage.setItem(LIVE_SID_KEY, key);
       } catch {}
@@ -10047,28 +8837,14 @@
         abilities: it.abilities || [],
         ts: it.ts || Date.now(),
       }));
-      // seq：本页最后收到的事件序号——刷新后 attach 从它后面补发，不重不漏
-      const raw = JSON.stringify({ sid: currentSessionId || '', ts: Date.now(), seq: chatSeq[key] || 0, msgs, outbox: queued });
-      if (raw.length > 2_000_000) return; // 超配额就放弃（会话太大，宁可不兜）
-      sessionStorage.setItem(LIVE_STASH_KEY, raw);
+      writeLiveStashRecord(sessionStorage, { sid: currentSessionId || '', ts: Date.now(), seq: chatSeq[key] || 0, msgs, outbox: queued });
     } catch {}
   }
   function readLiveStash(id) {
-    try {
-      const raw = sessionStorage.getItem(LIVE_STASH_KEY);
-      if (!raw) return null;
-      const d = JSON.parse(raw);
-      if (!d || d.sid !== id || !Array.isArray(d.msgs) || !d.msgs.length) return null;
-      if (Date.now() - (d.ts || 0) > 10 * 60 * 1000) return null;
-      return d;
-    } catch {
-      return null;
-    }
+    return readLiveStashRecord(sessionStorage, id);
   }
   function clearLiveStash() {
-    try {
-      sessionStorage.removeItem(LIVE_STASH_KEY);
-    } catch {}
+    clearLiveStashRecord(sessionStorage);
   }
   /// 刷新前排队、但还没发出去的消息：服务端会话文件里没有它们。
   /// 从快照恢复时先把「排队中」气泡铺回去，再接上正常出队流程。
@@ -10118,15 +8894,9 @@
   // —— 输入区草稿：按会话隔离，切会话/刷新/重开程序都不丢 ——
   // 存 localStorage（不是 sessionStorage）：关掉窗口再开，草稿也该还在。
   // 附件是 dataURL，可能很大：先试全量，超配额就退化成只存文字/引用并记下丢掉的附件数。
-  const COMPOSER_KEY = 'pawchComposerDrafts';
   let composerNotices = {}; // key → 待补的通知（等这条会话的消息载入后再 push，避免顶掉历史）
   function composerMap() {
-    try {
-      const m = JSON.parse(localStorage.getItem(COMPOSER_KEY) || '{}');
-      return m && typeof m === 'object' ? m : {};
-    } catch {
-      return {};
-    }
+    return readStorageMap(localStorage, COMPOSER_KEY);
   }
   function composerWrite(map) {
     try {
@@ -10975,127 +9745,17 @@
 
 
 
-{#if microPanel}
-  <div
-    class="micro-panel"
-    style="left:{microPanel.x}px; top:{microPanel.y}px; max-height: calc(100vh - {microPanel.y}px - 10px);"
-  >
-    <div class="micro-head">
-      <div class="micro-name">{microPanel.name}</div>
-      {#if microPanel.sel}<div class="micro-sel">{microPanel.sel}</div>{/if}
-    </div>
-    {#if microPanel.unsupported}
-      <!-- 跨源插件右击 iframe 本体：能力说明（旧桥插件不支持 / 提示去面板内容上右击） -->
-      <div class="micro-body">
-        <div class="micro-warn">{microPanel.msg}</div>
-      </div>
-      <div class="micro-foot">
-        <div class="micro-actions">
-          <button class="btn ghost" on:click={cancelMicro}>关闭</button>
-        </div>
-      </div>
-    {:else}
-    <div class="micro-body">
-      <div class="micro-row">
-        <label>文字色</label>
-        <span class="micro-swatch" style="background:{microPanel.color}" aria-hidden="true"></span>
-        <input class="micro-hex" type="text" value={microPanel.color}
-          on:input={(e) => microHexInput('color', e)}
-          on:change={(e) => microHexBlur('color', e)}
-          on:keydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-          spellcheck="false" autocomplete="off" maxlength="7" aria-label="文字色十六进制值" />
-      </div>
-      <div class="micro-row">
-        <label>背景色</label>
-        <span class="micro-swatch" style="background:{microPanel.bg}" aria-hidden="true"></span>
-        <input class="micro-hex" type="text" value={microPanel.bg}
-          on:input={(e) => microHexInput('bg', e)}
-          on:change={(e) => microHexBlur('bg', e)}
-          on:keydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-          spellcheck="false" autocomplete="off" maxlength="7" aria-label="背景色十六进制值" />
-        {#if microPanel.bgTransparent && !microPanel.bgDirty}<span class="micro-val">透明（不动）</span>{/if}
-      </div>
-      <div class="micro-row">
-        <label>背景透明</label>
-        <input type="range" min="0" max="100" data-m="bgOpacity" value={microPanel.bgOpacity} on:input={(e) => microPreview('bgOpacity', +e.target.value)} />
-        <span class="micro-val">{microPanel.bgOpacity}%</span>
-      </div>
-      {#if !microPanel.bgTransparent && microPanel.bgOpacity < 40}
-        <!-- 对比度陷阱：主按钮的文字色是配着橙底定的深色，底一透明深字就沉进深底里，
-             看起来像"文字跟着背景一起消失"（2026-11-04 真机实测）。文字色其实没被改动 -->
-        <div class="micro-warn">背景快全透明了：文字本身没被改动，但失去底色衬托可能看不清——要调就调上面的「文字色」。</div>
-      {/if}
-      {#if microPanel.bgHost}
-        <div class="micro-warn">这个元素本身是透明的，你看到的底色其实由上级「{microPanel.bgHost.name || microPanel.bgHost.sel}」绘制。改本层背景不会有变化。</div>
-        <div class="micro-actions" style="margin-top:0">
-          <button class="btn primary" on:click={useBgHost}>改上级「{microPanel.bgHost.name || microPanel.bgHost.sel}」</button>
-        </div>
-      {/if}
-      <div class="micro-row">
-        <label>模糊</label>
-        <!-- 2026-12-05 用户：模糊/圆角/描边都支持 0.5px 级微调 -->
-        <input type="range" min="0" max="30" step="0.5" data-m="blur" value={microPanel.blur} on:input={(e) => microPreview('blur', +e.target.value)} />
-        <span class="micro-val">{microPanel.blur}px</span>
-      </div>
-      {#if microPanel.blur > 0 && microPanel.bgOpacity >= 85 && !microPanel.bgTransparent}
-        <div class="micro-warn">毛玻璃需要半透明底：模糊要透出下层，背景不透明度建议先降到 85% 以下，否则模糊不可见还会在弹窗下发灰。现在这条模糊不会被保存（半透明后可再加）。</div>
-      {/if}
-      <div class="micro-row">
-        <label>圆角</label>
-        <input type="range" min="0" max="40" step="0.5" data-m="radius" value={microPanel.radius} on:input={(e) => microPreview('radius', +e.target.value)} />
-        <span class="micro-val">{microPanel.radius}px</span>
-      </div>
-      <div class="micro-row">
-        <label>描边</label>
-        <!-- 2026-12-05 用户：描边支持 0.5px 级微调（发丝线/半像素），其余行仍按 1px -->
-        <input type="range" min="0" max="8" step="0.5" data-m="border" value={microPanel.border} on:input={(e) => microPreview('border', +e.target.value)} />
-        <span class="micro-val">{microPanel.border}px</span>
-      </div>
-      <div class="micro-row">
-        <label>描边色</label>
-        <span class="micro-swatch" style="background:{microPanel.borderColor}" aria-hidden="true"></span>
-        <input class="micro-hex" type="text" value={microPanel.borderColor}
-          on:input={(e) => microHexInput('borderColor', e)}
-          on:change={(e) => microHexBlur('borderColor', e)}
-          on:keydown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-          spellcheck="false" autocomplete="off" maxlength="7" aria-label="描边色十六进制值" />
-      </div>
-      <div class="micro-row">
-        <label>字号</label>
-        <input type="number" min="9" max="24" data-m="fontSize" value={microPanel.fontSize} on:input={(e) => microPreview('fontSize', +e.target.value)} />
-        <span class="micro-val">{microPanel.fontSize}px</span>
-      </div>
-        <div class="micro-row">
-          <label>状态</label>
-          <div class="scope-opts glide-tabs" use:glideIndicator>
-            <button class="scope-opt" class:active={microPanel.state !== 'hover'} on:click={() => setMicroState('normal')}>常态</button>
-            <button class="scope-opt" class:active={microPanel.state === 'hover'} on:click={() => setMicroState('hover')}>悬停</button>
-          </div>
-        </div>
-        <div class="micro-row">
-          <label>作用范围</label>
-          <div class="scope-opts glide-tabs" use:glideIndicator>
-            <button
-              class="scope-opt"
-              class:active={microPanel.state !== 'hover' && microPanel.scope !== 'all'}
-              disabled={microPanel.state === 'hover'}
-              on:click={() => (microPanel = { ...microPanel, scope: 'only' })}>仅此元素</button
-            >
-            <button class="scope-opt" class:active={microPanel.state === 'hover' || microPanel.scope === 'all'} on:click={() => (microPanel = { ...microPanel, scope: 'all' })}>同类全部</button>
-          </div>
-        </div>
-      <div class="micro-hint">改动实时预览；「应用」只保存你动过的属性。{microPanel.state === 'hover' ? '悬停态：预览按"一直显示"的效果看，应用后只在鼠标悬停时生效（悬停固定同类，不能只改一个）。' : '作用范围默认「同类全部」，同类元素一起变；只想改这一个就切「仅此元素」。'}生成的规则见下方 CSS 注入器里的只读预览，手写 CSS 永远优先。</div>
-    </div>
-    <div class="micro-foot">
-      <div class="micro-actions">
-        <button class="btn primary" on:click={applyMicro}>应用</button>
-        <button class="btn" on:click={resetMicro}>重置此元素</button>
-        <button class="btn ghost" on:click={cancelMicro}>取消</button>
-      </div>
-    </div>
-    {/if}
-  </div>
-{/if}
+<MicroTweakOverlay
+  bind:microPanel
+  {microHexInput}
+  {microHexBlur}
+  {microPreview}
+  {useBgHost}
+  {setMicroState}
+  {applyMicro}
+  {resetMicro}
+  {cancelMicro}
+/>
 
 {#if toastMsg}
   <!-- 微调应用/重置的回执（1.6s 自动消失，不点不挡） -->
@@ -11253,191 +9913,39 @@
   </div>
 {/if}
 
-{#if ctxPickerOpen}
-  <div class="modal-backdrop" on:click={() => (ctxPickerOpen = false)}>
-    <div class="modal ctx-modal" on:click|stopPropagation>
-      <div class="modal-tabs-bar">
-        <div class="ctx-tabs glide-tabs" use:glideIndicator>
-          <button class="ctx-tab" class:active={ctxTab === 'conv'} on:click={() => { ctxTab = 'conv'; loadCtxSessions(); }}>对话</button>
-          <button class="ctx-tab" class:active={ctxTab === 'files'} on:click={() => (ctxTab = 'files')}>文件</button>
-        </div>
-        <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={() => (ctxPickerOpen = false)}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-        </button>
-      </div>
-      <div class="ctx-search-box">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input class="ctx-search" bind:value={ctxQuery} />
-      </div>
-      {#if ctxTab === 'conv'}
-        <div class="ctx-file-list">
-          {#if ctxSessionsLoading}
-            <div class="trace-empty">加载中…</div>
-          {:else}
-            {#each ctxSessions.filter((s) => !ctxQuery || (s.title || '').toLowerCase().includes(ctxQuery.toLowerCase())) as s (s.id)}
-              <!-- 上下两行结构（标题上、时间下）——行内 flex
-                   挤压问题反复踩，改成块级堆叠最稳，标题超长省略 -->
-              <button class="ctx-file ctx-file-conv" on:click={() => pickCtxSession(s)}>
-                <svg class="ctx-row-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 5.5h8.5a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H9l-3.5 2.5V13.5h-1a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z"/><path d="M16 9.5h2.5a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H18v2.5L14.5 17H13a2 2 0 0 1-2-2"/></svg>
-                <span class="ctx-conv-meta">
-                  <span class="ctx-conv-title">{s.title || s.id}</span>
-                  <span class="ctx-conv-ts">{(s.updated_at || '').slice(0, 16).replace('T', ' ')}</span>
-                </span>
-              </button>
-            {:else}
-              <div class="menu-empty">{ctxQuery ? '没有匹配的对话' : '当前工作区还没有别的对话'}</div>
-            {/each}
-          {/if}
-        </div>
-      {:else}
-        <div class="ctx-file-list">
-          {#if ctxLoading}
-            <div class="trace-empty">加载中…</div>
-          {:else}
-            {#each ctxFiles.filter((f) => !ctxQuery || f.toLowerCase().includes(ctxQuery.toLowerCase())) as f (f)}
-              <button class="ctx-file ctx-file-item" on:click={() => pickCtxFile(f)}>
-                <svg class="ctx-row-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/></svg>
-                <span class="ctx-file-path">{f}</span>
-              </button>
-            {:else}
-              <div class="menu-empty">没有匹配的文件</div>
-            {/each}
-          {/if}
-        </div>
-      {/if}
-      {#if ctxMsg}<div class="menu-empty">{ctxMsg}</div>{/if}
-    </div>
-  </div>
-{/if}
+<CtxPickerModal
+  bind:open={ctxPickerOpen}
+  bind:ctxTab
+  bind:ctxQuery
+  {ctxSessionsLoading}
+  {ctxSessions}
+  {ctxLoading}
+  {ctxFiles}
+  {ctxMsg}
+  {loadCtxSessions}
+  {pickCtxSession}
+  {pickCtxFile}
+/>
 
 <RenameModal modal={renameModal} on:close={() => (renameModal = null)} on:submit={submitRename} />
-{#if subagentPanelOpen}
-  <!-- 子代理回看面板：居中小弹窗（与插件制作器同款形态，不落侧边栏）。
-       行内信息 = 实时事件（本页）+ GET /api/subagents 历史（跑完的/刷新前的） -->
-  <div class="modal-backdrop" on:click={() => (subagentPanelOpen = false)}>
-    <div class="modal subagent-modal" on:click|stopPropagation>
-      <div class="modal-tabs-bar">
-        <span class="subagent-modal-count">{subagentPanelRows.length} 次派发</span>
-        <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={() => (subagentPanelOpen = false)}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-        </button>
-      </div>
-      <div class="subagent-list">
-        {#if !subagentPanelRows.length}
-          <div class="subagent-empty">
-            本会话还没有派发过子代理。模型遇到可并行的独立调研、多方案对比、批量同类小任务时会自动派发——
-            子代理跑在独立会话里，最终结论作为工具结果回到主对话，成本记在本任务上。
-          </div>
-        {/if}
-        {#each subagentPanelRows as d (d.dispatch)}
-          <div class="subagent-item">
-            <div class="subagent-item-head">
-              {#if d.status === 'done'}
-                <span class="subagent-dot done" title="已完成" aria-label="已完成"></span>
-              {:else if d.status === 'running' || d.status === 'queued'}
-                <span class="subagent-dot running" title={subagentStatusText(d.status)} aria-label={subagentStatusText(d.status)}></span>
-              {:else}
-                <span class="subagent-dot error" title={subagentStatusText(d.status)} aria-label={subagentStatusText(d.status)}></span>
-              {/if}
-              <span class="subagent-label">{d.label}</span>
-              {#if d.model}<span class="subagent-model" title={d.model}>{d.model}</span>{/if}
-              {#if d.started_at}<span class="subagent-time">{fmtSubagentTime(d.started_at)}</span>{/if}
-            </div>
-            <div class="subagent-item-actions">
-              {#if d.status === 'queued' || d.status === 'running'}
-                <button class="subagent-item-open" on:click={() => { subagentPanelOpen = false; openSubagentTab(d); }}>打开</button>
-                <button class="subagent-item-cancel" on:click={() => cancelSubagent(d.dispatch)}>中断</button>
-              {:else}
-                <button class="subagent-item-open" on:click={() => { subagentPanelOpen = false; openSubagentTab(d); }}>打开</button>
-                <button class="subagent-item-cancel" on:click={() => dismissSubagentDispatch(d.dispatch)}>忽略</button>
-              {/if}
-            </div>
-          </div>
-        {/each}
-      </div>
-    </div>
-  </div>
-{/if}
-{#if foldersModal}
-  <!-- 多文件夹项目管理（2026-11-04，对齐 ZCode）：主目录固定，额外根可增删 -->
-  <div class="modal-backdrop" on:click={() => (foldersModal = false)}>
-    <div class="modal folders-modal" on:click|stopPropagation>
-      {#if foldersMsg}<div class="hint">{foldersMsg}</div>{/if}
-      <div class="folders-body">
-        <div class="folders-row">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3.5 7.2c0-1 .8-1.7 1.7-1.7h4l1.9 2.2h8.2c1 0 1.7.8 1.7 1.7v8.4c0 1-.8 1.7-1.7 1.7H5.2c-1 0-1.7-.8-1.7-1.7Z"/></svg>
-          <div class="folders-info">
-            <b>主目录</b>
-            <div class="folders-path">{workspace || '（未设置工作区）'}</div>
-          </div>
-        </div>
-        {#each workspaceFolders as f (f)}
-          <div class="folders-row">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3.5 7.2c0-1 .8-1.7 1.7-1.7h4l1.9 2.2h8.2c1 0 1.7.8 1.7 1.7v8.4c0 1-.8 1.7-1.7 1.7H5.2c-1 0-1.7-.8-1.7-1.7Z"/><path d="M3.5 10.5h17"/></svg>
-            <div class="folders-info">
-              <!-- 统一叫「副目录」：不加编号不加盘符；具体路径在下一行 -->
-              <b>副目录</b>
-              <div class="folders-path">{f}</div>
-            </div>
-            <button class="row-btn" title="从项目移除此文件夹（不删磁盘文件）" on:click={() => removeWorkspaceFolder(f)}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg>
-            </button>
-          </div>
-        {/each}
-      </div>
-      <div class="folders-foot">
-        <button class="btn" on:click={addWorkspaceFolder} disabled={foldersBusy}>{foldersBusy ? '选择中…' : '添加文件夹…'}</button>
-        <!-- 关闭挪到卡片右下角（2026-11-24 用户要求）：和左侧「添加文件夹…」分居两端 -->
-        <button class="btn ghost" on:click={() => (foldersModal = false)}>关闭</button>
-      </div>
-    </div>
-  </div>
-{/if}
-{#if computerPanelOpen}
-  <!-- 操作电脑面板（第 4 轮）：居中小弹窗。动作流水按会话存在前端（computerLog），
-       只显示当前会话这一份；截图按条从 /api/workspace/raw 直出 -->
-  <div class="modal-backdrop" on:click={closeComputerPanel}>
-    <div class="modal computer-modal" on:click|stopPropagation>
-      <div class="modal-tabs-bar">
-        <span class="subagent-modal-count">{computerLog.length} 个动作</span>
-        <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={closeComputerPanel}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-        </button>
-      </div>
-      <div class="computer-body">
-        <div class="computer-log">
-          {#each computerLog as a, i}
-            <div class="computer-log-item">
-              {#if shotPathOf(a)}
-                <!-- 截图条目：默认只留一行字，点开才加载这张图（不常驻） -->
-                <button
-                  class="computer-log-row shot"
-                  on:click={() => toggleComputerShot(i)}
-                  title={computerOpenShots[i] ? '收起截图' : '展开看这张截图'}
-                >
-                  <span class="clr-text">{a}</span>
-                  <span class="clr-more">{computerOpenShots[i] ? '收起 ▲' : '看图 ▼'}</span>
-                </button>
-                {#if computerOpenShots[i]}
-                  <img
-                    class="computer-shot-img"
-                    src={`/api/workspace/raw?path=${encodeURIComponent(shotPathOf(a))}`}
-                    alt="操作时的屏幕截图"
-                    loading="lazy"
-                  />
-                {/if}
-              {:else}
-                <div class="computer-log-row">{a}</div>
-              {/if}
-            </div>
-          {:else}
-            <div class="computer-empty">还没有操作动作</div>
-          {/each}
-        </div>
-      </div>
-    </div>
-  </div>
-{/if}
+<SubagentModal
+  bind:open={subagentPanelOpen}
+  rows={subagentPanelRows}
+  {subagentStatusText}
+  {fmtSubagentTime}
+  {openSubagentTab}
+  {cancelSubagent}
+  {dismissSubagentDispatch}
+/>
+<FoldersModal bind:foldersModal {foldersMsg} {workspace} {workspaceFolders} {foldersBusy} {addWorkspaceFolder} {removeWorkspaceFolder} />
+<ComputerModal
+  open={computerPanelOpen}
+  {computerLog}
+  {computerOpenShots}
+  {shotPathOf}
+  {toggleComputerShot}
+  {closeComputerPanel}
+/>
 <ConfirmModal
   modal={confirmModal}
   on:answer={(e) => {
@@ -11462,45 +9970,7 @@
 
 <ImagePreview src={previewImageModal} on:close={() => (previewImageModal = null)} />
 
-{#if statsModal}
-  <!-- 输出数据（2026-10-26）：这条回复从哪来、多快、多少 token -->
-  <div class="modal-backdrop" on:click={() => (statsModal = null)}>
-    <div class="modal stats-modal" on:click|stopPropagation>
-      <div class="modal-tabs-bar">
-        <div class="ctx-tabs glide-tabs" use:glideIndicator>
-          <button class="ctx-tab" class:active={statsTab === 'source'} on:click={() => (statsTab = 'source')}>模型与来源</button>
-          <button class="ctx-tab" class:active={statsTab === 'tokens'} on:click={() => (statsTab = 'tokens')}>Token 用量</button>
-          <button class="ctx-tab" class:active={statsTab === 'other'} on:click={() => (statsTab = 'other')}>其他</button>
-        </div>
-        <button class="btn ghost modal-x" title="关闭" aria-label="关闭" on:click={() => (statsModal = null)}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-        </button>
-      </div>
-      <div class="stats-body">
-        {#if statsTab === 'source'}
-          <div class="stats-box">
-            <div class="stats-row"><span class="stats-k">模型</span><span class="stats-v">{statsModal.stats?.model || '—'}</span></div>
-            <div class="stats-row"><span class="stats-k">来源配置</span><span class="stats-v">{statsModal.stats?.config || '—'}</span></div>
-            <div class="stats-row"><span class="stats-k">供应商</span><span class="stats-v">{statsModal.stats?.provider_id || '—'}</span></div>
-          </div>
-        {:else if statsTab === 'tokens'}
-          <div class="stats-box">
-            <div class="stats-row"><span class="stats-k">输入</span><span class="stats-v">{fmtTokUnit(statsModal.stats?.prompt_tokens)}</span></div>
-            <div class="stats-row"><span class="stats-k">输出</span><span class="stats-v">{fmtTokUnit(statsModal.stats?.completion_tokens)}</span></div>
-            <div class="stats-row"><span class="stats-k">缓存输入</span><span class="stats-v">{fmtTokUnit(statsModal.stats?.cached_tokens)}</span></div>
-          </div>
-        {:else}
-          <div class="stats-box">
-            <div class="stats-row"><span class="stats-k">首 token 延迟</span><span class="stats-v">{fmtMs(statsModal.stats?.ttft_ms)}</span></div>
-            <div class="stats-row"><span class="stats-k">输出耗时</span><span class="stats-v" title="首包到达 → 本次输出结束（含思考与工具参数）">{fmtMs(statsModal.stats?.decode_ms)}</span></div>
-            <div class="stats-row"><span class="stats-k">输出速度</span><span class="stats-v" title="输出 tokens ÷ 输出耗时（同一口径，含思考与工具参数）">{statsModal.stats?.completion_tokens && statsModal.stats?.decode_ms ? (statsModal.stats.completion_tokens / (statsModal.stats.decode_ms / 1000)).toFixed(1) + ' tps' : '—'}</span></div>
-            <div class="stats-row"><span class="stats-k">缓存命中率</span><span class="stats-v">{statsModal.stats?.prompt_tokens > 0 && statsModal.stats?.cached_tokens != null ? ((statsModal.stats.cached_tokens / statsModal.stats.prompt_tokens) * 100).toFixed(1) + '%' : '—'}</span></div>
-          </div>
-        {/if}
-      </div>
-    </div>
-  </div>
-{/if}
+<StatsModal bind:statsModal bind:statsTab {fmtTokUnit} {fmtMs} />
 
 {#if galaxyOpen}
   <!-- 记忆库星云：光点 = 会话；搜索 = 向量检索过滤 -->
@@ -12138,174 +10608,6 @@
     box-shadow: 0 8px 24px var(--overlay);
     pointer-events: none;
   }
-  .micro-panel {
-    position: fixed;
-    /* 盖过设置弹窗、微调回执与记忆星图（z-300）等一切浮层 */
-    z-index: 400;
-    width: 270px;
-    box-sizing: border-box; /* max-height 必须把 padding/border 一起算进去，否则底部会溢出视口 */
-    background: var(--glass-float);
-    border: 1px solid var(--g5);
-    border-radius: 10px;
-    padding: 10px;
-    box-shadow: 0 8px 24px var(--overlay);
-    font-size: 12px;
-    /* 纵向弹性布局：头部与底部按钮固定，中间属性区滚动——
-       面板比视口高时下面的「应用/重置/取消」也始终可见可点 */
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  .micro-head {
-    flex: none;
-  }
-  .micro-body {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding-right: 2px;
-  }
-  .micro-foot {
-    flex: none;
-    padding-top: 8px;
-    margin-top: 4px;
-    border-top: 1px solid var(--g3);
-  }
-  .micro-foot .micro-actions {
-    margin-top: 0;
-  }
-  .micro-name {
-    font-weight: 650;
-    color: var(--g7);
-    margin-bottom: 4px;
-  }
-  .micro-sel {
-    font-family: Consolas, monospace;
-    font-size: 10.5px;
-    color: var(--g5);
-    margin-bottom: 8px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .micro-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 6px;
-  }
-  .micro-row label {
-    width: 52px;
-    flex: none;
-    color: var(--g5);
-  }
-  .micro-row input[type='color'] {
-    width: 34px;
-    height: 24px;
-    padding: 0;
-    border: 1px solid var(--g3);
-    border-radius: 5px;
-    background: transparent;
-    cursor: pointer;
-  }
-  .micro-row .micro-swatch {
-    width: 34px;
-    height: 24px;
-    flex: none;
-    border-radius: 5px;
-    border: 1px solid var(--g3);
-    background: var(--g2);
-  }
-  .micro-row .micro-hex {
-    width: 82px;
-    flex: none;
-    background: var(--g1);
-    color: var(--g7);
-    border: 1px solid var(--g3);
-    border-radius: 5px;
-    padding: 3px 6px;
-    font-family: Consolas, monospace;
-    font-size: 11px;
-    text-transform: none;
-  }
-  .micro-row .micro-hex:focus {
-    outline: none;
-    border-color: var(--g6);
-  }
-  .micro-row input[type='range'] {
-    flex: 1;
-    accent-color: var(--g6);
-  }
-  .micro-row input[type='number'] {
-    width: 64px;
-    background: var(--g1);
-    color: var(--g7);
-    border: 1px solid var(--g3);
-    border-radius: 5px;
-    padding: 3px 6px;
-  }
-  .micro-val {
-    color: var(--g6);
-    font-family: Consolas, monospace;
-    font-size: 11px;
-    min-width: 52px;
-  }
-  .micro-actions {
-    display: flex;
-    gap: 8px;
-    margin-top: 8px;
-  }
-  .micro-hint {
-    margin-top: 6px;
-    color: var(--g5);
-    font-size: 11px;
-    line-height: 1.5;
-  }
-  .micro-warn {
-    margin: 6px 0;
-    padding: 6px 8px;
-    border-radius: 6px;
-    background: var(--tint-yellow-bg);
-    color: var(--tint-yellow-fg);
-    font-size: 11px;
-    line-height: 1.5;
-  }
-  .scope-opts {
-    /* 2026-12-09：改用无大框+平移蓝标（与侧栏/设置导航同款） */
-    display: inline-flex;
-    flex: 1;
-    gap: 4px;
-  }
-  .scope-opt {
-    flex: 1;
-    height: 24px;
-    padding: 0 8px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--g5);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    transition: color 0.16s ease;
-  }
-  .scope-opt:hover {
-    color: var(--g7);
-  }
-  .scope-opt:disabled {
-    /* 悬停态强制同类：仅此元素不可选 */
-    opacity: 0.45;
-    cursor: default;
-  }
-  .scope-opt.active {
-    background: transparent;
-    color: #1d4ed8;
-    font-weight: 600;
-  }
-  :global([data-theme='dark']) .scope-opt.active {
-    color: #8cb6ff;
-  }
   .chat-body {
     flex: 1;
     overflow-y: auto;
@@ -12857,98 +11159,11 @@
     flex: 1 1 auto;
     min-width: 0;
   }
-  :global(.msg.user .msg-stack) {
-    align-items: flex-end;
-  }
-  :global(.msg-meta) {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    width: 100%;
-    min-height: 18px;
-    margin-top: 2px;
-  }
   /* 用户消息的时间贴着编辑操作组，放它们左边；
      助手消息保持时间在行左、详情在行右。 */
   :global(.msg-meta.user-meta) {
     justify-content: flex-end;
     gap: 6px;
-  }
-  :global(.msg-meta.user-meta .msg-acts) {
-    margin-left: 0;
-  }
-  :global(.msg-ts) {
-    font-size: 11px;
-    color: var(--g5);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  :global(.msg-acts) {
-    display: flex;
-    align-items: center;
-    gap: 1px;
-    margin-left: auto; /* 没有时间戳时也贴右边（回答详情的右下角） */
-    opacity: 0.85;
-    transition: opacity 0.12s;
-  }
-  :global(.msg:hover .msg-acts),
-  :global(.msg:focus-within .msg-acts) {
-    opacity: 1;
-  }
-  :global(.msg-act) {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border: none;
-    background: transparent;
-    color: var(--g6);
-    font-size: 11px;
-    padding: 3px 4px;
-    border-radius: 6px;
-    cursor: pointer;
-    line-height: 1.4;
-    white-space: nowrap;
-  }
-  :global(.msg-act:hover) {
-    background: transparent;
-    color: var(--g7);
-  }
-  :global(.msg-act svg) {
-    width: 14px;
-    height: 14px;
-    display: block;
-  }
-  :global(.msg.selecting) {
-    cursor: pointer;
-  }
-  :global(.msg-check) {
-    display: flex;
-    align-items: center;
-    margin-right: 8px;
-    align-self: center;
-    flex-shrink: 0;
-  }
-  :global(.msg-check input) {
-    appearance: none;
-    -webkit-appearance: none;
-    width: 15px;
-    height: 15px;
-    margin: 0;
-    border: 1px solid var(--g5);
-    border-radius: 3px;
-    background: transparent;
-    cursor: pointer;
-    /* 整行点击负责勾选：复选框只做指示，避免 label/change + 行 click 双触发 */
-    pointer-events: none;
-  }
-  :global(.msg-check input:checked) {
-    border-color: var(--g5);
-    background-color: transparent;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6' fill='none' stroke='%238a8a8a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: 10px 10px;
   }
   .select-bar {
     display: flex;
@@ -12974,89 +11189,7 @@
     height: 14px;
     flex: none;
   }
-  .stats-modal {
-    width: min(460px, 92vw);
-  }
-  .stats-body {
-    display: flex;
-    flex-direction: column;
-    gap: 15px;
-    padding: 2px 0 0;
-  }
-  .stats-sec {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-  }
-  .stats-sec-title {
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    color: var(--g6);
-  }
-  .stats-box {
-    border: 1px solid var(--settings-nav-line);
-    border-radius: 10px;
-    overflow: hidden;
-  }
-  .stats-row {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 18px;
-    padding: 9px 12px;
-    position: relative;
-  }
-  .stats-row + .stats-row::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 12px;
-    right: 12px;
-    height: 1px;
-    background: var(--settings-nav-line);
-  }
-  .stats-k {
-    flex: none;
-    font-size: 13px;
-    color: var(--g7);
-  }
-  .stats-v {
-    min-width: 0;
-    text-align: right;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--g7);
-    font-variant-numeric: tabular-nums;
-    overflow-wrap: anywhere;
-  }
-  :global(.error-bubble) {
-    background-color: color-mix(in srgb, var(--tint-red-bg) 45%, transparent);
-    border: 1px solid var(--tint-red-bg);
-    color: var(--tint-red-fg);
-    white-space: pre-wrap;
-    max-width: 100%;
-    padding: 4px 10px;
-    border-radius: 8px;
-    font-size: 12.5px;
-    line-height: 1.55;
-  }
-  :global(.sys-text) {
-    font-size: 12px;
-    color: var(--g5);
-    /* 系统行（[通知]/[错误]）统一居中：外层 .msg.system 只是把盒子居中，长句换行后
-       盒内文字仍是左对齐，两条并排看就是「一条居中一条左齐」（2026-11-01 真机实测） */
-    text-align: center;
-  }
   /* 压缩标记行（2026-11-07）：整轮下方的分隔线；压缩中微弱呼吸感，完成后定格 */
-  :global(.compact-divider) {
-    margin: 10px auto 6px;
-    max-width: 92%;
-    text-align: center;
-    font-size: 12px;
-    color: var(--g5);
-    user-select: none;
-  }
   /* 压缩标记行作为最后一条时（.tail，移出分块单独渲染）：零高度浮在底部留白区，
      不占滚动高度——标记出现/落定曾把 scrollHeight 撑高，钉底跟随与 3s 运行态轮询
      补滚把对话区往上顶一截（压缩前会往上弹）。
@@ -13069,29 +11202,7 @@
     position: relative;
     top: 8px; /* 纯视觉下移，不进布局 */
   }
-  :global(.compact-divider.running) {
-    animation: compact-pulse 1.6s ease-in-out infinite;
-  }
-  :global(.compact-divider.failed) {
-    color: var(--warn, #e6c84a);
-  }
   /* 失败行的「重试」按钮：清服务端暂停标记，下轮收尾再试（2026-11-10） */
-  :global(.compact-divider .compact-retry) {
-    margin-left: 8px;
-    padding: 0 8px;
-    height: 18px;
-    line-height: 16px;
-    font-size: 11px;
-    color: var(--g5);
-    background: transparent;
-    border: 1px solid var(--g5);
-    border-radius: 999px;
-    cursor: pointer;
-  }
-  :global(.compact-divider .compact-retry:hover) {
-    color: var(--g7);
-    border-color: var(--g6);
-  }
   @keyframes compact-pulse {
     0%, 100% { opacity: 0.45; }
     50% { opacity: 0.9; }
@@ -13108,21 +11219,6 @@
     font-variant-numeric: tabular-nums;
     line-height: 1.4;
   }
-  :global(.turn-bar.live) {
-    color: var(--g6);
-  }
-  :global(.turn-time) {
-    color: var(--g5);
-  }
-  :global(.live-dot) {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    /* 2026-12-04 用户：正在工作/过程进行中的呼吸点用蓝色 */
-    background: #7aa6ff;
-    flex: none;
-    animation: live-pulse 1.6s ease-out infinite;
-  }
   @keyframes live-pulse {
     0% {
       box-shadow: 0 0 0 0 color-mix(in srgb, #7aa6ff 55%, transparent);
@@ -13134,124 +11230,8 @@
       box-shadow: 0 0 0 0 color-mix(in srgb, #7aa6ff 0%, transparent);
     }
   }
-  :global(.process) {
-    margin: 8px 0 12px;
-    border: 1px solid var(--g2);
-    border-radius: 10px;
-    /* 2026-12-04 用户：Pawch 走无背景模式，过程块只留描边 */
-    background: transparent;
-    overflow: hidden;
-  }
-  :global(.process.live) {
-    border-color: color-mix(in srgb, var(--brand) 22%, var(--g2));
-  }
-  :global(.process-head) {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    width: 100%;
-    padding: 7px 10px;
-    border: 0;
-    background: transparent;
-    color: var(--g6);
-    font-size: 12.5px;
-    font-family: inherit;
-    text-align: left;
-    cursor: pointer;
-    user-select: none;
-  }
-  :global(.process-head:hover) {
-    background: transparent;
-    color: var(--g7);
-  }
   /* 纯问答轮的同行样式（无过程可展开）：长得和过程行一样，只是不可点、无悬停反馈 */
-  :global(.process-head.static) {
-    cursor: default;
-    user-select: text;
-  }
-  :global(.process-head.static:hover) {
-    background: transparent;
-    color: var(--g6);
-  }
-  :global(.process-ico) {
-    width: 14px;
-    height: 14px;
-    flex: none;
-    color: var(--g5);
-  }
-  :global(.process-title) {
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  :global(.process-live) {
-    display: inline-flex;
-    margin-left: 2px;
-  }
-  :global(.process-caret) {
-    width: 12px;
-    height: 12px;
-    flex: none;
-    margin-left: auto;
-    color: var(--g5);
-    transition: transform 0.15s;
-  }
-  :global(.process-caret.open) {
-    transform: rotate(180deg);
-  }
-  :global(.process-body) {
-    padding: 0 10px 8px;
-  }
   /* 完成态折叠进来的中途说明：保留 markdown 结构，但压暗、缩小，别和最终结语抢 */
-  :global(.process-note) {
-    margin: 4px 0 8px;
-    padding-left: 2px;
-    font-size: 13px;
-    line-height: 1.7;
-    color: var(--g5);
-  }
-  :global(.process-note strong) {
-    color: var(--g6);
-  }
-  :global(.think-item) {
-    position: relative;
-    padding: 4px 2px 8px;
-  }
-  :global(.think-label) {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    width: 100%;
-    margin: 0 0 2px;
-    padding: 2px 0;
-    border: 0;
-    background: transparent;
-    color: var(--g5);
-    font-size: 11.5px;
-    font-family: inherit;
-    text-align: left;
-    cursor: pointer;
-    user-select: none;
-  }
-  :global(.think-label:hover) {
-    color: var(--g7);
-  }
-  :global(.think-caret) {
-    width: 11px;
-    height: 11px;
-    flex: none;
-    margin-left: 1px;
-    color: var(--g5);
-    transition: transform 0.15s;
-  }
-  :global(.think-caret.open) {
-    transform: rotate(180deg);
-  }
-  :global(.think-live) {
-    color: var(--think-live-fg);
-    font-size: 10.5px;
-  }
   /* 流式期间封顶 240px（不随吐字跳变）；读完后超长封顶 280。
      开始没多少字时就是内容高度——攒到一定量才固定并滚动 */
   :global(.think-text) {
@@ -13265,168 +11245,13 @@
     max-height: 280px;
     overflow-y: auto;
   }
-  :global(.think-text.streaming) {
-    max-height: 240px;
-  }
-  :global(.think-jump) {
-    position: absolute;
-    /* 让出 .think-text 自身滚动条的宽度（~12px），不然回到底部按钮压在滑条上（2026-10-31 实测） */
-    right: 18px;
-    bottom: 12px;
-    display: grid;
-    place-items: center;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border-radius: 50%;
-    border: 1px solid var(--g4);
-    background: transparent;
-    color: var(--g7);
-    cursor: pointer;
-    box-shadow: 0 4px 12px rgb(0 0 0 / 28%);
-  }
-  :global(.think-jump svg) {
-    width: 13px;
-    height: 13px;
-  }
-  :global(.think-jump:hover) {
-    background: transparent;
-  }
   /* —— 工具行：一行一个动作，点开才是参数/结果 —— */
-  :global(.tool-item) {
-    border-radius: 7px;
-  }
-  :global(.tool-item:hover) {
-    background: transparent;
-  }
-  :global(.tool-row) {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 5px 5px;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font-family: inherit;
-    text-align: left;
-    cursor: pointer;
-    border-radius: 7px;
-  }
-  :global(.tool-row:hover) {
-    background: transparent;
-  }
-  :global(.tool-ico) {
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    flex: none;
-    border-radius: 6px;
-    background: transparent;
-    border: 1px solid color-mix(in srgb, var(--g3) 60%, transparent);
-    color: var(--g5);
-  }
-  :global(.tool-ico svg) {
-    width: 13px;
-    height: 13px;
-  }
-  :global(.tool-ico.running) {
-    color: var(--brand-text);
-  }
-  :global(.tool-name) {
-    flex: none;
-    font-size: 12.5px;
-    font-weight: 550;
-    color: var(--g7);
-  }
-  :global(.tool-subject) {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 12px;
-    color: var(--g5);
-    font-family: Consolas, 'Cascadia Code', monospace;
-  }
   /* 可点主语（ZCode 式）：悬停亮起+下划线，提示「点一下侧栏预览」 */
-  :global(.tool-subject.linkable) {
-    cursor: pointer;
-  }
-  :global(.tool-subject.linkable:hover) {
-    color: var(--g8);
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
   /* 文件编辑行的增删统计（write_file/edit_file 结果前缀 [pawch-diff +A -D]） */
-  :global(.tool-diff) {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-family: Consolas, 'Cascadia Code', monospace;
-    font-size: 11.5px;
-    font-variant-numeric: tabular-nums;
-  }
-  :global(.tool-diff.linkable) {
-    cursor: pointer;
-    border-radius: 4px;
-    padding: 0 3px;
-    transition: opacity 0.15s ease;
-  }
-  :global(.tool-diff.linkable:hover) {
-    opacity: 0.78;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
-  :global(.tool-diff-add) {
-    color: var(--tint-green-fg);
-  }
-  :global(.tool-diff-del) {
-    color: var(--tint-red-fg);
-  }
-  :global(.tool-status) {
-    display: grid;
-    place-items: center;
-    width: 15px;
-    height: 15px;
-    flex: none;
-    margin-left: auto;
-    color: var(--g5);
-  }
-  :global(.tool-status svg) {
-    width: 13px;
-    height: 13px;
-  }
-  :global(.tool-status.ok) {
-    color: var(--tint-green-fg);
-    opacity: 0.85;
-  }
-  :global(.tool-status.fail) {
-    color: var(--tint-red-fg);
-  }
-  :global(.tool-spin) {
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-    border: 1.6px solid var(--g4);
-    border-top-color: var(--brand);
-    animation: tool-spin 0.8s linear infinite;
-  }
   @keyframes tool-spin {
     to {
       transform: rotate(360deg);
     }
-  }
-  :global(.tool-caret) {
-    width: 12px;
-    height: 12px;
-    flex: none;
-    color: var(--g5);
-    transition: transform 0.15s;
-  }
-  :global(.tool-caret.open) {
-    transform: rotate(90deg);
   }
   /* 工具结果里的截图（browser 截图）：提到气泡层面常显（过程块收起了也看得到），
      点开进大图预览 */
@@ -13436,139 +11261,10 @@
     gap: 8px;
     margin: 10px 0 4px;
   }
-  :global(.tool-shot) {
-    max-width: min(100%, 720px);
-  }
-  :global(.tool-shot .md-img) {
-    display: block;
-    max-width: 100%;
-    max-height: 420px;
-    width: auto;
-    height: auto;
-    margin: 0;
-    border: 1px solid var(--g2);
-    border-radius: 10px;
-    background: var(--g0);
-    cursor: zoom-in;
-    object-fit: contain;
-  }
-  :global(.tool-shot .md-img:hover) {
-    border-color: var(--g4);
-  }
-  :global(.tool-detail) {
-    margin: 2px 4px 8px 34px;
-    padding: 8px 10px;
-    border: 1px solid var(--g3);
-    border-radius: 8px;
-    /* 2026-12-06 用户：展开工具详情也不铺底，只留描边与对称玻璃 */
-    background-color: transparent;
-  }
-  :global(.tool-sec) {
-    position: relative;
-  }
-  :global(.tool-sec + .tool-sec) {
-    margin-top: 8px;
-  }
-  :global(.tool-sec-label) {
-    margin-bottom: 4px;
-    font-size: 10.5px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    color: var(--g5);
-  }
-  :global(.tool-pre) {
-    margin: 0;
-    padding: 8px 10px;
-    border-radius: 7px;
-    background-color: transparent;
-    border: 1px solid var(--g3);
-    color: var(--g6);
-    font: 12px/1.6 Consolas, 'Cascadia Code', monospace;
-    white-space: pre-wrap;
-    word-break: break-all;
-    max-height: 200px;
-    overflow: auto;
-  }
   /* 参数区上滑后「回到底部」：与思考框同款，让出滚动条宽度 */
-  :global(.tool-jump) {
-    position: absolute;
-    right: 18px;
-    bottom: 10px;
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    border-radius: 50%;
-    border: 1px solid var(--g4);
-    background: var(--g2);
-    color: var(--g7);
-    cursor: pointer;
-    box-shadow: 0 4px 12px rgb(0 0 0 / 28%);
-  }
-  :global(.tool-jump svg) {
-    width: 12px;
-    height: 12px;
-  }
-  :global(.tool-jump:hover) {
-    background: transparent;
-  }
-  :global(.tool-wait) {
-    font-size: 11.5px;
-    color: var(--g5);
-  }
   /* 审批卡（2026-11-03 重塑：跟随柔和主题，不再红框警示——严重度由档位徽章自己说话） */
-  :global(.approval-box) {
-    background: transparent;
-    border: 1px solid var(--g3);
-    border-left: 2px solid var(--g5);
-    border-radius: 10px;
-    padding: 10px 12px;
-    font-size: 13px;
-  }
-  :global(.approval-head) {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    flex-wrap: wrap;
-    color: var(--g7);
-  }
   /* A4：风险档位徽章（安全/常规改动/高危操作，与 RiskLevel::label 对齐） */
-  :global(.approval-risk) {
-    display: inline-block;
-    padding: 1px 6px;
-    border-radius: 4px;
-    border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
-    font-size: 11px;
-    font-weight: 600;
-  }
-  :global(.approval-risk.risk-0) {
-    background: transparent;
-    color: var(--tint-green-fg);
-  }
-  :global(.approval-risk.risk-1) {
-    background: transparent;
-    color: var(--tint-blue-fg);
-  }
-  :global(.approval-risk.risk-2) {
-    background: transparent;
-    color: var(--tint-red-fg);
-  }
-  :global(.approval-state) {
-    margin-top: 6px;
-    color: var(--g6);
-    font-size: 12px;
-  }
   /* 气泡外的独立附件区（与气泡同宽、右对齐） */
-  :global(.msg-attachments) {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start; /* 换行后按各自内容高排：图片同一行的文件条不被拉成同高的大空块 */
-    justify-content: flex-end; /* 用户消息整体靠右，附件也要贴右缘 */
-    gap: 8px;
-    max-width: min(80%, 640px);
-    margin-bottom: 6px;
-  }
   /* 图片/视频与文档混排：图片保持缩略图尺寸；文件条仍是原来的一行 chip，
      只保证不被同一行的图片拉高（容器 align-items: flex-start） */
   :global(.msg-attachments.att-mixed > .msg-att-img),
@@ -13582,55 +11278,8 @@
     border: 1px solid var(--veil);
     background: var(--g0);
   }
-  :global(.msg-att-img) {
-    max-width: 280px;
-    max-height: 200px;
-    border-radius: 6px;
-    border: 1px solid var(--veil);
-    cursor: zoom-in;
-    object-fit: contain;
-    background: var(--g0);
-  }
-  :global(.msg-att-video) {
-    max-width: 320px;
-    max-height: 220px;
-    border-radius: 6px;
-  }
-  :global(.msg-att-audio) {
-    max-width: 320px;
-    height: 38px;
-    border-radius: 6px;
-  }
-  :global(.msg-att-file) {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-    max-width: 100%;
-    font-size: 12px;
-    color: var(--tint-blue-fg);
-    padding: 4px 9px;
-    background: transparent;
-    border: 1px solid var(--g3);
-    border-radius: 7px;
-  }
   /* 文件名固定一行，放不下就省略：文件名长度不再把文件条撑成两行 */
-  :global(.msg-att-file .att-fname) {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   /* 解码兜底的文件条是按钮（点击系统播放器打开）：重置按钮外观，hover 提亮 */
-  :global(.msg-att-file-act) {
-    font-family: inherit;
-    border: none;
-    cursor: pointer;
-    align-self: flex-start;
-  }
-  :global(.msg-att-file-act:hover) {
-    background: transparent;
-  }
 
   /* 基线陈旧警告（顶层目录被挪走造成的幽灵删除）：与 git-missing-note 同一只警示色，不带底边——它挂在清单上方，不是把横幅顶掉 */
   .rv-warn {
@@ -13754,280 +11403,6 @@
   .subagent-badge.error {
     color: var(--tint-red-fg);
   }
-  .subagent-label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--g7);
-  }
-  .subagent-modal {
-    width: min(560px, 92vw);
-  }
-  .subagent-modal-count {
-    font-size: 12px;
-    font-weight: 400;
-    color: var(--g5);
-  }
-  .subagent-list {
-    max-height: 55vh;
-    overflow-y: auto;
-    border: 1px solid var(--settings-nav-line);
-    border-radius: 10px;
-  }
-  .subagent-empty {
-    color: var(--g5);
-    font-size: 12px;
-    line-height: 1.7;
-    padding: 16px 12px;
-    text-align: center;
-  }
-  .subagent-item {
-    padding: 8px 12px;
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    position: relative;
-  }
-  .subagent-item + .subagent-item::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 10px;
-    right: 10px;
-    height: 1px;
-    background: var(--divider-fade);
-    pointer-events: none;
-  }
-  .subagent-item-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 1;
-    min-width: 0;
-    font-size: 13px;
-  }
-  .subagent-model {
-    flex: 0 1 auto;
-    min-width: 0;
-    font-size: 11px;
-    color: var(--g5);
-    font-family: Consolas, monospace;
-    max-width: 170px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .subagent-time {
-    flex: none;
-    font-size: 11px;
-    color: var(--g5);
-    font-variant-numeric: tabular-nums;
-  }
-  .subagent-item-actions {
-    flex: none;
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .subagent-dot {
-    flex: none;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    animation: subagent-breathe 1.8s ease-in-out infinite;
-  }
-  .subagent-dot.done {
-    background: var(--tint-green-fg);
-    box-shadow: 0 0 6px var(--tint-green-fg);
-  }
-  .subagent-dot.running {
-    background: var(--think-live-fg);
-    box-shadow: 0 0 6px var(--think-live-fg);
-  }
-  .subagent-dot.error {
-    background: var(--tint-red-fg);
-    box-shadow: 0 0 6px var(--tint-red-fg);
-  }
-  @keyframes subagent-breathe {
-    0%, 100% {
-      opacity: 0.45;
-      transform: scale(0.86);
-    }
-    50% {
-      opacity: 1;
-      transform: scale(1.1);
-    }
-  }
-  .subagent-item-cancel,
-  .subagent-item-open {
-    border-radius: 7px;
-    font-size: 11.5px;
-    line-height: 1.3;
-    padding: 4px 10px;
-    cursor: pointer;
-    color: var(--g6);
-  }
-  .subagent-item-cancel:hover {
-    color: var(--tint-red-fg);
-    border-color: var(--tint-red-fg);
-  }
-  .subagent-item-open:hover {
-    color: var(--tint-blue-fg);
-    border-color: var(--tint-blue-fg);
-  }
-  /* —— 操作电脑（2026-10-20 第 4 轮；同子代理纪律：主区、不落侧边栏）—— */
-  .computer-modal {
-    width: min(640px, 92vw);
-  }
-  /* —— 多文件夹项目管理弹窗 —— */
-  .folders-modal {
-    width: 560px;
-  }
-  .folders-body {
-    margin-top: 6px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .folders-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 10px;
-    /* 2026-12-03 用户要求：文件夹框去背景、只留边框 */
-    border: 1px solid var(--g4);
-    border-radius: 8px;
-    background: transparent;
-  }
-  .folders-row > svg {
-    width: 17px;
-    height: 17px;
-    color: var(--g5);
-    flex-shrink: 0;
-  }
-  .folders-info {
-    flex: 1;
-    min-width: 0;
-  }
-  .folders-info b {
-    font-size: 13px;
-    color: var(--g7);
-  }
-  .folders-path {
-    font-size: 11px;
-    color: var(--g5);
-    font-family: Consolas, monospace;
-    word-break: break-all;
-    line-height: 1.5;
-  }
-  .folders-tag {
-    font-size: 11px;
-    color: var(--g5);
-    flex-shrink: 0;
-  }
-  /* 「项目文件夹」弹窗里的移除钮（.row-btn 的宿主之一；侧栏行的同名样式在
-     lib/session/Sidebar.svelte——scoped CSS 不跨组件，各自要带一份） */
-  .row-btn {
-    width: 28px;
-    height: 28px;
-    border-radius: 8px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: transparent;
-    border: none;
-    color: var(--g6);
-    cursor: pointer;
-    flex: none;
-  }
-  .row-btn:hover {
-    background: transparent;
-    color: var(--g7);
-  }
-  .row-btn svg {
-    width: 17px;
-    height: 17px;
-  }
-  .folders-foot {
-    margin-top: 10px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between; /* 添加文件夹在左、关闭在右下角（2026-11-24） */
-    gap: 10px;
-  }
-  .folders-foot .hint {
-    flex: 1;
-    text-align: right;
-  }
-  .computer-body {
-    margin-top: 4px;
-    min-height: 240px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .computer-empty {
-    color: var(--g5);
-    font-size: 12px;
-    padding: 24px;
-    text-align: center;
-    line-height: 1.7;
-  }
-  .computer-log {
-    max-height: 50vh;
-    overflow-y: auto;
-    border: 1px solid var(--settings-nav-line);
-    border-radius: 10px;
-  }
-  .computer-log-item {
-    display: flex;
-    flex-direction: column;
-  }
-  .computer-log-item + .computer-log-item {
-    border-top: 1px solid var(--settings-nav-line);
-  }
-  .computer-log-row {
-    font-size: 13px;
-    color: var(--g7);
-    font-family: inherit;
-    padding: 9px 12px;
-    background: transparent;
-    border-radius: 0;
-    word-break: break-all;
-    text-align: left;
-    border: none;
-    cursor: default;
-  }
-  /* 截图条目可点（展开/收起） */
-  .computer-log-row.shot {
-    cursor: pointer;
-    display: flex;
-    gap: 8px;
-    align-items: baseline;
-  }
-  .computer-log-row.shot:hover {
-    color: var(--g7);
-  }
-  .clr-text {
-    flex: 1;
-    min-width: 0;
-  }
-  .clr-more {
-    flex: none;
-    color: var(--g6);
-    font-size: 10.5px;
-    white-space: nowrap;
-  }
-  .computer-shot-img {
-    max-width: 100%;
-    max-height: 46vh;
-    display: block;
-    border: 1px solid var(--g3);
-    border-radius: 8px;
-    margin: 0 2px 4px;
-  }
   :global(.typing) {
     color: var(--g6);
   }
@@ -14127,203 +11502,6 @@
   .composer-edit-cancel:hover {
     background: color-mix(in srgb, var(--brand-text) 12%, transparent);
   }
-  /* @ 弹窗的 对话/文件 页签：无大框无背景，选中变蓝 + 底部平滑平移蓝标 */
-  .ctx-tabs {
-    display: inline-flex;
-    align-self: flex-start;
-    gap: 6px;
-    margin-bottom: 0;
-  }
-  .ctx-tab {
-    border: 0;
-    background: transparent;
-    color: var(--g5);
-    border-radius: 6px;
-    padding: 5px 12px;
-    font-size: 12.5px;
-    cursor: pointer;
-    transition: color 0.16s ease;
-  }
-  .ctx-tab:hover {
-    color: var(--g7);
-  }
-  .ctx-tab.active {
-    background: transparent;
-    color: #1d4ed8;
-    font-weight: 600;
-  }
-  :global([data-theme='dark']) .ctx-tab.active {
-    color: #8cb6ff;
-  }
-  /* 对话行：块级上下两行——标题一行（超长省略），
-     时间一行小字。不再用行内 flex（挤压问题反复踩） */
-  .ctx-file-conv {
-    display: block;
-    padding: 7px 10px;
-    font-family: inherit;
-  }
-  .ctx-conv-title {
-    display: block;
-    width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 13px;
-    line-height: 1.45;
-  }
-  .ctx-conv-ts {
-    display: block;
-    margin-top: 1px;
-    font-size: 11px;
-    line-height: 1.3;
-    color: var(--g5);
-  }
-  /* 用户气泡上的「对话 · 标题」引用标签 */
-  :global(.msg-convs) {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end; /* 与附件/正文同向：气泡被撑宽时标签也贴右缘 */
-    gap: 6px;
-    margin-top: 6px;
-  }
-  :global(.conv-tag svg) {
-    width: 12px;
-    height: 12px;
-    flex: none;
-  }
-  :global(.conv-tag) {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-    font-size: 12px;
-    padding: 4px 9px;
-    border-radius: 7px; /* 与附件条（.msg-att-file）同圆角 */
-    border: 1px solid var(--g3);
-    background: transparent;
-    color: var(--tint-blue-fg);
-    max-width: 260px;
-    overflow: hidden;
-  }
-  /* inline-flex 容器本身不触发 text-overflow: ellipsis，必须由内层块/行内子元素截断 */
-  :global(.conv-tag-text) {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* 插件行 ▾ 箭头 + 展开后的技能子项（2026-10-02） */
-  .ctx-modal {
-    width: min(600px, 92vw);
-    height: 70vh;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    /* 浅色下弹窗描边要黑，别用近白的 --g3 */
-    border-color: #1a1a1a;
-  }
-  :global([data-theme='dark']) .ctx-modal {
-    border-color: var(--g4);
-  }
-  .ctx-search-box {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    height: 32px;
-    padding: 0 9px;
-    border: 1px solid var(--settings-nav-line);
-    border-radius: 8px;
-    color: var(--g5);
-  }
-  .ctx-search-box:focus-within {
-    border-color: var(--g6);
-  }
-  .ctx-search-box svg {
-    width: 14px;
-    height: 14px;
-    flex: none;
-  }
-  .ctx-search {
-    flex: 1;
-    min-width: 0;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--g7);
-    font-size: 13px;
-    outline: none;
-  }
-  .ctx-file-list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    border: 1px solid var(--settings-nav-line);
-    border-radius: 10px;
-  }
-  .ctx-file {
-    display: block;
-    width: 100%;
-    text-align: left;
-    padding: 9px 12px;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    color: var(--g7);
-    font-family: Consolas, monospace;
-    font-size: 13px;
-    line-height: 1.5;
-    cursor: pointer;
-    /* flex 列容器里 overflow:hidden 的子项自动最小尺寸归零，会把行压成一条
-       横切片（标题与时间戳糊成乱码、且列表滚不动）；不参与压缩才保持原高 */
-    flex-shrink: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    position: relative;
-  }
-  .ctx-file + .ctx-file::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 12px;
-    right: 12px;
-    height: 1px;
-    background: var(--settings-nav-line);
-  }
-  /* 添加上下文行：图标 + 名称（对话/文件同一套行首图标口径） */
-  .ctx-file-item,
-  .ctx-file-conv {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .ctx-row-ico {
-    width: 16px;
-    height: 16px;
-    flex: none;
-    color: var(--g5);
-  }
-  .ctx-conv-meta {
-    display: block;
-    flex: 1;
-    min-width: 0;
-  }
-  .ctx-file-path {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* 对话行用正文字体（列表是会话标题不是代码路径） */
-  .ctx-file:hover {
-    background: transparent;
-    color: var(--g7);
-  }
-  .menu-empty {
-    color: var(--g5);
-    font-size: 12px;
-    padding: 8px 10px;
-  }
   /* 设置分区（左导航 + 内容区） */
   .settings-modal {
     width: 880px;
@@ -14332,21 +11510,6 @@
     height: min(672px, 86vh);
     /* 2026-12-06 用户：全部面层统一 80% */
     background: var(--glass-float);
-  }
-  /* 设置面板右上角关闭：保留 1.5px 描边，只把「关闭」文字换成叉号 */
-  .modal-x {
-    width: 34px;
-    height: 34px;
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    line-height: 0;
-  }
-  .modal-x svg {
-    width: 14px;
-    height: 14px;
   }
   /* 设置弹窗统一「描边无底色」v2（2026-11-11 用户复审定稿）：
      全部按钮/输入框透明底+灰描边——主按钮也不加橙（只保留字重），品牌橙不进设置弹窗；

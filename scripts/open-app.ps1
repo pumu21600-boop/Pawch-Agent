@@ -160,7 +160,6 @@ if (Test-Path $cfgPath) {
   $m = Select-String -Path $cfgPath -Pattern '^\s*data_dir\s*=\s*"([^"]+)"' | Select-Object -First 1
   if ($m) { $portCandidates += (Join-Path $m.Matches[0].Groups[1].Value 'server.port') }
 }
-$portCandidates += 'D:\.pawch-agent\server.port'
 $portCandidates += (Join-Path $env:USERPROFILE '.pawch-agent\server.port')
 foreach ($pf in $portCandidates) {
   if ($pf -and (Test-Path $pf)) {

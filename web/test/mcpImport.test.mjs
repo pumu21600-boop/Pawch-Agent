@@ -56,3 +56,23 @@ test('parseMcpImportJson reports invalid json and missing command/url', () => {
   assert.equal(missing.servers.length, 0);
   assert.match(missing.errors[0], /缺少 command 或 url/);
 });
+
+test('parseMcpImportJson supports single httpUrl object and JSONC comments/trailing commas', () => {
+  const singleHttp = parseMcpImportJson('{"name":"ctx","httpUrl":"https://mcp.example.com/mcp"}');
+  assert.equal(singleHttp.errors.length, 0);
+  assert.equal(singleHttp.servers.length, 1);
+  assert.equal(singleHttp.servers[0].server.url, 'https://mcp.example.com/mcp');
+
+  const jsonc = `{
+    // 注释不应影响 URL 里的 //
+    "mcpServers": {
+      "demo": {
+        "url": "https://demo.example.com/mcp", /* 块注释 */
+      },
+    },
+  }`;
+  const res = parseMcpImportJson(jsonc);
+  assert.equal(res.errors.length, 0);
+  assert.equal(res.servers.length, 1);
+  assert.equal(res.servers[0].server.url, 'https://demo.example.com/mcp');
+});

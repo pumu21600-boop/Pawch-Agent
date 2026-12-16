@@ -1,0 +1,37 @@
+/* 自 App.svelte 拆出的纯全局输入区样式（Batch 0：选择器权重 100% 保持不变） */
+
+.msg-convs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end; /* 与附件/正文同向：气泡被撑宽时标签也贴右缘 */
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.conv-tag svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.conv-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 7px; /* 与附件条（.msg-att-file）同圆角 */
+  border: 1px solid var(--g3);
+  background: transparent;
+  color: var(--tint-blue-fg);
+  max-width: 260px;
+  overflow: hidden;
+}
+
+.conv-tag-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

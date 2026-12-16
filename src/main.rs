@@ -340,7 +340,10 @@ async fn main() -> anyhow::Result<()> {
         ));
     }
     observability::debug(&format!("listening on http://{addr}"));
-    axum::serve(listener, app).await?;
+    let serve_res = axum::serve(listener, app).await;
+    server::port::remove_port_file(&data_root, server::port::SERVER_PORT_FILE);
+    server::port::remove_port_file(&data_root, server::port::SHELL_CTL_PORT_FILE);
+    serve_res?;
     Ok(())
 }
 

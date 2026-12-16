@@ -14,10 +14,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+function readDataDirFromConfig(cfgPath) {
+  try {
+    const text = fs.readFileSync(cfgPath, 'utf8');
+    const m = text.match(/^\s*data_dir\s*=\s*"([^"]+)"/m);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 function readRuntimePort(filename, fallback) {
+  const repoDir = path.resolve(import.meta.dirname, '..');
   const dirs = [
     process.env.PAWCH_AGENT_DATA_DIR,
-    'D:\\.pawch-agent',
+    readDataDirFromConfig(path.join(repoDir, 'config.toml')),
     path.join(os.homedir(), '.pawch-agent'),
   ].filter(Boolean);
   for (const d of dirs) {
@@ -106,31 +117,43 @@ try {
     JSON.stringify(shell),
   );
 
-  // 2) 打开设置弹窗并切页签
+  // 2) 打开设置弹窗并切页签（兼容中/英界面文案）
   await evalVal(`(() => {
-    const b = Array.from(document.querySelectorAll('button')).find(x => (x.innerText || '').trim() === '设置');
+    const names = ['设置', 'settings'];
+    const b = Array.from(document.querySelectorAll('button'))
+      .find(x => names.includes((x.innerText || '').trim().toLowerCase()));
     if (b) b.click();
   })()`);
   await sleep(250);
   const modalOpen = await evalVal(`!!document.querySelector('.settings-modal')`);
   check('设置弹窗正常打开', modalOpen);
 
-  for (const tab of ['通用', '主题外观', '模型配置', 'skill', 'mcp']) {
+  const tabSpecs = [
+    { label: '通用', names: ['通用', 'general'] },
+    { label: '主题外观', names: ['主题外观', 'appearance'] },
+    { label: '模型配置', names: ['模型配置', 'models', 'model'] },
+    { label: 'skill', names: ['skill', 'skills'] },
+    { label: 'mcp', names: ['mcp'] },
+  ];
+  for (const spec of tabSpecs) {
     const ok = await evalVal(`(() => {
-      const target = ${JSON.stringify(tab.toLowerCase())};
+      const targets = ${JSON.stringify(spec.names)};
       const nav = Array.from(document.querySelectorAll('.settings-modal button, .settings-modal .nav-item'))
-        .find(x => (x.innerText || '').trim().toLowerCase() === target);
+        .find(x => targets.includes((x.innerText || '').trim().toLowerCase()));
       if (!nav) return false;
       nav.click();
       return true;
     })()`);
     await sleep(120);
-    check(`切换设置页签：${tab}`, ok);
+    check(`切换设置页签：${spec.label}`, ok);
   }
 
   // 3) MCP 导入 JSON 解析与玻璃标签
   await evalVal(`(() => {
-    const b = Array.from(document.querySelectorAll('.settings-modal button')).find(x => (x.innerText || '').includes('导入 JSON'));
+    const b = Array.from(document.querySelectorAll('.settings-modal button')).find(x => {
+      const t = (x.innerText || '').toLowerCase();
+      return t.includes('导入 json') || t.includes('import json');
+    });
     if (b) b.click();
   })()`);
   await sleep(150);
@@ -157,22 +180,25 @@ try {
     JSON.stringify(mcpCheck),
   );
 
-  // 4) Skill 从 GitHub 导入面板（确认无冗余提示行）
+  // 4) Skill 从 GitHub 导入面板（确认无冗余提示行，兼容中/英界面文案）
   await evalVal(`(() => {
     const nav = Array.from(document.querySelectorAll('.settings-modal button, .settings-modal .nav-item'))
-      .find(x => (x.innerText || '').trim().toLowerCase() === 'skill');
+      .find(x => ['skill', 'skills'].includes((x.innerText || '').trim().toLowerCase()));
     if (nav) nav.click();
   })()`);
   await sleep(150);
   await evalVal(`(() => {
-    const b = Array.from(document.querySelectorAll('.settings-modal button')).find(x => (x.innerText || '').includes('从 GitHub 导入'));
+    const b = Array.from(document.querySelectorAll('.settings-modal button')).find(x => {
+      const t = (x.innerText || '').toLowerCase();
+      return t.includes('从 github 导入') || t.includes('import from github');
+    });
     if (b) b.click();
   })()`);
   await sleep(150);
   const skillCheck = await evalVal(`({
     hasUrlInput: !!document.querySelector('.settings-modal input[type="url"]'),
     hasScanBtn: !!document.querySelector('.settings-modal button.gh-scan-btn'),
-    noRedundantHint: !document.body.innerText.includes('自动识别 plugin.json'),
+    noRedundantHint: !document.body.innerText.includes('自动识别 plugin.json') && !document.body.innerText.toLowerCase().includes('auto-detect plugin.json'),
   })`);
   check(
     'Skill GitHub 导入面板与文案规范',

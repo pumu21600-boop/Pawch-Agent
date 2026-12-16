@@ -129,10 +129,21 @@ function buildAllExpr() {
   })()`;
 }
 
+function readDataDirFromConfig(cfgPath) {
+  try {
+    const text = fs.readFileSync(cfgPath, 'utf8');
+    const m = text.match(/^\s*data_dir\s*=\s*"([^"]+)"/m);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 function readRuntimePort(filename, fallback) {
+  const repoDir = path.resolve(import.meta.dirname, '..');
   const dirs = [
     process.env.PAWCH_AGENT_DATA_DIR,
-    'D:\\.pawch-agent',
+    readDataDirFromConfig(path.join(repoDir, 'config.toml')),
     path.join(os.homedir(), '.pawch-agent'),
   ].filter(Boolean);
   for (const d of dirs) {
