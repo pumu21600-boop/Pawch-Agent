@@ -13,7 +13,7 @@
 
 mod eval_core;
 
-use eval_core::{http_client, load_tasks, run_assertion, snapshot, drive_chat, drive_turn, sanitize_setup_rel, TaskReport};
+use eval_core::{default_base_url, http_client, load_tasks, run_assertion, snapshot, drive_chat, drive_turn, sanitize_setup_rel, TaskReport};
 use std::path::PathBuf;
 
 /// setup_files 相对路径消毒在 eval_core（sanitize_setup_rel）——与断言引擎同侧，
@@ -21,7 +21,7 @@ use std::path::PathBuf;
 
 #[tokio::main]
 async fn main() {
-    let mut base = "http://127.0.0.1:5173".to_string();
+    let mut base = default_base_url();
     let mut keep = false;
     let mut filter: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);

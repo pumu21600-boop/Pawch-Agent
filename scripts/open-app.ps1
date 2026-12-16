@@ -152,16 +152,37 @@ $hwnd = [IntPtr]$p.MainWindowHandle
 Start-Sleep -Milliseconds 300
 $fg = [PawchWin]::GetForegroundWindow()
 
+$svcPort = 5173
+$portCandidates = @()
+if ($env:PAWCH_AGENT_DATA_DIR) { $portCandidates += (Join-Path $env:PAWCH_AGENT_DATA_DIR 'server.port') }
+$cfgPath = Join-Path $install 'config.toml'
+if (Test-Path $cfgPath) {
+  $m = Select-String -Path $cfgPath -Pattern '^\s*data_dir\s*=\s*"([^"]+)"' | Select-Object -First 1
+  if ($m) { $portCandidates += (Join-Path $m.Matches[0].Groups[1].Value 'server.port') }
+}
+$portCandidates += 'D:\.pawch-agent\server.port'
+$portCandidates += (Join-Path $env:USERPROFILE '.pawch-agent\server.port')
+foreach ($pf in $portCandidates) {
+  if ($pf -and (Test-Path $pf)) {
+    $raw = (Get-Content -Raw $pf -ErrorAction SilentlyContinue).Trim()
+    $parsed = 0
+    if ([int]::TryParse($raw, [ref]$parsed) -and $parsed -gt 0 -and $parsed -le 65535) {
+      $svcPort = $parsed
+      break
+    }
+  }
+}
+
 $svc = $false
 try {
   $c = New-Object Net.Sockets.TcpClient
-  $c.Connect('127.0.0.1', 5173)
+  $c.Connect('127.0.0.1', $svcPort)
   $svc = $c.Connected
   $c.Close()
 } catch { $svc = $false }
 
-Write-Host ("[open] pid={0} hwnd={1} foreground={2} service5173={3} desktop={4}" -f $p.Id, $hwnd.ToInt64(), $fg.ToInt64(), $svc, [PawchWin]::DeskName())
+Write-Host ("[open] pid={0} hwnd={1} foreground={2} servicePort={3} serviceOk={4} desktop={5}" -f $p.Id, $hwnd.ToInt64(), $fg.ToInt64(), $svcPort, $svc, [PawchWin]::DeskName())
 if ($fg -ne $hwnd) { Write-Host '[open] FAIL: window exists but is not foreground (user cannot see it)'; exit 3 }
-if (-not $svc) { Write-Host '[open] FAIL: service 127.0.0.1:5173 is not reachable'; exit 4 }
+if (-not $svc) { Write-Host "[open] FAIL: service 127.0.0.1:$svcPort is not reachable"; exit 4 }
 Write-Host '[open] OK'
 exit 0

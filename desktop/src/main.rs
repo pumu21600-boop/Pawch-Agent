@@ -22,31 +22,83 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicIsize, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tauri::{LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl};
+use tauri::{LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl, WebviewWindowBuilder};
 use tauri_runtime::ResizeDirection;
 
-const SERVICE_URL: &str = "127.0.0.1:5173";
-/// 壳 WebView2 环境的 CDP 端口（与 src/browser/shell.rs 的 SHELL_CDP_PORT 保持一致）
-const CDP_PORT: u16 = 9223;
-/// 主窗口与 child webview 共用的 browser args（与 tauri.conf.json 的
-/// additionalBrowserArguments 保持一致——环境已存在时 options 以首次创建为准，
+const DEFAULT_SERVICE_PORT: u16 = 5173;
+/// 壳 WebView2 环境的默认 CDP 端口（被占时动态协商并写盘 shell.cdp.port + hello 上报）
+const DEFAULT_CDP_PORT: u16 = 9223;
+/// 服务端 webview 控制通道默认端口（优先读 <data_dir>/shell.ctl.port）
+const DEFAULT_CTL_PORT: u16 = 9225;
+
+const SERVER_PORT_FILE: &str = "server.port";
+const SHELL_CTL_PORT_FILE: &str = "shell.ctl.port";
+const SHELL_CDP_PORT_FILE: &str = "shell.cdp.port";
+
+/// 当前生效的数据目录（启动最早期写入，供各后台线程读端口文件）
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// 当前探测/连接到的 Pawch HTTP 服务端口
+static ACTIVE_SERVICE_PORT: AtomicU16 = AtomicU16::new(DEFAULT_SERVICE_PORT);
+/// 当前壳 WebView2 实际使用的 CDP 端口
+static ACTIVE_CDP_PORT: AtomicU16 = AtomicU16::new(DEFAULT_CDP_PORT);
+
+fn read_port_file(data_dir: &Path, filename: &str) -> Option<u16> {
+    let text = std::fs::read_to_string(data_dir.join(filename)).ok()?;
+    let p: u16 = text.trim().parse().ok()?;
+    (p != 0).then_some(p)
+}
+
+fn write_port_file(data_dir: &Path, filename: &str, port: u16) {
+    let _ = std::fs::create_dir_all(data_dir);
+    let _ = std::fs::write(data_dir.join(filename), format!("{port}\n"));
+}
+
+/// 优先选用 `preferred` 端口；若已被占用则让 OS 分配空闲端口。
+fn pick_preferred_or_free_port(preferred: u16) -> u16 {
+    if preferred != 0 && TcpListener::bind(("127.0.0.1", preferred)).is_ok() {
+        return preferred;
+    }
+    TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr().map(|a| a.port()))
+        .unwrap_or(preferred)
+}
+
+fn active_service_port() -> u16 {
+    let p = ACTIVE_SERVICE_PORT.load(Ordering::Relaxed);
+    if p != 0 { p } else { DEFAULT_SERVICE_PORT }
+}
+
+fn active_cdp_port() -> u16 {
+    let p = ACTIVE_CDP_PORT.load(Ordering::Relaxed);
+    if p != 0 { p } else { DEFAULT_CDP_PORT }
+}
+
+fn active_ctl_port() -> u16 {
+    DATA_DIR
+        .get()
+        .and_then(|d| read_port_file(d, SHELL_CTL_PORT_FILE))
+        .unwrap_or(DEFAULT_CTL_PORT)
+}
+
+/// 主窗口与 child webview 共用的 browser args（环境已存在时 options 以首次创建为准，
 /// child 带同一份是为防 WebView2 按 options 差异另起环境）。
-/// 只带调试端口与地址，**不带** --force-device-scale-factor 之类会改变 App 自身
-/// 渲染缩放的 flag（外部方案踩过的坑）。
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
- --remote-debugging-port=9223 --remote-debugging-address=127.0.0.1";
-/// 服务端 webview 控制通道（pawch-agent.exe 监听，壳来连）
-const CTL_ADDR: (&str, u16) = ("127.0.0.1", 9225);
+fn browser_args() -> String {
+    format!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --remote-debugging-port={} --remote-debugging-address=127.0.0.1",
+        active_cdp_port()
+    )
+}
 /// child webview 弹窗防护：阻止独立弹窗，但允许 http(s) 外链在当前标签页内跳转
 const POPUP_GUARD_JS: &str = r#"(function () {
   window.open = function (u) {
@@ -344,8 +396,69 @@ fn service_exe() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("pawch-agent.exe"))
 }
 
+/// 发极轻量 GET /api/health 确认目标端口上是 Pawch Agent（而非 Vite 等其它本地服务）。
+fn probe_pawch_health(port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let req = format!(
+        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 1024];
+    let n = match stream.read(&mut buf) {
+        Ok(n) if n > 0 => n,
+        _ => return false,
+    };
+    let raw = String::from_utf8_lossy(&buf[..n]);
+    let Some(status) = raw.lines().next() else {
+        return false;
+    };
+    if !status.contains(" 200 ") && !status.ends_with(" 200") {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("\nx-pawch-agent: 1") || lower.contains("\r\nx-pawch-agent: 1") {
+        return true;
+    }
+    if let Some((_, body)) = raw.split_once("\r\n\r\n").or_else(|| raw.split_once("\n\n")) {
+        return body.trim() == "ok";
+    }
+    false
+}
+
+/// 探测运行中的 Pawch 服务端口：优先 <data_dir>/server.port，再查当前记录端口与默认 5173。
+fn discover_running_service_port() -> Option<u16> {
+    let mut candidates = Vec::with_capacity(3);
+    if let Some(p) = DATA_DIR.get().and_then(|d| read_port_file(d, SERVER_PORT_FILE)) {
+        candidates.push(p);
+    }
+    let cur = active_service_port();
+    if !candidates.contains(&cur) {
+        candidates.push(cur);
+    }
+    if !candidates.contains(&DEFAULT_SERVICE_PORT) {
+        candidates.push(DEFAULT_SERVICE_PORT);
+    }
+    for p in candidates {
+        if probe_pawch_health(p) {
+            ACTIVE_SERVICE_PORT.store(p, Ordering::Relaxed);
+            return Some(p);
+        }
+    }
+    None
+}
+
 fn service_alive() -> bool {
-    std::net::TcpStream::connect(SERVICE_URL).is_ok()
+    discover_running_service_port().is_some()
 }
 
 /// 探测服务，未起则后台拉起（CREATE_NO_WINDOW，不随壳退出）。
@@ -536,6 +649,9 @@ fn show_main_window() {
 fn cleanup_shell_files() {
     let _ = std::fs::remove_file(std::env::temp_dir().join("pawch-agent-shell.lock"));
     let _ = std::fs::remove_file(std::env::temp_dir().join("pawch-agent-shell.log"));
+    if let Some(d) = DATA_DIR.get() {
+        let _ = std::fs::remove_file(d.join(SHELL_CDP_PORT_FILE));
+    }
 }
 
 fn instance_guard() -> Option<isize> {
@@ -793,16 +909,17 @@ fn notify_focus(visible: bool) {
     });
 }
 
-/// 控制通道客户端：连上服务端 9225，按行收 JSON 指令并执行；断线 1s 重连。
+/// 控制通道客户端：动态读取 <data_dir>/shell.ctl.port（回退 9225），按行收 JSON 指令并执行；断线 1s 重连。
 fn spawn_ctl_client(app: tauri::AppHandle) {
     thread::spawn(move || {
-        let (host, port) = CTL_ADDR;
+        let host = "127.0.0.1";
         loop {
+            let port = active_ctl_port();
             if let Ok(sock) = TcpStream::connect((host, port)) {
                 slog(&format!("控制通道已连接 {host}:{port}"));
                 let mut w = sock.try_clone().ok();
                 if let Some(w) = w.as_mut() {
-                    let hello = json!({ "op": "hello", "pid": std::process::id(), "cdp": CDP_PORT });
+                    let hello = json!({ "op": "hello", "pid": std::process::id(), "cdp": active_cdp_port() });
                     let _ = w.write_all(format!("{hello}\n").as_bytes());
                 }
                 // 上行写端（focus）：同一个套接字的独立克隆
@@ -984,7 +1101,7 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
             };
             let app_nw = app.clone();
             let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed))
-                .additional_browser_args(BROWSER_ARGS)
+                .additional_browser_args(&browser_args())
                 // 禁止建页时自动 MoveFocus：主窗最小化/隐藏/失焦时 WebView2 的
                 // MoveFocus(PROGRAMMATIC) 会报 0x80070057 (E_INVALIDARG) 导致建页失败
                 // 并泄漏透明置顶的 WRY_WEBVIEW 容器 HWND 吞掉主界面点击（2026-12-10 根因）。
@@ -1115,15 +1232,16 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
             // 顺手随 URL 传给菜单页——比菜单页自己读 localStorage 更权威（无时序差）。
             let theme = op_str(op, "theme", "dark");
             let _ = win.set_theme(Some(if theme == "light" { tauri::Theme::Light } else { tauri::Theme::Dark }));
+            let svc_port = active_service_port();
             let url = format!(
-                "http://{SERVICE_URL}/menu.html?ax={ax}&ay={ay}&aw={aw}&ah={ah}&tab={tab}&theme={theme}"
+                "http://127.0.0.1:{svc_port}/menu.html?ax={ax}&ay={ay}&aw={aw}&ah={ah}&tab={tab}&theme={theme}"
             );
             let Ok(parsed) = url.parse::<tauri::Url>() else {
                 slog("menu 失败：URL 解析不了");
                 return;
             };
             let builder = WebviewBuilder::new(MENU_LABEL, WebviewUrl::External(parsed))
-                .additional_browser_args(BROWSER_ARGS)
+                .additional_browser_args(&browser_args())
                 .transparent(true)
                 .focused(false)
                 .initialization_script(POPUP_GUARD_JS)
@@ -1256,6 +1374,7 @@ fn main() {
     // 声明创建（没有 builder 钩子），用它把缓存收进 <数据目录>\cache\WebView2。
     let data_dir = resolve_data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
+    let _ = DATA_DIR.set(data_dir.clone());
     let webview_cache = data_dir.join("cache").join("WebView2");
     let _ = std::fs::create_dir_all(&webview_cache);
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview_cache);
@@ -1265,11 +1384,21 @@ fn main() {
     // tauri/wry 内部错误接进 slog（事件循环里 CreateWebview 失败只 log::error!，无 logger 会蒸发
     // ——2026-10-24 内置浏览器 P0 排查确认了这个盲区，错误码从此有尸检材料）
     install_logger();
-    // 单实例：两个壳会抢 9223，第二个直接退出（listener 需保活）
+    // 单实例：两个壳会抢 WebView2 环境，第二个直接退出（listener 需保活）
     let _guard = instance_guard();
 
-    // 服务保活先于窗口（窗口加载 5173，服务没起会白屏）
+    // 动态协商壳 CDP 端口：优先 9223，被占时自动挑选空闲端口并落盘 shell.cdp.port
+    let cdp_port = pick_preferred_or_free_port(DEFAULT_CDP_PORT);
+    ACTIVE_CDP_PORT.store(cdp_port, Ordering::Relaxed);
+    write_port_file(&data_dir, SHELL_CDP_PORT_FILE, cdp_port);
+    if cdp_port != DEFAULT_CDP_PORT {
+        slog(&format!("默认 CDP 端口 {DEFAULT_CDP_PORT} 被占，已自动切换至 {cdp_port}"));
+    }
+
+    // 服务保活先于窗口（窗口加载本机 HTTP 服务，服务没起会白屏）
     ensure_service();
+    let svc_port = active_service_port();
+    slog(&format!("主窗口目标服务端口: 127.0.0.1:{svc_port}，CDP: {cdp_port}"));
 
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -1285,9 +1414,24 @@ fn main() {
             // 先登记句柄：守卫线程收到「第二个壳」的连接时要用它把窗口顶出来
             let _ = APP_HANDLE.set(app.handle().clone());
             app.manage(WebviewHost::default());
+            // 动态创建主窗口：使用协商后的 HTTP 服务端口与 CDP 端口
+            let main_url_str = format!("http://127.0.0.1:{}", active_service_port());
+            let main_url: tauri::Url = main_url_str
+                .parse()
+                .expect("合法的本机服务 URL");
+            let main_win = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(main_url))
+                .title("Pawch Agent")
+                .inner_size(1280.0, 860.0)
+                .min_inner_size(900.0, 600.0)
+                .center()
+                .decorations(false)
+                .disable_drag_drop_handler()
+                .additional_browser_args(&browser_args())
+                .build()
+                .ok();
             // 关窗 = 藏到托盘（不退出）：壳进程是 child webview 的宿主，窗口一销毁
             // 浏览器宿主连同 CDP 端口一起没——用户习惯点 X，不能一关就没了
-            if let Some(win) = app.get_webview_window("main") {
+            if let Some(win) = main_win.or_else(|| app.get_webview_window("main")) {
                 // 窗口自带图标（WM_SETICON）：不设的话任务栏会去「按 exe 路径查图标缓存」，
                 // exe 换了新图标它还显示旧的（2026-11-01 真机实测：任务栏一直是蓝方块，
                 // 而 exe 里已经是四指橙图）。图标取编译期嵌进二进制的 app 图标。
@@ -1371,7 +1515,7 @@ fn main() {
 
             let _tray = TrayIconBuilder::with_id("main-tray")
                 .icon(app.default_window_icon().expect("缺窗口图标").clone())
-                .tooltip("Pawch Agent（127.0.0.1:5173）")
+                .tooltip(format!("Pawch Agent（127.0.0.1:{}）", active_service_port()))
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
@@ -1468,5 +1612,15 @@ mod tests {
         let want = base.join("target").join("release").join("pawch-agent.exe");
         assert_eq!(service_exe_for(&shell), want);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pick_preferred_or_free_port_falls_back_when_busy() {
+        let busy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy_port = busy.local_addr().unwrap().port();
+        let picked = pick_preferred_or_free_port(busy_port);
+        assert_ne!(picked, busy_port);
+        assert_ne!(picked, 0);
+        drop(busy);
     }
 }

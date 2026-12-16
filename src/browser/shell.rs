@@ -24,17 +24,41 @@
 //! - 通道断连只意味着"指挥不动壳了"：`available()` 转假，浏览器会话回落到无头模式，
 //!   不影响其他任何功能。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use serde_json::{Value, json};
 
-/// 壳 WebView2 环境的 CDP 端口（tauri.conf.json 的 additionalBrowserArguments 同值）。
+/// 壳 WebView2 环境的默认 CDP 端口（被占时壳动态协商并经 hello 上报 + 落盘 shell.cdp.port）。
 pub const SHELL_CDP_PORT: u16 = 9223;
-/// 控制通道监听端口（壳来连）。
+/// 控制通道默认监听端口（被占时服务端 bind(0) 落盘 shell.ctl.port）。
 pub const SHELL_CTL_PORT: u16 = 9225;
+
+/// 壳通过 hello 上报的实际 CDP 端口（0 = 尚未上报）。
+static ACTIVE_CDP_PORT: AtomicU16 = AtomicU16::new(0);
+/// 服务端实际监听的控制通道端口（0 = 尚未绑定）。
+static ACTIVE_CTL_PORT: AtomicU16 = AtomicU16::new(0);
+
+/// 返回当前生效的壳 CDP 端口：优先壳 hello 上报值，其次 `<data_dir>/shell.cdp.port`，最后回退 9223。
+pub fn cdp_port() -> u16 {
+    let p = ACTIVE_CDP_PORT.load(Ordering::Relaxed);
+    if p != 0 {
+        return p;
+    }
+    crate::server::port::read_port_file(
+        &crate::config::data_root(),
+        crate::server::port::SHELL_CDP_PORT_FILE,
+    )
+    .unwrap_or(SHELL_CDP_PORT)
+}
+
+/// 返回服务端当前监听的控制通道端口（默认 9225）。
+#[allow(dead_code)]
+pub fn ctl_port() -> u16 {
+    let p = ACTIVE_CTL_PORT.load(Ordering::Relaxed);
+    if p != 0 { p } else { SHELL_CTL_PORT }
+}
 
 struct Conn {
     tx: mpsc::UnboundedSender<String>,
@@ -77,16 +101,29 @@ pub fn disable() {
 /// 不会出现两个壳互相顶替；读任务断开时注销，壳重连自然恢复。
 pub fn start_listener() {
     tokio::spawn(async move {
-        let listener = match TcpListener::bind(("127.0.0.1", SHELL_CTL_PORT)).await {
-            Ok(l) => l,
-            Err(e) => {
-                crate::observability::debug(&format!(
-                    "[shell] 控制通道监听失败 {SHELL_CTL_PORT}: {e}（内置浏览器回退无头模式）"
-                ));
-                return;
-            }
-        };
-        crate::observability::debug(&format!("[shell] 控制通道监听 127.0.0.1:{SHELL_CTL_PORT}"));
+        let (listener, actual_port, fell_back) =
+            match crate::server::port::bind_preferred_or_any("127.0.0.1", SHELL_CTL_PORT).await {
+                Ok(v) => v,
+                Err(e) => {
+                    crate::observability::debug(&format!(
+                        "[shell] 控制通道监听失败 {SHELL_CTL_PORT}: {e}（内置浏览器回退无头模式）"
+                    ));
+                    return;
+                }
+            };
+        ACTIVE_CTL_PORT.store(actual_port, Ordering::Relaxed);
+        let _ = crate::server::port::write_port_file(
+            &crate::config::data_root(),
+            crate::server::port::SHELL_CTL_PORT_FILE,
+            actual_port,
+        );
+        if fell_back {
+            crate::observability::debug(&format!(
+                "[shell] 默认控制通道端口 {SHELL_CTL_PORT} 被占，已自动切换至 127.0.0.1:{actual_port}"
+            ));
+        } else {
+            crate::observability::debug(&format!("[shell] 控制通道监听 127.0.0.1:{actual_port}"));
+        }
         loop {
             let Ok((sock, _)) = listener.accept().await else { continue };
             let (tx, mut rx) = mpsc::unbounded_channel::<String>();
@@ -128,6 +165,11 @@ pub fn start_listener() {
                             if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
                                 match v.get("op").and_then(Value::as_str) {
                                     Some("hello") => {
+                                        if let Some(cdp) = v.get("cdp").and_then(Value::as_u64)
+                                            && (1..=65535).contains(&cdp)
+                                        {
+                                            ACTIVE_CDP_PORT.store(cdp as u16, Ordering::Relaxed);
+                                        }
                                         crate::observability::debug(&format!("[shell] 壳 hello: {}", line.trim()));
                                     }
                                     // 壳窗口可见性变化（被完全遮挡/最小化 ↔ 露出来了）：

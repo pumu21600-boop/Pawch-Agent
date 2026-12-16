@@ -348,10 +348,15 @@ pub(crate) async fn wait_new_page_target(port: u16, known: &[String], budget: Du
         .ok_or_else(|| format!("{budget:?} 内没出现新的 page target"))
 }
 
-/// 壳自己的 UI webview（加载 5173 的那个）与 DevTools 窗口——都不是浏览器标签页。
+/// 壳自己的 UI webview（加载本机 HTTP 服务的那个）与 DevTools 窗口——都不是浏览器标签页。
 pub(crate) fn is_shell_internal_target(t: &Value) -> bool {
     let url = t.get("url").and_then(Value::as_str).unwrap_or("");
-    url.starts_with("devtools://") || url.starts_with("chrome-devtools://") || url.contains("127.0.0.1:5173")
+    let port = crate::server::port::active_http_port();
+    url.starts_with("devtools://")
+        || url.starts_with("chrome-devtools://")
+        || url.contains(&format!("127.0.0.1:{port}"))
+        || url.contains(&format!("localhost:{port}"))
+        || url.contains("127.0.0.1:5173")
 }
 
 /// 关闭并移除一个标签页（连接即弃，进程侧异步关）。
@@ -528,7 +533,10 @@ pub(crate) async fn launch() -> Result<Arc<BrowserSession>, String> {
                 // iframe 内嵌 DevTools 时前端会带 Origin 头连 ws，Chromium 默认拒。
                 // 只放行应用自己的 origin——`*` 等于任何网页都能扫本机端口连 CDP
                 // 控制浏览器（2026-11-30 审计 H36）。
-                "--remote-allow-origins=http://127.0.0.1:5173,http://localhost:5173",
+                &format!(
+                    "--remote-allow-origins=http://127.0.0.1:{0},http://localhost:{0}",
+                    crate::server::port::active_http_port()
+                ),
                 &format!("--user-data-dir={}", profile.display()),
                 "about:blank",
             ])
@@ -635,11 +643,12 @@ pub(crate) async fn probe_shell_cdp(port: u16) -> bool {
 /// 用浏览器工具时按需创建）。这一步同时验证壳的 CDP 端口真的可用——不可用就整体
 /// 回退无头模式。
 pub(crate) async fn shell_launch() -> Result<Arc<BrowserSession>, String> {
+    let cdp_port = shell::cdp_port();
     let session = Arc::new(BrowserSession {
         mode: HostMode::Shell,
         child: None,
         job: None,
-        port: shell::SHELL_CDP_PORT,
+        port: cdp_port,
         tabs: std::sync::Mutex::new(Vec::new()),
         last_used_ms: AtomicU64::new(now_ms()),
         visible_tab: std::sync::Mutex::new(None),
@@ -667,7 +676,7 @@ pub(crate) async fn shell_launch() -> Result<Arc<BrowserSession>, String> {
         return Err(format!("壳 CDP 端口 {} 探活失败", session.port));
     }
     ensure_reaper();
-    log("browser.launch", json!({ "mode": "shell", "port": shell::SHELL_CDP_PORT }));
+    log("browser.launch", json!({ "mode": "shell", "port": cdp_port }));
     Ok(session)
 }
 

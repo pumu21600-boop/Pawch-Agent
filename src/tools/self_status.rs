@@ -12,7 +12,14 @@ pub(crate) fn run(cfg: &ExecConfig) -> Result<String, String> {
     let install = crate::config::app_root();
     let data = crate::config::data_root();
     let config = crate::config::load(&install.join("config.toml")).ok();
-    let port = config.as_ref().map(|c| c.server.port).unwrap_or(0);
+    let port = {
+        let active = crate::server::port::active_http_port();
+        if active != 0 {
+            active
+        } else {
+            config.as_ref().map(|c| c.server.port).unwrap_or(0)
+        }
+    };
 
     let settings = crate::config::settings::shared_settings()
         .map(|h| h.read().unwrap_or_else(|e| e.into_inner()).clone());

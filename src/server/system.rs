@@ -17,7 +17,7 @@ pub(super) async fn list_skills() -> Json<Value> {
 
 #[derive(Deserialize)]
 pub struct SkillReq {
-    /// "save" | "delete" | "read" | "toggle"
+    /// "save" | "delete" | "read" | "toggle" | "inspect_github" | "import_github"
     pub action: String,
     pub name: Option<String>,
     /// save：编辑时的原技能名（改名用；空=不改名/新建）
@@ -26,6 +26,12 @@ pub struct SkillReq {
     pub content: Option<String>,
     /// toggle：目标启用位（true=启用 / false=停用）
     pub enabled: Option<bool>,
+    /// inspect_github / import_github：GitHub 仓库/目录/SKILL.md 链接
+    pub url: Option<String>,
+    /// import_github：多技能仓库时用户勾选的技能名列表（空=全装）
+    pub selected: Option<Vec<String>>,
+    /// import_github：复用 inspect_github 返回的短时缓存 ID（免二次下载）
+    pub cache_id: Option<String>,
 }
 
 /// POST /api/skills —— 技能保存 / 删除 / 读取 / 启停
@@ -110,6 +116,49 @@ pub(super) async fn post_skills(
                 json!({ "kind": "skill.toggled", "skill": name, "enabled": enabled }),
             );
             Ok(Json(json!({ "ok": true, "enabled": enabled })))
+        }
+        "inspect_github" => {
+            let url = req.url.as_deref().unwrap_or("").trim();
+            match crate::skills::inspect_from_github(url).await {
+                Ok(res) => Ok(Json(json!({
+                    "ok": true,
+                    "cache_id": res.cache_id,
+                    "source": res.source,
+                    "source_url": res.source_url,
+                    "skills": res.skills,
+                }))),
+                Err(e) => Err(err(e)),
+            }
+        }
+        "import_github" => {
+            let url = req.url.as_deref().unwrap_or("").trim();
+            match crate::skills::import_from_github(
+                url,
+                req.selected.as_deref(),
+                req.name.as_deref(),
+                req.cache_id.as_deref(),
+            )
+            .await
+            {
+                Ok(res) => {
+                    let names: Vec<&str> = res.installed.iter().map(|s| s.name.as_str()).collect();
+                    observability::event(
+                        EventType::State,
+                        json!({
+                            "kind": "skill.imported_github",
+                            "skills": names,
+                            "count": res.count,
+                            "url": res.source_url,
+                        }),
+                    );
+                    Ok(Json(json!({
+                        "ok": true,
+                        "count": res.count,
+                        "installed": res.installed,
+                    })))
+                }
+                Err(e) => Err(err(e)),
+            }
         }
         other => Err(err(format!("未知 action: {other}"))),
     }

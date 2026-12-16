@@ -7,20 +7,7 @@
     "devUrl": "http://127.0.0.1:5173"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Pawch Agent",
-        "url": "http://127.0.0.1:5173",
-        "width": 1280,
-        "height": 860,
-        "minWidth": 900,
-        "minHeight": 600,
-        "center": true,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9223 --remote-debugging-address=127.0.0.1",
-        "decorations": false,
-        "dragDropEnabled": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

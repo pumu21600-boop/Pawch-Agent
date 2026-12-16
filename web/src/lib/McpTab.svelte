@@ -1,6 +1,7 @@
 <script>
   import Select from '../Select.svelte';
   import { createEventDispatcher, onDestroy } from 'svelte';
+  import { parseMcpImportJson } from './mcpImport.js';
 
   const dispatch = createEventDispatcher();
   export let tab = '';
@@ -39,6 +40,11 @@
   let editingName = '';
   let saving = false;
   let mcpMsg = '';
+  // JSON 一键导入态（与新建/编辑表单互斥）
+  let importOpen = false;
+  let importText = '';
+  let importing = false;
+  $: importPreview = parseMcpImportJson(importText, servers.map((s) => s.name));
   // 操作类提示只在本页停留期间有效，下次进入本页（切页签/重开设置）就清
   $: if (tab === 'mcp') mcpMsg = '';
   // 每个 server 的工具清单默认收起
@@ -71,12 +77,54 @@
   }
   function newMcp() {
     mcpMsg = '';
+    importOpen = false;
     addOpen = true;
     editingName = '';
     resetMcpForm();
   }
+  function openImportJson() {
+    mcpMsg = '';
+    addOpen = false;
+    editingName = '';
+    importOpen = true;
+  }
+  function cancelImportJson() {
+    importOpen = false;
+    importText = '';
+    mcpMsg = '';
+  }
+  async function runImportJson() {
+    if (importing || !importPreview.servers.length) return;
+    importing = true;
+    mcpMsg = '';
+    let okCount = 0;
+    const failed = [];
+    try {
+      for (const item of importPreview.servers) {
+        try {
+          const r = await saveMcp(item.server, item.exists ? item.server.name : '');
+          if (r && !r.error) okCount++;
+          else failed.push(`${item.server.name}: ${r?.error || '未知错误'}`);
+        } catch (e) {
+          failed.push(`${item.server.name}: ${e.message || e}`);
+        }
+      }
+    } finally {
+      importing = false;
+    }
+    if (!failed.length) {
+      importOpen = false;
+      importText = '';
+      mcpMsg = `已导入 ${okCount} 个 MCP 服务`;
+    } else if (okCount > 0) {
+      mcpMsg = `已导入 ${okCount} 个，${failed.length} 个失败：${failed[0]}`;
+    } else {
+      mcpMsg = `导入失败: ${failed[0]}`;
+    }
+  }
   function editMcp(sv) {
     mcpMsg = '';
+    importOpen = false;
     addOpen = true;
     editingName = sv.name;
     const env = (sv.env || []).map((e) => `${e.key}=${e.hint || ''}`).join('\n');
@@ -189,6 +237,10 @@
           <button class="btn primary btn-plus" on:click={newMcp}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
             新建 MCP
+          </button>
+          <button class="btn btn-plus" on:click={openImportJson} title="粘贴 Claude Desktop / Cursor 通用 MCP JSON 一键导入">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+            导入 JSON
           </button>
           <button class="icon-act" title="刷新" aria-label="刷新" on:click={() => dispatch('reload')}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
@@ -308,6 +360,72 @@
             <div class="form-actions">
               <button class="btn" on:click={cancelForm}>取消</button>
               <button class="btn primary" on:click={saveForm} disabled={saving || !canSave}>{saving ? '保存中…' : '保存'}</button>
+            </div>
+          </div>
+        {:else if importOpen}
+          <div class="mcp-form">
+            <div class="g-sec">
+              <div class="g-sec-title">
+                <span>粘贴 MCP JSON</span>
+                <span class="imp-hint">兼容 mcpServers / servers / 单条对象</span>
+              </div>
+              <div class="g-box">
+                <div class="g-editor">
+                  <textarea
+                    class="ta ta-import"
+                    spellcheck="false"
+                    placeholder={'{\n  "mcpServers": {\n    "memory": {\n      "command": "npx",\n      "args": ["-y", "@modelcontextprotocol/server-memory"]\n    }\n  }\n}'}
+                    bind:value={importText}
+                  ></textarea>
+                </div>
+              </div>
+            </div>
+
+            {#if importPreview.errors.length}
+              <div class="imp-errs">
+                {#each importPreview.errors as err}
+                  <div class="imp-err">{err}</div>
+                {/each}
+              </div>
+            {/if}
+
+            {#if importPreview.servers.length}
+              <div class="g-sec">
+                <div class="g-sec-title">解析预览（{importPreview.servers.length} 个）</div>
+                <div class="g-box imp-preview">
+                  {#each importPreview.servers as item (item.server.name)}
+                    <div class="imp-row">
+                      <div class="imp-meta">
+                        <div class="imp-head">
+                          <span class="imp-name">{item.server.name}</span>
+                          <span class="imp-tag">{item.server.transport}</span>
+                          {#if item.exists}
+                            <span class="imp-tag warn">覆盖已有</span>
+                          {:else}
+                            <span class="imp-tag add">新增</span>
+                          {/if}
+                        </div>
+                        <div class="imp-desc">
+                          {item.server.transport === 'stdio'
+                            ? `${item.server.command} ${(item.server.args || []).join(' ')}`
+                            : item.server.url}
+                        </div>
+                      </div>
+                    </div>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
+            <div class="form-actions">
+              <button class="btn" on:click={cancelImportJson} disabled={importing}>取消</button>
+              <button
+                class="btn primary"
+                on:click={runImportJson}
+                disabled={importing || !importPreview.servers.length}
+              >
+                {importing ? '导入中…' : importPreview.servers.length ? `导入 ${importPreview.servers.length} 个` : '导入'}
+              </button>
             </div>
           </div>
         {:else if servers.length}
@@ -597,6 +715,86 @@
     color: var(--g6);
     font: 12.5px/1.7 Consolas, "Courier New", monospace;
     outline: none;
+  }
+  .ta-import {
+    height: 168px;
+    color: var(--g7);
+  }
+  .ta-import::placeholder {
+    color: var(--g5);
+  }
+  .imp-hint {
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--g5);
+  }
+  .imp-errs {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 0 2px;
+  }
+  .imp-err {
+    font-size: 12px;
+    color: var(--tint-red-fg);
+  }
+  .imp-preview {
+    padding: 0;
+  }
+  .imp-row {
+    position: relative;
+    padding: 10px 12px;
+  }
+  .imp-row + .imp-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 10px;
+    right: 10px;
+    height: 1px;
+    background: var(--divider-fade);
+  }
+  .imp-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .imp-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .imp-name {
+    font-size: 13px;
+    font-weight: 550;
+    color: var(--g7);
+  }
+  .imp-tag {
+    font-size: 11px;
+    line-height: 1.4;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--g3);
+    background-color: transparent;
+    color: var(--g6);
+  }
+  .imp-tag.add {
+    border-color: color-mix(in srgb, var(--tint-blue-fg) 42%, transparent) !important;
+    color: var(--tint-blue-fg);
+  }
+  .imp-tag.warn {
+    border-color: color-mix(in srgb, var(--tint-yellow-fg) 45%, transparent) !important;
+    color: var(--tint-yellow-fg);
+  }
+  .imp-desc {
+    font-size: 12px;
+    color: var(--g5);
+    font-family: Consolas, "Courier New", monospace;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .form-actions {
     display: flex;

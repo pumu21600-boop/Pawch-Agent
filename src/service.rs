@@ -22,7 +22,8 @@ fn exe_path() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("pawch-agent.exe"))
 }
 
-/// 5173 是否已有监听（TCP 连接探针，200ms 超时）。
+/// 目标端口是否有 TCP 监听（200ms 超时）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn port_open(host: &str, port: u16) -> bool {
     let addr = format!("{host}:{port}");
     std::net::TcpStream::connect_timeout(
@@ -30,6 +31,37 @@ pub fn port_open(host: &str, port: u16) -> bool {
         std::time::Duration::from_millis(200),
     )
     .is_ok()
+}
+
+/// 解析当前生效的服务端口：优先 `<data_dir>/server.port`（经 /api/health 确认是 Pawch 服务，
+/// 防把同端口 Vite 误判成 Pawch），否则检查配置默认端口 `fallback_port`，最后返回记录值或回退值。
+fn resolve_service_port(host: &str, fallback_port: u16) -> (u16, bool) {
+    let recorded = crate::server::port::read_port_file(
+        &crate::config::data_root(),
+        crate::server::port::SERVER_PORT_FILE,
+    );
+    if let Some(p) = recorded
+        && crate::server::port::probe_pawch_health(host, p)
+    {
+        return (p, true);
+    }
+    if crate::server::port::probe_pawch_health(host, fallback_port) {
+        return (fallback_port, true);
+    }
+    (recorded.unwrap_or(fallback_port), false)
+}
+
+/// 后台拉起服务后等待其就绪（最多等 `timeout`），返回实际监听端口。
+fn wait_for_service_ready(host: &str, fallback_port: u16, timeout: std::time::Duration) -> u16 {
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        let (p, alive) = resolve_service_port(host, fallback_port);
+        if alive {
+            return p;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    resolve_service_port(host, fallback_port).0
 }
 
 /// 本 exe 的其他服务进程（除自己外正在跑的服务进程）。
@@ -241,12 +273,13 @@ fn set_autostart(enable: bool) -> anyhow::Result<()> {
 
 /// 自管理命令分发。返回 true = 已接管（main 不再跑服务）；false = 正常跑服务。
 pub fn handle(argv: &[String], host: &str, port: u16) -> bool {
-    let url = format!("http://{host}:{port}");
     let arg1 = argv.get(1).map(|s| s.as_str()).unwrap_or("");
     match arg1 {
         "status" => {
             let pids = sibling_pids();
-            if port_open(host, port) {
+            let (actual, alive) = resolve_service_port(host, port);
+            let url = format!("http://{host}:{actual}");
+            if alive {
                 println!("[agent] running: {url} ({} service process)", pids.len());
             } else if pids.is_empty() {
                 println!("[agent] stopped: {url} no listener, no service process");
@@ -270,23 +303,29 @@ pub fn handle(argv: &[String], host: &str, port: u16) -> bool {
                     killed += 1;
                 }
             }
+            let data_root = crate::config::data_root();
+            crate::server::port::remove_port_file(&data_root, crate::server::port::SERVER_PORT_FILE);
+            crate::server::port::remove_port_file(&data_root, crate::server::port::SHELL_CTL_PORT_FILE);
             println!("[agent] stopped {killed} service process");
             true
         }
         "start" => {
-            if port_open(host, port) {
-                println!("[agent] already running: {url}");
+            let (mut actual, alive) = resolve_service_port(host, port);
+            if alive {
+                println!("[agent] already running: http://{host}:{actual}");
             } else {
                 match spawn_detached(&["--minimized"]) {
-                    Ok(()) => println!("[agent] started in background: {url}"),
+                    Ok(()) => {
+                        actual = wait_for_service_ready(host, port, std::time::Duration::from_secs(10));
+                        println!("[agent] started in background: http://{host}:{actual}");
+                    }
                     Err(e) => {
                         eprintln!("[agent] {e}");
                         return true;
                     }
                 }
-                std::thread::sleep(std::time::Duration::from_millis(1500));
             }
-            open_browser(&url);
+            open_browser(&format!("http://{host}:{actual}"));
             true
         }
         "--install" => {
@@ -325,20 +364,22 @@ pub fn handle(argv: &[String], host: &str, port: u16) -> bool {
             true
         }
         "" => {
-            // 双击：已跑→开浏览器；未跑→后台起自己→开浏览器；自己退出（不占终端）
-            if port_open(host, port) {
-                open_browser(&url);
+            // 双击：已跑→开浏览器；未跑→后台起自己→等端口落盘→开浏览器；自己退出（不占终端）
+            let (actual, alive) = resolve_service_port(host, port);
+            if alive {
+                open_browser(&format!("http://{host}:{actual}"));
             } else if sibling_pids().is_empty() {
                 match spawn_detached(&["--minimized"]) {
                     Ok(()) => {
-                        std::thread::sleep(std::time::Duration::from_millis(1500));
-                        open_browser(&url);
+                        let ready_port = wait_for_service_ready(host, port, std::time::Duration::from_secs(10));
+                        open_browser(&format!("http://{host}:{ready_port}"));
                     }
                     Err(e) => eprintln!("{e}"),
                 }
             } else {
-                // 有兄弟进程但端口未开：正在启动中，直接开浏览器等它就绪
-                open_browser(&url);
+                // 有兄弟进程但端口未开：正在启动中，等一小会再开浏览器
+                let ready_port = wait_for_service_ready(host, port, std::time::Duration::from_secs(3));
+                open_browser(&format!("http://{host}:{ready_port}"));
             }
             true
         }
@@ -423,9 +464,10 @@ fn run_cli(host: &str, port: u16, args: &[String]) -> ! {
             std::process::exit(2);
         }
     };
-    let url = format!("http://{host}:{port}/api/headless/run");
-    if !port_open(host, port) {
-        eprintln!("[agent] 服务未在 http://{host}:{port} 监听：先 pawch-agent.exe start（或双击 pawch-agent.exe）");
+    let (actual_port, alive) = resolve_service_port(host, port);
+    let url = format!("http://{host}:{actual_port}/api/headless/run");
+    if !alive {
+        eprintln!("[agent] 服务未在 http://{host}:{actual_port} 监听：先 pawch-agent.exe start（或双击 pawch-agent.exe）");
         std::process::exit(1);
     }
     // 坑 17：reqwest 在 Windows 上会读系统代理注册表，环回请求被代理接走返 502——

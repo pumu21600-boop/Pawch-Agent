@@ -17,6 +17,10 @@
 // 选择器模式：不在当前 DOM 的标「未覆盖」——没渲染就没有 computed style，
 // 任何工具都测不到；要覆盖就把对应面板/状态打开再跑，不许按 CSS 类名猜。
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 const DEFAULT_SELECTORS = [
   '.composer-attachments', '.att-chip', '.msg-att-file',
   '.jump-bottom', '.tool-ico', '.error-bubble', '.steer-line-badge',
@@ -125,10 +129,29 @@ function buildAllExpr() {
   })()`;
 }
 
+function readRuntimePort(filename, fallback) {
+  const dirs = [
+    process.env.PAWCH_AGENT_DATA_DIR,
+    'D:\\.pawch-agent',
+    path.join(os.homedir(), '.pawch-agent'),
+  ].filter(Boolean);
+  for (const d of dirs) {
+    try {
+      const p = Number(fs.readFileSync(path.join(d, filename), 'utf8').trim());
+      if (Number.isInteger(p) && p > 0 && p <= 65535) return p;
+    } catch {}
+  }
+  return fallback;
+}
+
 async function main() {
-  const list = await fetch('http://127.0.0.1:9223/json/list').then((r) => r.json());
-  const page = list.find((t) => t.type === 'page' && t.url.includes('5173')) || list[0];
-  if (!page) throw new Error('CDP 9223 上找不到 5173 页面（壳没跑？）');
+  const cdpPort = readRuntimePort('shell.cdp.port', 9223);
+  const svcPort = readRuntimePort('server.port', 5173);
+  const list = await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) => r.json());
+  const page = list.find((t) => t.type === 'page' && t.url.includes(`:${svcPort}`))
+    || list.find((t) => t.type === 'page' && t.url.includes('127.0.0.1:'))
+    || list[0];
+  if (!page) throw new Error(`CDP ${cdpPort} 上找不到 Pawch 页面（壳没跑？）`);
 
   const expr = ALL ? buildAllExpr() : buildSelectorExpr();
   const ws = new WebSocket(page.webSocketDebuggerUrl);

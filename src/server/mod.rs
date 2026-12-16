@@ -48,6 +48,7 @@ pub(crate) mod chat; // 截图落盘要调用 ensure_attachments_ignored（core/
 pub(crate) mod attachments; // 输入框附件用系统程序打开（文档类预览兜底，2026-11-10）
 mod client_log; // 前端未捕获异常 / Promise 拒绝上报（2026-11-13 埋点补齐）
 pub(crate) mod auth;
+pub(crate) mod port;
 pub(crate) mod compact; // 2026-11-07 收尾静默压缩（触发判定 + 后台任务）
 pub(crate) mod data_admin;
 mod plugins;
@@ -398,7 +399,7 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/shell", post(run_shell))
         .route("/api/skills", get(list_skills).post(post_skills))
         .route("/api/client-log", post(post_client_log))
-        .route("/api/health", get(|| async { "ok" }))
+        .route("/api/health", get(|| async { ([("x-pawch-agent", "1")], "ok") }))
         .with_state(state);
 
     let index = dist_dir.join("index.html");

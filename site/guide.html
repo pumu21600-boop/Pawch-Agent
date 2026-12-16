@@ -315,7 +315,7 @@
       <!-- ===== 技能 ===== -->
       <section id="skills">
         <h2>技能</h2>
-        <p>一个技能就是一个目录加一份 <code>SKILL.md</code>。系统提示只注入技能名和一句话描述，模型判断需要时再读全文。</p>
+        <p>一个技能就是一个目录加一份 <code>SKILL.md</code>。系统提示只注入技能名和一句话描述，模型判断需要时再读全文。在 设置 → skill 里可直接粘贴 GitHub 链接自动扫描去重并勾选整夹导入。</p>
         <pre><code>&lt;数据目录&gt;/skills/&lt;技能名&gt;/SKILL.md</code></pre>
         <p><code>SKILL.md</code> 头部用 frontmatter 写名字和描述：</p>
         <pre><code>---
@@ -330,7 +330,7 @@ description: 发布前跑一遍版本号、更新日志和安装包校验
       <!-- ===== MCP ===== -->
       <section id="mcp">
         <h2>MCP</h2>
-        <p>支持 stdio、Streamable HTTP、SSE 三种 transport。在 设置 → MCP 里添加服务，stdio 填启动命令，HTTP/SSE 填地址。</p>
+        <p>支持 stdio、Streamable HTTP、SSE 三种 transport。在 设置 → MCP 里可逐项添加，也可粘贴通用 MCP JSON 实时预览后一键导入。</p>
         <ul>
           <li>远程服务支持 OAuth：点「授权」后浏览器打开登录页，回调走本机 <code>127.0.0.1</code> 临时端口，token 加密落盘，过期前自动续期。</li>
           <li>连接成功后，服务提供的工具以 <code>mcp__&lt;服务名&gt;__&lt;工具名&gt;</code> 出现在模型可用工具里。</li>

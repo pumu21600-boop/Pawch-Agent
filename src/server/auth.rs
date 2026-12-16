@@ -108,9 +108,12 @@ fn restrict_to_current_user(path: &Path) {
 #[cfg(not(windows))]
 fn restrict_to_current_user(_path: &Path) {}
 
-/// 需要令牌的路径：数据面 `/api/*` 与取消动作 `/cancel`。
+/// 需要令牌的路径：数据面 `/api/*`（除只读探活 `/api/health`）与取消动作 `/cancel`。
 /// 静态页、插件 iframe 文档、`/plugins/*` 资源不在此列。
 fn needs_token(path: &str) -> bool {
+    if path == "/api/health" {
+        return false;
+    }
     path == "/api" || path.starts_with("/api/") || path == "/cancel"
 }
 

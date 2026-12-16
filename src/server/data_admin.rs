@@ -913,9 +913,9 @@ pub(super) async fn data_export(Json(req): Json<ExportReq>) -> Result<Json<Value
             // 访问令牌不进导出包：导出常被拿去备份/换机，别把本机凭证一起带走
             // （数据目录搬迁/migrate 仍照常复制 token——那是同一台机换位置，保持凭证连续）
             let skip: &[&str] = if include_cache {
-                &["server.token"]
+                &["server.token", "server.port", "shell.ctl.port", "shell.cdp.port"]
             } else {
-                &["cache", "server.token"]
+                &["cache", "server.token", "server.port", "shell.ctl.port", "shell.cdp.port"]
             };
             let r = (|| {
                 copy_tree(&current, &stage, skip, &mut st)?;

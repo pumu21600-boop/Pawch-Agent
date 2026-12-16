@@ -77,8 +77,8 @@
 
 | 扩展方式 | 一句话 |
 |---|---|
-| **Skill** | 一个 `SKILL.md` 就是一个技能；平时只把名字和一句话描述放进上下文，需要时再读全文 |
-| **MCP** | stdio / Streamable HTTP / SSE 三种连接方式，支持 OAuth 授权 |
+| **Skill** | 一个 `SKILL.md` 就是一个技能；平时只把名字和一句话描述放进上下文，需要时再读全文；支持粘贴 GitHub 链接自动扫描去重并勾选整夹导入 |
+| **MCP** | stdio / Streamable HTTP / SSE 三种连接方式，支持 OAuth 授权；支持粘贴通用 MCP JSON 实时预览一键导入 |
 | **插件** | 一个目录 + 一份 manifest.json；面板、WASM 工具和随包技能都能带上 |
 
 插件不用手写：**设置 → 插件 → 新建插件**，说清要做什么就会生成目录、manifest 和页面骨架。

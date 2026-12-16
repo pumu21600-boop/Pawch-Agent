@@ -12,6 +12,8 @@
   // 当前任务基线的解析（2026-12-02）：只认本轮用户消息之后的 cp，防止拿上一轮
   // 检查点当基线；纯函数单测见 web/test/baseline.test.mjs。
   import { currentBaselineFrom } from './lib/baseline.js';
+  import { buildCssRulesPayload, parseCssRulesText, summarizeCssRules } from './lib/cssRules.js';
+  import { MAX_ATTACHMENT_BYTES, MAX_IMAGE_DIM, fitImageBounds, inferAttachmentMime } from './lib/attachments.js';
   // 聊天展示层纯逻辑（2026-10-30 UI 轮）：分段/合并/工具人话化。
   // 不碰 DOM，Node 单测见 web/test/chat.test.mjs（npm test / CI 门禁）。
   import {
@@ -545,7 +547,7 @@
   }
 
   async function addAttachmentFile(file) {
-    if (file.size > 25 * 1024 * 1024) {
+    if (file.size > MAX_ATTACHMENT_BYTES) {
       await confirmAsk(`文件「${file.name}」超过 25MB 上限`, true);
       return;
     }
@@ -556,18 +558,7 @@
         const rawData = ev.target.result;
         const img = new Image();
         img.onload = () => {
-          const maxDim = 1536;
-          let w = img.width;
-          let h = img.height;
-          if (w > maxDim || h > maxDim) {
-            if (w > h) {
-              h = Math.round((h * maxDim) / w);
-              w = maxDim;
-            } else {
-              w = Math.round((w * maxDim) / h);
-              h = maxDim;
-            }
-          }
+          const { w, h } = fitImageBounds(img.width, img.height, MAX_IMAGE_DIM);
           const canvas = document.createElement('canvas');
           canvas.width = w;
           canvas.height = h;
@@ -594,20 +585,7 @@
     // 非图片文件（视频/音频/其他）走标准直读
     const reader = new FileReader();
     reader.onload = (ev) => {
-      let mime = file.type || '';
-      if (!mime || mime === 'application/octet-stream') {
-        const n = file.name.toLowerCase();
-        if (n.endsWith('.mp3')) mime = 'audio/mp3';
-        else if (n.endsWith('.wav')) mime = 'audio/wav';
-        else if (n.endsWith('.ogg')) mime = 'audio/ogg';
-        else if (n.endsWith('.m4a')) mime = 'audio/m4a';
-        else if (n.endsWith('.aac')) mime = 'audio/aac';
-        else if (n.endsWith('.flac')) mime = 'audio/flac';
-        else if (n.endsWith('.mp4')) mime = 'video/mp4';
-        else if (n.endsWith('.webm')) mime = 'video/webm';
-        else if (n.endsWith('.mov')) mime = 'video/quicktime';
-        else mime = 'application/octet-stream';
-      }
+      const mime = inferAttachmentMime(file.name, file.type);
       pendingAttachments = [
         ...pendingAttachments,
         {
@@ -5205,21 +5183,13 @@
     true
   );
 
-  // —— CSS 规则导出 / 导入：把「微调规则」与「手写 CSS」打包成一个 JSON 文件，可备份、换机迁移 ——
+  // —— CSS 规则导出 / 导入：核心解析/构造已拆至 lib/cssRules.js ——
   let cssImportInput;
-  const CSS_RULES_KIND = 'agent-ui-css-rules';
 
   async function exportCssRules() {
-    const payload = {
-      type: CSS_RULES_KIND,
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      customCss,
-      microTweaks,
-    };
+    const payload = buildCssRulesPayload({ customCss, microTweaks });
     const text = JSON.stringify(payload, null, 2);
-    const n = Object.keys(microTweaks || {}).length;
-    const summary = `微调 ${n} 条${customCss.trim() ? ' + 手写 CSS' : ''}`;
+    const summary = summarizeCssRules({ customCss, microTweaks });
     // 走服务端写文件：浏览器下载落哪前端拿不到，用户要看到真实路径（2026-11-12）
     try {
       const r = await fetch('/api/micro/export', {
@@ -5253,38 +5223,13 @@
     const reader = new FileReader();
     reader.onerror = () => (settingsMsg = '导入失败：文件读取错误');
     reader.onload = async (ev) => {
-      const text = String(ev.target.result || '');
-      let css = '';
-      let tweaks = null; // null 表示"这次不动微调规则"（导入纯 CSS 文本时）
-      try {
-        const data = JSON.parse(text);
-        if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('不是有效的规则文件');
-        if ('customCss' in data || 'microTweaks' in data || data.type === CSS_RULES_KIND) {
-          css = typeof data.customCss === 'string' ? data.customCss : '';
-          tweaks = data.microTweaks && typeof data.microTweaks === 'object' && !Array.isArray(data.microTweaks) ? data.microTweaks : {};
-        } else {
-          tweaks = data; // 兼容只含微调规则对象的旧文件
-        }
-      } catch (err) {
-        // 看起来想写 JSON 却解析失败 → 报错；否则当作纯手写 CSS 文本导入
-        if (/^[{[]/.test(text.trim())) {
-          settingsMsg = `导入失败：${err.message || err}`;
-          return;
-        }
-        css = text;
+      const parsed = parseCssRulesText(ev.target.result);
+      if (parsed.error) {
+        settingsMsg = `导入失败：${parsed.error}`;
+        return;
       }
-      let n = 0;
-      if (tweaks != null) {
-        // 只收下结构合法的微调条目，避免脏数据让微调模式崩溃
-        const clean = {};
-        for (const [k, v] of Object.entries(tweaks)) {
-          if (v && typeof v === 'object' && typeof v.sel === 'string' && v.sel) clean[k] = v;
-        }
-        tweaks = clean;
-        n = Object.keys(tweaks).length;
-      }
+      const { css, tweaks, count: n, overwriteMicro } = parsed;
       const existing = Object.keys(microTweaks || {}).length;
-      const overwriteMicro = tweaks != null;
       const scope = overwriteMicro ? `当前的 ${existing} 条微调规则和手写 CSS` : '当前的手写 CSS';
       if ((existing || customCss.trim()) && !(await confirmAsk(`导入将覆盖${scope}，继续？`))) return;
       customCss = css;

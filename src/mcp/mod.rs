@@ -381,7 +381,8 @@ fn ensure_online(st: &mut ServerState) -> Result<(), String> {
             "clientInfo": { "name": "agent-local", "version": env!("CARGO_PKG_VERSION") }
         }
     });
-    let init_resp = match rpc_round(st, &init, Some(0), 15_000) {
+    // 首次 npx -y 等冷启动需要现场下载依赖，握手超时放宽至 60s（已缓存时仍毫秒级完成）
+    let init_resp = match rpc_round(st, &init, Some(0), 60_000) {
         Ok(v) => v,
         Err(e) => {
             let hint = st.stderr_hint();
@@ -486,17 +487,80 @@ fn is_loopback_url(url: &str) -> bool {
     h == "localhost" || h == "::1" || h.starts_with("127.")
 }
 
+/// 按 `PATH` + 常见用户级 CLI 目录 + `.exe/.cmd/.bat/.com` 解析裸命令名。
+///
+/// 1) Windows 上 Node 安装的 `npx` / `pnpm` / `yarn` 实际是 `.cmd`，`Command::new("npx")`
+///    底层 `CreateProcessW` 只补 `.exe` 会报 `program not found`；解析出完整路径后
+///    Rust 标准库对 `.cmd/.bat` 原生支持安全调用与参数转义。
+/// 2) `uv` / `uvx` / 全局 npm 等常装在 `%USERPROFILE%\.local\bin`、`%APPDATA%\npm` 等
+///    用户级目录，未重启桌面或经计划任务拉起的服务进程可能尚未刷新到最新 `PATH`，
+///    兜底扫描这些常见目录即可直接命中。
+fn resolve_command(cmd: &str, path_env: Option<&str>) -> std::path::PathBuf {
+    let p = std::path::Path::new(cmd);
+    if p.components().count() > 1 || p.extension().is_some() {
+        return p.to_path_buf();
+    }
+    const EXTS: [&str; 4] = [".exe", ".cmd", ".bat", ".com"];
+    let mut dirs: Vec<std::path::PathBuf> = path_env
+        .map(|s| std::env::split_paths(s).collect())
+        .unwrap_or_default();
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let h = std::path::PathBuf::from(home);
+        dirs.push(h.join(".local").join("bin"));
+        dirs.push(h.join(".cargo").join("bin"));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(std::path::PathBuf::from(appdata).join("npm"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let l = std::path::PathBuf::from(local);
+        dirs.push(l.join("Programs").join("uv"));
+        dirs.push(l.join("Microsoft").join("WinGet").join("Links"));
+    }
+    for dir in dirs {
+        for ext in EXTS {
+            let candidate = dir.join(format!("{cmd}{ext}"));
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    p.to_path_buf()
+}
+
 /// stdio transport：起子进程并把 stdin/stdout 挂到运行态。
 fn spawn_stdio(st: &mut ServerState, cfg: &McpServerCfg) -> Result<(), String> {
     if cfg.command.trim().is_empty() {
         return Err("command 为空".into());
     }
-    let mut cmd = Command::new(&cfg.command);
+    let mut env_map = sanitize_env(&cfg.env);
+    let path_key = env_map
+        .keys()
+        .find(|k| k.eq_ignore_ascii_case("PATH"))
+        .cloned()
+        .unwrap_or_else(|| "PATH".to_string());
+    let resolved = resolve_command(&cfg.command, env_map.get(&path_key).map(String::as_str));
+    // 若命中的可执行文件所在目录尚未在子进程 PATH 里（如 ~/.local/bin 下的 uvx），
+    // 把它前置进 PATH，确保子进程内部调用同目录伴生工具（如 uv）也能找到。
+    if let Some(parent) = resolved.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let cur = env_map.get(&path_key).cloned().unwrap_or_default();
+        let parent_s = parent.to_string_lossy();
+        let already = std::env::split_paths(&cur).any(|d| d == parent);
+        if !already {
+            let next = if cur.is_empty() {
+                parent_s.into_owned()
+            } else {
+                format!("{parent_s};{cur}")
+            };
+            env_map.insert(path_key, next);
+        }
+    }
+    let mut cmd = Command::new(&resolved);
     cmd.args(&cfg.args)
         // 密钥不进子进程（与沙箱同一红线）：MCP server 不继承主服务环境，
         // 白名单重建 + 用户在 server 配置里显式填的 env 才注入。
         .env_clear()
-        .envs(sanitize_env(&cfg.env))
+        .envs(env_map)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped()); // 收进环形缓冲：握手失败时把真因带出来（2026-11-10）
@@ -1273,10 +1337,13 @@ pub fn validate_server_cfg(cfg: &crate::config::settings::McpServerCfg) -> Resul
     Ok(())
 }
 
-/// Windows 子进程跑起来必需的最小环境集（PATH 让 npx/node/python 这类命令能找到自己）。
-const ENV_WHITELIST: [&str; 13] = [
+/// Windows 子进程跑起来必需的最小环境集（PATH 让 npx/node/python 这类命令能找到自己；
+/// 代理变量让挂代理环境下 npx/uvx 首次下载依赖不卡死）。
+const ENV_WHITELIST: [&str; 21] = [
     "SystemRoot", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
     "HOME", "APPDATA", "LOCALAPPDATA", "COMPUTERNAME", "USERNAME",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
 ];
 
 /// 白名单式子进程环境：只从主服务环境里挑上面那几项，再叠上用户在 server 配置里显式填的 env
@@ -1315,6 +1382,43 @@ mod tests {
     fn test_lock() -> std::sync::MutexGuard<'static, ()> {
         static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
         L.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn resolve_command_finds_cmd_and_keeps_explicit_paths() {
+        let dir = std::env::temp_dir().join(format!("pawch-mcp-resolve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_npx = dir.join("fake_npx.cmd");
+        std::fs::write(&fake_npx, "@echo off\r\n").unwrap();
+
+        let path_str = dir.to_string_lossy().to_string();
+        assert_eq!(resolve_command("fake_npx", Some(&path_str)), fake_npx);
+        assert_eq!(
+            resolve_command("C:\\custom\\node.exe", Some(&path_str)),
+            std::path::PathBuf::from("C:\\custom\\node.exe")
+        );
+        assert_eq!(
+            resolve_command("definitely_missing_bin_xyz", Some(&path_str)),
+            std::path::PathBuf::from("definitely_missing_bin_xyz")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_env_forwards_proxy_vars() {
+        let env = build_server_env(
+            |k| match k {
+                "HTTPS_PROXY" => Some("http://127.0.0.1:7897".into()),
+                "NO_PROXY" => Some("127.0.0.1,localhost".into()),
+                "DEEPSEEK_API_KEY" => Some("secret".into()),
+                _ => None,
+            },
+            &BTreeMap::new(),
+        );
+        assert_eq!(env.get("HTTPS_PROXY").map(String::as_str), Some("http://127.0.0.1:7897"));
+        assert_eq!(env.get("NO_PROXY").map(String::as_str), Some("127.0.0.1,localhost"));
+        assert!(!env.contains_key("DEEPSEEK_API_KEY"));
     }
 
     #[test]

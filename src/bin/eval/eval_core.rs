@@ -22,17 +22,8 @@ use serde_json::{Value, json};
 
 // —— 本机服务访问令牌（D1）——
 
-/// 读本机服务令牌。顺序：`PAWCH_AGENT_TOKEN` > 数据目录 `server.token`。
-/// 数据目录解析与服务一致：`PAWCH_AGENT_DATA_DIR` > `%LOCALAPPDATA%\Pawch Agent\.data-dir`
-/// > `%USERPROFILE%\.pawch-agent`。读不到就返回 None（请求会 401，让用户看到人话）。
-pub fn auth_token() -> Option<String> {
-    if let Ok(t) = std::env::var("PAWCH_AGENT_TOKEN") {
-        let t = t.trim().to_string();
-        if !t.is_empty() {
-            return Some(t);
-        }
-    }
-    let data = std::env::var_os("PAWCH_AGENT_DATA_DIR")
+fn resolve_data_dir() -> Option<PathBuf> {
+    std::env::var_os("PAWCH_AGENT_DATA_DIR")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
@@ -48,7 +39,30 @@ pub fn auth_token() -> Option<String> {
             std::env::var_os("USERPROFILE")
                 .or_else(|| std::env::var_os("HOME"))
                 .map(|h| PathBuf::from(h).join(".pawch-agent"))
-        })?;
+        })
+}
+
+/// 读取 `<data_dir>/server.port` 拼出默认服务地址（读不到回退 `http://127.0.0.1:5173`）。
+pub fn default_base_url() -> String {
+    let port = resolve_data_dir()
+        .and_then(|d| fs::read_to_string(d.join("server.port")).ok())
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .filter(|&p| p != 0)
+        .unwrap_or(5173);
+    format!("http://127.0.0.1:{port}")
+}
+
+/// 读本机服务令牌。顺序：`PAWCH_AGENT_TOKEN` > 数据目录 `server.token`。
+/// 数据目录解析与服务一致：`PAWCH_AGENT_DATA_DIR` > `%LOCALAPPDATA%\Pawch Agent\.data-dir`
+/// > `%USERPROFILE%\.pawch-agent`。读不到就返回 None（请求会 401，让用户看到人话）。
+pub fn auth_token() -> Option<String> {
+    if let Ok(t) = std::env::var("PAWCH_AGENT_TOKEN") {
+        let t = t.trim().to_string();
+        if !t.is_empty() {
+            return Some(t);
+        }
+    }
+    let data = resolve_data_dir()?;
     let text = fs::read_to_string(data.join("server.token")).ok()?;
     let t = text.trim().to_string();
     (!t.is_empty()).then_some(t)

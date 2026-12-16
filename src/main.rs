@@ -324,9 +324,22 @@ async fn main() -> anyhow::Result<()> {
     // 定时任务：2s 心跳到到唤醒无头会话（触发最多延迟 2s；每跳只读一次设置）
     schedule::start(state);
 
-    let addr = format!("{}:{}", config.server.host, config.server.port);
+    let (listener, actual_port, fell_back) =
+        server::port::bind_preferred_or_any(&config.server.host, config.server.port).await?;
+    server::port::set_active_http_port(actual_port);
+    if let Err(e) =
+        server::port::write_port_file(&data_root, server::port::SERVER_PORT_FILE, actual_port)
+    {
+        observability::debug(&format!("[port] 写入 server.port 失败: {e}"));
+    }
+    let addr = format!("{}:{actual_port}", config.server.host);
+    if fell_back {
+        observability::debug(&format!(
+            "[port] 默认端口 {} 已被占用，已自动切换至 http://{addr}",
+            config.server.port
+        ));
+    }
     observability::debug(&format!("listening on http://{addr}"));
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }
