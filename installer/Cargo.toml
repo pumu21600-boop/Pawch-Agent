@@ -12,6 +12,11 @@ base64 = "0.22"
 rfd = "0.15"
 # config.toml 保注释改写：数据目录写 [paths].data_dir（不再写 %LOCALAPPDATA% 指针）
 toml_edit = "0.22"
+# 内嵌 tar.zst 载荷打包与解压（比 ZIP Deflate 更小更快）
+tar = "0.4"
+zstd = "0.13"
 
 [profile.release]
 strip = true
+lto = "thin"
+codegen-units = 1

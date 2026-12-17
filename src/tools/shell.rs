@@ -33,11 +33,19 @@ pub(crate) async fn run_in_sandbox(
         .await
         .map_err(|e| format!("沙箱任务失败: {e}"))?
         .map_err(|e| format!("沙箱拉起失败: {e}"))?;
-    let mut text = format!(
-        "exit={} timed_out={}\n",
-        out.exit_code.unwrap_or(0),
-        out.timed_out
-    );
+    let mut text = if out.cancelled {
+        format!(
+            "exit={} timed_out={} cancelled=true\n",
+            out.exit_code.unwrap_or(0),
+            out.timed_out
+        )
+    } else {
+        format!(
+            "exit={} timed_out={}\n",
+            out.exit_code.unwrap_or(0),
+            out.timed_out
+        )
+    };
     if !out.stdout.trim().is_empty() {
         text.push_str("--- stdout ---\n");
         text.push_str(out.stdout.trim_end());
@@ -66,6 +74,8 @@ pub(crate) async fn shell(args: &str, cfg: &ExecConfig) -> Result<String, String
         .map(|t| t.clamp(1, 300_000) as u32)
         .unwrap_or(cfg.sandbox.timeout_ms);
     let cmd = sandbox::system_cmd();
-    let command_line = format!("\"{}\" /C {command}", cmd.display());
+    // 外层再套一对双引号：cmd /C 遇到首尾均为引号的命令串（如 `"C:\Program Files\a.exe" "arg"`）
+    // 会自动剥离最外层首尾双引号；多套一层可保留内层引号完整性。
+    let command_line = format!("\"{}\" /C \"{command}\"", cmd.display());
     run_in_sandbox(cfg, cmd, command_line, timeout_ms).await
 }

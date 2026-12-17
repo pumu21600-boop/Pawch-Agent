@@ -62,6 +62,7 @@ pub struct SandboxSpec {
 pub struct SandboxOutput {
     pub exit_code: Option<u32>,
     pub timed_out: bool,
+    pub cancelled: bool,
     pub stdout: String,
     pub stderr: String,
 }
@@ -70,7 +71,7 @@ impl SandboxOutput {
     /// 正常退出且退出码为 0（工具层判定用）。
     #[allow(dead_code)]
     pub fn ok(&self) -> bool {
-        !self.timed_out && self.exit_code == Some(0)
+        !self.timed_out && !self.cancelled && self.exit_code == Some(0)
     }
 }
 

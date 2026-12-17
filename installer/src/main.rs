@@ -26,6 +26,8 @@ struct Args {
     purge: bool,
     /// 卸载时同时删除数据目录
     delete_data: bool,
+    /// 构建期打包：--pack <src_dir> <out_tar_zst>
+    pack: Option<(String, String)>,
 }
 
 fn parse_args() -> Args {
@@ -45,6 +47,11 @@ fn parse_args_from<I: Iterator<Item = String>>(mut it: I) -> Args {
             "--uninstall" => a.uninstall = true,
             "--purge" => a.purge = true,
             "--delete-data" => a.delete_data = true,
+            "--pack" => {
+                if let (Some(src), Some(dst)) = (it.next(), it.next()) {
+                    a.pack = Some((src, dst));
+                }
+            }
             _ => {}
         }
     }
@@ -173,13 +180,22 @@ fn looks_like_uninstaller(exe: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// 内嵌 payload 的识别尾部：`zip 字节 + u64 小端 zip 长度 + "PAWCH1"`。
-/// 构建脚本（build-installer.ps1）在 cargo build 之后把 payload.zip 附加到 exe 尾部。
+/// 内嵌 payload 的识别尾部：`payload 字节 + u64 小端 payload 长度 + "PAWCH1"`。
+/// 构建脚本（build-installer.ps1）在 cargo build 之后把 payload.tar.zst（或旧版 payload.zip）附加到 exe 尾部。
 const EMBED_MAGIC: &[u8; 6] = b"PAWCH1";
 const EMBED_TRAILER: u64 = 8 + 6; // 长度字段 + 魔数
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+fn is_zstd_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && bytes[..4] == ZSTD_MAGIC
+}
+
+fn is_valid_payload_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 4 && (bytes[..4] == *b"PK\x03\x04" || bytes[..4] == ZSTD_MAGIC)
+}
 
 /// 读自身文件尾部的内嵌 payload；没有（或尾部损坏）返回 None。
-/// 单文件分发用：Setup.exe 自带安装内容，不再依赖旁边的 payload.zip。
+/// 单文件分发用：Setup.exe 自带安装内容，不再依赖旁边的 payload 文件。
 fn embedded_payload() -> Option<Vec<u8>> {
     let me = std::env::current_exe().ok()?;
     let data = std::fs::read(&me).ok()?;
@@ -197,24 +213,66 @@ fn embedded_payload() -> Option<Vec<u8>> {
     len_bytes.copy_from_slice(&data[len_off..len_off + 8]);
     let zip_len = u64::from_le_bytes(len_bytes) as usize;
     let zip_off = len_off.checked_sub(zip_len)?;
-    // 长度必须恰好落在文件头之后（zip 至少要有 EOCD 的 22 字节），防尾部损坏
+    // 长度必须恰好落在文件头之后（防尾部损坏）
     if zip_len < 22 || zip_off == 0 {
         return None;
     }
-    // Zip 校验：PK\x03\x04 本地文件头魔数
-    if &data[zip_off..zip_off + 4] != b"PK\x03\x04" {
+    let payload_slice = &data[zip_off..len_off];
+    if !is_valid_payload_magic(payload_slice) {
         return None;
     }
-    Some(data[zip_off..len_off].to_vec())
+    Some(payload_slice.to_vec())
 }
 
-/// 把内嵌 payload 写到临时目录供 Expand-Archive 解压（PS 不认内存流）。
+/// 把内嵌 payload 写到临时目录供安装器读取。
 fn stage_embedded_payload(bytes: &[u8]) -> Option<PathBuf> {
     let dir = std::env::temp_dir().join(format!("pawch-payload-{}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join("payload.zip");
+    let name = if is_zstd_bytes(bytes) {
+        "payload.tar.zst"
+    } else {
+        "payload.zip"
+    };
+    let path = dir.join(name);
     std::fs::write(&path, bytes).ok()?;
     Some(path)
+}
+
+fn pack_tar_zst(src_dir: &Path, out_file: &Path) -> Result<(), String> {
+    if !src_dir.is_dir() {
+        return Err(format!("打包源目录不存在: {}", src_dir.display()));
+    }
+    if let Some(parent) = out_file.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("创建输出目录失败（{}）：{e}", parent.display()))?;
+    }
+    let file = std::fs::File::create(out_file)
+        .map_err(|e| format!("创建 {} 失败: {e}", out_file.display()))?;
+    let encoder = zstd::stream::write::Encoder::new(file, 19)
+        .map_err(|e| format!("初始化 Zstd 编码器失败: {e}"))?;
+    let mut builder = tar::Builder::new(encoder);
+    builder
+        .append_dir_all(".", src_dir)
+        .map_err(|e| format!("写入 tar 归档失败: {e}"))?;
+    let encoder = builder
+        .into_inner()
+        .map_err(|e| format!("结束 tar 归档失败: {e}"))?;
+    encoder
+        .finish()
+        .map_err(|e| format!("完成 Zstd 压缩失败: {e}"))?;
+    Ok(())
+}
+
+fn unpack_tar_zst(payload: &Path, install_dir: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(payload)
+        .map_err(|e| format!("打开安装包载荷失败（{}）：{e}", payload.display()))?;
+    let decoder =
+        zstd::stream::read::Decoder::new(file).map_err(|e| format!("初始化 Zstd 解压失败: {e}"))?;
+    let mut archive = tar::Archive::new(decoder);
+    archive
+        .unpack(install_dir)
+        .map_err(|e| format!("解压安装包失败: {e}"))?;
+    Ok(())
 }
 
 fn wizard(payload: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -767,9 +825,32 @@ fn clean_packaged_dirs(payload: &[u8], install_dir: &Path) {
     }
 }
 
-/// zip 里的文件名不压缩，直接在包的字节里找 `<目录>` 加路径分隔符（不为列目录引一个 zip 库）。
-/// PowerShell 5.1 的 Compress-Archive 写反斜杠，别的打包工具写正斜杠，两种都认。
+/// 判断载荷内是否包含指定目录前缀（兼容 tar.zst 与旧版 zip）。
 fn payload_has(payload: &[u8], dir: &str) -> bool {
+    if is_zstd_bytes(payload) {
+        let Ok(dec) = zstd::stream::read::Decoder::new(std::io::Cursor::new(payload)) else {
+            return false;
+        };
+        let mut archive = tar::Archive::new(dec);
+        let Ok(entries) = archive.entries() else {
+            return false;
+        };
+        let prefix_posix = format!("{dir}/");
+        let prefix_win = format!("{}\\", dir.replace('/', "\\"));
+        for entry in entries.flatten() {
+            if let Ok(path) = entry.path() {
+                let s = path.to_string_lossy();
+                let trimmed = s.trim_start_matches("./").trim_start_matches(".\\");
+                if trimmed == dir
+                    || trimmed.starts_with(&prefix_posix)
+                    || trimmed.starts_with(&prefix_win)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
     let posix = format!("{dir}/").into_bytes();
     let win = format!("{}\\", dir.replace('/', "\\")).into_bytes();
     [posix, win].iter().any(|needle| {
@@ -811,16 +892,21 @@ fn install(
     let prev_config = std::fs::read(install_dir.join("config.toml")).ok();
 
     // 覆盖安装：安装包自带的目录先删旧再解压（旧前端产物、已退役的内置插件不许留着）
-    match std::fs::read(payload) {
-        Ok(bytes) => clean_packaged_dirs(&bytes, install_dir),
-        Err(e) => eprintln!("[install] 读不了安装包，改为覆盖安装: {e}"),
+    let payload_bytes = std::fs::read(payload).ok();
+    match payload_bytes.as_deref() {
+        Some(bytes) => clean_packaged_dirs(bytes, install_dir),
+        None => eprintln!("[install] 读不了安装包，改为覆盖安装"),
     }
 
-    run_ps(&format!(
-        "Expand-Archive -LiteralPath {} -DestinationPath {} -Force",
-        ps_quote(payload),
-        ps_quote(install_dir)
-    ))?;
+    if payload_bytes.as_deref().is_some_and(is_zstd_bytes) {
+        unpack_tar_zst(payload, install_dir)?;
+    } else {
+        run_ps(&format!(
+            "Expand-Archive -LiteralPath {} -DestinationPath {} -Force",
+            ps_quote(payload),
+            ps_quote(install_dir)
+        ))?;
+    }
     if let Some(bytes) = prev_config {
         std::fs::write(install_dir.join("config.toml"), &bytes)
             .map_err(|e| format!("恢复 config.toml 失败：{e}"))?;
@@ -910,6 +996,13 @@ fn launch(install_dir: &Path) {
 
 fn main() {
     let args = parse_args();
+    if let Some((src, dst)) = &args.pack {
+        if let Err(e) = pack_tar_zst(Path::new(src), Path::new(dst)) {
+            eprintln!("[pack] ERROR: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // 卸载模式：安装目录里的 Uninstall.exe --uninstall（或 --purge 延迟删除阶段）
     if args.purge {
         purge(&args);
@@ -1172,5 +1265,35 @@ mod tests {
         len_bad[lo..lo + 8].copy_from_slice(&999999u64.to_le_bytes());
         let len = u64::from_le_bytes(len_bad[lo..lo + 8].try_into().unwrap()) as usize;
         assert!(lo < len); // checked_sub 会返回 None
+    }
+
+    #[test]
+    fn pack_and_unpack_tar_zst_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("pawch-zst-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let src = tmp.join("src");
+        let dst = tmp.join("dst");
+        let arc = tmp.join("payload.tar.zst");
+        std::fs::create_dir_all(src.join("web/dist")).unwrap();
+        std::fs::write(src.join("pawch-agent.exe"), b"fake-exe").unwrap();
+        std::fs::write(src.join("web/dist/index.html"), b"<h1>ok</h1>").unwrap();
+
+        pack_tar_zst(&src, &arc).unwrap();
+        let bytes = std::fs::read(&arc).unwrap();
+        assert!(is_zstd_bytes(&bytes));
+        assert!(is_valid_payload_magic(&bytes));
+        assert!(payload_has(&bytes, "web/dist"));
+        assert!(!payload_has(&bytes, "plugins"));
+
+        unpack_tar_zst(&arc, &dst).unwrap();
+        assert_eq!(
+            std::fs::read(dst.join("pawch-agent.exe")).unwrap(),
+            b"fake-exe"
+        );
+        assert_eq!(
+            std::fs::read(dst.join("web/dist/index.html")).unwrap(),
+            b"<h1>ok</h1>"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

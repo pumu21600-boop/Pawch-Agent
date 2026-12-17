@@ -247,7 +247,8 @@ fn spawn_detached(extra_args: &[&str]) -> anyhow::Result<()> {
 fn set_autostart(enable: bool) -> anyhow::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Registry::{
-        HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW,
+        HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW,
+        RegSetValueExW,
     };
     let key_w: Vec<u16> = std::ffi::OsStr::new(RUN_KEY)
         .encode_wide()
@@ -294,7 +295,7 @@ fn set_autostart(enable: bool) -> anyhow::Result<()> {
             );
             // 旧项名一并删（改名迁移轮过渡）：指向旧 exe，留着登录时双起抢端口
             RegDeleteValueW(hkey, legacy_w.as_ptr());
-            windows_sys::Win32::Foundation::CloseHandle(hkey as _);
+            RegCloseKey(hkey);
             if rc != 0 {
                 anyhow::bail!("写开机自启注册表失败: {rc}");
             }
@@ -314,7 +315,7 @@ fn set_autostart(enable: bool) -> anyhow::Result<()> {
             if rc == 0 {
                 RegDeleteValueW(hkey, val_w.as_ptr());
                 RegDeleteValueW(hkey, legacy_w.as_ptr());
-                windows_sys::Win32::Foundation::CloseHandle(hkey as _);
+                RegCloseKey(hkey);
             }
         }
     }

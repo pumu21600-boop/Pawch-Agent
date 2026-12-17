@@ -60,12 +60,6 @@ if ($signArgs.Count -gt 0) {
     if ($LASTEXITCODE -ne 0) { Die "sign-release.ps1 failed (release)" }
 }
 
-$payload = Join-Path $root "installer\payload.zip"
-if (Test-Path $payload) { Remove-Item $payload -Force }
-Info "zip payload"
-Get-ChildItem -LiteralPath $out -Force | Compress-Archive -DestinationPath $payload -CompressionLevel Optimal
-if (-not (Test-Path $payload)) { Die "payload.zip not created" }
-
 Info "build setup.exe"
 Push-Location (Join-Path $root "installer")
 cargo build --release
@@ -76,13 +70,21 @@ if ($code -ne 0) { Die "cargo build (installer) failed" }
 $setupSrc = Join-Path $targetDir "release\pawch-setup.exe"
 if (-not (Test-Path $setupSrc)) { Die "pawch-setup.exe missing" }
 
+$payload = Join-Path $root "installer\payload.tar.zst"
+if (Test-Path $payload) { Remove-Item $payload -Force }
+$legacyZip = Join-Path $root "installer\payload.zip"
+if (Test-Path $legacyZip) { Remove-Item $legacyZip -Force }
+Info "compress payload (tar.zst)"
+$packProc = Start-Process -FilePath $setupSrc -ArgumentList @("--pack", "`"$out`"", "`"$payload`"") -Wait -NoNewWindow -PassThru
+if ($packProc.ExitCode -ne 0 -or -not (Test-Path $payload)) { Die "payload.tar.zst not created (exit=$($packProc.ExitCode))" }
+
 $dest = Join-Path $root "dist-installer\Pawch Agent Setup"
 if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
 New-Item -ItemType Directory -Path $dest -Force | Out-Null
 
-# Embed payload into setup.exe (single-file distribution, 2026-11-04 final):
-# append zip bytes + u64 LE length + "PAWCH1" trailer; the installer reads its
-# own tail. --payload <zip> and legacy side-by-side payload.zip still honored.
+# Embed payload into setup.exe (single-file distribution):
+# append tar.zst bytes + u64 LE length + "PAWCH1" trailer; the installer reads its
+# own tail. --payload <tar.zst|zip> and legacy side-by-side payload.zip still honored.
 $setupOut = Join-Path $dest "Pawch Agent Setup.exe"
 Copy-Item $setupSrc $setupOut
 $bytes = [System.IO.File]::ReadAllBytes($setupSrc)

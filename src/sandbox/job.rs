@@ -15,15 +15,14 @@ use windows_sys::Win32::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
             JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
-            JOB_OBJECT_LIMIT_PROCESS_TIME, JOB_OBJECT_UILIMIT_DESKTOP,
-            JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
-            JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES,
-            JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
-            JOB_OBJECT_UILIMIT_WRITECLIPBOARD, JOBOBJECT_BASIC_LIMIT_INFORMATION,
-            JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
-            JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, TerminateJobObject,
+            JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
+            JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS,
+            JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
+            JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+            JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS,
+            JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectBasicUIRestrictions, JobObjectCpuRateControlInformation,
+            JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
         },
         Threading::IO_COUNTERS,
     },
@@ -58,13 +57,14 @@ impl JobGuard {
             if restricted {
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
                 info.BasicLimitInformation = JOBOBJECT_BASIC_LIMIT_INFORMATION {
-                    // CPU 时间兜底：单进程用户态 CPU 到墙钟超时值即杀（防吃满核的 runaway）
-                    PerProcessUserTimeLimit: (limits.timeout_ms as i64) * 10_000, // 100ns 单位
+                    // 不设 JOB_OBJECT_LIMIT_PROCESS_TIME：PerProcessUserTimeLimit 按单进程所有线程的
+                    // 用户态 CPU 时间累加，多核跑 cargo build / msbuild / esbuild 时按核数倍增会被提前误杀。
+                    // 墙钟超时由 SandboxChild::wait 严格负责整树击杀，CPU 占比由 CpuRate 限流兜底。
+                    PerProcessUserTimeLimit: 0,
                     PerJobUserTimeLimit: 0,
                     LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                         | JOB_OBJECT_LIMIT_PROCESS_MEMORY
-                        | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-                        | JOB_OBJECT_LIMIT_PROCESS_TIME,
+                        | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
                     MinimumWorkingSetSize: 0,
                     MaximumWorkingSetSize: 0,
                     ActiveProcessLimit: limits.active_processes,
@@ -259,7 +259,6 @@ mod tests {
             (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, "KILL_ON_JOB_CLOSE"),
             (JOB_OBJECT_LIMIT_PROCESS_MEMORY, "PROCESS_MEMORY"),
             (JOB_OBJECT_LIMIT_ACTIVE_PROCESS, "ACTIVE_PROCESS"),
-            (JOB_OBJECT_LIMIT_PROCESS_TIME, "PROCESS_TIME"),
         ] {
             assert_ne!(f & flag, 0, "{name} 未落进 Job（flags={f:#x}）");
         }
@@ -269,11 +268,8 @@ mod tests {
             "内存上限字节数要精确"
         );
         assert_eq!(info.BasicLimitInformation.ActiveProcessLimit, 4);
-        // CPU 兜底 = 墙钟超时（100ns 单位）；漏了这条就会有无超时的吃核 runaway
-        assert_eq!(
-            info.BasicLimitInformation.PerProcessUserTimeLimit,
-            5_000 * 10_000
-        );
+        // 不设 PerProcessUserTimeLimit（多核编译/构建会按核数倍增提前误杀）
+        assert_eq!(info.BasicLimitInformation.PerProcessUserTimeLimit, 0);
 
         // UI 限制是独立信息类，单独回读
         // SAFETY: job.handle 有效；ui 是栈上 POD，QueryInformationJobObject 按 size_of 与

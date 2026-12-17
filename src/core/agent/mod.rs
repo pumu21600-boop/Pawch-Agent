@@ -1228,8 +1228,11 @@ pub async fn run_task(
     // 整轮生命周期内同一实例（clear 不 remove，见 SteerQueue）。
     let interrupt = gate.interrupt_flag();
     // 步数上限：0 = 不限（大项目 100+ 次工具调用是常态，步数
-    // 上限本只该防死循环，而防死循环有取消标志/花费硬闸两道缰绳，不该由它
-    // 把长任务拦腰砍断）。非 0 时是硬上限：撞顶即止并抛 StepLimit（前端提示可回「继续」）。
+    // 上限本只该防死循环，而防死循环有取消标志/连续相同工具调用熔断/花费硬闸三道缰绳，
+    // 不该由它把长任务拦腰砍断）。非 0 时是硬上限：撞顶即止并抛 StepLimit（前端提示可回「继续」）。
+    const MAX_IDENTICAL_TOOL_STREAK: usize = 6;
+    let mut last_tool_sig: Option<String> = None;
+    let mut repeat_tool_streak: usize = 0;
     for step in 0usize.. {
         if cfg.max_steps > 0 && step >= cfg.max_steps as usize {
             break; // 撞上限：收尾事件在循环外发（能走到这只可能是撞顶——自然完成早已 return）
@@ -1258,6 +1261,9 @@ pub async fn run_task(
         // 落 Snapshot 让追加消息立刻进会话文件；前端按 Steer 事件补用户气泡。
         let steer = gate.take_steering();
         if !steer.is_empty() {
+            // 收到用户主动引导后重置重复调用计数，避免沿用旧上下文的连击数
+            last_tool_sig = None;
+            repeat_tool_streak = 0;
             // 引导/打断消息进上下文与落盘都带标记（模型照常看到内容——它就是给
             // 模型的指令；标记只是给前端的渲染提示，发送侧 replay 剥掉）。
             // 标记规则收敛在 SteerMsg::to_message 一处（引导=已引导行 / 打断=气泡 / 排队=普通消息）。
@@ -1677,6 +1683,51 @@ pub async fn run_task(
             // 会话标题不再在这里生成（2026-11-06 起由 session::save 用首条用户消息
             // 前 10 字落盘）：不占一次辅助渠道往返，也不再有「辅助渠道挂死拖着不收尾」。
             return Ok(LoopOutcome::Done);
+        }
+
+        // 防死循环熔断：连续 6 步请求完全相同的工具名与参数视为死循环，在落盘
+        // assistant(tool_calls) 前直接刹车，保持会话历史干净合法（无孤儿 tool_calls）。
+        // 阈值 6 兼顾正常重试（如 2-3 次读/查）与真死循环兜底。
+        let sig: String = turn
+            .tool_calls
+            .iter()
+            .map(|c| format!("{}\0{}", c.name, c.arguments.trim()))
+            .collect::<Vec<_>>()
+            .join("\x1f");
+        if last_tool_sig.as_deref() == Some(sig.as_str()) {
+            repeat_tool_streak += 1;
+        } else {
+            last_tool_sig = Some(sig);
+            repeat_tool_streak = 1;
+        }
+        if repeat_tool_streak >= MAX_IDENTICAL_TOOL_STREAK {
+            let tool_names: Vec<&str> = turn.tool_calls.iter().map(|c| c.name.as_str()).collect();
+            let reason = format!(
+                "连续 {} 次请求完全相同的工具调用（{}），已触发防死循环熔断终止本轮",
+                repeat_tool_streak,
+                tool_names.join(", ")
+            );
+            observability::event(
+                EventType::Error,
+                json!({
+                    "kind": "agent.repeat_loop_break",
+                    "step": step,
+                    "streak": repeat_tool_streak,
+                    "tools": tool_names,
+                }),
+            );
+            on_event(AgentEvent::Snapshot {
+                messages: snapshot_msgs(&msgs),
+            });
+            emit_checkpoint_bar(
+                baseline,
+                gate.session_id(),
+                &ws,
+                task_started_wall,
+                &on_event,
+            )
+            .await;
+            return Err(anyhow::anyhow!("{reason}"));
         }
 
         // 回填 assistant 消息（含 tool_calls）；思考内容随消息落盘（前端切回会话可恢复）
@@ -3514,12 +3565,146 @@ mod tests {
         assert_eq!(
             outcome.unwrap(),
             LoopOutcome::Done,
-            "重复相同工具调用不再终止循环（护栏已删）"
+            "连续 2 次相同工具调用必须放行（未达 6 次死循环熔断阈值）"
         );
         assert_eq!(
             hits.load(std::sync::atomic::Ordering::Relaxed),
             3,
-            "三轮都被请求到：重复步没有触发终止"
+            "三轮都被请求到：2 次重复未达熔断阈值"
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_identical_tool_call_breaks_at_streak_limit() {
+        use crate::config::MemoryConfig;
+        use crate::memory::Memory;
+        use std::sync::atomic::AtomicUsize;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_c = stop.clone();
+        let mock = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            while !stop_c.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let mut buf = [0u8; 65536];
+                        let _ = Read::read(&mut s, &mut buf);
+                        let n = hits_c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let body = format!(
+                            "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_{n}\",\"type\":\"function\",\"function\":{{\"name\":\"read_file\",\"arguments\":\"{{\\\"path\\\":\\\"config.toml\\\"}}\"}}}}]}}}}]}}\n\n\
+                             data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n\
+                             data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":800,\"completion_tokens\":10}}}}\n\n\
+                             data: [DONE]\n\n"
+                        );
+                        let r = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = s.write_all(r.as_bytes());
+                        let _ = s.flush();
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(15)),
+                }
+            }
+        });
+
+        let gateway = Arc::new(Gateway::new());
+        let ch = Channel::new(
+            &format!("http://127.0.0.1:{port}/v1"),
+            "mock-model",
+            "sk-dummy",
+            ChatParams::default(),
+        );
+        let channels = LoopChannels {
+            primary: ch,
+            fallbacks: Vec::new(),
+            downgrade: None,
+            vision: None,
+            budget_hit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            subagents: None,
+            prior_anchor: None,
+            summary: None,
+            compact_enabled: false,
+            compact_percent: 85,
+            transcripts_dir: None,
+        };
+        let ws = std::env::temp_dir().join(format!(
+            "agent-repeat-break-{}-{}",
+            std::process::id(),
+            port
+        ));
+        std::fs::create_dir_all(&ws).unwrap();
+        let mem = Memory::open_at(
+            &ws,
+            &MemoryConfig {
+                enabled: false,
+                persist_sensitive: false,
+                profile_max_chars: 2500,
+            },
+            crate::memory::GlobalDirs {
+                install: ws.join("global"),
+                user: ws.join("user"),
+                install_legacy: ws.join("global-legacy"),
+                user_legacy: ws.join("user-legacy"),
+            },
+        );
+        struct G;
+        impl ApprovalGate for G {
+            fn needs_approval_for(&self, _tool: &str, _args_json: &str) -> bool {
+                false
+            }
+            fn sandbox_enabled(&self) -> bool {
+                true
+            }
+            fn ask(
+                &self,
+                _tool: &str,
+                _args: &str,
+            ) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+                Box::pin(async { true })
+            }
+        }
+        let cancel = Arc::new(CancelFlag::new());
+        let outcome = run_task(
+            &gateway,
+            &channels,
+            "sys prompt",
+            &[json!({ "role": "user", "content": "反复读配置" })],
+            &cancel,
+            &AgentConfig::default(),
+            &SandboxConfig::default(),
+            0,
+            &ContextConfig::default(),
+            &RecoveryConfig {
+                checkpoint_enabled: false,
+            },
+            &mem,
+            None,
+            false,
+            &G,
+            crate::tools::workspace_root(),
+            |_ev: AgentEvent| {},
+        )
+        .await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        mock.join().unwrap();
+        let _ = std::fs::remove_dir_all(&ws);
+
+        let err = outcome.expect_err("连续 6 次完全相同工具调用必须触发防死循环熔断");
+        assert!(
+            err.to_string().contains("防死循环熔断"),
+            "报错应说明熔断原因，实际: {err}"
+        );
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::Relaxed),
+            6,
+            "应在第 6 次连续相同调用时立即熔断"
         );
     }
 

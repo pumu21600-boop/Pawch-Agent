@@ -162,23 +162,24 @@ unsafe fn recreate_profile(name: &str, allow_network: bool) -> Result<SidGuard, 
 
     // 坑（真机踩过）：capabilities 空数组（count=0 + 非 NULL 指针）会 E_INVALIDARG——
     // 无网络能力时必须传 NULL 数组；有网络能力时传 INTERNET_CLIENT。
-    let mut cap_sids: Vec<PSID> = Vec::new();
+    // 用 CapabilityGuard 托管 PSID 生命周期，函数返回（无论成败）时自动 LocalFree，避免泄漏。
+    let mut cap_guards: Vec<CapabilityGuard> = Vec::new();
     if allow_network {
         let s = wide(INTERNET_CLIENT_SID);
         let mut sid: PSID = ptr::null_mut();
         // SAFETY: s 是本帧 NUL 结尾 UTF-16 SID 字符串，&mut sid 是本帧有效 PSID 输出变量；
-        // 失败返回 0 时不使用 sid。成功得到的 SID 仅作为 capabilities 输入指针，调用期间
-        // 不释放（系统在 CreateAppContainerProfile 内复制）。
-        if unsafe { ConvertStringSidToSidW(s.as_ptr(), &mut sid) } != 0 {
-            cap_sids.push(sid);
+        // 失败返回 0 时不使用 sid。成功得到的 SID 交由 CapabilityGuard 在函数结束时 LocalFree
+        // （系统在 CreateAppContainerProfile 内复制，调用期间由 cap_guards 保证存活）。
+        if unsafe { ConvertStringSidToSidW(s.as_ptr(), &mut sid) } != 0 && !sid.is_null() {
+            cap_guards.push(CapabilityGuard(sid));
         }
     }
-    let mut caps: Vec<SID_AND_ATTRIBUTES> = cap_sids
+    let mut caps: Vec<SID_AND_ATTRIBUTES> = cap_guards
         .iter()
         // 能力必须带 SE_GROUP_ENABLED（与进程级 SECURITY_CAPABILITIES 同规）：
         // 属性 0 不算启用，profile 上声明了也不生效（2026-12-01 审计 C1）。
-        .map(|sid| SID_AND_ATTRIBUTES {
-            Sid: *sid,
+        .map(|g| SID_AND_ATTRIBUTES {
+            Sid: g.0,
             Attributes: SE_GROUP_ENABLED,
         })
         .collect();

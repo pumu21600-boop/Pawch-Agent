@@ -55,7 +55,7 @@ impl EventType {
 }
 
 pub struct Logger {
-    file: Mutex<File>,
+    file: Mutex<Option<File>>,
     session_id: String,
     /// 当前日志文件完整路径（trace 查询接口用）
     path: PathBuf,
@@ -86,7 +86,7 @@ impl Logger {
         };
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
         let logger = Arc::new(Self {
-            file: Mutex::new(file),
+            file: Mutex::new(Some(file)),
             session_id,
             path,
             max_bytes,
@@ -129,27 +129,43 @@ impl Logger {
         line.push('\n');
         let mut rotated: Option<u64> = None;
         match self.file.lock() {
-            Ok(mut f) => {
-                // 2026-10-08 修：write_all/flush 的错误原来被 `let _ =` 吞掉——磁盘满/
-                // 文件被独占打开/AV 锁文件时事件静默丢失，时间线面板空无一物且连「写
-                // 失败」本身都无从诊断。改为失败即向 stderr 报警（只喊一次：事件高频，
-                // 逐条刷屏会把控制台冲爆）。
-                if let Err(e) = f.write_all(line.as_bytes()).and_then(|_| f.flush()) {
-                    warn_write_failed("日志", &e);
+            Ok(mut slot) => {
+                if slot.is_none()
+                    && let Ok(nf) = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&self.path)
+                {
+                    *slot = Some(nf);
+                }
+                if let Some(f) = slot.as_mut() {
+                    // 2026-10-08 修：write_all/flush 的错误原来被 `let _ =` 吞掉——磁盘满/
+                    // 文件被独占打开/AV 锁文件时事件静默丢失，时间线面板空无一物且连「写
+                    // 失败」本身都无从诊断。改为失败即向 stderr 报警（只喊一次：事件高频，
+                    // 逐条刷屏会把控制台冲爆）。
+                    if let Err(e) = f.write_all(line.as_bytes()).and_then(|_| f.flush()) {
+                        warn_write_failed("日志", &e);
+                    }
                 }
                 let n = self.writes.fetch_add(1, Ordering::Relaxed) + 1;
                 if self.max_bytes > 0 && n.is_multiple_of(ROTATE_CHECK_EVERY) {
-                    // 持锁检查 + 轮转，避免并发写者踩到换文件
+                    // 持锁检查 + 轮转：Windows 下必须先释放已打开的 File 句柄再 rename，
+                    // 否则文件被占用时轮转易冲突失败。
                     if let Ok(meta) = fs::metadata(&self.path)
                         && meta.len() > self.max_bytes
-                        && archive_current(&self.path, self.keep).is_ok()
-                        && let Ok(nf) = OpenOptions::new()
+                    {
+                        let _closed = slot.take();
+                        drop(_closed);
+                        if archive_current(&self.path, self.keep).is_ok() {
+                            rotated = Some(meta.len());
+                        }
+                        if let Ok(nf) = OpenOptions::new()
                             .create(true)
                             .append(true)
                             .open(&self.path)
-                    {
-                        *f = nf;
-                        rotated = Some(meta.len());
+                        {
+                            *slot = Some(nf);
+                        }
                     }
                 }
             }

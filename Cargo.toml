@@ -82,3 +82,8 @@ http-body-util = "0.1"
 [build-dependencies]
 protoc-bin-vendored = "3"
 tonic-prost-build = "0.14"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

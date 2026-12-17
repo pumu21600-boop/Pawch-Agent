@@ -536,21 +536,22 @@ impl SandboxChild {
     /// 分片等待（200ms）才能在超时前响应取消——原来一次 WaitForSingleObject 等到头，
     /// 停止后子进程会继续跑到沙箱超时（2026-11-02 审计）。
     pub fn wait(mut self, timeout_ms: u32) -> anyhow::Result<SandboxOutput> {
-        let (exit_code, timed_out) = unsafe {
+        let (exit_code, timed_out, cancelled) = unsafe {
             // SAFETY: self.process 是 CreateProcessAsUserW/CreateProcessW 返回且由
             // SandboxChild 独占的有效进程句柄；&mut code 是本帧有效 u32，WaitForSingleObject/
             // GetExitCodeProcess 只在该句柄存活期间调用；击杀后等待 10s 再读退出码。
             let started = std::time::Instant::now();
             let mut code = 0u32;
-            let mut killed = false;
+            let mut timed_out = false;
+            let mut cancelled = false;
             loop {
                 let elapsed = started.elapsed().as_millis() as u32;
                 if elapsed >= timeout_ms {
-                    killed = true;
+                    timed_out = true;
                     break;
                 }
                 if self.cancel.as_ref().is_some_and(|c| c.is_set()) {
-                    killed = true;
+                    cancelled = true;
                     break;
                 }
                 let slice = (timeout_ms - elapsed).min(200);
@@ -559,12 +560,12 @@ impl SandboxChild {
                     break;
                 }
             }
-            if killed {
+            if timed_out || cancelled {
                 self.job.terminate();
                 WaitForSingleObject(self.process, 10_000);
                 GetExitCodeProcess(self.process, &mut code);
             }
-            (Some(code), killed)
+            (Some(code), timed_out, cancelled)
         };
         let (stdout, stderr) = self.join_readers_bounded();
         self.close_handles();
@@ -575,6 +576,7 @@ impl SandboxChild {
                 "pid": self.pid,
                 "exit_code": exit_code,
                 "timed_out": timed_out,
+                "cancelled": cancelled,
                 "stdout_chars": stdout.chars().count(),
                 "stderr_chars": stderr.chars().count(),
             }),
@@ -582,6 +584,7 @@ impl SandboxChild {
         Ok(SandboxOutput {
             exit_code,
             timed_out,
+            cancelled,
             stdout,
             stderr,
         })
@@ -659,8 +662,76 @@ fn spawn_reader(handle: HANDLE) -> JoinHandle<String> {
             }
         }
         CloseHandle(handle);
-        String::from_utf8_lossy(&out).into_owned()
+        decode_console_bytes(&out)
     })
+}
+
+const CP_ACP: u32 = 0;
+const CP_OEMCP: u32 = 1;
+const MB_ERR_INVALID_CHARS: u32 = 0x0000_0008;
+
+#[link(name = "kernel32")]
+// SAFETY: MultiByteToWideChar 是 Windows kernel32 标准导出函数，签名与 Win32 SDK 一致。
+unsafe extern "system" {
+    fn MultiByteToWideChar(
+        code_page: u32,
+        dw_flags: u32,
+        lp_multi_byte_str: *const u8,
+        cb_multi_byte: i32,
+        lp_wide_char_str: *mut u16,
+        cch_wide_char: i32,
+    ) -> i32;
+}
+
+/// 按指定 Windows 代码页将多字节序列严格转为 UTF-8 String；存在非法字节序列时返回 None。
+fn decode_with_codepage(bytes: &[u8], code_page: u32) -> Option<String> {
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let len = i32::try_from(bytes.len()).ok()?;
+    // SAFETY: bytes 非空且长度不超过 i32::MAX；先探测所需 UTF-16 长度再按 exact 长度分配缓冲写入。
+    unsafe {
+        let needed = MultiByteToWideChar(
+            code_page,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            len,
+            ptr::null_mut(),
+            0,
+        );
+        if needed <= 0 {
+            return None;
+        }
+        let mut wide_buf = vec![0u16; needed as usize];
+        let written = MultiByteToWideChar(
+            code_page,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            len,
+            wide_buf.as_mut_ptr(),
+            needed,
+        );
+        if written <= 0 {
+            return None;
+        }
+        String::from_utf16(&wide_buf[..written as usize]).ok()
+    }
+}
+
+/// 解码 Windows 子进程管道输出：优先按 UTF-8 零拷贝校验；失败时依次回退系统 OEM 代码页
+/// （中文 Windows 为 CP936/GBK，cmd.exe 与多数系统命令默认编码）和 ANSI 代码页，
+/// 最后再兜底 `from_utf8_lossy`，避免中文系统报错全变 U+FFFD。
+fn decode_console_bytes(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_owned();
+    }
+    if let Some(s) = decode_with_codepage(bytes, CP_OEMCP) {
+        return s;
+    }
+    if let Some(s) = decode_with_codepage(bytes, CP_ACP) {
+        return s;
+    }
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn create_pipe(sa: &SECURITY_ATTRIBUTES) -> anyhow::Result<(HANDLE, HANDLE)> {
@@ -782,5 +853,45 @@ mod tests {
         attrs
             .only_inherit(&handles)
             .expect("HANDLE_LIST 属性应能写入");
+    }
+
+    #[test]
+    fn decode_console_bytes_handles_utf8_and_gbk() {
+        assert_eq!(decode_console_bytes("你好世界\n".as_bytes()), "你好世界\n");
+        // "不是内部或外部命令" 的 GBK (CP936) 编码
+        let gbk = [
+            0xB2, 0xBB, 0xCA, 0xC7, 0xC4, 0xDA, 0xB2, 0xBF, 0xBB, 0xF2, 0xCD, 0xE2, 0xB2, 0xBF,
+            0xC3, 0xFC, 0xC1, 0xEE,
+        ];
+        assert_eq!(
+            decode_with_codepage(&gbk, 936).as_deref(),
+            Some("不是内部或外部命令")
+        );
+    }
+
+    #[test]
+    fn cancel_sets_cancelled_not_timed_out() {
+        let cancel = std::sync::Arc::new(crate::core::cancel::CancelFlag::new());
+        cancel.set();
+        let cmd = super::super::system_cmd();
+        let spec = SandboxSpec {
+            application: cmd.clone(),
+            command_line: format!("\"{}\" /C \"ping -n 6 127.0.0.1 >nul\"", cmd.display()),
+            working_dir: std::env::temp_dir(),
+            limits: super::super::SandboxLimits {
+                timeout_ms: 10_000,
+                memory_mb: 256,
+                active_processes: 8,
+                cpu_percent: 0,
+            },
+            restricted: false,
+            appcontainer: false,
+            allow_network: false,
+            cancel: Some(cancel),
+        };
+        let out = super::super::run(&spec).expect("沙箱应能拉起并响应取消");
+        assert!(out.cancelled, "主动取消必须标记 cancelled=true");
+        assert!(!out.timed_out, "主动取消不得误报 timed_out=true");
+        assert!(!out.ok(), "取消退出不得视为 ok()");
     }
 }

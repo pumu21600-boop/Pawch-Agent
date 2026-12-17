@@ -118,7 +118,7 @@ impl UsageRecord {
 
 /// 台账文件句柄（进程内单例）。
 struct Ledger {
-    file: Mutex<File>,
+    file: Mutex<Option<File>>,
     path: PathBuf,
     bytes: AtomicU64,
     writes: AtomicU64,
@@ -151,7 +151,7 @@ impl Ledger {
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
         Ok(Self {
-            file: Mutex::new(file),
+            file: Mutex::new(Some(file)),
             path,
             bytes: AtomicU64::new(bytes),
             writes: AtomicU64::new(0),
@@ -165,59 +165,73 @@ impl Ledger {
         // 2026-10-08 修：错误同样不能吞——台账静默丢失意味着 SPEND 不增长，
         // 花费硬闸（红线 1）会失效，超支也拦不住。锁中毒也改用 into_inner
         // （数据仍可用，与全仓其余锁的用法一致）。
-        let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.file.lock().unwrap_or_else(|e| e.into_inner());
         // 外部替换/截断（维护脚本换台账、日志轮转）后旧句柄会继续写进已脱离路径的
         // 旧文件，界面上看起来「一直没有新记录」。落盘前对一下磁盘大小，发现不一致
         // 就重开到当前路径（不能调 self.reopen()，会重复锁 file）。
         if let Ok(meta) = std::fs::metadata(&self.path) {
             let on_disk = meta.len();
-            if on_disk != self.bytes.load(Ordering::Relaxed)
+            if (slot.is_none() || on_disk != self.bytes.load(Ordering::Relaxed))
                 && let Ok(nf) = OpenOptions::new()
                     .create(true)
                     .append(true)
                     .open(&self.path)
             {
-                *f = nf;
+                *slot = Some(nf);
                 self.bytes.store(on_disk, Ordering::Relaxed);
             }
+        } else if slot.is_none()
+            && let Ok(nf) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+        {
+            *slot = Some(nf);
+            self.bytes.store(0, Ordering::Relaxed);
         }
-        if let Err(e) = f.write_all(full.as_bytes()).and_then(|_| f.flush()) {
+        if let Some(f) = slot.as_mut()
+            && let Err(e) = f.write_all(full.as_bytes()).and_then(|_| f.flush())
+        {
             crate::observability::warn_write_failed("台账", &e);
         }
         let n = self.bytes.fetch_add(full.len() as u64, Ordering::Relaxed) + full.len() as u64;
         let w = self.writes.fetch_add(1, Ordering::Relaxed) + 1;
         if n > LEDGER_MAX_BYTES && w.is_multiple_of(ROTATE_CHECK_EVERY.min(64)) {
-            self.rotate(&mut f);
+            self.rotate(&mut slot);
         }
     }
 
     /// 超限归档：当前文件 → `ledger.jsonl.1`（只留一份），重开新文件。
-    fn rotate(&self, f: &mut File) {
+    /// Windows 下须先释放已打开的 File 句柄再 rename，避免文件占用冲突。
+    fn rotate(&self, slot: &mut Option<File>) {
         let backup = PathBuf::from(format!("{}.1", self.path.display()));
-        if std::fs::rename(&self.path, &backup).is_ok()
-            && let Ok(nf) = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)
+        drop(slot.take());
+        let rotated = std::fs::rename(&self.path, &backup).is_ok();
+        if let Ok(nf) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
         {
-            *f = nf;
-            self.bytes.store(0, Ordering::Relaxed);
-            try_event(
-                EventType::State,
-                json!({ "kind": "usage.ledger_rotated", "limit_bytes": LEDGER_MAX_BYTES }),
-            );
+            *slot = Some(nf);
+            if rotated {
+                self.bytes.store(0, Ordering::Relaxed);
+                try_event(
+                    EventType::State,
+                    json!({ "kind": "usage.ledger_rotated", "limit_bytes": LEDGER_MAX_BYTES }),
+                );
+            }
         }
     }
 
     /// 重开追加句柄（文件被原子替换/轮转后必须调，否则 append 写进旧 inode）。
     fn reopen(&self) {
-        if let Ok(mut f) = self.file.lock()
+        if let Ok(mut slot) = self.file.lock()
             && let Ok(nf) = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&self.path)
         {
-            *f = nf;
+            *slot = Some(nf);
             self.bytes.store(
                 std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0),
                 Ordering::Relaxed,
