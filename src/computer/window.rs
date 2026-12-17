@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, VK_MENU, keybd_event};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, ShowWindow, SW_RESTORE,
+    IsIconic, IsWindowVisible, SW_RESTORE, ShowWindow,
 };
 #[cfg(test)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -81,7 +81,9 @@ pub fn find_window(substr: &str) -> Option<WinInfo> {
     if needle.is_empty() {
         return None;
     }
-    list_windows().into_iter().find(|w| w.title.to_lowercase().contains(&needle))
+    list_windows()
+        .into_iter()
+        .find(|w| w.title.to_lowercase().contains(&needle))
 }
 
 /// 把窗口带到前台：最小化先还原 → 挂到**当前前台线程**的输入队列 → 换前台。
@@ -113,7 +115,9 @@ pub fn focus_window(hwnd: isize) -> Result<bool, String> {
             0
         };
         // 前台线程的输入队列挂上以后，我们这线程就有「设置前台」的资格
-        let attached = fg_thread != 0 && fg_thread != my_thread && AttachThreadInput(my_thread, fg_thread, 1) != 0;
+        let attached = fg_thread != 0
+            && fg_thread != my_thread
+            && AttachThreadInput(my_thread, fg_thread, 1) != 0;
         let mut ok = windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd) != 0;
         if !ok {
             // 前台锁还在：模拟一次 Alt（一条用户输入）再换。孤立 Alt 对绝大多数应用
@@ -145,8 +149,13 @@ pub fn shell_execute(path: &str, args: &str, workdir: &str) -> Result<(), String
         workdir.trim().to_string()
     } else {
         let p = std::path::Path::new(path);
-        if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
-            p.parent().map(|d| d.display().to_string()).unwrap_or_default()
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            p.parent()
+                .map(|d| d.display().to_string())
+                .unwrap_or_default()
         } else {
             String::new()
         }
@@ -162,15 +171,26 @@ pub fn shell_execute(path: &str, args: &str, workdir: &str) -> Result<(), String
             0,
             verb.as_ptr(),
             file.as_ptr(),
-            if args.trim().is_empty() { std::ptr::null() } else { params.as_ptr() },
-            if dir.is_empty() { std::ptr::null() } else { dir_w.as_ptr() },
+            if args.trim().is_empty() {
+                std::ptr::null()
+            } else {
+                params.as_ptr()
+            },
+            if dir.is_empty() {
+                std::ptr::null()
+            } else {
+                dir_w.as_ptr()
+            },
             SW_SHOWNORMAL,
         )
     };
     if r as isize > 32 {
         Ok(())
     } else {
-        Err(format!("ShellExecute 失败（code {}）：路径或关联程序无效", r as isize))
+        Err(format!(
+            "ShellExecute 失败（code {}）：路径或关联程序无效",
+            r as isize
+        ))
     }
 }
 
@@ -207,7 +227,13 @@ fn app_search_dirs() -> Vec<std::path::PathBuf> {
     }
     for key in ["APPDATA", "PROGRAMDATA"] {
         if let Ok(p) = std::env::var(key) {
-            out.push(std::path::Path::new(&p).join("Microsoft").join("Windows").join("Start Menu").join("Programs"));
+            out.push(
+                std::path::Path::new(&p)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs"),
+            );
         }
     }
     out.into_iter().filter(|p| p.is_dir()).collect()
@@ -215,7 +241,9 @@ fn app_search_dirs() -> Vec<std::path::PathBuf> {
 
 /// 递归收 shortcut（.lnk/.exe/.url），深度限 4 层——开始菜单再深也没意义。
 fn collect_shortcuts(dir: &std::path::Path, depth: u8, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
@@ -229,10 +257,11 @@ fn collect_shortcuts(dir: &std::path::Path, depth: u8, out: &mut Vec<std::path::
             }
             continue;
         }
-        let ok = p
-            .extension()
-            .and_then(|x| x.to_str())
-            .is_some_and(|x| x.eq_ignore_ascii_case("lnk") || x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("url"));
+        let ok = p.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+            x.eq_ignore_ascii_case("lnk")
+                || x.eq_ignore_ascii_case("exe")
+                || x.eq_ignore_ascii_case("url")
+        });
         if ok {
             out.push(p);
         }
@@ -246,7 +275,10 @@ fn collect_shortcuts(dir: &std::path::Path, depth: u8, out: &mut Vec<std::path::
 /// "clash-verge.lnk"，不归一化就永远匹配不上。
 fn pick_best(cands: &[std::path::PathBuf], want: &str) -> Option<std::path::PathBuf> {
     fn norm(s: &str) -> String {
-        s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(|c| c.to_lowercase())
+            .collect()
     }
     let w = norm(want);
     if w.is_empty() {
@@ -267,7 +299,10 @@ fn pick_best(cands: &[std::path::PathBuf], want: &str) -> Option<std::path::Path
         } else {
             continue;
         };
-        let is_lnk = p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("lnk"));
+        let is_lnk = p
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| x.eq_ignore_ascii_case("lnk"));
         let better = match best {
             None => true,
             Some((br, bl, _)) => rank < br || (rank == br && is_lnk && !bl),
@@ -309,7 +344,10 @@ pub fn resolve_app_target(input: &str) -> Result<std::path::PathBuf, String> {
 pub fn wait_new_window(before: &[isize], timeout: std::time::Duration) -> Option<WinInfo> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if let Some(w) = list_windows().into_iter().find(|w| !before.contains(&w.hwnd)) {
+        if let Some(w) = list_windows()
+            .into_iter()
+            .find(|w| !before.contains(&w.hwnd))
+        {
             return Some(w);
         }
         if std::time::Instant::now() >= deadline {
@@ -378,7 +416,12 @@ pub fn edit_control_rect(hwnd: isize) -> Option<(isize, (i32, i32, i32, i32))> {
     // SAFETY: child 来自上一个枚举且窗口仍存在（本进程 e2e 目标）；r 先初始化为全 0，
     // GetWindowRect 成功时写入，失败时读到的仍是 0，不产生未初始化读。
     unsafe {
-        let mut r = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut r = windows_sys::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         (windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(child, &mut r) != 0)
             .then_some((child, (r.left, r.top, r.right, r.bottom)))
     }
@@ -445,7 +488,11 @@ pub fn edit_control_text(hwnd: isize) -> Option<String> {
 pub fn focus_diagnostics() -> String {
     let fg = foreground_title().unwrap_or_else(|| "(取不到前台窗口)".into());
     let caps = input::is_key_down(0x14); // VK_CAPITAL
-    format!("当前前台窗口：{fg}；大写锁定：{}；光标位置：{:?}", if caps { "开" } else { "关" }, super::screen::cursor_pos())
+    format!(
+        "当前前台窗口：{fg}；大写锁定：{}；光标位置：{:?}",
+        if caps { "开" } else { "关" },
+        super::screen::cursor_pos()
+    )
 }
 
 #[cfg(test)]
@@ -482,13 +529,25 @@ mod tests {
             PathBuf::from(r"C:\x\clash-verge.lnk"),
         ];
         // 完全同名优先（哪怕另一个是以它开头的 .lnk）
-        assert_eq!(pick_best(&cands, "tabbit"), Some(PathBuf::from(r"C:\x\Tabbit.exe")));
+        assert_eq!(
+            pick_best(&cands, "tabbit"),
+            Some(PathBuf::from(r"C:\x\Tabbit.exe"))
+        );
         // 前缀匹配
-        assert_eq!(pick_best(&cands, "tabbit browser"), Some(PathBuf::from(r"C:\x\Tabbit Browser.lnk")));
+        assert_eq!(
+            pick_best(&cands, "tabbit browser"),
+            Some(PathBuf::from(r"C:\x\Tabbit Browser.lnk"))
+        );
         // 包含匹配
-        assert_eq!(pick_best(&cands, "browser"), Some(PathBuf::from(r"C:\x\Tabbit Browser.lnk")));
+        assert_eq!(
+            pick_best(&cands, "browser"),
+            Some(PathBuf::from(r"C:\x\Tabbit Browser.lnk"))
+        );
         // 空格/连字符抹平：用户嘴上说的 "Clash Verge" 对得上 clash-verge.lnk
-        assert_eq!(pick_best(&cands, "Clash Verge"), Some(PathBuf::from(r"C:\x\clash-verge.lnk")));
+        assert_eq!(
+            pick_best(&cands, "Clash Verge"),
+            Some(PathBuf::from(r"C:\x\clash-verge.lnk"))
+        );
         assert!(pick_best(&cands, "nope").is_none());
         assert!(pick_best(&cands, "   ").is_none(), "空名字不瞎猜");
     }

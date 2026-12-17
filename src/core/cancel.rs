@@ -111,7 +111,10 @@ impl CancelRegistry {
     /// 一轮结束：仅当登记的还是自己的标志时注销——不误删同一会话后来的一轮。
     pub fn end(&self, session_id: &str, flag: &Arc<CancelFlag>) {
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if m.get(session_id).map(|cur| Arc::ptr_eq(cur, flag)).unwrap_or(false) {
+        if m.get(session_id)
+            .map(|cur| Arc::ptr_eq(cur, flag))
+            .unwrap_or(false)
+        {
             m.remove(session_id);
         }
     }
@@ -208,7 +211,10 @@ impl CancelRegistry {
 
     /// 指定会话当前是否有在跑的一轮。
     pub fn is_active(&self, session_id: &str) -> bool {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session_id)
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(session_id)
     }
 
     /// 在跑会话数（状态查询）。
@@ -227,8 +233,14 @@ mod tests {
         let a = reg.try_begin("sess-a").expect("首次登记");
         let b = reg.try_begin("sess-b").expect("另一个会话互不干扰");
         assert!(!a.is_set() && !b.is_set(), "新一轮标志应为复位态");
-        assert!(reg.try_begin("sess-a").is_none(), "同会话已有在跑一轮：拒登（N1）");
-        assert!(reg.try_begin("sess-b").is_none(), "并发请求不会双双通过检查");
+        assert!(
+            reg.try_begin("sess-a").is_none(),
+            "同会话已有在跑一轮：拒登（N1）"
+        );
+        assert!(
+            reg.try_begin("sess-b").is_none(),
+            "并发请求不会双双通过检查"
+        );
 
         assert!(reg.cancel("sess-a"), "命中在跑会话");
         assert!(a.is_set(), "A 被停");
@@ -261,7 +273,10 @@ mod tests {
         reg.end("a", &a1);
         let a2 = reg.try_begin("a").unwrap();
         assert!(!a2.is_set(), "新轮标志必须是复位态");
-        assert!(a1.is_set(), "旧轮已收到的停止不得被新轮清掉（旧 clear() 的病根之一）");
+        assert!(
+            a1.is_set(),
+            "旧轮已收到的停止不得被新轮清掉（旧 clear() 的病根之一）"
+        );
         reg.end("a", &a1);
         assert_eq!(reg.active_count(), 1, "迟到的旧轮 end 不得注销新轮");
         assert!(reg.cancel("a"));

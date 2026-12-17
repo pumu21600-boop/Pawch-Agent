@@ -113,7 +113,10 @@ pub(crate) async fn check_public_url(url: &str) -> Result<(), String> {
 /// 带逐跳 SSRF 闸的 GET（审计 12）：reqwest 自动重定向已关（web_client），这里手动跟，
 /// 每一跳（含 302/307 的 Location 目标）都先过 ensure_public_target 再发——域名目标也
 /// 解析判段，重定向进内网的路彻底堵死。预算与旧 Policy 对齐：连首发最多 6 次请求。
-pub(crate) async fn send_with_ssrf_guard(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+pub(crate) async fn send_with_ssrf_guard(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<reqwest::Response, String> {
     let mut current = url.to_string();
     for hop in 0..=5 {
         ensure_public_target(&current).await?;
@@ -217,7 +220,9 @@ async fn ensure_public_target(url: &str) -> Result<(), String> {
         },
     };
     if addrs.is_empty() {
-        return Err(format!("无法验证抓取目标：域名 {host} 没有解析到任何地址（SSRF 预检不放行）"));
+        return Err(format!(
+            "无法验证抓取目标：域名 {host} 没有解析到任何地址（SSRF 预检不放行）"
+        ));
     }
     for ip in addrs {
         if is_private_ip(ip) {
@@ -262,14 +267,19 @@ async fn web_fetch_rendered(url: &str, max_chars: usize) -> Result<String, Strin
     {
         // 别把内网内容留在面板里：先退回空白页再报错
         let _ = crate::browser::command(r#"{"method":"navigate","url":"about:blank"}"#, 2000).await;
-        return Err(format!("页面跳转到了内网/本机地址，已阻断（SSRF 防护）：{e}"));
+        return Err(format!(
+            "页面跳转到了内网/本机地址，已阻断（SSRF 防护）：{e}"
+        ));
     }
     crate::browser::command(r#"{"method":"page_text"}"#, max_chars).await
 }
 
 pub(crate) async fn web_fetch(args: &str, max_chars: usize) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
-    let url = v.get("url").and_then(Value::as_str).ok_or("缺少 url 参数")?;
+    let url = v
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or("缺少 url 参数")?;
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("url 必须以 http:// 或 https:// 开头".to_string());
     }
@@ -301,7 +311,9 @@ pub(crate) async fn web_fetch(args: &str, max_chars: usize) -> Result<String, St
         // 别让模型以为抓取功能坏了，指引它换路（browser 工具/让用户开插件）。
         match web_fetch_rendered(url, max_chars).await {
             Ok(rendered) if !rendered.trim().is_empty() => {
-                return Ok(format!("（这是 JS 渲染页面，静态抓取只拿到空骨架；以下为浏览器渲染后的正文）\n{rendered}"));
+                return Ok(format!(
+                    "（这是 JS 渲染页面，静态抓取只拿到空骨架；以下为浏览器渲染后的正文）\n{rendered}"
+                ));
             }
             Ok(_) => {}
             Err(e) => {
@@ -321,11 +333,19 @@ pub(crate) async fn web_fetch(args: &str, max_chars: usize) -> Result<String, St
 /// 两个引擎都不需要 key；搜到网址后用 web_fetch 抓正文。
 pub(crate) async fn web_search(args: &str, max_chars: usize) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
-    let query = v.get("query").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    let query = v
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
     if query.is_empty() {
         return Err("query 为空".to_string());
     }
-    let count = v.get("count").and_then(Value::as_u64).unwrap_or(6).clamp(1, 10) as usize;
+    let count = v
+        .get("count")
+        .and_then(Value::as_u64)
+        .unwrap_or(6)
+        .clamp(1, 10) as usize;
     let client = web_client()?;
     let q = urlencode(query);
     // 引擎顺序按「直连可用性」排：www.bing.com 直连会 302 到 region 站、走代理也能出结果，
@@ -334,11 +354,31 @@ pub(crate) async fn web_search(args: &str, max_chars: usize) -> Result<String, S
     // （HTML 版的结果链接被包成 ck/a 跳转，且对程序化客户端可能返回「标题对、内容不是这回事」
     // 的页面，真机踩过）。RSS 不行再退回 HTML 版，最后 DuckDuckGo（墙外可用）。
     let engines: [(&str, String, &str); 5] = [
-        ("Bing 中国站 RSS", format!("https://cn.bing.com/search?q={q}&format=rss&count={count}"), "rss"),
-        ("Bing RSS", format!("https://www.bing.com/search?q={q}&format=rss&count={count}"), "rss"),
-        ("Bing 中国站", format!("https://cn.bing.com/search?q={q}&count={}", count * 2), "bing"),
-        ("Bing", format!("https://www.bing.com/search?q={q}&count={}", count * 2), "bing"),
-        ("DuckDuckGo", format!("https://html.duckduckgo.com/html/?q={q}"), "ddg"),
+        (
+            "Bing 中国站 RSS",
+            format!("https://cn.bing.com/search?q={q}&format=rss&count={count}"),
+            "rss",
+        ),
+        (
+            "Bing RSS",
+            format!("https://www.bing.com/search?q={q}&format=rss&count={count}"),
+            "rss",
+        ),
+        (
+            "Bing 中国站",
+            format!("https://cn.bing.com/search?q={q}&count={}", count * 2),
+            "bing",
+        ),
+        (
+            "Bing",
+            format!("https://www.bing.com/search?q={q}&count={}", count * 2),
+            "bing",
+        ),
+        (
+            "DuckDuckGo",
+            format!("https://html.duckduckgo.com/html/?q={q}"),
+            "ddg",
+        ),
     ];
     let mut hits = Vec::new();
     let mut notes: Vec<String> = Vec::new();
@@ -375,7 +415,9 @@ pub(crate) async fn web_search(args: &str, max_chars: usize) -> Result<String, S
                 if kind != "rss" && !is_search_url(effective.path()) {
                     notes.push(format!("{name}: 被重定向到 {}（不是结果页）", effective));
                 } else if got.is_empty() {
-                    notes.push(format!("{name}: 页面里没解析到结果（多半是反爬或代理中转页）"));
+                    notes.push(format!(
+                        "{name}: 页面里没解析到结果（多半是反爬或代理中转页）"
+                    ));
                 } else {
                     hits = got;
                     break;
@@ -406,9 +448,13 @@ pub(crate) fn parse_bing_rss(xml: &str, limit: usize) -> Vec<SearchHit> {
     let mut hits = Vec::new();
     let mut from = 0usize;
     while hits.len() < limit {
-        let Some(rel) = xml[from..].find("<item>") else { break };
+        let Some(rel) = xml[from..].find("<item>") else {
+            break;
+        };
         let start = from + rel + "<item>".len();
-        let Some(end_rel) = xml[start..].find("</item>") else { break };
+        let Some(end_rel) = xml[start..].find("</item>") else {
+            break;
+        };
         let item = &xml[start..start + end_rel];
         from = start + end_rel + "</item>".len();
         let title = xml_tag(item, "title");
@@ -429,15 +475,21 @@ pub(crate) fn parse_bing_rss(xml: &str, limit: usize) -> Vec<SearchHit> {
 pub(crate) fn xml_tag(item: &str, tag: &str) -> String {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
-    let Some(i) = item.find(&open) else { return String::new() };
+    let Some(i) = item.find(&open) else {
+        return String::new();
+    };
     let rest = &item[i + open.len()..];
-    let Some(j) = rest.find(&close) else { return String::new() };
+    let Some(j) = rest.find(&close) else {
+        return String::new();
+    };
     decode_entities(rest[..j].trim())
 }
 
 /// 页面 `<title>`（诊断用：判断拿到的到底是结果页还是反爬/中转页）。
 pub(crate) fn html_title(html: &str) -> String {
-    extract_tag(html, "<title", "</title>").map(|t| clean_text(&t)).unwrap_or_default()
+    extract_tag(html, "<title", "</title>")
+        .map(|t| clean_text(&t))
+        .unwrap_or_default()
 }
 
 /// 是不是「搜索结果页」的路径（Bing 首页 / 各种中转页都排除掉）。
@@ -450,7 +502,9 @@ pub(crate) fn parse_bing(html: &str, limit: usize) -> Vec<SearchHit> {
     let mut hits = Vec::new();
     let mut from = 0usize;
     while hits.len() < limit {
-        let Some(rel) = html[from..].find("class=\"b_algo\"") else { break };
+        let Some(rel) = html[from..].find("class=\"b_algo\"") else {
+            break;
+        };
         let start = from + rel;
         let block_end = html[start + 1..]
             .find("class=\"b_algo\"")
@@ -458,10 +512,16 @@ pub(crate) fn parse_bing(html: &str, limit: usize) -> Vec<SearchHit> {
             .unwrap_or(html.len());
         let block = &html[start..block_end];
         from = block_end;
-        let Some(h2_start) = block.find("<h2") else { continue };
-        let Some(h2_end) = block[h2_start..].find("</h2>").map(|p| h2_start + p) else { continue };
+        let Some(h2_start) = block.find("<h2") else {
+            continue;
+        };
+        let Some(h2_end) = block[h2_start..].find("</h2>").map(|p| h2_start + p) else {
+            continue;
+        };
         let h2 = &block[h2_start..h2_end];
-        let Some(href_at) = h2.find("href=\"") else { continue };
+        let Some(href_at) = h2.find("href=\"") else {
+            continue;
+        };
         let raw = h2[href_at + 6..].split('"').next().unwrap_or("").trim();
         let url = bing_real_url(raw);
         let title = clean_text(h2);
@@ -472,7 +532,11 @@ pub(crate) fn parse_bing(html: &str, limit: usize) -> Vec<SearchHit> {
             .or_else(|| extract_tag(block, "<p", "</p>"))
             .map(|s| clean_text(&s))
             .unwrap_or_default();
-        hits.push(SearchHit { title, url, snippet });
+        hits.push(SearchHit {
+            title,
+            url,
+            snippet,
+        });
     }
     hits
 }
@@ -482,10 +546,16 @@ pub(crate) fn parse_ddg(html: &str, limit: usize) -> Vec<SearchHit> {
     let mut hits = Vec::new();
     let mut from = 0usize;
     while hits.len() < limit {
-        let Some(rel) = html[from..].find("class=\"result__a\"") else { break };
+        let Some(rel) = html[from..].find("class=\"result__a\"") else {
+            break;
+        };
         let start = from + rel;
-        let Some(gt) = html[start..].find('>').map(|p| start + p) else { break };
-        let Some(end) = html[gt..].find("</a>").map(|p| gt + p) else { break };
+        let Some(gt) = html[start..].find('>').map(|p| start + p) else {
+            break;
+        };
+        let Some(end) = html[gt..].find("</a>").map(|p| gt + p) else {
+            break;
+        };
         let anchor = &html[start..gt];
         let url = anchor
             .find("href=\"")
@@ -499,7 +569,11 @@ pub(crate) fn parse_ddg(html: &str, limit: usize) -> Vec<SearchHit> {
         let snippet = extract_after_class(&html[from..], "class=\"result__snippet")
             .map(|s| clean_text(&s))
             .unwrap_or_default();
-        hits.push(SearchHit { title, url, snippet });
+        hits.push(SearchHit {
+            title,
+            url,
+            snippet,
+        });
     }
     hits
 }
@@ -533,7 +607,9 @@ pub(crate) fn base64url_decode(s: &str) -> Option<String> {
     while !t.len().is_multiple_of(4) {
         t.push('=');
     }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(t.as_bytes()).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(t.as_bytes())
+        .ok()?;
     String::from_utf8(bytes).ok()
 }
 
@@ -574,7 +650,10 @@ pub(crate) fn extract_tag(html: &str, open: &str, close: &str) -> Option<String>
 
 /// 去标签 → 解实体 → 压空白（搜索结果的标题/摘要用）。
 pub(crate) fn clean_text(s: &str) -> String {
-    decode_entities(&strip_tags(s)).split_whitespace().collect::<Vec<_>>().join(" ")
+    decode_entities(&strip_tags(s))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub(crate) fn strip_tags(s: &str) -> String {
@@ -623,7 +702,9 @@ pub(crate) fn decode_entities(s: &str) -> String {
             "ndash" => Some('–'),
             "middot" => Some('·'),
             _ if ent.starts_with("#x") || ent.starts_with("#X") => {
-                u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)
+                u32::from_str_radix(&ent[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
             }
             _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
             _ => None,
@@ -648,7 +729,9 @@ pub(crate) fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.as_bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
             other => out.push_str(&format!("%{other:02X}")),
         }
     }
@@ -697,7 +780,10 @@ mod tests {
         }
         let client = web_client().unwrap();
         let r = send_with_ssrf_guard(&client, "http://127.0.0.1:9/x").await;
-        assert!(r.is_err() && r.unwrap_err().contains("SSRF"), "环回目标应在发送前被拒");
+        assert!(
+            r.is_err() && r.unwrap_err().contains("SSRF"),
+            "环回目标应在发送前被拒"
+        );
     }
 
     #[test]
@@ -716,7 +802,8 @@ mod tests {
     }
 
     #[test]
-    fn html_to_text_survives_unicode_case_mapping() {        // 2026-10-08 修：İ 的小写映射 2 字节→3 字节（U+212A 则反向少 2 字节），
+    fn html_to_text_survives_unicode_case_mapping() {
+        // 2026-10-08 修：İ 的小写映射 2 字节→3 字节（U+212A 则反向少 2 字节），
         // 偏移错位后拿 html 的字节下标切 to_lowercase() 副本会 panic 或切错内容。
         // ASCII 等长小写副本后：标签照剥、正文按原样保留。
         let html = "a\u{0130}<b>bold</b><script>evil()</script>tail";
@@ -726,16 +813,29 @@ mod tests {
         assert!(t.contains("tail"), "script 后的正文应保留: {t:?}");
         // 大写SCRIPT/Script 变体同样剥（ASCII 小写副本覆盖）
         let t2 = html_to_text("<SCRIPT>evil()</SCRIPT><Style>x{}</Style>ok");
-        assert!(!t2.contains("evil") && !t2.contains("x{}"), "大小写变体应剥掉: {t2:?}");
+        assert!(
+            !t2.contains("evil") && !t2.contains("x{}"),
+            "大小写变体应剥掉: {t2:?}"
+        );
         assert!(t2.contains("ok"), "style 后正文应保留: {t2:?}");
     }
 
     #[test]
-    fn redirect_target_joins_relative_locations() {        // 审计 12：Location 相对路径按当前响应 URL 绝对化；非法 Location 明确报错
+    fn redirect_target_joins_relative_locations() {
+        // 审计 12：Location 相对路径按当前响应 URL 绝对化；非法 Location 明确报错
         let base: reqwest::Url = "https://example.com/a/b".parse().unwrap();
-        assert_eq!(redirect_target(&base, "https://elsewhere.com/x").unwrap(), "https://elsewhere.com/x");
-        assert_eq!(redirect_target(&base, "c").unwrap(), "https://example.com/a/c");
-        assert_eq!(redirect_target(&base, "/root").unwrap(), "https://example.com/root");
+        assert_eq!(
+            redirect_target(&base, "https://elsewhere.com/x").unwrap(),
+            "https://elsewhere.com/x"
+        );
+        assert_eq!(
+            redirect_target(&base, "c").unwrap(),
+            "https://example.com/a/c"
+        );
+        assert_eq!(
+            redirect_target(&base, "/root").unwrap(),
+            "https://example.com/root"
+        );
         // url 库把 "://bad" 当相对路径宽容收下；真非法的（坏 host）才报错
         assert!(redirect_target(&base, "http://[").is_err());
     }
@@ -754,14 +854,20 @@ mod tests {
             "::1",
             "::ffff:127.0.0.1", // IPv4-mapped 环回
             "::ffff:169.254.169.254",
-            "fc00::1",  // 唯一本地地址
-            "fe80::1",  // 链路本地
-            "::",       // 未指定
+            "fc00::1", // 唯一本地地址
+            "fe80::1", // 链路本地
+            "::",      // 未指定
         ] {
             let a: std::net::IpAddr = ip.parse().unwrap();
             assert!(is_private_ip(a), "{ip} 应判为内网");
         }
-        for ip in ["8.8.8.8", "1.1.1.1", "104.16.0.1", "2606:4700::1111", "2001:4860:4860::8888"] {
+        for ip in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "104.16.0.1",
+            "2606:4700::1111",
+            "2001:4860:4860::8888",
+        ] {
             let a: std::net::IpAddr = ip.parse().unwrap();
             assert!(!is_private_ip(a), "{ip} 是公网地址，不该误拦");
         }
@@ -771,12 +877,18 @@ mod tests {
     /// 非 HTML 再薄也不回落（JSON/纯文本不是渲染问题）。
     #[test]
     fn render_fallback_decision() {
-        assert!(needs_render_fallback(true, 0), "空 HTML = 纯 JS 骨架，必回落");
+        assert!(
+            needs_render_fallback(true, 0),
+            "空 HTML = 纯 JS 骨架，必回落"
+        );
         assert!(needs_render_fallback(true, 50), "薄 HTML（< 200 字）判骨架");
         assert!(needs_render_fallback(true, 199), "199 字仍算薄");
         assert!(!needs_render_fallback(true, 200), "200 字整不算薄");
         assert!(!needs_render_fallback(true, 5000), "正常页面不回落");
-        assert!(!needs_render_fallback(false, 0), "空 JSON/纯文本不回落（不是渲染问题）");
+        assert!(
+            !needs_render_fallback(false, 0),
+            "空 JSON/纯文本不回落（不是渲染问题）"
+        );
         assert!(!needs_render_fallback(false, 10), "薄 API 响应不回落");
     }
 
@@ -794,7 +906,11 @@ mod tests {
         };
         assert_eq!(mode(r#"{"url":"x"}"#), "auto", "缺省 auto");
         assert_eq!(mode(r#"{"url":"x","render":"always"}"#), "always");
-        assert_eq!(mode(r#"{"url":"x","render":" NEVER "}"#), "never", "大小写与空白都要容");
+        assert_eq!(
+            mode(r#"{"url":"x","render":" NEVER "}"#),
+            "never",
+            "大小写与空白都要容"
+        );
         assert_eq!(mode(r#"{"url":"x","render":"Auto"}"#), "auto");
     }
 }
@@ -808,6 +924,10 @@ mod percent_tests {
         // 2026-11-02 审计：`%` 后紧跟中文时按字节切片会 panic（release 也挂）
         let s = percent_decode("a%中b%2F%zz%");
         assert!(s.contains('%'), "非法百分号原样保留: {s}");
-        assert_eq!(percent_decode("%E4%B8%AD"), "中", "合法 UTF-8 百分号编码照常解码");
+        assert_eq!(
+            percent_decode("%E4%B8%AD"),
+            "中",
+            "合法 UTF-8 百分号编码照常解码"
+        );
     }
 }

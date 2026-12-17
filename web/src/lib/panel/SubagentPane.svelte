@@ -1,5 +1,6 @@
 <script>
   import { createEventDispatcher } from 'svelte';
+  import { apiPost } from '../api';
   import ChatMessages from '../chatview/ChatMessages.svelte';
 
   export let record = null;
@@ -24,11 +25,7 @@
     if (!silent) loading = true;
     error = '';
     try {
-      const r = await fetch('/api/sessions/open', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: child }),
-      }).then((res) => res.json());
+      const r = await apiPost('/api/sessions/open', { id: child });
       if (r.error) {
         error = r.error;
       } else {

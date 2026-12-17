@@ -245,7 +245,9 @@ pub const AGENTS_TEMPLATE: &str = "# AGENTS.md\n\n<!-- 项目设定（用户自�
 
 /// 读一份 AGENTS.md；缺失、空白或仍是未改动模板时返回空串（不注入）。
 fn agents_text(label: &str, path: &Path) -> String {
-    let Ok(text) = std::fs::read_to_string(path) else { return String::new() };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
     agents_text_raw(label, &text)
 }
 
@@ -437,7 +439,11 @@ impl Memory {
         line.push('\n');
         let path = self.project_dir.join("events.log");
         use std::io::Write;
-        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
             Ok(mut f) => {
                 let _ = f.write_all(line.as_bytes());
             }
@@ -626,9 +632,20 @@ impl Memory {
 /// access_key/常见 token 写法全漏，裸令牌原样落进记忆日志（与模块头「默认
 /// 脱敏」的宣称不符）。sk- 的键字符集补 '.'（含点的 key 原先只掩一半）。
 const SECRET_KEYS: &[&str] = &[
-    "api_key", "apikey", "api-key", "authorization", "password", "passwd", "secret",
-    "access_key", "private_key", "auth_token", "access_token", "refresh_token",
-    "id_token", "client_secret",
+    "api_key",
+    "apikey",
+    "api-key",
+    "authorization",
+    "password",
+    "passwd",
+    "secret",
+    "access_key",
+    "private_key",
+    "auth_token",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "client_secret",
 ];
 
 pub fn sanitize(text: &str) -> String {
@@ -689,12 +706,22 @@ pub fn sanitize(text: &str) -> String {
                 if starts_ci(i, pat) {
                     out.push_str(&chars[i..i + pat.chars().count()].iter().collect::<String>());
                     let mut j = i + pat.chars().count();
-                    while j < n && (chars[j] == ':' || chars[j] == '=' || chars[j] == '"' || chars[j].is_whitespace()) {
+                    while j < n
+                        && (chars[j] == ':'
+                            || chars[j] == '='
+                            || chars[j] == '"'
+                            || chars[j].is_whitespace())
+                    {
                         out.push(chars[j]);
                         j += 1;
                     }
                     let mut k = j;
-                    while k < n && chars[k] != '"' && chars[k] != ',' && chars[k] != '}' && !chars[k].is_whitespace() {
+                    while k < n
+                        && chars[k] != '"'
+                        && chars[k] != ','
+                        && chars[k] != '}'
+                        && !chars[k].is_whitespace()
+                    {
                         k += 1;
                     }
                     if k > j {
@@ -723,7 +750,11 @@ mod tests {
         static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         ONCE.get_or_init(|| {
             let dir = std::env::temp_dir().join("agent-test-logs");
-            let _ = crate::observability::init(&dir, "memory.jsonl", format!("mem-{}", uuid::Uuid::new_v4()));
+            let _ = crate::observability::init(
+                &dir,
+                "memory.jsonl",
+                format!("mem-{}", uuid::Uuid::new_v4()),
+            );
         });
     }
 
@@ -756,7 +787,10 @@ mod tests {
             "access_token: abc123XYZ",
         ] {
             let out = sanitize(s);
-            assert!(!out.contains("abc123XYZ") && !out.contains("hunter2hunter2"), "密钥必须打码: {s} → {out}");
+            assert!(
+                !out.contains("abc123XYZ") && !out.contains("hunter2hunter2"),
+                "密钥必须打码: {s} → {out}"
+            );
             assert!(out.contains("***"), "应有打码标记: {s} → {out}");
         }
         // 普通 prose 不误伤（没有密钥字段名/令牌形态的词照旧）
@@ -767,11 +801,18 @@ mod tests {
     #[test]
     fn index_register_and_events_log() {
         init_logger();
-        let tmp = std::env::temp_dir().join(format!("agent-p7-mem-{}", uuid::Uuid::new_v4().simple()));
-        let gtmp = std::env::temp_dir().join(format!("agent-p7-glob-{}", uuid::Uuid::new_v4().simple()));
-        let utmp = std::env::temp_dir().join(format!("agent-p7-user-{}", uuid::Uuid::new_v4().simple()));
+        let tmp =
+            std::env::temp_dir().join(format!("agent-p7-mem-{}", uuid::Uuid::new_v4().simple()));
+        let gtmp =
+            std::env::temp_dir().join(format!("agent-p7-glob-{}", uuid::Uuid::new_v4().simple()));
+        let utmp =
+            std::env::temp_dir().join(format!("agent-p7-user-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();
-        let cfg = MemoryConfig { enabled: true, persist_sensitive: false, profile_max_chars: 2500 };
+        let cfg = MemoryConfig {
+            enabled: true,
+            persist_sensitive: false,
+            profile_max_chars: 2500,
+        };
         let dirs = GlobalDirs {
             install: gtmp.clone(),
             user: utmp.clone(),
@@ -781,27 +822,47 @@ mod tests {
         let mem = Memory::open_at(&tmp, &cfg, dirs.clone());
         assert!(mem.enabled);
         // 项目身份 = 路径（临时目录非 git 仓库）
-        assert!(mem.key.contains("agent-p7-mem"), "key 应含目录名: {}", mem.key);
+        assert!(
+            mem.key.contains("agent-p7-mem"),
+            "key 应含目录名: {}",
+            mem.key
+        );
         // index.json 登记在隔离的安装状态根
         let idx = mem.load_index();
         assert_eq!(idx.projects.len(), 1, "应登记本项目");
         assert_eq!(idx.projects[0].key, mem.key);
 
         // events.log 追加 + 脱敏
-        mem.record("task.start", json!({"text": "修编译错误", "key": "sk-secretvalue123"}));
-        mem.record("tool.call", json!({"name": "shell", "danger": 2, "ok": true}));
-        let log = std::fs::read_to_string(tmp.join(".agent").join("memory").join("events.log")).unwrap();
+        mem.record(
+            "task.start",
+            json!({"text": "修编译错误", "key": "sk-secretvalue123"}),
+        );
+        mem.record(
+            "tool.call",
+            json!({"name": "shell", "danger": 2, "ok": true}),
+        );
+        let log =
+            std::fs::read_to_string(tmp.join(".agent").join("memory").join("events.log")).unwrap();
         let lines: Vec<&str> = log.lines().collect();
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("task.start") && lines[0].contains("修编译错误"));
-        assert!(lines[0].contains("sk-***") && !lines[0].contains("secretvalue"), "应脱敏: {}", lines[0]);
+        assert!(
+            lines[0].contains("sk-***") && !lines[0].contains("secretvalue"),
+            "应脱敏: {}",
+            lines[0]
+        );
 
         // 删掉整个 .agent 后重开 → 自动重建（静默原则）
         std::fs::remove_dir_all(tmp.join(".agent")).unwrap();
         let mem2 = Memory::open_at(&tmp, &cfg, dirs);
         assert!(tmp.join(".agent").join("memory").exists());
         mem2.record("task.finish", json!({"steps": 1}));
-        assert!(tmp.join(".agent").join("memory").join("events.log").exists());
+        assert!(
+            tmp.join(".agent")
+                .join("memory")
+                .join("events.log")
+                .exists()
+        );
 
         std::fs::remove_dir_all(&tmp).ok();
         std::fs::remove_dir_all(&gtmp).ok();
@@ -814,7 +875,10 @@ mod tests {
     fn data_root_is_the_single_global_root() {
         assert_eq!(install_state_dir(), crate::config::data_root());
         assert_eq!(user_global_dir(), crate::config::data_root());
-        assert_eq!(crate::config::data_root(), crate::config::app_root().join(".pawch-agent"));
+        assert_eq!(
+            crate::config::data_root(),
+            crate::config::app_root().join(".pawch-agent")
+        );
     }
 
     /// 搬根迁移只搬 index.json：AGENTS.md 的语义正主就是用户根（~/.pawch-agent），
@@ -832,14 +896,26 @@ mod tests {
 
         let moved = migrate_legacy_global_at(&new, &old);
         assert_eq!(moved, vec!["index.json"], "只搬 index.json");
-        assert!(!new.join("AGENTS.md").exists(), "AGENTS.md 不搬：用户根就是正主");
-        assert_eq!(std::fs::read_to_string(new.join("index.json")).unwrap(), r#"{"projects":[]}"#);
+        assert!(
+            !new.join("AGENTS.md").exists(),
+            "AGENTS.md 不搬：用户根就是正主"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("index.json")).unwrap(),
+            r#"{"projects":[]}"#
+        );
         assert!(!new.join("skills").exists(), "记忆文件之外的一概不碰");
 
         // 幂等 + 绝不覆盖：新根已有 = 这份安装自己的账
         std::fs::write(new.join("index.json"), r#"{"projects":["这份安装自己的"]}"#).unwrap();
-        assert!(migrate_legacy_global_at(&new, &old).is_empty(), "新根已有就不搬");
-        assert_eq!(std::fs::read_to_string(new.join("index.json")).unwrap(), r#"{"projects":["这份安装自己的"]}"#);
+        assert!(
+            migrate_legacy_global_at(&new, &old).is_empty(),
+            "新根已有就不搬"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("index.json")).unwrap(),
+            r#"{"projects":["这份安装自己的"]}"#
+        );
 
         // 旧根永不删
         assert!(old.join("AGENTS.md").exists() && old.join("index.json").exists());
@@ -863,31 +939,77 @@ mod tests {
         std::fs::write(old.join("profile.md"), "旧根的自动记忆").unwrap();
         std::fs::write(old.join("AGENTS.md"), "用户手写约定").unwrap();
         std::fs::write(old.join("memory").join("events.log"), "旧事件").unwrap();
-        std::fs::write(old.join("skill-modules").join("node_modules").join("dep.js"), "x").unwrap();
+        std::fs::write(
+            old.join("skill-modules")
+                .join("node_modules")
+                .join("dep.js"),
+            "x",
+        )
+        .unwrap();
 
         let moved = migrate_renamed_root_at(&new, &old);
-        assert!(moved.contains(&"index.json".to_string()), "index.json 应搬: {moved:?}");
-        assert!(moved.contains(&"profile.md".to_string()), "profile.md 应搬: {moved:?}");
-        assert!(moved.contains(&"AGENTS.md".to_string()), "AGENTS.md 应搬: {moved:?}");
-        assert!(moved.contains(&"memory".to_string()), "目录递归搬: {moved:?}");
-        assert!(moved.contains(&"skill-modules".to_string()), "skill-modules 整棵搬: {moved:?}");
-        assert_eq!(std::fs::read_to_string(new.join("index.json")).unwrap(), r#"{"projects":["旧根的账"]}"#);
-        assert_eq!(std::fs::read_to_string(new.join("profile.md")).unwrap(), "旧根的自动记忆");
-        assert_eq!(std::fs::read_to_string(new.join("AGENTS.md")).unwrap(), "用户手写约定");
-        assert_eq!(std::fs::read_to_string(new.join("memory").join("events.log")).unwrap(), "旧事件");
-        assert!(new.join("skill-modules").join("node_modules").join("dep.js").is_file());
+        assert!(
+            moved.contains(&"index.json".to_string()),
+            "index.json 应搬: {moved:?}"
+        );
+        assert!(
+            moved.contains(&"profile.md".to_string()),
+            "profile.md 应搬: {moved:?}"
+        );
+        assert!(
+            moved.contains(&"AGENTS.md".to_string()),
+            "AGENTS.md 应搬: {moved:?}"
+        );
+        assert!(
+            moved.contains(&"memory".to_string()),
+            "目录递归搬: {moved:?}"
+        );
+        assert!(
+            moved.contains(&"skill-modules".to_string()),
+            "skill-modules 整棵搬: {moved:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("index.json")).unwrap(),
+            r#"{"projects":["旧根的账"]}"#
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("profile.md")).unwrap(),
+            "旧根的自动记忆"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("AGENTS.md")).unwrap(),
+            "用户手写约定"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("memory").join("events.log")).unwrap(),
+            "旧事件"
+        );
+        assert!(
+            new.join("skill-modules")
+                .join("node_modules")
+                .join("dep.js")
+                .is_file()
+        );
 
         // 新根已有的绝不覆盖：那是这份安装自己的账
         std::fs::write(new.join("index.json"), r#"{"projects":["新根自己的"]}"#).unwrap();
-        assert!(migrate_renamed_root_at(&new, &old).is_empty(), "全都搬过了，第二次空操作");
-        assert_eq!(std::fs::read_to_string(new.join("index.json")).unwrap(), r#"{"projects":["新根自己的"]}"#);
+        assert!(
+            migrate_renamed_root_at(&new, &old).is_empty(),
+            "全都搬过了，第二次空操作"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("index.json")).unwrap(),
+            r#"{"projects":["新根自己的"]}"#
+        );
 
         // 旧根永不删（什么时候清理由用户决定）
         assert!(old.join("index.json").is_file() && old.join("AGENTS.md").is_file());
         // 同根 = 空操作（防自拷贝）
         assert!(migrate_renamed_root_at(&old, &old).is_empty());
         // 旧根不存在 = 空操作
-        assert!(migrate_renamed_root_at(&new, &std::env::temp_dir().join("agent-rn-nope")).is_empty());
+        assert!(
+            migrate_renamed_root_at(&new, &std::env::temp_dir().join("agent-rn-nope")).is_empty()
+        );
 
         std::fs::remove_dir_all(&old).ok();
         std::fs::remove_dir_all(&new).ok();
@@ -901,12 +1023,33 @@ mod tests {
         let new_f = std::env::temp_dir().join(format!("agent-cr-new-{tag}.md"));
         let old_f = std::env::temp_dir().join(format!("agent-cr-old-{tag}.md"));
         std::fs::write(&old_f, "旧根内容").unwrap();
-        assert_eq!(compat_read_text(&new_f, &old_f).as_deref(), Some("旧根内容"), "新缺旧有 → 回落");
-        assert_eq!(compat_read_text(&std::env::temp_dir().join("agent-cr-none.md"), &old_f).as_deref(), Some("旧根内容"));
+        assert_eq!(
+            compat_read_text(&new_f, &old_f).as_deref(),
+            Some("旧根内容"),
+            "新缺旧有 → 回落"
+        );
+        assert_eq!(
+            compat_read_text(&std::env::temp_dir().join("agent-cr-none.md"), &old_f).as_deref(),
+            Some("旧根内容")
+        );
         std::fs::write(&new_f, "新根内容").unwrap();
-        assert_eq!(compat_read_text(&new_f, &old_f).as_deref(), Some("新根内容"), "新有 → 不读旧");
-        assert_eq!(compat_read_text(&new_f, &std::env::temp_dir().join("agent-cr-none.md")).as_deref(), Some("新根内容"));
-        assert!(compat_read_text(&std::env::temp_dir().join("agent-cr-none.md"), &std::env::temp_dir().join("agent-cr-none2.md")).is_none(), "两边都没有 → None");
+        assert_eq!(
+            compat_read_text(&new_f, &old_f).as_deref(),
+            Some("新根内容"),
+            "新有 → 不读旧"
+        );
+        assert_eq!(
+            compat_read_text(&new_f, &std::env::temp_dir().join("agent-cr-none.md")).as_deref(),
+            Some("新根内容")
+        );
+        assert!(
+            compat_read_text(
+                &std::env::temp_dir().join("agent-cr-none.md"),
+                &std::env::temp_dir().join("agent-cr-none2.md")
+            )
+            .is_none(),
+            "两边都没有 → None"
+        );
         std::fs::remove_file(&new_f).ok();
         std::fs::remove_file(&old_f).ok();
     }
@@ -920,7 +1063,10 @@ mod tests {
         std::fs::write(install.join("AGENTS.md"), "v0.32.32 时写下的约定").unwrap();
 
         let notice = rollback_global_agents_at(&install, &user).expect("不一致必须告知");
-        assert!(notice.contains("AGENTS.md.bak"), "告知要点明备份去处: {notice}");
+        assert!(
+            notice.contains("AGENTS.md.bak"),
+            "告知要点明备份去处: {notice}"
+        );
         assert!(!install.join("AGENTS.md").exists(), "安装根副本失效");
         assert_eq!(
             std::fs::read_to_string(install.join("AGENTS.md.bak")).unwrap(),
@@ -951,27 +1097,45 @@ mod tests {
         // 两份一致：静默移除副本，用户根原样不动，不留 .bak
         std::fs::write(user.join("AGENTS.md"), "同一份约定").unwrap();
         std::fs::write(install.join("AGENTS.md"), "同一份约定").unwrap();
-        assert!(rollback_global_agents_at(&install, &user).is_none(), "一致不告知");
+        assert!(
+            rollback_global_agents_at(&install, &user).is_none(),
+            "一致不告知"
+        );
         assert!(!install.join("AGENTS.md").exists(), "冗余副本移除");
         assert!(!install.join("AGENTS.md.bak").exists(), "一致不需要备份");
-        assert_eq!(std::fs::read_to_string(user.join("AGENTS.md")).unwrap(), "同一份约定");
+        assert_eq!(
+            std::fs::read_to_string(user.join("AGENTS.md")).unwrap(),
+            "同一份约定"
+        );
 
         // 两份都空（用户根文件不在读为空白）：静默移除空副本
         std::fs::remove_file(user.join("AGENTS.md")).unwrap();
         std::fs::write(install.join("AGENTS.md"), "").unwrap();
-        assert!(rollback_global_agents_at(&install, &user).is_none(), "都空不响");
+        assert!(
+            rollback_global_agents_at(&install, &user).is_none(),
+            "都空不响"
+        );
         assert!(!install.join("AGENTS.md").exists());
 
         // CRLF 差异不算内容不一致
         std::fs::write(user.join("AGENTS.md"), "行尾差异\r\n第二行\r\n").unwrap();
         std::fs::write(install.join("AGENTS.md"), "行尾差异\n第二行\n").unwrap();
-        assert!(rollback_global_agents_at(&install, &user).is_none(), "CRLF 不算不一致");
+        assert!(
+            rollback_global_agents_at(&install, &user).is_none(),
+            "CRLF 不算不一致"
+        );
         assert!(!install.join("AGENTS.md").exists());
 
         // 同址（开发形态）不删用户唯一那份
         std::fs::write(user.join("AGENTS.md"), "唯一一份").unwrap();
-        assert!(rollback_global_agents_at(&user, &user).is_none(), "同址不响");
-        assert_eq!(std::fs::read_to_string(user.join("AGENTS.md")).unwrap(), "唯一一份");
+        assert!(
+            rollback_global_agents_at(&user, &user).is_none(),
+            "同址不响"
+        );
+        assert_eq!(
+            std::fs::read_to_string(user.join("AGENTS.md")).unwrap(),
+            "唯一一份"
+        );
 
         std::fs::remove_dir_all(&install).ok();
         std::fs::remove_dir_all(&user).ok();
@@ -980,9 +1144,12 @@ mod tests {
     #[test]
     fn disabled_memory_writes_nothing() {
         init_logger();
-        let tmp = std::env::temp_dir().join(format!("agent-p7-off-{}", uuid::Uuid::new_v4().simple()));
-        let gtmp = std::env::temp_dir().join(format!("agent-p7-offg-{}", uuid::Uuid::new_v4().simple()));
-        let utmp = std::env::temp_dir().join(format!("agent-p7-offu-{}", uuid::Uuid::new_v4().simple()));
+        let tmp =
+            std::env::temp_dir().join(format!("agent-p7-off-{}", uuid::Uuid::new_v4().simple()));
+        let gtmp =
+            std::env::temp_dir().join(format!("agent-p7-offg-{}", uuid::Uuid::new_v4().simple()));
+        let utmp =
+            std::env::temp_dir().join(format!("agent-p7-offu-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();
         let dirs = GlobalDirs {
             install: gtmp.clone(),
@@ -990,9 +1157,23 @@ mod tests {
             install_legacy: gtmp.join("legacy"),
             user_legacy: utmp.join("legacy"),
         };
-        let mem = Memory::open_at(&tmp, &MemoryConfig { enabled: false, persist_sensitive: false, profile_max_chars: 2500 }, dirs);
+        let mem = Memory::open_at(
+            &tmp,
+            &MemoryConfig {
+                enabled: false,
+                persist_sensitive: false,
+                profile_max_chars: 2500,
+            },
+            dirs,
+        );
         mem.record("task.start", json!({"text": "x"}));
-        assert!(!tmp.join(".agent").join("memory").join("events.log").exists(), "关闭时不落任何文件");
+        assert!(
+            !tmp.join(".agent")
+                .join("memory")
+                .join("events.log")
+                .exists(),
+            "关闭时不落任何文件"
+        );
         assert!(!gtmp.join("index.json").exists(), "关闭时不登记 index");
         std::fs::remove_dir_all(&tmp).ok();
         std::fs::remove_dir_all(&gtmp).ok();
@@ -1005,9 +1186,12 @@ mod tests {
     fn memory_context_orders_profile_before_conventions() {
         use crate::memory::profile::Section;
         init_logger();
-        let tmp = std::env::temp_dir().join(format!("agent-p7-ctx-{}", uuid::Uuid::new_v4().simple()));
-        let gtmp = std::env::temp_dir().join(format!("agent-p7-ctxg-{}", uuid::Uuid::new_v4().simple()));
-        let utmp = std::env::temp_dir().join(format!("agent-p7-ctxu-{}", uuid::Uuid::new_v4().simple()));
+        let tmp =
+            std::env::temp_dir().join(format!("agent-p7-ctx-{}", uuid::Uuid::new_v4().simple()));
+        let gtmp =
+            std::env::temp_dir().join(format!("agent-p7-ctxg-{}", uuid::Uuid::new_v4().simple()));
+        let utmp =
+            std::env::temp_dir().join(format!("agent-p7-ctxu-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();
         std::fs::create_dir_all(&utmp).unwrap();
         let dirs = GlobalDirs {
@@ -1029,12 +1213,17 @@ mod tests {
         let ip = ctx.find("自动记的偏好").expect("自动记忆要注入");
         let ig = ctx.find("全局约定内容").expect("全局约定要注入");
         let iproj = ctx.find("项目约定内容").expect("项目约定要注入");
-        assert!(ip < ig && ig < iproj, "顺序必须是 自动记忆→全局→项目: {ctx}");
+        assert!(
+            ip < ig && ig < iproj,
+            "顺序必须是 自动记忆→全局→项目: {ctx}"
+        );
         assert!(ctx.contains("【自动记忆】"), "{ctx}");
 
         // 空 profile（一个条目都没有）：整块不出现，只剩两份约定
-        let gtmp2 = std::env::temp_dir().join(format!("agent-p7-ctxg2-{}", uuid::Uuid::new_v4().simple()));
-        let utmp2 = std::env::temp_dir().join(format!("agent-p7-ctxu2-{}", uuid::Uuid::new_v4().simple()));
+        let gtmp2 =
+            std::env::temp_dir().join(format!("agent-p7-ctxg2-{}", uuid::Uuid::new_v4().simple()));
+        let utmp2 =
+            std::env::temp_dir().join(format!("agent-p7-ctxu2-{}", uuid::Uuid::new_v4().simple()));
         let mem2 = Memory::open_at(
             &tmp,
             &MemoryConfig::default(),
@@ -1048,7 +1237,10 @@ mod tests {
         let ctx2 = mem2.memory_context();
         assert!(!ctx2.contains("【自动记忆】"), "空 profile 不注入: {ctx2}");
         assert!(ctx2.contains("项目约定内容"), "项目约定照常注入");
-        assert!(!ctx2.contains("全局约定内容"), "另一个用户根是空的，不许串味");
+        assert!(
+            !ctx2.contains("全局约定内容"),
+            "另一个用户根是空的，不许串味"
+        );
 
         std::fs::remove_dir_all(&tmp).ok();
         std::fs::remove_dir_all(&gtmp).ok();
@@ -1061,9 +1253,12 @@ mod tests {
     #[test]
     fn profile_cap_notice_states_three_options() {
         init_logger();
-        let tmp = std::env::temp_dir().join(format!("agent-p7-cap-{}", uuid::Uuid::new_v4().simple()));
-        let gtmp = std::env::temp_dir().join(format!("agent-p7-capg-{}", uuid::Uuid::new_v4().simple()));
-        let utmp = std::env::temp_dir().join(format!("agent-p7-capu-{}", uuid::Uuid::new_v4().simple()));
+        let tmp =
+            std::env::temp_dir().join(format!("agent-p7-cap-{}", uuid::Uuid::new_v4().simple()));
+        let gtmp =
+            std::env::temp_dir().join(format!("agent-p7-capg-{}", uuid::Uuid::new_v4().simple()));
+        let utmp =
+            std::env::temp_dir().join(format!("agent-p7-capu-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();
         let dirs = GlobalDirs {
             install: gtmp.clone(),
@@ -1071,13 +1266,20 @@ mod tests {
             install_legacy: gtmp.join("legacy"),
             user_legacy: utmp.join("legacy"),
         };
-        let cfg = MemoryConfig { enabled: true, persist_sensitive: false, profile_max_chars: 1000 };
+        let cfg = MemoryConfig {
+            enabled: true,
+            persist_sensitive: false,
+            profile_max_chars: 1000,
+        };
         let mem = Memory::open_at(&tmp, &cfg, dirs);
         assert_eq!(mem.profile_max_chars(), 1000);
 
         // 预警（过 80% 线 = 800）：提醒 + 三选项，不谎称到顶
         let warn = mem.profile_cap_notice(850, false);
-        assert!(warn.contains("预警线") && warn.contains("850/1000"), "{warn}");
+        assert!(
+            warn.contains("预警线") && warn.contains("850/1000"),
+            "{warn}"
+        );
         for opt in ["压缩旧条目", "归档到文件", "提高上限"] {
             assert!(warn.contains(opt), "预警也要给全三个选项: {warn}");
         }
@@ -1086,7 +1288,10 @@ mod tests {
         // 硬顶（≥1000）：明说没写 + 三选项 + 归档路径具名
         let over = mem.profile_cap_notice(1000, true);
         assert!(over.contains("到顶") && over.contains("这次没写"), "{over}");
-        assert!(over.contains("profile-archive.md"), "归档去处要具名: {over}");
+        assert!(
+            over.contains("profile-archive.md"),
+            "归档去处要具名: {over}"
+        );
         assert!(over.contains("config.toml"), "提高上限的路子要说清: {over}");
         assert!(over.contains("别替他决定"), "由用户选: {over}");
 
@@ -1098,9 +1303,16 @@ mod tests {
     #[test]
     fn agents_template_created() {
         init_logger();
-        let tmp = std::env::temp_dir().join(format!("agent-p7-agents-{}", uuid::Uuid::new_v4().simple()));
-        let gtmp = std::env::temp_dir().join(format!("agent-p7-agentsg-{}", uuid::Uuid::new_v4().simple()));
-        let utmp = std::env::temp_dir().join(format!("agent-p7-agentsu-{}", uuid::Uuid::new_v4().simple()));
+        let tmp =
+            std::env::temp_dir().join(format!("agent-p7-agents-{}", uuid::Uuid::new_v4().simple()));
+        let gtmp = std::env::temp_dir().join(format!(
+            "agent-p7-agentsg-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let utmp = std::env::temp_dir().join(format!(
+            "agent-p7-agentsu-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(&tmp).unwrap();
         let dirs = GlobalDirs {
             install: gtmp.clone(),
@@ -1113,18 +1325,34 @@ mod tests {
         let text = std::fs::read_to_string(tmp.join("AGENTS.md")).unwrap();
         // 模板必须近乎空白：只有标题与自填提示，不含任何预置项目知识
         assert!(text.contains("# AGENTS.md"), "应有标题");
-        assert!(!text.contains("cargo") && !text.contains("构建："), "模板不得预填内容: {text}");
+        assert!(
+            !text.contains("cargo") && !text.contains("构建："),
+            "模板不得预填内容: {text}"
+        );
         // 已存在时不覆盖
         std::fs::write(tmp.join("AGENTS.md"), "我的约定").unwrap();
         mem.ensure_agents_template(&tmp);
-        assert_eq!(std::fs::read_to_string(tmp.join("AGENTS.md")).unwrap(), "我的约定");
+        assert_eq!(
+            std::fs::read_to_string(tmp.join("AGENTS.md")).unwrap(),
+            "我的约定"
+        );
         // 未改动的空白模板 = 不注入（含 CRLF 变体）；用户填了才注入
         std::fs::write(tmp.join("AGENTS.md"), AGENTS_TEMPLATE).unwrap();
-        assert!(!mem.memory_context().contains("AGENTS.md"), "空白模板不应注入: {:?}", mem.memory_context());
+        assert!(
+            !mem.memory_context().contains("AGENTS.md"),
+            "空白模板不应注入: {:?}",
+            mem.memory_context()
+        );
         std::fs::write(tmp.join("AGENTS.md"), AGENTS_TEMPLATE.replace('\n', "\r\n")).unwrap();
-        assert!(!mem.memory_context().contains("AGENTS.md"), "CRLF 模板同样不应注入");
+        assert!(
+            !mem.memory_context().contains("AGENTS.md"),
+            "CRLF 模板同样不应注入"
+        );
         std::fs::write(tmp.join("AGENTS.md"), "构建用 make build").unwrap();
-        assert!(mem.memory_context().contains("make build"), "用户设定应注入");
+        assert!(
+            mem.memory_context().contains("make build"),
+            "用户设定应注入"
+        );
         std::fs::remove_dir_all(&tmp).ok();
         std::fs::remove_dir_all(&gtmp).ok();
         std::fs::remove_dir_all(&utmp).ok();

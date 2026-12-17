@@ -46,12 +46,16 @@ pub(crate) fn webview2_runtime_exes(pf: &str, pf86: &str) -> Vec<PathBuf> {
     for base in [pf86, pf] {
         for prefix in ["Microsoft\\EdgeCore", "Microsoft\\EdgeWebKit\\Application"] {
             let dir = PathBuf::from(base).join(prefix);
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             let mut found: Vec<PathBuf> = entries
                 .flatten()
                 .filter(|e| {
                     e.path().is_dir()
-                        && e.file_name().to_string_lossy().starts_with(|c: char| c.is_ascii_digit())
+                        && e.file_name()
+                            .to_string_lossy()
+                            .starts_with(|c: char| c.is_ascii_digit())
                 })
                 .map(|e| e.path().join("msedge.exe"))
                 .filter(|p| p.is_file())
@@ -74,7 +78,8 @@ pub(crate) fn find_browser_exe() -> Result<PathBuf, String> {
     }
     // 环境变量可能整体缺失（如从某些最小环境里拉起服务）——回落硬编码常见路径
     let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
-    let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| "C:\\Program Files (x86)".into());
+    let pf86 =
+        std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| "C:\\Program Files (x86)".into());
     let lf = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let mut candidates: Vec<PathBuf> = vec![
         format!("{pf86}\\Microsoft\\Edge\\Application\\msedge.exe").into(),
@@ -85,12 +90,10 @@ pub(crate) fn find_browser_exe() -> Result<PathBuf, String> {
     ];
     // WebView2 运行时殿后（没装完整版浏览器时的唯一 Chromium 来源）
     candidates.extend(webview2_runtime_exes(&pf, &pf86));
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .ok_or_else(|| {
-            "找不到 Edge/Chrome/WebView2 运行时（设 PAWCH_AGENT_BROWSER_PATH 指到浏览器 exe 可用）".to_string()
-        })
+    candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
+        "找不到 Edge/Chrome/WebView2 运行时（设 PAWCH_AGENT_BROWSER_PATH 指到浏览器 exe 可用）"
+            .to_string()
+    })
 }
 
 /// CDP HTTP 端点客户端（环回、no_proxy——坑 17：本机代理环境变量会拦环回请求）。
@@ -103,7 +106,10 @@ pub(crate) fn dev_client() -> Result<reqwest::Client, String> {
 }
 
 /// 探测 CDP HTTP 端点，拿到页面 target 的 (id, ws 地址)。
-pub(crate) async fn wait_page_target(port: u16, budget: Duration) -> Result<(String, String), String> {
+pub(crate) async fn wait_page_target(
+    port: u16,
+    budget: Duration,
+) -> Result<(String, String), String> {
     let client = dev_client()?;
     let deadline = tokio::time::Instant::now() + budget;
     let url = format!("http://127.0.0.1:{port}/json/list");
@@ -143,7 +149,11 @@ pub(crate) async fn dev_new_target(port: u16) -> Result<(String, String), String
     let client = dev_client()?;
     for method in ["PUT", "GET"] {
         let u = format!("http://127.0.0.1:{port}/json/new?about:blank");
-        let req = if method == "PUT" { client.put(&u) } else { client.get(&u) };
+        let req = if method == "PUT" {
+            client.put(&u)
+        } else {
+            client.get(&u)
+        };
         if let Ok(resp) = req.send().await
             && let Ok(text) = resp.text().await
             && let Ok(v) = serde_json::from_str::<Value>(&text)
@@ -159,12 +169,19 @@ pub(crate) async fn dev_new_target(port: u16) -> Result<(String, String), String
 /// 关闭标签页（GET /json/close）。
 pub(crate) async fn dev_close_target(port: u16, id: &str) {
     if let Ok(c) = dev_client() {
-        let _ = c.get(format!("http://127.0.0.1:{port}/json/close/{id}")).send().await;
+        let _ = c
+            .get(format!("http://127.0.0.1:{port}/json/close/{id}"))
+            .send()
+            .await;
     }
 }
 
 /// 建一条标签页连接（Page.enable + 可选导航等待加载完成）并挂进会话。
-pub(crate) async fn create_tab(session: &BrowserSession, url: &str, agent: bool) -> Result<Arc<WebTab>, String> {
+pub(crate) async fn create_tab(
+    session: &BrowserSession,
+    url: &str,
+    agent: bool,
+) -> Result<Arc<WebTab>, String> {
     // 串行化整段「发现 target + 入表」：并发建页时两边都会把对方刚建出来的 target
     // 当成自己的（2026-11-20 真机：两条 browser.tab.new 同毫秒、同 id → tabs 重复
     // id → 前端 keyed each 抛错中断整轮渲染）。导航在锁内做，代价是并发建页排队，
@@ -173,7 +190,11 @@ pub(crate) async fn create_tab(session: &BrowserSession, url: &str, agent: bool)
     create_tab_locked(session, url, agent).await
 }
 
-async fn create_tab_locked(session: &BrowserSession, url: &str, agent: bool) -> Result<Arc<WebTab>, String> {
+async fn create_tab_locked(
+    session: &BrowserSession,
+    url: &str,
+    agent: bool,
+) -> Result<Arc<WebTab>, String> {
     let (id, ws, shell_label) = match session.mode {
         // shell 模式一律 about:blank 起步：WebView2 的 child webview 带初始 URL 创建时，
         // 导航一提交 CDP target 就被换掉（实测 Edg/153：about:blank target 上线 180ms 后
@@ -236,7 +257,9 @@ async fn create_tab_locked(session: &BrowserSession, url: &str, agent: bool) -> 
 
 /// shell 模式建标签页：指挥壳建 about:blank child webview → 在壳的 CDP 端点上发现新
 /// target → 连上它的页面级 WS。返回 (target id, ws url, shell label)。
-pub(crate) async fn shell_create_target(session: &BrowserSession) -> Result<(String, String, Option<String>), String> {
+pub(crate) async fn shell_create_target(
+    session: &BrowserSession,
+) -> Result<(String, String, Option<String>), String> {
     if !shell::available() {
         return Err("桌面壳控制通道未连接（壳没跑或已断开）".into());
     }
@@ -244,7 +267,9 @@ pub(crate) async fn shell_create_target(session: &BrowserSession) -> Result<(Str
     // 壳侧异步销毁窗口里两个 webview 同名，close/visible/rect 作用对象歧义。
     let label = format!(
         "wv-{}",
-        session.shell_label_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        session
+            .shell_label_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     // 初始矩形：保持隐藏建页时一律放到屏幕外（-4000,-4000），宽高沿用最近面板尺寸（无则 1024×768）。
     // 真实归位由 sync_shell_visibility 在显示前下发 rect + visible=true 完成，绝不把未显示的
@@ -262,7 +287,13 @@ pub(crate) async fn shell_create_target(session: &BrowserSession) -> Result<(Str
     let known = all_page_target_ids(session.port).await;
     // 画布底色跟应用主题：系统深色时 WebView2 默认画布是黑的，浅色主题下
     // 空白页（about:blank）会衬出一块黑
-    shell::create(&label, "about:blank", (x, y, w, h), false, shell::themed_webview_bg());
+    shell::create(
+        &label,
+        "about:blank",
+        (x, y, w, h),
+        false,
+        shell::themed_webview_bg(),
+    );
     match wait_new_page_target(session.port, &known, Duration::from_secs(8)).await {
         Ok((id, ws)) => Ok((id, ws, Some(label))),
         Err(e) => {
@@ -277,12 +308,22 @@ pub(crate) async fn shell_create_target(session: &BrowserSession) -> Result<(Str
 
 /// 拉一次壳 CDP 端点的 page target 列表（端点不可用/解析失败返回空）。
 pub(crate) async fn fetch_page_targets(port: u16) -> Vec<Value> {
-    let Ok(client) = dev_client() else { return Vec::new() };
-    let Ok(resp) = client.get(format!("http://127.0.0.1:{port}/json/list")).send().await else {
+    let Ok(client) = dev_client() else {
         return Vec::new();
     };
-    let Ok(text) = resp.text().await else { return Vec::new() };
-    let Ok(v) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
+    let Ok(resp) = client
+        .get(format!("http://127.0.0.1:{port}/json/list"))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    let Ok(text) = resp.text().await else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
     v.as_array()
         .map(|a| {
             a.iter()
@@ -294,7 +335,11 @@ pub(crate) async fn fetch_page_targets(port: u16) -> Vec<Value> {
 }
 
 /// 轮询 page target 列表直到 `until` 满足或超时，返回最后一次看到的列表。
-pub(crate) async fn poll_page_targets(port: u16, budget: Duration, until: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+pub(crate) async fn poll_page_targets(
+    port: u16,
+    budget: Duration,
+    until: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
     let deadline = tokio::time::Instant::now() + budget;
     loop {
         let list = fetch_page_targets(port).await;
@@ -327,17 +372,25 @@ pub(crate) async fn wait_targets_settled(port: u16, budget: Duration) {
 }
 
 /// 轮询 /json/list 找新 page target（壳的 UI 自己的 webview 与 DevTools 窗口要排除）。
-pub(crate) async fn wait_new_page_target(port: u16, known: &[String], budget: Duration) -> Result<(String, String), String> {
+pub(crate) async fn wait_new_page_target(
+    port: u16,
+    known: &[String],
+    budget: Duration,
+) -> Result<(String, String), String> {
     let list = poll_page_targets(port, budget, |list| {
         list.iter().any(|t| {
-            !known.iter().any(|k| Some(k.as_str()) == t.get("id").and_then(Value::as_str))
+            !known
+                .iter()
+                .any(|k| Some(k.as_str()) == t.get("id").and_then(Value::as_str))
                 && !is_shell_internal_target(t)
         })
     })
     .await;
     list.iter()
         .find(|t| {
-            !known.iter().any(|k| Some(k.as_str()) == t.get("id").and_then(Value::as_str))
+            !known
+                .iter()
+                .any(|k| Some(k.as_str()) == t.get("id").and_then(Value::as_str))
                 && !is_shell_internal_target(t)
         })
         .and_then(|t| {
@@ -394,7 +447,11 @@ pub(crate) async fn agent_tab(session: &BrowserSession) -> Result<Arc<WebTab>, S
     // 竞态是同一次真机事故的两半）。
     let _gate = session.tab_create_lock.lock().await;
     {
-        let tabs = session.tabs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let tabs = session
+            .tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(sid) = crate::tools::task_session_id() {
             if let Some(id) = session.agent_tab_for_session(&sid)
                 && let Some(t) = tabs.iter().find(|t| t.id == id)
@@ -427,7 +484,11 @@ pub(crate) fn host_of(url: &str) -> String {
         Some(i) => &url[i + 3..],
         None => url,
     };
-    let host = after.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    let host = after
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     host.strip_prefix("www.").unwrap_or(&host).to_string()
 }
 
@@ -498,7 +559,7 @@ pub(crate) async fn launch() -> Result<Arc<BrowserSession>, String> {
             }
         }
     }
-    // 没有壳：**默认不再自动拉无头 Edge**——用户多次明令不要起 Edge 进程，而 
+    // 没有壳：**默认不再自动拉无头 Edge**——用户多次明令不要起 Edge 进程，而
     // 浏览器的家就是壳。确需无头（自动化 / CI / 特意不用壳）时设 AGENT_BROWSER_HEADLESS=1。
     if !headless_allowed() {
         return Err(NO_SHELL_HINT.to_string());
@@ -583,7 +644,10 @@ pub(crate) async fn launch() -> Result<Arc<BrowserSession>, String> {
                 }
             }
             let tail = tail.lines().rev().take(3).collect::<Vec<_>>().join(" | ");
-            last_err = format!("浏览器拉起后立即退出（exit={code:?}，{}）：{tail}", exe.display());
+            last_err = format!(
+                "浏览器拉起后立即退出（exit={code:?}，{}）：{tail}",
+                exe.display()
+            );
             continue;
         }
         match wait_page_target(port, Duration::from_secs(10)).await {
@@ -591,7 +655,10 @@ pub(crate) async fn launch() -> Result<Arc<BrowserSession>, String> {
                 let cdp = cdp::Cdp::connect(&ws).await?;
                 // loadEventFired 需要 Page 域使能
                 cdp.call("Page.enable", json!({})).await?;
-                log("browser.launch", json!({ "exe": exe.display().to_string(), "port": port }));
+                log(
+                    "browser.launch",
+                    json!({ "exe": exe.display().to_string(), "port": port }),
+                );
                 // 启动自带的 about:blank 页即 agent 工具的专用标签页
                 let first = WebTab::new(target_id, true, cdp, None);
                 spawn_tab_events(first.clone());
@@ -605,7 +672,7 @@ pub(crate) async fn launch() -> Result<Arc<BrowserSession>, String> {
                     visible_tab: std::sync::Mutex::new(None),
                     shell_tab: std::sync::Mutex::new(None),
                     panel_showing: std::sync::Mutex::new(false),
-        shell_suppress: std::sync::Mutex::new(false),
+                    shell_suppress: std::sync::Mutex::new(false),
                     shell_suppress_applied: std::sync::Mutex::new(false),
                     shell_shown: std::sync::Mutex::new(None),
                     last_rect: std::sync::Mutex::new(None),
@@ -632,7 +699,9 @@ pub(crate) async fn launch() -> Result<Arc<BrowserSession>, String> {
 /// 可用（不可用就整体回退无头模式）。**不再靠预建一个空白 agent 页来验证**：那个页
 /// 会以「空白页 agent」的身份排在用户标签前面，多余（ agent 页按需创建）。
 pub(crate) async fn probe_shell_cdp(port: u16) -> bool {
-    let Ok(client) = dev_client() else { return false };
+    let Ok(client) = dev_client() else {
+        return false;
+    };
     matches!(
         client.get(format!("http://127.0.0.1:{port}/json/version")).send().await,
         Ok(r) if r.status().is_success()
@@ -654,7 +723,7 @@ pub(crate) async fn shell_launch() -> Result<Arc<BrowserSession>, String> {
         visible_tab: std::sync::Mutex::new(None),
         shell_tab: std::sync::Mutex::new(None),
         panel_showing: std::sync::Mutex::new(false),
-                    shell_suppress: std::sync::Mutex::new(false),
+        shell_suppress: std::sync::Mutex::new(false),
         shell_suppress_applied: std::sync::Mutex::new(false),
         shell_shown: std::sync::Mutex::new(None),
         last_rect: std::sync::Mutex::new(None),
@@ -676,7 +745,10 @@ pub(crate) async fn shell_launch() -> Result<Arc<BrowserSession>, String> {
         return Err(format!("壳 CDP 端口 {} 探活失败", session.port));
     }
     ensure_reaper();
-    log("browser.launch", json!({ "mode": "shell", "port": cdp_port }));
+    log(
+        "browser.launch",
+        json!({ "mode": "shell", "port": cdp_port }),
+    );
     Ok(session)
 }
 
@@ -707,8 +779,12 @@ pub(crate) async fn ensure_session() -> Result<Arc<BrowserSession>, String> {
 /// **读路径（panel_state / current_session）也必须调**：只挂在 ensure_session 上的话，
 /// 面板一打开拿到的就是僵尸 tab 列表（title/url 全空），地址栏回车打到死连接上直接
 /// 「CDP actor 已退出」——真机复现过。返回 true = 调用方手里的 guard 已 refreshes。
-pub(crate) async fn reap_dead_tabs(guard: &mut Option<Arc<BrowserSession>>) -> Result<bool, String> {
-    let Some(s) = guard.as_ref() else { return Ok(false) };
+pub(crate) async fn reap_dead_tabs(
+    guard: &mut Option<Arc<BrowserSession>>,
+) -> Result<bool, String> {
+    let Some(s) = guard.as_ref() else {
+        return Ok(false);
+    };
     let dead: Vec<String> = s
         .tabs
         .lock()
@@ -789,7 +865,8 @@ pub(crate) fn ensure_reaper() {
                     for id in &expired {
                         close_tab(&session, id).await;
                     }
-                    if remaining == 0 && (!expired.is_empty() || session.idle_secs() > timeout_secs) {
+                    if remaining == 0 && (!expired.is_empty() || session.idle_secs() > timeout_secs)
+                    {
                         close_internal("idle").await;
                     }
                 }
@@ -808,7 +885,8 @@ pub(crate) fn ensure_reaper() {
                         None => continue,
                     }
                 };
-                let _ = tokio::time::timeout(Duration::from_secs(12), sweep_session(&session)).await;
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(12), sweep_session(&session)).await;
             }
         });
     });
@@ -817,27 +895,41 @@ pub(crate) fn ensure_reaper() {
 /// 驻留巡检：screencast 只服务「有客户端在轮询帧」的可见页；后台超时空闲且活跃页
 /// 超限 → 挂起最久空闲者；shell 模式顺带同步壳里 webview 的显隐与矩形。
 pub(crate) async fn sweep_session(session: &Arc<BrowserSession>) {
-    let tabs = session.tabs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let tabs = session
+        .tabs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let visible = session.visible();
     let shell_tab = session.shell_tab();
     // screencast 同步：可见页 + 仍有客户端在轮询帧才开（壳里看的是真页面，不白编码；
     // 用户从普通浏览器开面板时轮询恢复，帧流自动跟上）
-    let want_frames = now_ms().saturating_sub(session.last_frame_poll_ms.load(Ordering::Relaxed)) < 15_000;
+    let want_frames =
+        now_ms().saturating_sub(session.last_frame_poll_ms.load(Ordering::Relaxed)) < 15_000;
     for t in &tabs {
-        let on = visible.as_deref() == Some(t.id.as_str()) && !t.suspended.load(Ordering::Relaxed) && want_frames;
+        let on = visible.as_deref() == Some(t.id.as_str())
+            && !t.suspended.load(Ordering::Relaxed)
+            && want_frames;
         ensure_screencast(t, on).await;
     }
     // shell 显隐同步：只看变化的（壳没连时指令静默丢弃）。显隐只认壳客户端选的页
     // （shell_tab），screencast 才认任意客户端的可见页（visible）
     sync_shell_visibility(session, &tabs, &shell_tab).await;
     // 驻留淘汰：非 agent、非可见、空闲超限、未挂起；活跃数超 LIVE_TAB_LIMIT 才动手
-    let live: Vec<&Arc<WebTab>> = tabs.iter().filter(|t| !t.suspended.load(Ordering::Relaxed)).collect();
+    let live: Vec<&Arc<WebTab>> = tabs
+        .iter()
+        .filter(|t| !t.suspended.load(Ordering::Relaxed))
+        .collect();
     if live.len() <= LIVE_TAB_LIMIT {
         return;
     }
     let mut victims: Vec<&Arc<WebTab>> = live
         .into_iter()
-        .filter(|t| !t.agent.load(Ordering::Relaxed) && visible.as_deref() != Some(t.id.as_str()) && t.idle_secs() >= SUSPEND_IDLE.as_secs())
+        .filter(|t| {
+            !t.agent.load(Ordering::Relaxed)
+                && visible.as_deref() != Some(t.id.as_str())
+                && t.idle_secs() >= SUSPEND_IDLE.as_secs()
+        })
         .collect();
     // 最久空闲者先淘汰
     victims.sort_by_key(|t| t.last_active_ms.load(Ordering::Relaxed));
@@ -866,7 +958,11 @@ pub(crate) async fn sweep_session(session: &Arc<BrowserSession>) {
 ///    免得 webview 在错误位置闪一下。
 /// 「⋯」菜单不走这里的显隐——它是壳里一个**透明置顶的独立 webview**（见 `shell::menu`），
 /// 浮在下层内容 webview 之上，网页全程不动、不被遮也不被藏。
-pub(crate) async fn sync_shell_visibility(session: &Arc<BrowserSession>, tabs: &[Arc<WebTab>], shell_tab: &Option<String>) {
+pub(crate) async fn sync_shell_visibility(
+    session: &Arc<BrowserSession>,
+    tabs: &[Arc<WebTab>],
+    shell_tab: &Option<String>,
+) {
     if session.mode != HostMode::Shell {
         return;
     }
@@ -893,7 +989,10 @@ pub(crate) async fn sync_shell_visibility(session: &Arc<BrowserSession>, tabs: &
     let keep_for_agent = agent_shown && session.agent_active_recently(600_000);
     let want_label: Option<String> = if session.showing() && rect_sane {
         match shell_tab.as_deref() {
-            Some(vid) => tabs.iter().find(|t| t.id == vid).and_then(|t| t.shell_label.clone()),
+            Some(vid) => tabs
+                .iter()
+                .find(|t| t.id == vid)
+                .and_then(|t| t.shell_label.clone()),
             None => None,
         }
     } else {
@@ -902,17 +1001,25 @@ pub(crate) async fn sync_shell_visibility(session: &Arc<BrowserSession>, tabs: &
     // 冻结判定：窗口看不见（见 shell::window_visible）才冻；agent 正在操作的那一页
     // 不冻——自动化点完按钮要看到页面真的在响应（截图也依赖页面能出帧）。
     // 冻结状态挂在 tab 上（raf_paused_applied），只在翻转时发一次 CDP。
-    let want_pause =
-        !shell::window_visible() && want_label.is_some() && !keep_for_agent;
-    if let Some(tab) = tabs.iter().find(|t| t.shell_label.as_deref() == want_label.as_deref())
+    let want_pause = !shell::window_visible() && want_label.is_some() && !keep_for_agent;
+    if let Some(tab) = tabs
+        .iter()
+        .find(|t| t.shell_label.as_deref() == want_label.as_deref())
         && tab.raf_paused_applied.load(Ordering::Relaxed) != want_pause
     {
         set_raf_paused(tab, want_pause).await;
         tab.raf_paused_applied.store(want_pause, Ordering::Relaxed);
     }
-    let cur = session.shell_shown.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let cur = session
+        .shell_shown
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let suppressed = session.shell_suppressed();
-    let applied = *session.shell_suppress_applied.lock().unwrap_or_else(|e| e.into_inner());
+    let applied = *session
+        .shell_suppress_applied
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // 显示中的页没变、抑制状态也没变：什么都不用发。帧轮询是 33ms 一次，
     // 每次调用都走一遍下面的隐藏/显示会把网页闪成频闪灯（2026-11-06 实测
     // 弹窗期间 3 秒 285 条壳指令）。
@@ -924,7 +1031,8 @@ pub(crate) async fn sync_shell_visibility(session: &Arc<BrowserSession>, tabs: &
         // 隐藏/显示各闪一次，加上回位后的矩形变化就是「闪三下」的来源。
         if let (Some(label), Some(tab)) = (
             want_label.as_deref(),
-            tabs.iter().find(|t| t.shell_label.as_deref() == want_label.as_deref()),
+            tabs.iter()
+                .find(|t| t.shell_label.as_deref() == want_label.as_deref()),
         ) {
             let (x, y, w, h) = shell_rect_for(session, tab).await;
             if suppressed {
@@ -935,7 +1043,10 @@ pub(crate) async fn sync_shell_visibility(session: &Arc<BrowserSession>, tabs: &
                 shell::rect(label, x, y, w, h);
             }
         }
-        *session.shell_suppress_applied.lock().unwrap_or_else(|e| e.into_inner()) = suppressed;
+        *session
+            .shell_suppress_applied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = suppressed;
         return;
     }
     if let Some(old) = cur.as_deref() {
@@ -943,7 +1054,8 @@ pub(crate) async fn sync_shell_visibility(session: &Arc<BrowserSession>, tabs: &
     }
     if let (Some(label), Some(tab)) = (
         want_label.as_deref(),
-        tabs.iter().find(|t| t.shell_label.as_deref() == want_label.as_deref()),
+        tabs.iter()
+            .find(|t| t.shell_label.as_deref() == want_label.as_deref()),
     ) {
         // 先摆正矩形再显示，避免在错误位置闪一下
         let (x, y, w, h) = shell_rect_for(session, tab).await;
@@ -956,8 +1068,14 @@ pub(crate) async fn sync_shell_visibility(session: &Arc<BrowserSession>, tabs: &
         }
         shell::visible(label, true);
     }
-    *session.shell_shown.lock().unwrap_or_else(|e| e.into_inner()) = want_label;
-    *session.shell_suppress_applied.lock().unwrap_or_else(|e| e.into_inner()) = suppressed;
+    *session
+        .shell_shown
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = want_label;
+    *session
+        .shell_suppress_applied
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = suppressed;
 }
 
 /// shell 模式下一个标签页该占的矩形：**以面板最近一次上报的矩形为准**（x/y/w/h 四元
@@ -965,7 +1083,10 @@ pub(crate) async fn sync_shell_visibility(session: &Arc<BrowserSession>, tabs: &
 /// 记的，面板在别的标签页上被拖宽/拖窄后，切回来的这个标签还留着旧尺寸，webview 会先
 /// 按旧宽高闪一帧再被新矩形套进去（截图里的"卡位/宽窄不对"）。last_rect 没有时
 /// （从未同步过）才回落 tab.viewport，再没有用默认值。
-pub(crate) async fn shell_rect_for(session: &Arc<BrowserSession>, tab: &WebTab) -> (f64, f64, f64, f64) {
+pub(crate) async fn shell_rect_for(
+    session: &Arc<BrowserSession>,
+    tab: &WebTab,
+) -> (f64, f64, f64, f64) {
     let last = *session.last_rect.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((x, y, w, h)) = last {
         return (x as f64, y as f64, w as f64, h as f64);
@@ -980,7 +1101,11 @@ pub(crate) async fn shell_rect_for(session: &Arc<BrowserSession>, tab: &WebTab) 
 /// 挂起一个后台标签页：停 screencast → frozen（停 JS 定时器与渲染产出）。
 pub(crate) async fn suspend_tab(tab: &Arc<WebTab>) {
     ensure_screencast(tab, false).await;
-    if let Err(e) = tab.cdp.call("Page.setWebLifecycleState", json!({ "state": "frozen" })).await {
+    if let Err(e) = tab
+        .cdp
+        .call("Page.setWebLifecycleState", json!({ "state": "frozen" }))
+        .await
+    {
         log("browser.suspend.fail", json!({ "id": tab.id, "err": e }));
         return;
     }
@@ -994,9 +1119,22 @@ pub(crate) async fn suspend_tab(tab: &Arc<WebTab>) {
 /// 切回来无缝；截图也照常（页面可见，captureScreenshot 不挂）。
 /// 页面没注入钩子（无头模式/旧页）时调用无害（表达式短路）。
 pub(crate) async fn set_raf_paused(tab: &Arc<WebTab>, paused: bool) {
-    let expr = format!("window.__pawchSetRafPaused && window.__pawchSetRafPaused({})", paused);
-    if let Err(e) = tab.cdp.call("Runtime.evaluate", json!({ "expression": expr, "returnByValue": true })).await {
-        log("browser.raf_pause.fail", json!({ "id": tab.id, "paused": paused, "err": e }));
+    let expr = format!(
+        "window.__pawchSetRafPaused && window.__pawchSetRafPaused({})",
+        paused
+    );
+    if let Err(e) = tab
+        .cdp
+        .call(
+            "Runtime.evaluate",
+            json!({ "expression": expr, "returnByValue": true }),
+        )
+        .await
+    {
+        log(
+            "browser.raf_pause.fail",
+            json!({ "id": tab.id, "paused": paused, "err": e }),
+        );
     }
 }
 
@@ -1005,7 +1143,9 @@ pub(crate) async fn ensure_live(tab: &Arc<WebTab>) -> Result<(), String> {
     if !tab.suspended.swap(false, Ordering::Relaxed) {
         return Ok(());
     }
-    tab.cdp.call("Page.setWebLifecycleState", json!({ "state": "active" })).await?;
+    tab.cdp
+        .call("Page.setWebLifecycleState", json!({ "state": "active" }))
+        .await?;
     let _ = tab.cdp.call("Page.enable", json!({})).await;
     if let Some((w, h)) = *tab.viewport.lock().await {
         let _ = apply_viewport_override(tab, w, h).await;
@@ -1063,7 +1203,8 @@ pub(crate) fn spawn_tab_events(tab: Arc<WebTab>) {
                     "Page.screencastFrame" => {
                         if tab.screencast_on.load(Ordering::Relaxed)
                             && let Some(data) = params.get("data").and_then(Value::as_str)
-                            && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data)
+                            && let Ok(bytes) =
+                                base64::engine::general_purpose::STANDARD.decode(data)
                         {
                             *tab.frame.lock().await = Some(Frame { data: bytes });
                         }
@@ -1078,8 +1219,16 @@ pub(crate) fn spawn_tab_events(tab: Arc<WebTab>) {
                     }
                     "Page.javascriptDialogOpening" => {
                         let info = DialogInfo {
-                            kind: params.get("type").and_then(Value::as_str).unwrap_or("alert").to_string(),
-                            message: params.get("message").and_then(Value::as_str).unwrap_or("").to_string(),
+                            kind: params
+                                .get("type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("alert")
+                                .to_string(),
+                            message: params
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
                             default_prompt: params
                                 .get("defaultPrompt")
                                 .and_then(Value::as_str)
@@ -1087,14 +1236,19 @@ pub(crate) fn spawn_tab_events(tab: Arc<WebTab>) {
                                 .to_string(),
                         };
                         *tab.dialog.lock().await = Some(info);
-                        log("browser.dialog", json!({ "id": tab.id, "type": params.get("type") }));
+                        log(
+                            "browser.dialog",
+                            json!({ "id": tab.id, "type": params.get("type") }),
+                        );
                     }
                     "Page.javascriptDialogClosed" => {
                         *tab.dialog.lock().await = None;
                     }
                     // 页面导航（用户点链接、JS 跳转等不走 navigate_tab 的路径）会销毁
                     // 隔离世界 context——这里主动清缓存，下次求值自动重建
-                    "Page.loadEventFired" | "Page.frameNavigated" | "Page.navigatedWithinDocument" => {
+                    "Page.loadEventFired"
+                    | "Page.frameNavigated"
+                    | "Page.navigatedWithinDocument" => {
                         tab.cdp.invalidate_worlds();
                         // 壳里用户直接在原生网页上点链接/跳转不经服务端接口，session.touch 看不到；
                         // 仅主 frame 导航记到标签页活跃时间（忽略第三方/广告子 iframe 导航）。
@@ -1128,7 +1282,10 @@ pub(crate) async fn ensure_screencast(tab: &Arc<WebTab>, on: bool) {
         }
         let r = tab
             .cdp
-            .call("Page.startScreencast", json!({ "format": "jpeg", "quality": 92, "everyNthFrame": 1 }))
+            .call(
+                "Page.startScreencast",
+                json!({ "format": "jpeg", "quality": 92, "everyNthFrame": 1 }),
+            )
             .await;
         if r.is_err() {
             tab.screencast_on.store(false, Ordering::Relaxed);
@@ -1150,7 +1307,8 @@ pub(crate) async fn tab_title_url(tab: &WebTab) -> (String, String) {
     let probe_timeout = std::time::Duration::from_millis(1200);
     let title = match tokio::time::timeout(
         probe_timeout,
-        tab.cdp.evaluate_in_isolated_world(ISOLATED_WORLD, "document.title"),
+        tab.cdp
+            .evaluate_in_isolated_world(ISOLATED_WORLD, "document.title"),
     )
     .await
     {
@@ -1160,7 +1318,8 @@ pub(crate) async fn tab_title_url(tab: &WebTab) -> (String, String) {
     };
     let url = match tokio::time::timeout(
         probe_timeout,
-        tab.cdp.evaluate_in_isolated_world(ISOLATED_WORLD, "location.href"),
+        tab.cdp
+            .evaluate_in_isolated_world(ISOLATED_WORLD, "location.href"),
     )
     .await
     {
@@ -1171,4 +1330,3 @@ pub(crate) async fn tab_title_url(tab: &WebTab) -> (String, String) {
 }
 
 // —— DOM 快照（JS 注入，隔离世界）——
-

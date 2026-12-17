@@ -23,7 +23,7 @@ mod window;
 
 use std::sync::{Mutex, OnceLock};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use input::MouseButton;
 
@@ -61,7 +61,10 @@ fn note_click(x: i32, y: i32) -> Option<(i32, i32)> {
 }
 
 pub fn state() -> ComputerState {
-    state_slot().lock().unwrap_or_else(|e| e.into_inner()).clone()
+    state_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 fn record_action(line: &str, shot: Option<String>, size: Option<(u32, u32)>) {
@@ -98,20 +101,39 @@ pub fn take_image(content: &mut String) -> Option<String> {
 
 /// 方法清单（工具 schema enum 与 rules 分级共用）。
 pub const ALL_METHODS: &[&str] = &[
-    "screenshot", "cursor", "screen_size", "windows", "focus", "click", "move", "scroll", "drag", "type", "key",
-    "launch", "find",
+    "screenshot",
+    "cursor",
+    "screen_size",
+    "windows",
+    "focus",
+    "click",
+    "move",
+    "scroll",
+    "drag",
+    "type",
+    "key",
+    "launch",
+    "find",
 ];
 
 /// 只读方法（审批 Safe）。键鼠动作会真的动用户的电脑，归 Normal。
 pub fn method_is_read_only(method: &str) -> bool {
-    matches!(method, "screenshot" | "cursor" | "screen_size" | "windows" | "find")
+    matches!(
+        method,
+        "screenshot" | "cursor" | "screen_size" | "windows" | "find"
+    )
 }
 
 /// 工具入口（tools/mod.rs 分发到这里）。全部 Win32 调用包 spawn_blocking，
 /// 不占 tokio worker（截图编码 + 逐键输入都是毫秒级同步活）。
 pub async fn execute(args: &str, max_chars: usize) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
-    let method = v.get("method").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let method = v
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if !ALL_METHODS.contains(&method.as_str()) {
         return Err(format!(
             "缺少/未知 method，可用: {}",
@@ -134,7 +156,9 @@ fn dispatch(v: &Value, method: &str, max_chars: usize) -> Result<String, String>
         "screen_size" => {
             let (x, y, w, h) = screen::virtual_screen();
             record_action(&format!("查屏幕尺寸 {w}×{h}"), None, None);
-            Ok(format!("虚拟屏 {w}×{h}，左上角 ({x}, {y})（多屏拼接；点击/截图坐标都用这套）"))
+            Ok(format!(
+                "虚拟屏 {w}×{h}，左上角 ({x}, {y})（多屏拼接；点击/截图坐标都用这套）"
+            ))
         }
         "windows" => {
             let wins = window::list_windows();
@@ -148,20 +172,36 @@ fn dispatch(v: &Value, method: &str, max_chars: usize) -> Result<String, String>
         // 按名字找控件（UIA）：坐标从「估」变「查」——真机日志里模型为了找系统代理
         // 开关截了 3 张局部图、连偏 70 像素，这一下把整串省掉。
         "find" => {
-            let text = v.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let text = v
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if text.is_empty() {
                 return Err("find 需要 text（控件名字的一部分，如 \"系统代理\"）".into());
             }
             // 目标窗口：显式 hwnd > 标题 > 当前前台
             let hwnd = if let Some(h) = v.get("hwnd").and_then(Value::as_i64) {
                 h as isize
-            } else if let Some(t) = v.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
-                window::find_window(t).ok_or_else(|| format!("找不到标题含「{t}」的窗口"))?.hwnd
+            } else if let Some(t) = v
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+            {
+                window::find_window(t)
+                    .ok_or_else(|| format!("找不到标题含「{t}」的窗口"))?
+                    .hwnd
             } else {
                 window::foreground_hwnd()
             };
             let rep = uia::find(&text, Some(hwnd))?;
-            record_action(&format!("UIA 查控件「{text}」→ {} 个", rep.matches.len()), None, None);
+            record_action(
+                &format!("UIA 查控件「{text}」→ {} 个", rep.matches.len()),
+                None,
+                None,
+            );
             let mut out = if rep.matches.is_empty() {
                 format!(
                     "在「{}」的 {} 个控件里没找到名字含「{text}」的（整趟 {}ms）。\
@@ -194,43 +234,73 @@ fn dispatch(v: &Value, method: &str, max_chars: usize) -> Result<String, String>
                     s.push_str("它们所在行的可点控件（开关/按钮常常没有名字，靠这一栏认）：\n");
                     for m in rep.row.iter().take(12) {
                         let (cx, cy) = m.center();
-                        let name = if m.name.trim().is_empty() { "（无名字）".to_string() } else { format!("「{}」", clip(&m.name, 28)) };
+                        let name = if m.name.trim().is_empty() {
+                            "（无名字）".to_string()
+                        } else {
+                            format!("「{}」", clip(&m.name, 28))
+                        };
                         s.push_str(&format!(
                             "- {}{name} 中心 ({cx},{cy})，rect {},{},{},{}\n",
                             m.kind, m.rect.0, m.rect.1, m.rect.2, m.rect.3
                         ));
                     }
                 }
-                s.push_str("直接 click 上面某个中心点即可，不用再截图估坐标；点完看回执确认有没有变化。");
+                s.push_str(
+                    "直接 click 上面某个中心点即可，不用再截图估坐标；点完看回执确认有没有变化。",
+                );
                 s
             };
             out = crate::context::compress(&out, max_chars);
             Ok(out)
         }
         "focus" => {
-            let title = v.get("title").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let title = v
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
             let hwnd = v.get("hwnd").and_then(Value::as_i64);
             let (hwnd, label) = if let Some(h) = hwnd {
                 (h as isize, format!("hwnd {h}"))
             } else if !title.is_empty() {
-                let w = window::find_window(title).ok_or_else(|| format!("找不到标题含「{title}」的窗口"))?;
+                let w = window::find_window(title)
+                    .ok_or_else(|| format!("找不到标题含「{title}」的窗口"))?;
                 (w.hwnd, w.title)
             } else {
                 return Err("focus 需要 title 或 hwnd".into());
             };
             let ok = window::focus_window(hwnd)?;
-            record_action(&format!("聚焦窗口「{label}」{}", if ok { "" } else { "（系统没让位，可能闪了下任务栏）" }), None, None);
+            record_action(
+                &format!(
+                    "聚焦窗口「{label}」{}",
+                    if ok {
+                        ""
+                    } else {
+                        "（系统没让位，可能闪了下任务栏）"
+                    }
+                ),
+                None,
+                None,
+            );
             Ok(if ok {
                 format!("已把「{label}」带到前台。{}", window::focus_diagnostics())
             } else {
-                format!("SetForegroundWindow 被拒（前台锁）。当前还是：{}", window::focus_diagnostics())
+                format!(
+                    "SetForegroundWindow 被拒（前台锁）。当前还是：{}",
+                    window::focus_diagnostics()
+                )
             })
         }
         "click" => {
             let (x, y) = xy(v)?;
-            let button = MouseButton::parse(v.get("button").and_then(Value::as_str).unwrap_or("left"))
-                .ok_or("button 只能是 left/right/middle")?;
-            let clicks = v.get("clicks").and_then(Value::as_u64).unwrap_or(1).clamp(1, 3) as u32;
+            let button =
+                MouseButton::parse(v.get("button").and_then(Value::as_str).unwrap_or("left"))
+                    .ok_or("button 只能是 left/right/middle")?;
+            let clicks = v
+                .get("clicks")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .clamp(1, 3) as u32;
             // 回执默认给（2026-11-02 真机实测：模型盲点开关，两次修正只差 1 像素；
             // 同日二次：连着三次点偏 70px 不自知）。verify=false 可关，省 token 的场景自己关。
             let verify = v.get("verify").and_then(Value::as_bool).unwrap_or(true);
@@ -240,8 +310,12 @@ fn dispatch(v: &Value, method: &str, max_chars: usize) -> Result<String, String>
             input::click(x, y, button, clicks);
             record_action(&format!("{clicks}连击 {button:?} @({x},{y})"), None, None);
             match verify.then(|| click_receipt(x, y, before, prev)).flatten() {
-                Some((text, b64)) => Ok(format!("已在 ({x}, {y}) {button:?} 点击 {clicks} 次。{text}{IMG_OPEN}{b64}{IMG_CLOSE}")),
-                None => Ok(format!("已在 ({x}, {y}) {button:?} 点击 {clicks} 次（没取到回执图，需要的话自己 screenshot）")),
+                Some((text, b64)) => Ok(format!(
+                    "已在 ({x}, {y}) {button:?} 点击 {clicks} 次。{text}{IMG_OPEN}{b64}{IMG_CLOSE}"
+                )),
+                None => Ok(format!(
+                    "已在 ({x}, {y}) {button:?} 点击 {clicks} 次（没取到回执图，需要的话自己 screenshot）"
+                )),
             }
         }
         "move" => {
@@ -252,8 +326,16 @@ fn dispatch(v: &Value, method: &str, max_chars: usize) -> Result<String, String>
         }
         "scroll" => {
             let (x, y) = xy(v)?;
-            let dx = v.get("dx").and_then(Value::as_i64).unwrap_or(0).clamp(-10, 10) as i32;
-            let dy = v.get("dy").and_then(Value::as_i64).unwrap_or(0).clamp(-10, 10) as i32;
+            let dx = v
+                .get("dx")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .clamp(-10, 10) as i32;
+            let dy = v
+                .get("dy")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .clamp(-10, 10) as i32;
             input::scroll(x, y, dx, dy);
             record_action(&format!("滚轮 @({x},{y}) dx={dx} dy={dy}"), None, None);
             Ok(format!("已在 ({x}, {y}) 滚动（横 {dx} 竖 {dy} 格）"))
@@ -261,8 +343,9 @@ fn dispatch(v: &Value, method: &str, max_chars: usize) -> Result<String, String>
         "drag" => {
             let from = pair(v, "from")?;
             let to = pair(v, "to")?;
-            let button = MouseButton::parse(v.get("button").and_then(Value::as_str).unwrap_or("left"))
-                .ok_or("button 只能是 left/right/middle")?;
+            let button =
+                MouseButton::parse(v.get("button").and_then(Value::as_str).unwrap_or("left"))
+                    .ok_or("button 只能是 left/right/middle")?;
             input::drag(from, to, button);
             record_action(&format!("拖拽 {button:?} {from:?}→{to:?}"), None, None);
             Ok(format!("已从 {from:?} 拖到 {to:?}"))
@@ -274,8 +357,16 @@ fn dispatch(v: &Value, method: &str, max_chars: usize) -> Result<String, String>
             }
             input::type_text(text);
             let preview: String = text.chars().take(40).collect();
-            record_action(&format!("输入 {} 字：{preview}…", text.chars().count()), None, None);
-            Ok(format!("已输入 {} 字符。焦点在：{}", text.chars().count(), window::focus_diagnostics()))
+            record_action(
+                &format!("输入 {} 字：{preview}…", text.chars().count()),
+                None,
+                None,
+            );
+            Ok(format!(
+                "已输入 {} 字符。焦点在：{}",
+                text.chars().count(),
+                window::focus_diagnostics()
+            ))
         }
         "key" => {
             let combo = v.get("combo").and_then(Value::as_str).unwrap_or("").trim();
@@ -284,16 +375,26 @@ fn dispatch(v: &Value, method: &str, max_chars: usize) -> Result<String, String>
             }
             input::key_combo(combo)?;
             record_action(&format!("按键 {combo}"), None, None);
-            Ok(format!("已按 {combo}。焦点在：{}", window::focus_diagnostics()))
+            Ok(format!(
+                "已按 {combo}。焦点在：{}",
+                window::focus_diagnostics()
+            ))
         }
         // 打开应用/文档（2026-11-02）：ShellExecute 等效双击，进程**不进沙箱 Job**，
         // shell 命令结束也不会被清理（打开应用不该归沙箱管）。
         // 同一天二次收口：认应用名（自己找快捷方式）+ 等窗口 + 直接带前台 + 回 hwnd——
         // 这几步原本要模型串 4 次调用，串得不好就白花（真机实测「打开 tabbit 用了 7 步」）。
         "launch" => {
-            let want = v.get("path").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let want = v
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if want.is_empty() {
-                return Err("launch 需要 path（应用名，如 \"Tabbit\"，或 .lnk/.exe 完整路径）".into());
+                return Err(
+                    "launch 需要 path（应用名，如 \"Tabbit\"，或 .lnk/.exe 完整路径）".into(),
+                );
             }
             let args = v.get("args").and_then(Value::as_str).unwrap_or("");
             let workdir = v.get("workdir").and_then(Value::as_str).unwrap_or("");
@@ -354,17 +455,29 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 fn xy(v: &Value) -> Result<(i32, i32), String> {
-    let x = v.get("x").and_then(Value::as_i64).ok_or("缺少 x（屏幕坐标）")? as i32;
-    let y = v.get("y").and_then(Value::as_i64).ok_or("缺少 y（屏幕坐标）")? as i32;
+    let x = v
+        .get("x")
+        .and_then(Value::as_i64)
+        .ok_or("缺少 x（屏幕坐标）")? as i32;
+    let y = v
+        .get("y")
+        .and_then(Value::as_i64)
+        .ok_or("缺少 y（屏幕坐标）")? as i32;
     Ok((x, y))
 }
 
 fn pair(v: &Value, key: &str) -> Result<(i32, i32), String> {
-    let a = v.get(key).and_then(Value::as_array).ok_or_else(|| format!("缺少 {key}（[x,y] 数组）"))?;
+    let a = v
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("缺少 {key}（[x,y] 数组）"))?;
     if a.len() != 2 {
         return Err(format!("{key} 得是 [x, y] 两元素"));
     }
-    Ok((a[0].as_i64().unwrap_or(0) as i32, a[1].as_i64().unwrap_or(0) as i32))
+    Ok((
+        a[0].as_i64().unwrap_or(0) as i32,
+        a[1].as_i64().unwrap_or(0) as i32,
+    ))
 }
 
 fn cmd_screenshot(v: &Value, max_chars: usize) -> Result<String, String> {
@@ -398,16 +511,27 @@ fn cmd_screenshot(v: &Value, max_chars: usize) -> Result<String, String> {
     let dir = shots_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("建截图目录失败: {e}"))?;
     let tag = if whole { "" } else { "_region" };
-    let name = format!("computer_{}{tag}.png", chrono::Local::now().format("%Y%m%d_%H%M%S_%3f"));
+    let name = format!(
+        "computer_{}{tag}.png",
+        chrono::Local::now().format("%Y%m%d_%H%M%S_%3f")
+    );
     let rel = format!("screenshots/{name}");
     std::fs::write(dir.join(&name), &png_full).map_err(|e| format!("写截图失败: {e}"))?;
     // 内联版：超限宽先最近邻降采样再编码（token 账；面板看全尺寸那份）
     let (inline_png, iw, ih) = match png::downscale_bgra(&buf, cw, ch, cstride, INLINE_MAX_WIDTH) {
-        Some((nw, nh, raw)) => (png::encode_png_from_bgra(&raw, nw, nh, (nw as usize) * 4)?, nw, nh),
+        Some((nw, nh, raw)) => (
+            png::encode_png_from_bgra(&raw, nw, nh, (nw as usize) * 4)?,
+            nw,
+            nh,
+        ),
         None => (png_full.clone(), cw, ch),
     };
     let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &inline_png);
-    record_action(&format!("截图 {cw}×{ch} → {rel}"), Some(rel.clone()), Some((cw, ch)));
+    record_action(
+        &format!("截图 {cw}×{ch} → {rel}"),
+        Some(rel.clone()),
+        Some((cw, ch)),
+    );
     // 换算比例写成字面量，模型不用自己推
     let eff = iw as f64 / rw.max(1) as f64;
     let text = if whole {
@@ -441,12 +565,27 @@ fn cmd_screenshot(v: &Value, max_chars: usize) -> Result<String, String> {
 
 /// 解析 screenshot 的 region（屏幕坐标）→ (屏幕左上角 ox,oy, 缓冲偏移 bx,by, 宽, 高)。
 /// 缺省整屏；超出屏幕的部分夹掉（左上角按夹完的真实位置报，模型换算才不飘）。
-fn parse_region(v: &Value, vx: i32, vy: i32, w: u32, h: u32) -> Result<(i32, i32, u32, u32, u32, u32), String> {
+fn parse_region(
+    v: &Value,
+    vx: i32,
+    vy: i32,
+    w: u32,
+    h: u32,
+) -> Result<(i32, i32, u32, u32, u32, u32), String> {
     let Some(r) = v.get("region").filter(|r| r.is_object()) else {
         return Ok((vx, vy, 0, 0, w, h));
     };
-    let num = |k: &str| r.get(k).and_then(Value::as_i64).ok_or_else(|| format!("region 需要 {k}（屏幕坐标整数）"));
-    let (x, y, rw, rh) = (num("x")? as i32, num("y")? as i32, num("w")? as i32, num("h")? as i32);
+    let num = |k: &str| {
+        r.get(k)
+            .and_then(Value::as_i64)
+            .ok_or_else(|| format!("region 需要 {k}（屏幕坐标整数）"))
+    };
+    let (x, y, rw, rh) = (
+        num("x")? as i32,
+        num("y")? as i32,
+        num("w")? as i32,
+        num("h")? as i32,
+    );
     if rw <= 0 || rh <= 0 {
         return Err("region 的 w/h 必须大于 0".into());
     }
@@ -498,7 +637,9 @@ fn centered_rect(
 /// 「原地连点」判定：离上一次点击不到 20 屏幕像素就直说。
 /// 不拦（项目铁律：不做变相自动终止的护栏），只把事实摆给模型看。
 fn repeat_note(prev: Option<(i32, i32)>, now: (i32, i32)) -> String {
-    let Some((px, py)) = prev else { return String::new() };
+    let Some((px, py)) = prev else {
+        return String::new();
+    };
     let d = (((now.0 - px).pow(2) + (now.1 - py).pow(2)) as f64).sqrt();
     if d < 20.0 {
         format!("⚠️ 这次离上一次点击 ({px},{py}) 只有 {d:.0} 像素——同一个点再点一次不会改变结果。")
@@ -539,7 +680,8 @@ fn click_receipt(
             return None; // 分辨率中途变了（切显示器/锁屏），这轮不给结论
         }
         let (_, _, prev_c, _) = png::crop_bgra(&prev, pw, ph, pstride, (bx, by, bw, bh), 1).ok()?;
-        let (aw, ah, cur_c, cur_s) = png::crop_bgra(&after, w, h, stride, (bx, by, bw, bh), 1).ok()?;
+        let (aw, ah, cur_c, cur_s) =
+            png::crop_bgra(&after, w, h, stride, (bx, by, bw, bh), 1).ok()?;
         Some(png::diff_ratio(&prev_c, &cur_c, aw, ah, cur_s))
     });
     let change_text = match change {
@@ -558,9 +700,6 @@ fn click_receipt(
     );
     Some((text, b64))
 }
-
-
-
 
 #[cfg(test)]
 mod tests {
@@ -584,19 +723,52 @@ mod tests {
     /// region 解析：夹屏、缺省整屏、完全在外报错（换算的底数，错了坐标全飘）。
     #[test]
     fn region_parses_and_clamps() {
-        let (ox, oy, bx, by, rw, rh) =
-            parse_region(&serde_json::json!({"region": {"x": -50, "y": 10, "w": 100, "h": 50}}), 0, 0, 1920, 1080)
-                .unwrap();
+        let (ox, oy, bx, by, rw, rh) = parse_region(
+            &serde_json::json!({"region": {"x": -50, "y": 10, "w": 100, "h": 50}}),
+            0,
+            0,
+            1920,
+            1080,
+        )
+        .unwrap();
         assert_eq!((ox, oy), (0, 10), "超出左边的部分夹掉，左上角报真实位置");
         assert_eq!((bx, by, rw, rh), (0, 10, 50, 50), "宽度按夹完的算");
         // 缺省 region = 整屏
-        let (ox, oy, bx, by, rw, rh) = parse_region(&serde_json::json!({}), 0, 0, 1920, 1080).unwrap();
+        let (ox, oy, bx, by, rw, rh) =
+            parse_region(&serde_json::json!({}), 0, 0, 1920, 1080).unwrap();
         assert_eq!((ox, oy, bx, by, rw, rh), (0, 0, 0, 0, 1920, 1080));
         // 完全在屏幕外 → 报错（别给一张全黑图让模型瞎猜）
-        assert!(parse_region(&serde_json::json!({"region": {"x": 5000, "y": 0, "w": 10, "h": 10}}), 0, 0, 1920, 1080).is_err());
+        assert!(
+            parse_region(
+                &serde_json::json!({"region": {"x": 5000, "y": 0, "w": 10, "h": 10}}),
+                0,
+                0,
+                1920,
+                1080
+            )
+            .is_err()
+        );
         // 缺字段 / 非正尺寸 → 报错
-        assert!(parse_region(&serde_json::json!({"region": {"x": 1, "y": 1, "w": 10}}), 0, 0, 1920, 1080).is_err());
-        assert!(parse_region(&serde_json::json!({"region": {"x": 1, "y": 1, "w": 0, "h": 10}}), 0, 0, 1920, 1080).is_err());
+        assert!(
+            parse_region(
+                &serde_json::json!({"region": {"x": 1, "y": 1, "w": 10}}),
+                0,
+                0,
+                1920,
+                1080
+            )
+            .is_err()
+        );
+        assert!(
+            parse_region(
+                &serde_json::json!({"region": {"x": 1, "y": 1, "w": 0, "h": 10}}),
+                0,
+                0,
+                1920,
+                1080
+            )
+            .is_err()
+        );
     }
 
     /// 原地连点提示：<20px 要说，远了不说，没点过也不说。
@@ -604,7 +776,11 @@ mod tests {
     fn repeat_note_warns_only_when_stuck() {
         assert_eq!(repeat_note(None, (100, 100)), "");
         assert!(repeat_note(Some((1013, 962)), (1020, 962)).contains("只有 7 像素"));
-        assert_eq!(repeat_note(Some((1013, 962)), (1013, 1031)), "", "差 69px 是有效修正，别啰嗦");
+        assert_eq!(
+            repeat_note(Some((1013, 962)), (1013, 1031)),
+            "",
+            "差 69px 是有效修正，别啰嗦"
+        );
     }
 
     /// 点击回执取景：居中；贴边夹住（这时中心偏移，靠回执里的左上角换算）。
@@ -614,15 +790,24 @@ mod tests {
         let (bx, by, bw, bh) = centered_rect((1000, 700), (0, 0), (2560, 1440), size);
         assert_eq!((bw, bh), (RECEIPT_W, RECEIPT_H));
         assert_eq!((bx, by), (1000 - 240, 700 - 135));
-        assert_eq!(centered_rect((10, 10), (0, 0), (2560, 1440), size), (0, 0, RECEIPT_W, RECEIPT_H));
+        assert_eq!(
+            centered_rect((10, 10), (0, 0), (2560, 1440), size),
+            (0, 0, RECEIPT_W, RECEIPT_H)
+        );
         assert_eq!(
             centered_rect((2559, 1439), (0, 0), (2560, 1440), size),
             (2560 - RECEIPT_W, 1440 - RECEIPT_H, RECEIPT_W, RECEIPT_H)
         );
         // 副屏在左（虚拟屏起点为负）时按缓冲坐标走
-        assert_eq!(centered_rect((-1920, 100), (-1920, 0), (4480, 1440), size), (0, 0, RECEIPT_W, RECEIPT_H));
+        assert_eq!(
+            centered_rect((-1920, 100), (-1920, 0), (4480, 1440), size),
+            (0, 0, RECEIPT_W, RECEIPT_H)
+        );
         // 屏幕比取景还小：整屏，不外扩
-        assert_eq!(centered_rect((100, 100), (0, 0), (320, 200), size), (0, 0, 320, 200));
+        assert_eq!(
+            centered_rect((100, 100), (0, 0), (320, 200), size),
+            (0, 0, 320, 200)
+        );
     }
 }
 
@@ -653,7 +838,8 @@ mod real_input_tests {
         assert!(window::focus_window(w.hwnd).is_ok(), "聚焦调用不报错");
         std::thread::sleep(std::time::Duration::from_millis(600));
         assert!(
-            window::foreground_title().is_some_and(|t| t.contains("记事本") || t.contains("Notepad")),
+            window::foreground_title()
+                .is_some_and(|t| t.contains("记事本") || t.contains("Notepad")),
             "前台应是记事本"
         );
         // 1) unicode 输入落地（中文/符号同路径，UTF-16 码元直灌）
@@ -661,7 +847,10 @@ mod real_input_tests {
         input::type_text(&marker);
         std::thread::sleep(std::time::Duration::from_millis(400));
         let c1 = window::edit_control_text(w.hwnd).unwrap_or_default();
-        assert!(c1.contains(&marker), "unicode 输入应落进编辑框，实际：{c1:?}");
+        assert!(
+            c1.contains(&marker),
+            "unicode 输入应落进编辑框，实际：{c1:?}"
+        );
         // 2) 鼠标点击定位：点编辑控件左上角内侧，光标离开行尾
         let Some((_eh, (el, et, _, _))) = window::edit_control_rect(w.hwnd) else {
             child.kill().ok();
@@ -672,9 +861,16 @@ mod real_input_tests {
         input::type_text("X");
         std::thread::sleep(std::time::Duration::from_millis(400));
         let c2 = window::edit_control_text(w.hwnd).unwrap_or_default();
-        assert_ne!(c2, format!("{marker}X"), "鼠标点击应把光标从行尾移走（实际：{c2:?}）");
+        assert_ne!(
+            c2,
+            format!("{marker}X"),
+            "鼠标点击应把光标从行尾移走（实际：{c2:?}）"
+        );
         // 点击把光标挪到了文本中段（marker 被 X 断开=没落在行尾，正是鼠标定位的证据）
-        assert!(c2.contains('X') && c2.len() == marker.len() + 1, "X 应插在文本中：{c2:?}");
+        assert!(
+            c2.contains('X') && c2.len() == marker.len() + 1,
+            "X 应插在文本中：{c2:?}"
+        );
         // 3) 组合键 end：光标到行尾，Y 落在最后
         input::key_combo("end").expect("end 键");
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -746,7 +942,11 @@ mod desktop_e2e {
         window::shell_execute(&dir.display().to_string(), "", "").expect("打开临时目录");
         let win = window::wait_new_window(&before, std::time::Duration::from_millis(4000))
             .expect("4 秒内应等到新窗口");
-        assert!(win.title.contains("pawch-computer-e2e"), "标题要能认出是它：{}", win.title);
+        assert!(
+            win.title.contains("pawch-computer-e2e"),
+            "标题要能认出是它：{}",
+            win.title
+        );
         assert!(window::focus_window(win.hwnd).is_ok(), "聚焦调用不报错");
         window::close_window(win.hwnd);
         let mut gone = false;
@@ -782,21 +982,33 @@ mod desktop_e2e {
         )
         .expect("局部截图");
         let b64 = take_image(&mut out).expect("结果里要带内联图");
-        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64).expect("base64");
+        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64)
+            .expect("base64");
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']), "PNG 签名");
         let iw = u32::from_be_bytes(png[16..20].try_into().unwrap());
         let ih = u32::from_be_bytes(png[20..24].try_into().unwrap());
         assert_eq!((iw, ih), (400, 300), "region 局部图必须 1:1");
-        assert!(out.contains(&format!("({x},{y})")), "文案要报左上角真实坐标：{out}");
+        assert!(
+            out.contains(&format!("({x},{y})")),
+            "文案要报左上角真实坐标：{out}"
+        );
         // 点击回执只取图不点击：验证放大倍数与文案（十字像素本身在 png 单测里验）
         let (cx, cy) = (vx + sw as i32 / 2, vy + sh as i32 / 2);
         let (text, b64) = click_receipt(cx, cy, None, None).expect("回执");
-        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64).expect("base64");
+        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64)
+            .expect("base64");
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']), "回执 PNG 签名");
         let rw = u32::from_be_bytes(png[16..20].try_into().unwrap());
         let rh = u32::from_be_bytes(png[20..24].try_into().unwrap());
-        assert_eq!((rw, rh), (RECEIPT_W * RECEIPT_SCALE, RECEIPT_H * RECEIPT_SCALE), "回执必须 2 倍放大");
-        assert!(text.contains("红色十字") && text.contains("÷ 2"), "回执文案要讲十字与换算：{text}");
+        assert_eq!(
+            (rw, rh),
+            (RECEIPT_W * RECEIPT_SCALE, RECEIPT_H * RECEIPT_SCALE),
+            "回执必须 2 倍放大"
+        );
+        assert!(
+            text.contains("红色十字") && text.contains("÷ 2"),
+            "回执文案要讲十字与换算：{text}"
+        );
         // 想亲眼看回执长什么样：PAWCH_AGENT_COMPUTER_E2E_KEEP=1，落到临时目录自己删
         if crate::config::env_pawch("COMPUTER_E2E_KEEP").is_some() {
             let keep = std::env::temp_dir().join("pawch-receipt-e2e.png");
@@ -836,12 +1048,19 @@ mod desktop_e2e {
             return;
         };
         std::thread::sleep(std::time::Duration::from_millis(1200)); // 让界面渲染完
-        let out = dispatch(&serde_json::json!({"method":"find","text":"系统代理","hwnd":win.hwnd}), "find", 8192)
-            .expect("find 不该失败");
+        let out = dispatch(
+            &serde_json::json!({"method":"find","text":"系统代理","hwnd":win.hwnd}),
+            "find",
+            8192,
+        )
+        .expect("find 不该失败");
         println!("[e2e] find 回包：\n{out}");
         assert!(out.contains("系统代理"), "必须认出系统代理那一行：{out}");
         assert!(out.contains("中心 ("), "必须给出中心坐标：{out}");
-        assert!(out.contains("Button") || out.contains("CheckBox"), "同行要给出可点的开关/按钮：{out}");
+        assert!(
+            out.contains("Button") || out.contains("CheckBox"),
+            "同行要给出可点的开关/按钮：{out}"
+        );
         window::close_window(win.hwnd);
     }
 }

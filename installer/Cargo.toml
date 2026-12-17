@@ -2,6 +2,7 @@
 name = "pawch-setup"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Pawch Agent 安装器：选择安装目录与数据目录、解压安装、建快捷方式"
 
 [dependencies]

@@ -64,6 +64,8 @@ pub enum Protocol {
     /// OpenAI Responses（/responses：instructions+input 条目、function_call/function_call_output、
     /// 事件流 response.output_text.delta 等；2026-11-11 新增适配）
     OpenAiResponses,
+    /// Google Gemini 原生协议（/v1beta/models/{model}:streamGenerateContent?alt=sse，x-goog-api-key 鉴权）
+    GoogleGemini,
 }
 
 impl Protocol {
@@ -72,14 +74,16 @@ impl Protocol {
             Protocol::OpenAiCompletions => "openai-completions",
             Protocol::AnthropicMessages => "anthropic-messages",
             Protocol::OpenAiResponses => "openai-responses",
+            Protocol::GoogleGemini => "google-gemini",
         }
     }
-    /// 设置字段词表（「API 格式」三选）：openai | anthropic | responses
+    /// 设置字段词表（「API 格式」四选）：openai | anthropic | responses | gemini
     pub fn as_settings_str(&self) -> &'static str {
         match self {
             Protocol::OpenAiCompletions => "openai",
             Protocol::AnthropicMessages => "anthropic",
             Protocol::OpenAiResponses => "responses",
+            Protocol::GoogleGemini => "gemini",
         }
     }
 }
@@ -160,7 +164,11 @@ fn is_openai_official(provider_id: Option<&str>, base_url: Option<&str>) -> bool
 }
 
 /// 缓存能力两件套：prompt_cache_key（OpenAI 官方）与长保留（OpenAI 官方 / Anthropic）。
-fn cache_capabilities(provider_id: Option<&str>, base_url: Option<&str>, protocol: Protocol) -> (bool, bool) {
+fn cache_capabilities(
+    provider_id: Option<&str>,
+    base_url: Option<&str>,
+    protocol: Protocol,
+) -> (bool, bool) {
     let openai_official = is_openai_official(provider_id, base_url);
     let anthropic = protocol == Protocol::AnthropicMessages;
     (openai_official, openai_official || anthropic)
@@ -187,7 +195,8 @@ fn endpoint_class(provider_id: Option<&str>, base_url: Option<&str>) -> &'static
     } else {
         host.split(':').next().unwrap_or("").to_string()
     };
-    let is_local = bare_host == "localhost" || bare_host.starts_with("127.") || bare_host.starts_with("[::1]");
+    let is_local =
+        bare_host == "localhost" || bare_host.starts_with("127.") || bare_host.starts_with("[::1]");
     // 官方域名优先（custom 渠道指到官方域名也算 native）
     const OFFICIAL_DOMAINS: [(&str, &str); 13] = [
         ("deepseek.com", "deepseek"),
@@ -211,8 +220,10 @@ fn endpoint_class(provider_id: Option<&str>, base_url: Option<&str>) -> &'static
     }
     if is_local {
         // 本地端口：预设认得出用预设 id，认不出也算 local（custom=旧「自定义端点」预设 id，保留兼容）
-        if matches!(provider_id, Some("ollama" | "lmstudio" | "mnn" | "llamacpp" | "openai_compat" | "custom"))
-            || provider_id.is_none()
+        if matches!(
+            provider_id,
+            Some("ollama" | "lmstudio" | "mnn" | "llamacpp" | "openai_compat" | "custom")
+        ) || provider_id.is_none()
             || provider_id == Some("custom")
         {
             return "local";
@@ -248,6 +259,11 @@ pub fn resolve_with_protocol(
     let protocol = protocol_override.unwrap_or_else(|| {
         if super::anthropic::is_anthropic_endpoint(provider_id, base_url) {
             Protocol::AnthropicMessages
+        } else if base_url.is_some_and(|u| {
+            let lu = u.to_ascii_lowercase();
+            lu.contains("generativelanguage.googleapis.com") && !lu.contains("/openai")
+        }) {
+            Protocol::GoogleGemini
         } else {
             Protocol::OpenAiCompletions
         }
@@ -263,7 +279,10 @@ pub fn resolve_with_protocol(
             max_tokens_field: max_tokens_field_for(model_id),
             supports_usage_in_streaming: true,
             supports_temperature: !effort::is_gpt_5_6_model(model_id),
-            requires_reasoning_content_replay: matches!(f, ThinkingFormat::Deepseek | ThinkingFormat::Zai),
+            requires_reasoning_content_replay: matches!(
+                f,
+                ThinkingFormat::Deepseek | ThinkingFormat::Zai
+            ),
             supports_prompt_cache_key: cache_key,
             supports_long_cache_retention: long_retention,
         };
@@ -312,7 +331,9 @@ pub fn resolve_with_protocol(
             ThinkingFormat::Deepseek | ThinkingFormat::Zai
         ),
         supports_prompt_cache_key: openai_official,
-        supports_long_cache_retention: openai_official || protocol == Protocol::AnthropicMessages,
+        supports_long_cache_retention: openai_official
+            || protocol == Protocol::AnthropicMessages
+            || protocol == Protocol::GoogleGemini,
     }
 }
 
@@ -324,7 +345,11 @@ pub fn resolve_with_protocol(
 fn max_tokens_field_for(model_id: &str) -> &'static str {
     let id = model_id.trim().to_lowercase();
     let norm = id.rsplit('/').next().unwrap_or(&id);
-    if norm.starts_with("gpt-5") || norm.starts_with("o1") || norm.starts_with("o3") || norm.starts_with("o4") {
+    if norm.starts_with("gpt-5")
+        || norm.starts_with("o1")
+        || norm.starts_with("o3")
+        || norm.starts_with("o4")
+    {
         "max_completion_tokens"
     } else {
         "max_tokens"
@@ -337,59 +362,136 @@ mod tests {
 
     #[test]
     fn official_endpoints_get_native_formats() {
-        let c = resolve(Some("zhipu"), Some("https://open.bigmodel.cn/api/paas/v4"), "glm-4.6", None);
+        let c = resolve(
+            Some("zhipu"),
+            Some("https://open.bigmodel.cn/api/paas/v4"),
+            "glm-4.6",
+            None,
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::Zai);
         // 上游 shouldPreserveReasoningContentReplay：deepseek 与 zai 形态都保留回放
         assert!(c.requires_reasoning_content_replay);
 
-        let c = resolve(Some("deepseek"), Some("https://api.deepseek.com"), "deepseek-chat", None);
+        let c = resolve(
+            Some("deepseek"),
+            Some("https://api.deepseek.com"),
+            "deepseek-chat",
+            None,
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::Deepseek);
         assert!(c.requires_reasoning_content_replay);
 
-        let c = resolve(Some("qwen"), Some("https://dashscope.aliyuncs.com/compatible-mode/v1"), "qwen-plus", None);
+        let c = resolve(
+            Some("qwen"),
+            Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            "qwen-plus",
+            None,
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::Qwen);
 
-        let c = resolve(Some("openai"), Some("https://api.openai.com/v1"), "gpt-5", None);
+        let c = resolve(
+            Some("openai"),
+            Some("https://api.openai.com/v1"),
+            "gpt-5",
+            None,
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::Openai);
         assert_eq!(c.max_tokens_field, "max_completion_tokens");
         assert!(c.supports_temperature, "gpt-5.6 家族才拒收；gpt-5 应支持");
-        let c = resolve(Some("openai"), Some("https://api.openai.com/v1"), "gpt-5.6", None);
+        let c = resolve(
+            Some("openai"),
+            Some("https://api.openai.com/v1"),
+            "gpt-5.6",
+            None,
+        );
         assert!(!c.supports_temperature);
 
-        let c = resolve(Some("openai"), Some("https://api.openai.com/v1"), "gpt-4o-mini", None);
+        let c = resolve(
+            Some("openai"),
+            Some("https://api.openai.com/v1"),
+            "gpt-4o-mini",
+            None,
+        );
         assert_eq!(c.max_tokens_field, "max_tokens");
 
         // 2026-10-08 修：中转渠道的 `openai/gpt-5.1` 这类带厂商前缀的 id——
         // 不剥前缀会给 gpt-5 系发 max_tokens（该族只要 max_completion_tokens，400），
         // 且 gpt-5.6 的 temperature 拒收判定也会失效
-        let c = resolve(Some("custom"), Some("https://relay.example.com/v1"), "openai/gpt-5.1", None);
-        assert_eq!(c.max_tokens_field, "max_completion_tokens", "带前缀也要认出 gpt-5 系");
-        let c = resolve(Some("custom"), Some("https://relay.example.com/v1"), "openai/gpt-5.6", None);
+        let c = resolve(
+            Some("custom"),
+            Some("https://relay.example.com/v1"),
+            "openai/gpt-5.1",
+            None,
+        );
+        assert_eq!(
+            c.max_tokens_field, "max_completion_tokens",
+            "带前缀也要认出 gpt-5 系"
+        );
+        let c = resolve(
+            Some("custom"),
+            Some("https://relay.example.com/v1"),
+            "openai/gpt-5.6",
+            None,
+        );
         assert!(!c.supports_temperature, "带前缀的 5.6 仍拒收 temperature");
-        let c = resolve(Some("custom"), Some("https://relay.example.com/v1"), "zhipu/glm-4.6", None);
+        let c = resolve(
+            Some("custom"),
+            Some("https://relay.example.com/v1"),
+            "zhipu/glm-4.6",
+            None,
+        );
         assert_eq!(c.max_tokens_field, "max_tokens", "非 gpt-5 系不受影响");
     }
 
     #[test]
     fn local_endpoints_use_chat_template() {
-        let c = resolve(Some("ollama"), Some("http://localhost:11434/v1"), "qwen3:8b", None);
+        let c = resolve(
+            Some("ollama"),
+            Some("http://localhost:11434/v1"),
+            "qwen3:8b",
+            None,
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::QwenChatTemplate);
         // custom 渠道指到本地端口也按 local
-        let c = resolve(Some("custom"), Some("http://127.0.0.1:8080/v1"), "qwen3", None);
+        let c = resolve(
+            Some("custom"),
+            Some("http://127.0.0.1:8080/v1"),
+            "qwen3",
+            None,
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::QwenChatTemplate);
     }
 
     #[test]
     fn custom_endpoint_falls_back_to_openai_format() {
-        let c = resolve(Some("custom"), Some("https://relay.example.com/v1"), "mystery-model", None);
+        let c = resolve(
+            Some("custom"),
+            Some("https://relay.example.com/v1"),
+            "mystery-model",
+            None,
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::Openai);
         assert_eq!(c.max_tokens_field, "max_tokens");
         // 模型 id 自证身份只在 native 端点生效；中转域名（default）仍按 openai 格式，
         // 想要 deepseek 契约必须显式覆盖
-        let c = resolve(Some("custom"), Some("https://relay.example.com/v1"), "deepseek-reasoner", None);
-        assert_eq!(c.thinking_format, ThinkingFormat::Openai, "中转域名探测不出 → openai 格式");
+        let c = resolve(
+            Some("custom"),
+            Some("https://relay.example.com/v1"),
+            "deepseek-reasoner",
+            None,
+        );
+        assert_eq!(
+            c.thinking_format,
+            ThinkingFormat::Openai,
+            "中转域名探测不出 → openai 格式"
+        );
         // 显式覆盖生效（预设 thinking_format / 渠道配置）
-        let c = resolve(Some("custom"), Some("https://relay.example.com/v1"), "mystery-model", Some(ThinkingFormat::Deepseek));
+        let c = resolve(
+            Some("custom"),
+            Some("https://relay.example.com/v1"),
+            "mystery-model",
+            Some(ThinkingFormat::Deepseek),
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::Deepseek);
         assert!(c.requires_reasoning_content_replay);
     }
@@ -397,15 +499,30 @@ mod tests {
     #[test]
     fn doubao_and_provider_dictate_protocol() {
         // 豆包供应商直接识别为 Zai 形态
-        let c = resolve(Some("doubao"), Some("https://ark.cn-beijing.volces.com/api/v3"), "doubao-seed-1.6", None);
+        let c = resolve(
+            Some("doubao"),
+            Some("https://ark.cn-beijing.volces.com/api/v3"),
+            "doubao-seed-1.6",
+            None,
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::Zai);
 
         // 选了什么供应商就用什么规范：即便地址是第三方中转，只要选了 deepseek，就走 deepseek 契约
-        let c = resolve(Some("deepseek"), Some("https://token.sensenova.cn/v1"), "deepseek-v4-flash", None);
+        let c = resolve(
+            Some("deepseek"),
+            Some("https://token.sensenova.cn/v1"),
+            "deepseek-v4-flash",
+            None,
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::Deepseek);
         assert!(c.requires_reasoning_content_replay);
 
-        let c = resolve(Some("qwen"), Some("https://relay.custom.io/v1"), "qwen-max", None);
+        let c = resolve(
+            Some("qwen"),
+            Some("https://relay.custom.io/v1"),
+            "qwen-max",
+            None,
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::Qwen);
     }
 
@@ -414,71 +531,174 @@ mod tests {
         // 供应商预设 = 思考参数方言的选择器，URL 域名不抢权重。
         // 实测场景：stepfun 预设 + dashscope URL（换预设不动 base_url）原被判成
         // qwen 形态 → 档位消失；现在预设说了算 → openai 形态（低/中/高）
-        let c = resolve(Some("stepfun"), Some("https://dashscope.aliyuncs.com/compatible-mode/v1"), "deepseek-v4.1-flash-1017", None);
-        assert_eq!(c.thinking_format, ThinkingFormat::Openai, "stepfun 预设不因 aliyuncs 域名判成 qwen");
+        let c = resolve(
+            Some("stepfun"),
+            Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            "deepseek-v4.1-flash-1017",
+            None,
+        );
+        assert_eq!(
+            c.thinking_format,
+            ThinkingFormat::Openai,
+            "stepfun 预设不因 aliyuncs 域名判成 qwen"
+        );
         // 同理：通用预设挂厂商域名，也按预设走 openai 形态
-        let c = resolve(Some("openai_compat"), Some("https://open.bigmodel.cn/api/paas/v4"), "glm-4.6", None);
-        assert_eq!(c.thinking_format, ThinkingFormat::Openai, "openai_compat 预设不因 bigmodel 域名判成 zai");
-        let c = resolve(Some("openai_compat"), Some("https://dashscope.aliyuncs.com/compatible-mode/v1"), "qwen-plus", None);
-        assert_eq!(c.thinking_format, ThinkingFormat::Openai, "openai_compat 预设不因 aliyuncs 域名判成 qwen");
-        let c = resolve(Some("openai_compat"), Some("https://api.deepseek.com"), "deepseek-chat", None);
-        assert_eq!(c.thinking_format, ThinkingFormat::Openai, "openai_compat 预设不因 deepseek 域名判成 deepseek");
+        let c = resolve(
+            Some("openai_compat"),
+            Some("https://open.bigmodel.cn/api/paas/v4"),
+            "glm-4.6",
+            None,
+        );
+        assert_eq!(
+            c.thinking_format,
+            ThinkingFormat::Openai,
+            "openai_compat 预设不因 bigmodel 域名判成 zai"
+        );
+        let c = resolve(
+            Some("openai_compat"),
+            Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            "qwen-plus",
+            None,
+        );
+        assert_eq!(
+            c.thinking_format,
+            ThinkingFormat::Openai,
+            "openai_compat 预设不因 aliyuncs 域名判成 qwen"
+        );
+        let c = resolve(
+            Some("openai_compat"),
+            Some("https://api.deepseek.com"),
+            "deepseek-chat",
+            None,
+        );
+        assert_eq!(
+            c.thinking_format,
+            ThinkingFormat::Openai,
+            "openai_compat 预设不因 deepseek 域名判成 deepseek"
+        );
         // 反向不受影响：厂商预设挂任意 URL 仍按预设
-        let c = resolve(Some("zhipu"), Some("https://relay.example.com/v1"), "glm-4.6", None);
+        let c = resolve(
+            Some("zhipu"),
+            Some("https://relay.example.com/v1"),
+            "glm-4.6",
+            None,
+        );
         assert_eq!(c.thinking_format, ThinkingFormat::Zai);
     }
 
     #[test]
     fn anthropic_endpoints_get_messages_protocol() {
         // 预设 id 与官方域都判 Anthropic Messages 协议；OpenAI 形状字段与之正交
-        let c = resolve(Some("anthropic"), Some("https://api.anthropic.com"), "claude-sonnet-4-5", None);
+        let c = resolve(
+            Some("anthropic"),
+            Some("https://api.anthropic.com"),
+            "claude-sonnet-4-5",
+            None,
+        );
         assert_eq!(c.protocol, Protocol::AnthropicMessages);
         assert_eq!(c.max_tokens_field, "max_tokens");
         // 域名判定：自定义渠道指到 anthropic.com 也是 Messages 协议
-        let c = resolve(Some("openai_compat"), Some("https://api.anthropic.com/v1"), "claude-3-5-haiku", None);
+        let c = resolve(
+            Some("openai_compat"),
+            Some("https://api.anthropic.com/v1"),
+            "claude-3-5-haiku",
+            None,
+        );
         assert_eq!(c.protocol, Protocol::AnthropicMessages);
         // 中转域名不带 anthropic 标识 → OpenAI 协议（要 Messages 就选 anthropic 预设）
-        let c = resolve(Some("openai_compat"), Some("https://relay.example.com/v1"), "claude-sonnet-4-5", None);
+        let c = resolve(
+            Some("openai_compat"),
+            Some("https://relay.example.com/v1"),
+            "claude-sonnet-4-5",
+            None,
+        );
         assert_eq!(c.protocol, Protocol::OpenAiCompletions);
         // 国产官方域不受影响
-        let c = resolve(Some("zhipu"), Some("https://open.bigmodel.cn/api/paas/v4"), "glm-4.6", None);
+        let c = resolve(
+            Some("zhipu"),
+            Some("https://open.bigmodel.cn/api/paas/v4"),
+            "glm-4.6",
+            None,
+        );
         assert_eq!(c.protocol, Protocol::OpenAiCompletions);
     }
 
     #[test]
     fn cache_capabilities_only_on_official_endpoints() {
         // prompt_cache_key 与长保留都只对官方端点开——中转/国产端点发这些字段=400
-        let c = resolve(Some("openai"), Some("https://api.openai.com/v1"), "gpt-5", None);
-        assert!(c.supports_prompt_cache_key, "官方 OpenAI 认 prompt_cache_key");
+        let c = resolve(
+            Some("openai"),
+            Some("https://api.openai.com/v1"),
+            "gpt-5",
+            None,
+        );
+        assert!(
+            c.supports_prompt_cache_key,
+            "官方 OpenAI 认 prompt_cache_key"
+        );
         assert!(c.supports_long_cache_retention, "官方 OpenAI 认 24h 保留");
         // Anthropic 协议：断点/TTL 是协议原生，长保留也开
-        let c = resolve(Some("anthropic"), Some("https://api.anthropic.com"), "claude-sonnet-4-5", None);
-        assert!(!c.supports_prompt_cache_key, "Anthropic 协议没有 prompt_cache_key 这个字段");
+        let c = resolve(
+            Some("anthropic"),
+            Some("https://api.anthropic.com"),
+            "claude-sonnet-4-5",
+            None,
+        );
+        assert!(
+            !c.supports_prompt_cache_key,
+            "Anthropic 协议没有 prompt_cache_key 这个字段"
+        );
         assert!(c.supports_long_cache_retention, "Anthropic 官方认 ttl 1h");
         // 中转与国产官方：两个都不开（命中率靠前缀稳定 + 渠道自动缓存）
-        for (pid, url) in [("custom", "https://relay.example.com/v1"), ("zhipu", "https://open.bigmodel.cn/api/paas/v4"), ("deepseek", "https://api.deepseek.com")] {
+        for (pid, url) in [
+            ("custom", "https://relay.example.com/v1"),
+            ("zhipu", "https://open.bigmodel.cn/api/paas/v4"),
+            ("deepseek", "https://api.deepseek.com"),
+        ] {
             let c = resolve(Some(pid), Some(url), "m", None);
             assert!(!c.supports_prompt_cache_key, "{url} 不发 prompt_cache_key");
             assert!(!c.supports_long_cache_retention, "{url} 不发长保留");
         }
         // 本地推理服务：缓存是它自己的事，我们一个字段都不加
-        let c = resolve(Some("ollama"), Some("http://127.0.0.1:11434/v1"), "qwen3:8b", None);
+        let c = resolve(
+            Some("ollama"),
+            Some("http://127.0.0.1:11434/v1"),
+            "qwen3:8b",
+            None,
+        );
         assert!(!c.supports_prompt_cache_key && !c.supports_long_cache_retention);
         // 显式 thinking_format 覆盖不影响缓存两件套
-        let c = resolve(Some("openai"), Some("https://api.openai.com/v1"), "gpt-5", Some(ThinkingFormat::None));
+        let c = resolve(
+            Some("openai"),
+            Some("https://api.openai.com/v1"),
+            "gpt-5",
+            Some(ThinkingFormat::None),
+        );
         assert!(c.supports_prompt_cache_key && c.supports_long_cache_retention);
     }
 
     #[test]
     fn cache_retention_word_list() {
         assert_eq!(CacheRetention::parse("short"), CacheRetention::Short);
-        assert_eq!(CacheRetention::parse("SHORT"), CacheRetention::Short, "大小写不敏感");
+        assert_eq!(
+            CacheRetention::parse("SHORT"),
+            CacheRetention::Short,
+            "大小写不敏感"
+        );
         assert_eq!(CacheRetention::parse("long"), CacheRetention::Long);
         assert_eq!(CacheRetention::parse("none"), CacheRetention::None);
         assert_eq!(CacheRetention::parse("off"), CacheRetention::None);
         assert_eq!(CacheRetention::parse("关"), CacheRetention::None);
-        assert_eq!(CacheRetention::parse(""), CacheRetention::Short, "空值按默认档");
-        assert_eq!(CacheRetention::parse("胡说"), CacheRetention::Short, "无法识别按默认档");
+        assert_eq!(
+            CacheRetention::parse(""),
+            CacheRetention::Short,
+            "空值按默认档"
+        );
+        assert_eq!(
+            CacheRetention::parse("胡说"),
+            CacheRetention::Short,
+            "无法识别按默认档"
+        );
         assert_eq!(CacheRetention::default(), CacheRetention::Short);
     }
 }

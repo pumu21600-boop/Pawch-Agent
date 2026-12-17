@@ -93,8 +93,17 @@ pub(crate) fn safe_rel_path(p: &str) -> bool {
 /// 按路径段匹配，出现在任何层级都算噪声；段名单取惯例 .gitignore 口径里
 /// 「装出来/编出来」的那类，不收 dist/build/target 这类可能是真产物的名字。
 const NOISE_SEGMENTS: &[&str] = &[
-    ".venv", "venv", "site-packages", "node_modules", "__pycache__", ".git", ".tox",
-    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle",
+    ".venv",
+    "venv",
+    "site-packages",
+    "node_modules",
+    "__pycache__",
+    ".git",
+    ".tox",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".gradle",
 ];
 
 /// 依赖/缓存路径判定：命中噪声目录段（任何层级）或编译缓存文件后缀。
@@ -131,10 +140,13 @@ pub fn paths_from_changed(files: &[ChangedFile], ws: &Path, since: SystemTime) -
         }
         let raw = f.path.replace('\\', "/");
         let raw = raw.trim_start_matches("./").to_string();
-        if !safe_rel_path(&raw) || raw.to_lowercase().starts_with(".agent/") || is_noise_path(&raw) {
+        if !safe_rel_path(&raw) || raw.to_lowercase().starts_with(".agent/") || is_noise_path(&raw)
+        {
             continue;
         }
-        let Ok(meta) = std::fs::metadata(ws.join(&raw)) else { continue };
+        let Ok(meta) = std::fs::metadata(ws.join(&raw)) else {
+            continue;
+        };
         if !meta.is_file() {
             continue;
         }
@@ -163,17 +175,33 @@ pub fn read_in(logs_root: &Path, session: &str) -> Option<Ledger> {
 
 /// 把本轮改动并入会话账本。即使本轮零改动也会落一个空账本 —— 前端据此区分
 /// 「已开始记账、本轮确实没产物」与「旧会话没有归属记录」，不再拿全局 diff 充数。
-pub fn record_in(logs_root: &Path, session: &str, ws: &Path, paths: Vec<String>) -> anyhow::Result<()> {
+pub fn record_in(
+    logs_root: &Path,
+    session: &str,
+    ws: &Path,
+    paths: Vec<String>,
+) -> anyhow::Result<()> {
     merge(logs_root, session, ws, paths, false)
 }
 
 /// 旧会话回溯：把从检查点链算出来的历史路径并进账本，并打上 backfilled 标记。
 /// 幂等：已经回溯过就直接返回，后续任务只做增量记账。
-pub fn record_backfill_in(logs_root: &Path, session: &str, ws: &Path, paths: Vec<String>) -> anyhow::Result<()> {
+pub fn record_backfill_in(
+    logs_root: &Path,
+    session: &str,
+    ws: &Path,
+    paths: Vec<String>,
+) -> anyhow::Result<()> {
     merge(logs_root, session, ws, paths, true)
 }
 
-fn merge(logs_root: &Path, session: &str, ws: &Path, paths: Vec<String>, backfilled: bool) -> anyhow::Result<()> {
+fn merge(
+    logs_root: &Path,
+    session: &str,
+    ws: &Path,
+    paths: Vec<String>,
+    backfilled: bool,
+) -> anyhow::Result<()> {
     let Some(path) = ledger_path(logs_root, session) else {
         anyhow::bail!("非法 session id");
     };
@@ -265,7 +293,11 @@ pub fn existing_paths(ledger: &Ledger, ws: &Path) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for p in &ledger.paths {
         let p = p.replace('\\', "/");
-        if safe_rel_path(&p) && !is_noise_path(&p) && ws.join(&p).is_file() && !out.iter().any(|x| x == &p) {
+        if safe_rel_path(&p)
+            && !is_noise_path(&p)
+            && ws.join(&p).is_file()
+            && !out.iter().any(|x| x == &p)
+        {
             out.push(p);
         }
     }
@@ -288,7 +320,6 @@ pub fn record(session: &str, ws: &Path, paths: Vec<String>) -> anyhow::Result<()
 pub fn record_backfill(session: &str, ws: &Path, paths: Vec<String>) -> anyhow::Result<()> {
     record_backfill_in(&runtime_logs_root(), session, ws, paths)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -314,7 +345,13 @@ mod tests {
         std::fs::write(ws.join("a.txt"), "a").unwrap();
         std::fs::write(ws.join("b.txt"), "b").unwrap();
 
-        record_in(&root, "sess-1", &ws, vec!["a.txt".into(), "a.txt".into(), "b.txt".into()]).unwrap();
+        record_in(
+            &root,
+            "sess-1",
+            &ws,
+            vec!["a.txt".into(), "a.txt".into(), "b.txt".into()],
+        )
+        .unwrap();
         let l = read_in(&root, "sess-1").expect("账本应存在");
         assert_eq!(l.paths, vec!["a.txt".to_string(), "b.txt".to_string()]);
         assert!(same_workspace(&l.workspace, &ws));
@@ -337,7 +374,11 @@ mod tests {
         record_in(&root, "sess-2", &ws1, vec!["old.txt".into()]).unwrap();
         record_in(&root, "sess-2", &ws2, vec!["new.txt".into()]).unwrap();
         let l = read_in(&root, "sess-2").unwrap();
-        assert_eq!(l.paths, vec!["new.txt".to_string()], "切工作区后旧路径不能跟着走");
+        assert_eq!(
+            l.paths,
+            vec!["new.txt".to_string()],
+            "切工作区后旧路径不能跟着走"
+        );
         assert!(same_workspace(&l.workspace, &ws2));
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&ws1);
@@ -366,7 +407,11 @@ mod tests {
         std::fs::write(ws.join(".agent").join("tmp.js"), "x").unwrap();
         // 依赖噪声：venv 深处的第三方文件（2026-11-14 实锤的洪水形态）
         std::fs::create_dir_all(ws.join(".venv/Lib/site-packages/PIL/__pycache__")).unwrap();
-        std::fs::write(ws.join(".venv/Lib/site-packages/PIL/__pycache__/Image.cpython-313.pyc"), "x").unwrap();
+        std::fs::write(
+            ws.join(".venv/Lib/site-packages/PIL/__pycache__/Image.cpython-313.pyc"),
+            "x",
+        )
+        .unwrap();
         let mk = |path: &str, status: char| ChangedFile {
             path: path.to_string(),
             status,
@@ -380,11 +425,17 @@ mod tests {
             mk("gone.txt", 'D'),
             mk(".agent/tmp.js", 'M'),
             mk("../escape.txt", 'M'),
-            mk(".venv/Lib/site-packages/PIL/__pycache__/Image.cpython-313.pyc", 'A'),
+            mk(
+                ".venv/Lib/site-packages/PIL/__pycache__/Image.cpython-313.pyc",
+                'A',
+            ),
         ];
         // 任务窗口取在过去一小时：fresh.txt 的 mtime 在窗内
         let since = SystemTime::now() - Duration::from_secs(3600);
-        assert_eq!(paths_from_changed(&files, &ws, since), vec!["fresh.txt".to_string()]);
+        assert_eq!(
+            paths_from_changed(&files, &ws, since),
+            vec!["fresh.txt".to_string()]
+        );
         // 任务窗口取在将来：什么都不算本轮产物（模拟基线里混进了旧改动）
         let future = SystemTime::now() + Duration::from_secs(3600);
         assert!(paths_from_changed(&files, &ws, future).is_empty());
@@ -399,7 +450,9 @@ mod tests {
         assert!(is_noise_path("pkg/deepseek-1.2.dist-info/METADATA"));
         assert!(is_noise_path("libs/thing.egg-info/PKG-INFO"));
         // 工具链安装目录（2026-11-21）：SDK/JDK 落进工作区时不能进账本
-        assert!(is_noise_path("tools/sdk/platforms/android-34/data/res/x.png"));
+        assert!(is_noise_path(
+            "tools/sdk/platforms/android-34/data/res/x.png"
+        ));
         assert!(is_noise_path("tools/jdk-17.0.21/bin/java.exe"));
         assert!(is_noise_path("cmdline-tools/latest/bin/sdkmanager.bat"));
         assert!(!is_noise_path("运营方案.md"));
@@ -411,17 +464,36 @@ mod tests {
         std::fs::create_dir_all(ws.join(".venv/Lib/site-packages/PIL")).unwrap();
         std::fs::write(ws.join(".venv/Lib/site-packages/PIL/Image.py"), "x").unwrap();
         // 模拟老账本里已躺着的垃圾（直接 record 不经过 capture 过滤）
-        record_in(&root, "sess-noise", &ws, vec![".venv/Lib/site-packages/PIL/Image.py".into()]).unwrap();
+        record_in(
+            &root,
+            "sess-noise",
+            &ws,
+            vec![".venv/Lib/site-packages/PIL/Image.py".into()],
+        )
+        .unwrap();
         // 下一次记账把存量噪声一并清掉，且新增噪声进不来
-        record_in(&root, "sess-noise", &ws, vec!["real.txt".into(), "node_modules/x.js".into()]).unwrap();
+        record_in(
+            &root,
+            "sess-noise",
+            &ws,
+            vec!["real.txt".into(), "node_modules/x.js".into()],
+        )
+        .unwrap();
         let l = read_in(&root, "sess-noise").unwrap();
-        assert_eq!(l.paths, vec!["real.txt".to_string()], "存量与新增噪声都该被清掉");
+        assert_eq!(
+            l.paths,
+            vec!["real.txt".to_string()],
+            "存量与新增噪声都该被清掉"
+        );
 
         // 读取侧过滤：老账本没来得及 merge 自愈也显示干净
         let l2 = Ledger {
             session: "s".into(),
             workspace: ws.display().to_string(),
-            paths: vec!["real.txt".into(), ".venv/Lib/site-packages/PIL/Image.py".into()],
+            paths: vec![
+                "real.txt".into(),
+                ".venv/Lib/site-packages/PIL/Image.py".into(),
+            ],
             backfilled: true,
             updated_ms: 0,
         };

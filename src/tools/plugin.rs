@@ -8,7 +8,7 @@
 //! 2026-10-08：准入审核（静态审查）与 pin 验签已移除——生态起来后再重建。
 //! 安装路径回到「写文件 → 转正落位 → 即时生效」，没有前置门。
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::plugin::draft;
 
@@ -52,7 +52,9 @@ async fn install(v: &Value) -> Result<String, String> {
     draft::submit(name, &manifest, &files)?;
     let written = draft::promote(name)?;
     // 落位即加载：推事件让前端重拉插件清单（与 toggle 端点同一条总线）
-    crate::server::ui_events::emit(json!({ "kind": "settings_changed", "keys": ["disabled_plugins"] }));
+    crate::server::ui_events::emit(
+        json!({ "kind": "settings_changed", "keys": ["disabled_plugins"] }),
+    );
     Ok(json!({ "installed": true, "name": name, "written": written }).to_string())
 }
 
@@ -66,6 +68,8 @@ async fn remove_one(v: &Value) -> Result<String, String> {
     let dir = crate::plugin::ui::remove(name).map_err(|(_, msg)| msg)?;
     // 目录没了 → 工具注册表重扫（它可能同时是个工具插件）；事件内核里已落
     crate::plugin::wasm::rescan();
-    crate::server::ui_events::emit(json!({ "kind": "settings_changed", "keys": ["disabled_plugins"] }));
+    crate::server::ui_events::emit(
+        json!({ "kind": "settings_changed", "keys": ["disabled_plugins"] }),
+    );
     Ok(json!({ "removed": name, "dir": dir }).to_string())
 }

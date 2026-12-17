@@ -32,7 +32,11 @@ fn read_container(path: &Path) -> anyhow::Result<Vec<u8>> {
 fn read_container_capped(path: &Path, max: u64) -> anyhow::Result<Vec<u8>> {
     let meta = std::fs::metadata(path)?;
     if meta.len() > max {
-        anyhow::bail!("文件过大（{} 字节，上限 {}MB）", meta.len(), max / (1024 * 1024));
+        anyhow::bail!(
+            "文件过大（{} 字节，上限 {}MB）",
+            meta.len(),
+            max / (1024 * 1024)
+        );
     }
     Ok(std::fs::read(path)?)
 }
@@ -63,7 +67,10 @@ pub fn pptx_slides_json(path: &Path) -> anyhow::Result<String> {
     let mut names = zip_list(&bytes)?
         .into_iter()
         .filter(|n| {
-            n.starts_with("ppt/slides/slide") && n.ends_with(".xml") && !n.contains("Layout") && !n.contains("Master")
+            n.starts_with("ppt/slides/slide")
+                && n.ends_with(".xml")
+                && !n.contains("Layout")
+                && !n.contains("Master")
         })
         .collect::<Vec<_>>();
     names.sort_by_key(|n| {
@@ -111,7 +118,9 @@ fn pptx_slides(bytes: &[u8]) -> anyhow::Result<String> {
     let names = zip_list(bytes)?
         .into_iter()
         .filter(|n| {
-            n.starts_with("ppt/slides/slide") && n.ends_with(".xml") && !n.contains("Layout")
+            n.starts_with("ppt/slides/slide")
+                && n.ends_with(".xml")
+                && !n.contains("Layout")
                 && !n.contains("Master")
         })
         .collect::<Vec<_>>();
@@ -128,7 +137,9 @@ fn pptx_slides(bytes: &[u8]) -> anyhow::Result<String> {
     let mut out = String::new();
     let mut budget = MAX_TOTAL_UNZIP;
     for (i, name) in sorted.iter().enumerate() {
-        let Some(data) = zip_read(bytes, name, &mut budget)? else { continue };
+        let Some(data) = zip_read(bytes, name, &mut budget)? else {
+            continue;
+        };
         let idx = name
             .trim_start_matches("ppt/slides/slide")
             .trim_end_matches(".xml")
@@ -173,7 +184,9 @@ fn zip_entries(bytes: &[u8]) -> anyhow::Result<Vec<(String, u16, usize, usize)>>
         }
         i -= 1;
     }
-    let Some(eocd) = eocd else { anyhow::bail!("不是 zip 容器（找不到中央目录尾）") };
+    let Some(eocd) = eocd else {
+        anyhow::bail!("不是 zip 容器（找不到中央目录尾）")
+    };
     let count = u16le(bytes, eocd + 10) as usize;
     let mut off = u32le(bytes, eocd + 16) as usize;
     let mut out = Vec::with_capacity(count);
@@ -195,7 +208,8 @@ fn zip_entries(bytes: &[u8]) -> anyhow::Result<Vec<(String, u16, usize, usize)>>
         let name = String::from_utf8_lossy(&bytes[off + 46..off + 46 + nlen]).into_owned();
         // 本地文件头的名字/扩展字段长度可能与中央目录不同，按本地头自己的字段算
         if lfh + 30 <= bytes.len() && u32le(bytes, lfh) == 0x0403_4b50 {
-            let data_at = lfh + 30 + u16le(bytes, lfh + 26) as usize + u16le(bytes, lfh + 28) as usize;
+            let data_at =
+                lfh + 30 + u16le(bytes, lfh + 26) as usize + u16le(bytes, lfh + 28) as usize;
             out.push((name, method, data_at, csize));
         }
         off += 46 + nlen + elen + clen;
@@ -204,7 +218,10 @@ fn zip_entries(bytes: &[u8]) -> anyhow::Result<Vec<(String, u16, usize, usize)>>
 }
 
 fn zip_list(bytes: &[u8]) -> anyhow::Result<Vec<String>> {
-    Ok(zip_entries(bytes)?.into_iter().map(|(n, _, _, _)| n).collect())
+    Ok(zip_entries(bytes)?
+        .into_iter()
+        .map(|(n, _, _, _)| n)
+        .collect())
 }
 
 /// 按名字取一个条目并解压（method 0 原样 / 8 deflate；其余不支持）。
@@ -238,9 +255,7 @@ fn zip_read(bytes: &[u8], want: &str, budget: &mut u64) -> anyhow::Result<Option
         };
         let n = data.len() as u64;
         if n > *budget {
-            anyhow::bail!(
-                "整份文档解压总量超过 64MB 上限（疑似压缩比炸弹）: {name}"
-            );
+            anyhow::bail!("整份文档解压总量超过 64MB 上限（疑似压缩比炸弹）: {name}");
         }
         *budget -= n;
         return Ok(Some(data));
@@ -280,7 +295,11 @@ fn xml_to_text(xml: &[u8]) -> String {
         let Some(gt) = after.find('>') else { break };
         let tag = &after[1..gt];
         let t = tag.trim();
-        if t.starts_with("/w:p") || t.starts_with("/a:p") || t.starts_with("/text:p") || t.starts_with("/text:h") {
+        if t.starts_with("/w:p")
+            || t.starts_with("/a:p")
+            || t.starts_with("/text:p")
+            || t.starts_with("/text:h")
+        {
             out.push('\n');
         } else if t.starts_with("w:tab") || t.starts_with("a:tab") {
             out.push('\t');
@@ -321,7 +340,9 @@ fn decode_entities(s: &str) -> String {
                 "quot" => Some('"'),
                 "apos" => Some('\''),
                 _ if ent.starts_with("#x") || ent.starts_with("#X") => {
-                    u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)
+                    u32::from_str_radix(&ent[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
                 }
                 _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
                 _ => None,
@@ -414,14 +435,20 @@ mod tests {
         let zip = make_zip(&[("word/document.xml", xml.as_bytes())]);
         let text = extract_text_for("dx", &zip, "docx");
         assert!(text.contains("Hello & <hi>"), "实体解码: {text}");
-        assert!(text.contains("Hello & <hi>\n世界\n下一行"), "段落换行: {text}");
+        assert!(
+            text.contains("Hello & <hi>\n世界\n下一行"),
+            "段落换行: {text}"
+        );
     }
 
     #[test]
     fn pptx_slides_numbered_in_order() {
         let xml1 = r#"<p:sld><p:txBody><a:p><a:t>第一页</a:t></a:p></p:txBody></p:sld>"#;
         let xml2 = r#"<p:sld><p:txBody><a:p><a:t>第二页</a:t></a:p></p:txBody></p:sld>"#;
-        let zip = make_zip(&[("ppt/slides/slide2.xml", xml2.as_bytes()), ("ppt/slides/slide1.xml", xml1.as_bytes())]);
+        let zip = make_zip(&[
+            ("ppt/slides/slide2.xml", xml2.as_bytes()),
+            ("ppt/slides/slide1.xml", xml1.as_bytes()),
+        ]);
         let text = extract_text_for("pp", &zip, "pptx");
         assert!(text.contains("幻灯片 1 ——\n第一页"), "顺序按数字: {text}");
         assert!(text.find("第一页").unwrap() < text.find("第二页").unwrap());
@@ -431,8 +458,10 @@ mod tests {
     fn deflate_entry_is_inflated() {
         // 用 flate2 压一段再塞进 zip，验证 method 8 路径
         use std::io::Write as _;
-        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-        enc.write_all("<w:p><w:t>压缩过的正文</w:t></w:p>".as_bytes()).unwrap();
+        let mut enc =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all("<w:p><w:t>压缩过的正文</w:t></w:p>".as_bytes())
+            .unwrap();
         let data = enc.finish().unwrap();
         let zip = make_zip_m(8, &[("word/document.xml", &data)]);
         let text = extract_text_for("df", &zip, "docx");
@@ -444,7 +473,11 @@ mod tests {
         let long = format!("<w:p><w:t>{}</w:t></w:p>", "字".repeat(HEAD + TAIL + 5_000));
         let zip = make_zip(&[("word/document.xml", long.as_bytes())]);
         let text = extract_text_for("big", &zip, "docx");
-        assert!(text.contains("……[中间省略"), "超长文本应头尾压缩: {}", text.len());
+        assert!(
+            text.contains("……[中间省略"),
+            "超长文本应头尾压缩: {}",
+            text.len()
+        );
     }
 
     /// 测试直用字节容器（extract() 收文件路径）。tag 隔离并行测试的临时目录
@@ -459,7 +492,6 @@ mod tests {
         out
     }
 
-
     /// 2026-10-08 修：中央目录条目声明巨大 nlen 时，名字切片直接切出界 panic
     /// （预览端点 500）。畸形 zip 必须返回 Err。
     #[test]
@@ -472,7 +504,11 @@ mod tests {
             .expect("应有中央目录签名");
         zip[cd + 28..cd + 30].copy_from_slice(&65535u16.to_le_bytes());
         let r = zip_entries(&zip);
-        assert!(r.is_err(), "巨大 nlen 必须报错而非 panic: {:?}", r.as_ref().map(|v| v.len()));
+        assert!(
+            r.is_err(),
+            "巨大 nlen 必须报错而非 panic: {:?}",
+            r.as_ref().map(|v| v.len())
+        );
     }
 
     /// 2026-10-08 修：read_to_end 无输出上限，压缩比炸弹把进程撑爆。
@@ -484,7 +520,11 @@ mod tests {
         let zeros = vec![0u8; 33 * 1024 * 1024];
         enc.write_all(&zeros).unwrap();
         let packed = enc.finish().unwrap();
-        assert!(packed.len() < 1024 * 1024, "零串应压得很小: {}", packed.len());
+        assert!(
+            packed.len() < 1024 * 1024,
+            "零串应压得很小: {}",
+            packed.len()
+        );
         let zip = make_zip_m(8, &[("word/document.xml", &packed)]);
         let mut budget = MAX_TOTAL_UNZIP;
         let r = zip_read(&zip, "word/document.xml", &mut budget);
@@ -516,11 +556,17 @@ mod tests {
         let a = zip_read(&zip, "a.xml", &mut budget).unwrap().unwrap();
         assert_eq!(a.len(), 600);
         assert_eq!(budget, 400);
-        let e = zip_read(&zip, "b.xml", &mut budget).unwrap_err().to_string();
+        let e = zip_read(&zip, "b.xml", &mut budget)
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("总量"), "应提到总量上限: {e}");
         assert_eq!(budget, 400, "被拒的条目不能扣额度");
         // 不存在的条目不算空读，也不扣额度
-        assert!(zip_read(&zip, "missing.xml", &mut budget).unwrap().is_none());
+        assert!(
+            zip_read(&zip, "missing.xml", &mut budget)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(budget, 400);
     }
 
@@ -534,6 +580,4 @@ mod tests {
         assert!(!t.contains("注释"), "注释内容不应泄漏: {t:?}");
         assert!(t.contains("尾"), "注释后的正文应保留: {t:?}");
     }
-
 }
-

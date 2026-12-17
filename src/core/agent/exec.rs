@@ -118,7 +118,11 @@ pub(crate) fn tool_args_guard(name: &str, args: &str) -> Option<String> {
 ///
 /// select! 丢掉工具 future 即返回；被丢的底层操作（沙箱子进程、CDP 连接等）
 /// 按自身超时自终，不会复活本轮。
-pub(crate) async fn exec_with_cancel<E>(cancel: &CancelFlag, interrupt: &CancelFlag, exec: E) -> Result<String, String>
+pub(crate) async fn exec_with_cancel<E>(
+    cancel: &CancelFlag,
+    interrupt: &CancelFlag,
+    exec: E,
+) -> Result<String, String>
 where
     E: Future<Output = Result<String, String>>,
 {
@@ -133,7 +137,10 @@ where
 
 /// 工具参数压成一行短 reason（写文件等大参数只留头部）。
 pub(crate) fn short_args(args: &str, max_chars: usize) -> String {
-    let flat: String = args.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let flat: String = args
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     flat.chars().take(max_chars).collect()
 }
 

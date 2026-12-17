@@ -9,10 +9,13 @@
 //! chat 转 SSE 给前端，无头汇进收集器给调用方。审批判定同样复用 ChatGate（同一把尺子），
 //! 只有 ask() 按无人值守策略自动决定（默认拒绝，显式 approve 才放行）。
 
-use super::*;
-use super::chat::{CancelRun, assemble_turn_channels, first_turn_brief, inject_brief_into_first_user, normalize_mode, turn_system_prompt};
+use super::chat::{
+    CancelRun, assemble_turn_channels, first_turn_brief, inject_brief_into_first_user,
+    normalize_mode, turn_system_prompt,
+};
 use super::gate::ChatGate;
 use super::subagent;
+use super::*;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// 无头轮最后一次 ContextUsage 槽：(projected, window, system_tokens, tools_schema_tokens)
@@ -141,7 +144,11 @@ impl agent::ApprovalGate for HeadlessGate {
         Vec::new()
     }
     /// 无人值守：没有 UI 来回答审批。按 on_approval 策略决定并留审计。
-    fn ask(&self, tool: &str, _args: &str) -> Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+    fn ask(
+        &self,
+        tool: &str,
+        _args: &str,
+    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
         let approved = self.auto_approve;
         observability::event(
             EventType::State,
@@ -227,13 +234,20 @@ pub(crate) async fn run_headless_inner(
         }
     };
     // 配置已失效时请求级模型名也可能属于旧配置，一并忽略（用激活配置的默认模型）
-    let eff_model = if cfg_missing.is_some() { "" } else { &req.model };
+    let eff_model = if cfg_missing.is_some() {
+        ""
+    } else {
+        &req.model
+    };
     let cfg = (*state.agent_cfg).clone();
     let sandbox_cfg = (*state.sandbox_cfg).clone();
     // 上下文预算：当前模型设了上下文长度就用它（覆盖全局 [context].budget_tokens）
     let ctx_cfg = {
         let mut c = (*state.context_cfg).clone();
-        if let Some(cl) = active_cfg.params_for(&active_cfg.effective_model()).context_length {
+        if let Some(cl) = active_cfg
+            .params_for(&active_cfg.effective_model())
+            .context_length
+        {
             c.budget_tokens = cl;
         }
         // 任务级显式覆盖最优先（定时任务高级选项填的）
@@ -259,7 +273,11 @@ pub(crate) async fn run_headless_inner(
     let auto_approve = req.on_approval.trim().eq_ignore_ascii_case("approve");
     let purpose = {
         let p = req.purpose.trim().to_string();
-        if p.is_empty() { "headless".to_string() } else { p }
+        if p.is_empty() {
+            "headless".to_string()
+        } else {
+            p
+        }
     };
     let timeout_secs = req.timeout_secs.min(86_400);
     observability::event(
@@ -298,7 +316,14 @@ pub(crate) async fn run_headless_inner(
         .get(&session_id)
         .and_then(|f| f.compact.clone())
         .map(|r| crate::compact::CompactView::from_record(&r));
-    let ch = assemble_turn_channels(&state, &s, &active_cfg, eff_model, &req.base_url, &req.api_key);
+    let ch = assemble_turn_channels(
+        &state,
+        &s,
+        &active_cfg,
+        eff_model,
+        &req.base_url,
+        &req.api_key,
+    );
     let system_prompt = turn_system_prompt(&state, &ch.primary, &pinned_ws).await;
     // 首轮「项目现状」brief：首次算出后随会话落盘持久化；后续唤醒从存储重放同一段
     //（与 /api/chat 同一路径，见 turn.rs 的 inject_brief_into_first_user 纪律注释）
@@ -395,269 +420,364 @@ pub(crate) async fn run_headless_inner(
     let handle = tokio::spawn(crate::tools::with_workspace(
         pinned_ws.clone(),
         crate::tools::with_session(sid.clone(), async move {
-        let cancel = run_flag.clone();
-        let _run = CancelRun::from_flag(cancel_registry.clone(), &sid, run_flag);
-        // 本轮最后一次 ContextUsage（pre/window/system/tools_schema）——收尾压缩
-        // 与前台同一把尺子，不能用别处估出来的数
-        let last_ctx: LastCtxSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let mut status = "done".to_string();
-        let mut error: Option<String> = None;
-        let mut followups = 0u32;
-        loop {
-            // 跨轮沿用锚点：上一轮结束时的 (基线占用, 配对估价)，与 /api/chat 同源
-            let prior_anchor =
-                col_task.usage.lock().unwrap_or_else(|e| e.into_inner()).anchor();
-            let outcome = agent::run_task(
-                &gateway,
-                &agent::LoopChannels {
-                    primary: ch.primary.clone(),
-                    fallbacks: ch.fallbacks.clone(),
-                    downgrade: ch.downgrade.clone(),
-                    // 视觉转写渠道（主模型没勾图片解析时，给截图当眼睛）
-                    vision: ch.vision.clone(),
-                    budget_hit: budget_fired.clone(),
-                    // 主任务挂派发器；子代理轮不挂（禁嵌套）
-                    subagents: subagents.clone(),
-                    prior_anchor,
-                },
-                &system_prompt,
-                &history,
-                &cancel,
-                &cfg,
-                &sandbox_cfg,
-                crate::sandbox::SANDBOX_CPU_PERCENT, // 固定值（2026-10-06 撤可调项）
-                &ctx_cfg,
-                &rec_cfg,
-                &mem,
-                compact_view.clone(),
-                plan_mode,
-                &gate,
-                pinned_ws.clone(),
-                |ev| match ev {
-                    agent::AgentEvent::Content(c) => {
-                        if is_child {
-                            crate::server::ui_events::emit(json!({
-                                "kind": "subagent.stream.content",
-                                "child": sid,
-                                "text": c,
-                            }));
-                        }
-                        col_task.answer.lock().unwrap_or_else(|e| e.into_inner()).push_str(&c)
-                    }
-                    agent::AgentEvent::Reasoning(r) => {
-                        // 思考=关时不收 reasoning（渠道可能仍自行思考，用户关了就不显示）
-                        if ch.primary.params.thinking.as_deref() != Some("off") {
+            let cancel = run_flag.clone();
+            let _run = CancelRun::from_flag(cancel_registry.clone(), &sid, run_flag);
+            // 本轮最后一次 ContextUsage（pre/window/system/tools_schema）——收尾压缩
+            // 与前台同一把尺子，不能用别处估出来的数
+            let last_ctx: LastCtxSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let mut status = "done".to_string();
+            let mut error: Option<String> = None;
+            let mut followups = 0u32;
+            loop {
+                // 跨轮沿用锚点：上一轮结束时的 (基线占用, 配对估价)，与 /api/chat 同源
+                let prior_anchor = col_task
+                    .usage
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .anchor();
+                let (compact_enabled, compact_percent) = {
+                    let s = state.settings.read().unwrap_or_else(|e| e.into_inner());
+                    (
+                        s.compact_enabled.unwrap_or(true),
+                        s.compact_percent.unwrap_or(85),
+                    )
+                };
+                let outcome = agent::run_task(
+                    &gateway,
+                    &agent::LoopChannels {
+                        primary: ch.primary.clone(),
+                        fallbacks: ch.fallbacks.clone(),
+                        downgrade: ch.downgrade.clone(),
+                        // 视觉转写渠道（主模型没勾图片解析时，给截图当眼睛）
+                        vision: ch.vision.clone(),
+                        budget_hit: budget_fired.clone(),
+                        // 主任务挂派发器；子代理轮不挂（禁嵌套）
+                        subagents: subagents.clone(),
+                        prior_anchor,
+                        summary: ch.summary.clone(),
+                        compact_enabled,
+                        compact_percent,
+                        transcripts_dir: Some(state.session.transcripts_dir()),
+                    },
+                    &system_prompt,
+                    &history,
+                    &cancel,
+                    &cfg,
+                    &sandbox_cfg,
+                    crate::sandbox::SANDBOX_CPU_PERCENT, // 固定值（2026-10-06 撤可调项）
+                    &ctx_cfg,
+                    &rec_cfg,
+                    &mem,
+                    compact_view.clone(),
+                    plan_mode,
+                    &gate,
+                    pinned_ws.clone(),
+                    |ev| match ev {
+                        agent::AgentEvent::Content(c) => {
                             if is_child {
                                 crate::server::ui_events::emit(json!({
-                                    "kind": "subagent.stream.reasoning",
+                                    "kind": "subagent.stream.content",
                                     "child": sid,
-                                    "text": r,
+                                    "text": c,
                                 }));
                             }
-                            col_task.reasoning.lock().unwrap_or_else(|e| e.into_inner()).push_str(&r)
+                            col_task
+                                .answer
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push_str(&c)
                         }
-                    }
-                    agent::AgentEvent::ToolCall { id, name, args } => {
-                        if is_child {
-                            crate::server::ui_events::emit(json!({
-                                "kind": "subagent.stream.tool_call",
-                                "child": sid,
-                                "id": id,
-                                "name": name,
-                                "args": args,
-                            }));
+                        agent::AgentEvent::Reasoning(r) => {
+                            // 思考=关时不收 reasoning（渠道可能仍自行思考，用户关了就不显示）
+                            if ch.primary.params.thinking.as_deref() != Some("off") {
+                                if is_child {
+                                    crate::server::ui_events::emit(json!({
+                                        "kind": "subagent.stream.reasoning",
+                                        "child": sid,
+                                        "text": r,
+                                    }));
+                                }
+                                col_task
+                                    .reasoning
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .push_str(&r)
+                            }
                         }
-                    }
-                    agent::AgentEvent::ToolCallArgs { id, name, args } => {
-                        if is_child {
-                            crate::server::ui_events::emit(json!({
-                                "kind": "subagent.stream.tool_args",
-                                "child": sid,
-                                "id": id,
-                                "name": name,
-                                "args": args,
-                            }));
+                        agent::AgentEvent::ToolCall { id, name, args } => {
+                            if is_child {
+                                crate::server::ui_events::emit(json!({
+                                    "kind": "subagent.stream.tool_call",
+                                    "child": sid,
+                                    "id": id,
+                                    "name": name,
+                                    "args": args,
+                                }));
+                            }
                         }
-                    }
-                    agent::AgentEvent::ToolResult { id, name, ok, preview } => {
-                        if is_child {
-                            crate::server::ui_events::emit(json!({
-                                "kind": "subagent.stream.tool_result",
-                                "child": sid,
-                                "id": id,
-                                "name": name,
-                                "ok": ok,
-                                "preview": preview,
-                            }));
+                        agent::AgentEvent::ToolCallArgs { id, name, args } => {
+                            if is_child {
+                                crate::server::ui_events::emit(json!({
+                                    "kind": "subagent.stream.tool_args",
+                                    "child": sid,
+                                    "id": id,
+                                    "name": name,
+                                    "args": args,
+                                }));
+                            }
                         }
-                        col_task
-                            .tool_calls
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push(json!({ "name": name, "ok": ok, "preview": preview }));
-                    }
-                    agent::AgentEvent::StepReset { content, reasoning } => {
-                        if is_child {
-                            crate::server::ui_events::emit(json!({
-                                "kind": "subagent.stream.step_reset",
-                                "child": sid,
-                                "content": content,
-                                "reasoning": reasoning,
-                            }));
+                        agent::AgentEvent::ToolResult {
+                            id,
+                            name,
+                            ok,
+                            preview,
+                        } => {
+                            if is_child {
+                                crate::server::ui_events::emit(json!({
+                                    "kind": "subagent.stream.tool_result",
+                                    "child": sid,
+                                    "id": id,
+                                    "name": name,
+                                    "ok": ok,
+                                    "preview": preview,
+                                }));
+                            }
+                            col_task
+                                .tool_calls
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(json!({ "name": name, "ok": ok, "preview": preview }));
                         }
-                    }
-                    agent::AgentEvent::ApiUsage { prompt_tokens, cached_tokens } => {
-                        // 钩子 +  预算降级：与 /api/chat 同一套记账
-                        // 子代理花销并进本任务预算（水印增量）
-                        let sub_total = subagent::subagent_tokens(&sid);
-                        let sub_fresh = sub_total.saturating_sub(subagent_seen.swap(sub_total, Ordering::Relaxed));
-                        let total = task_tokens.fetch_add(prompt_tokens + sub_fresh, Ordering::Relaxed)
-                            + prompt_tokens
-                            + sub_fresh;
-                        let budget = crate::hooks::budget_tokens();
-                        if crate::hooks::budget_exceeded(total, budget)
-                            && !budget_fired.swap(true, Ordering::Relaxed)
-                        {
-                            crate::hooks::notify_budget_exceeded(&sid, total, budget);
+                        agent::AgentEvent::StepReset { content, reasoning } => {
+                            if is_child {
+                                crate::server::ui_events::emit(json!({
+                                    "kind": "subagent.stream.step_reset",
+                                    "child": sid,
+                                    "content": content,
+                                    "reasoning": reasoning,
+                                }));
+                            }
                         }
-                        col_task.requests.fetch_add(1, Ordering::Relaxed);
-                        col_task.prompt_tokens.fetch_add(prompt_tokens, Ordering::Relaxed);
-                        col_task.cached_tokens.fetch_add(cached_tokens.unwrap_or(0), Ordering::Relaxed);
-                        // 累计并入用量快照（缓存行）；落盘搭 ContextUsage 的车（见下）
-                        let mut u = col_task.usage.lock().unwrap_or_else(|e| e.into_inner());
-                        u.apply_api(prompt_tokens, cached_tokens);
-                    }
-                    // 上下文占用：与 /api/chat 同一条落盘路径（无头轮也续圆环快照）
-                    agent::AgentEvent::ContextUsage { pressure, projected, window, breakdown } => {
-                        // 收尾压缩的尺子（2026-11-10）：只记录最后一次，与前台同口径
-                        *last_ctx.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some((projected, window, breakdown.system, breakdown.tools_schema));
-                        let snap = {
+                        agent::AgentEvent::ApiUsage {
+                            prompt_tokens,
+                            cached_tokens,
+                        } => {
+                            // 钩子 +  预算降级：与 /api/chat 同一套记账
+                            // 子代理花销并进本任务预算（水印增量）
+                            let sub_total = subagent::subagent_tokens(&sid);
+                            let sub_fresh = sub_total
+                                .saturating_sub(subagent_seen.swap(sub_total, Ordering::Relaxed));
+                            let total = task_tokens
+                                .fetch_add(prompt_tokens + sub_fresh, Ordering::Relaxed)
+                                + prompt_tokens
+                                + sub_fresh;
+                            let budget = crate::hooks::budget_tokens();
+                            if crate::hooks::budget_exceeded(total, budget)
+                                && !budget_fired.swap(true, Ordering::Relaxed)
+                            {
+                                crate::hooks::notify_budget_exceeded(&sid, total, budget);
+                            }
+                            col_task.requests.fetch_add(1, Ordering::Relaxed);
+                            col_task
+                                .prompt_tokens
+                                .fetch_add(prompt_tokens, Ordering::Relaxed);
+                            col_task
+                                .cached_tokens
+                                .fetch_add(cached_tokens.unwrap_or(0), Ordering::Relaxed);
+                            // 累计并入用量快照（缓存行）；落盘搭 ContextUsage 的车（见下）
                             let mut u = col_task.usage.lock().unwrap_or_else(|e| e.into_inner());
-                            u.apply_context(pressure, projected, window, &breakdown);
-                            u.clone()
-                        };
-                        if let Err(e) = session_mgr.update_usage(&sid, snap) {
-                            observability::debug(&format!("无头轮用量快照落盘失败: {e}"));
+                            u.apply_api(prompt_tokens, cached_tokens);
                         }
-                    }
-                    // 会话落盘：与 /api/chat 同一落点（无头轮也续命会话文件）。
-                    // brief 在落盘边界剥掉（与 chat/mod.rs 同一纪律）：落盘内容=界面回显，
-                    // 用户的原话不许被系统注入污染
-                    agent::AgentEvent::Snapshot { messages } => {
-                        let mut messages = messages;
-                        crate::server::chat::strip_brief_from_first_user(&mut messages, &brief);
-                        *col_task.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = messages.clone();
-                        // 会话归属用本轮钉住的工作区（不再依赖被抢改的全局根）；
-                        // brief 一起持久化（后续唤醒重放同一段，保缓存前缀）
-                        if let Err(e) = session_mgr.save_with_workspace_brief(&sid, &messages, None, Some(&pinned_ws), Some(&brief)) {
-                            observability::event(
-                                EventType::Error,
-                                json!({ "message": format!("会话落盘失败: {e}") }),
+                        // 上下文占用：与 /api/chat 同一条落盘路径（无头轮也续圆环快照）
+                        agent::AgentEvent::ContextUsage {
+                            pressure,
+                            projected,
+                            window,
+                            breakdown,
+                        } => {
+                            // 收尾压缩的尺子（2026-11-10）：只记录最后一次，与前台同口径
+                            *last_ctx.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some((projected, window, breakdown.system, breakdown.tools_schema));
+                            let snap = {
+                                let mut u =
+                                    col_task.usage.lock().unwrap_or_else(|e| e.into_inner());
+                                u.apply_context(pressure, projected, window, &breakdown);
+                                u.clone()
+                            };
+                            if let Err(e) = session_mgr.update_usage(&sid, snap) {
+                                observability::debug(&format!("无头轮用量快照落盘失败: {e}"));
+                            }
+                        }
+                        // 会话落盘：与 /api/chat 同一落点（无头轮也续命会话文件）。
+                        // brief 在落盘边界剥掉（与 chat/mod.rs 同一纪律）：落盘内容=界面回显，
+                        // 用户的原话不许被系统注入污染
+                        agent::AgentEvent::Snapshot { messages } => {
+                            let mut messages = messages;
+                            crate::server::chat::strip_brief_from_first_user(&mut messages, &brief);
+                            *col_task
+                                .last_snapshot
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner()) = messages.clone();
+                            // 会话归属用本轮钉住的工作区（不再依赖被抢改的全局根）；
+                            // brief 一起持久化（后续唤醒重放同一段，保缓存前缀）
+                            if let Err(e) = session_mgr.save_with_workspace_brief(
+                                &sid,
+                                &messages,
+                                None,
+                                Some(&pinned_ws),
+                                Some(&brief),
+                            ) {
+                                observability::event(
+                                    EventType::Error,
+                                    json!({ "message": format!("会话落盘失败: {e}") }),
+                                );
+                            } else if is_child && !child_announced.swap(true, Ordering::Relaxed) {
+                                // 子代理子会话第一次落盘 → 侧栏立即刷新，新会话不用手动刷新才出现
+                                crate::server::ui_events::emit(
+                                    json!({ "kind": "sessions_changed" }),
+                                );
+                            }
+                        }
+                        agent::AgentEvent::Notice(n) => {
+                            notices_task
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(n);
+                        }
+                        agent::AgentEvent::CompactStarted { id, pre_k, text } => {
+                            crate::server::ui_events::emit(json!({
+                                "kind": "compact_started",
+                                "session": sid,
+                                "id": id,
+                                "pre_k": pre_k,
+                                "text": text,
+                            }));
+                        }
+                        agent::AgentEvent::CompactDone {
+                            id,
+                            record,
+                            marker,
+                            pre_tokens,
+                            post_tokens,
+                            breakdown,
+                        } => {
+                            crate::server::compact::commit_from_agent(
+                                &state_for_compact,
+                                &sid,
+                                &id,
+                                record,
+                                marker,
+                                pre_tokens,
+                                post_tokens,
+                                &breakdown,
+                                None,
                             );
-                        } else if is_child && !child_announced.swap(true, Ordering::Relaxed) {
-                            // 子代理子会话第一次落盘 → 侧栏立即刷新，新会话不用手动刷新才出现
-                            crate::server::ui_events::emit(json!({ "kind": "sessions_changed" }));
                         }
+                        agent::AgentEvent::CompactFailed { id, text, reason } => {
+                            crate::server::ui_events::emit(json!({
+                                "kind": "compact_failed",
+                                "session": sid,
+                                "id": id,
+                                "text": text,
+                                "reason": reason,
+                            }));
+                        }
+                        _ => {}
+                    },
+                )
+                .await;
+                match outcome {
+                    Ok(agent::LoopOutcome::Done) => {}
+                    Ok(agent::LoopOutcome::Cancelled) => {
+                        status = "cancelled".into();
+                        break;
                     }
-                    agent::AgentEvent::Notice(n) => {
-                        notices_task.lock().unwrap_or_else(|e| e.into_inner()).push(n);
+                    Err(e) => {
+                        observability::event(
+                            EventType::Error,
+                            json!({ "message": format!("无头会话出错: {e}"), "session": sid }),
+                        );
+                        status = "error".into();
+                        error = Some(e.to_string());
+                        break;
                     }
-                    _ => {}
-                },
-            )
-            .await;
-            match outcome {
-                Ok(agent::LoopOutcome::Done) => {}
-                Ok(agent::LoopOutcome::Cancelled) => {
-                    status = "cancelled".into();
+                }
+                // 收尾：UI 给这条会话发的排队消息（会话在跑 → chat 走排队路径）→
+                // 有界续跑（最多 3 轮），不丢消息也不无限循环
+                let extra = steer_queue.drain_all(&sid);
+                if extra.is_empty() {
                     break;
                 }
-                Err(e) => {
+                followups += 1;
+                if followups > 3 {
+                    // 2026-10-08 修：超上限时把取走的消息**还回队列**（先 drain 后判上限，
+                    // 旧代码在这里直接 break，第 4 个非空批次被取出即弃——用户发了却
+                    // 静默消失，只有一条内部事件，与「不丢消息」的注释正相反）。
+                    // 口径同聊天路径抢不到占位时 push 回去：留给下一轮/下一次唤醒跑。
+                    for msg in extra {
+                        steer_queue.push(&sid, msg.text, msg.mode);
+                    }
                     observability::event(
-                        EventType::Error,
-                        json!({ "message": format!("无头会话出错: {e}"), "session": sid }),
+                        EventType::State,
+                        json!({ "kind": "headless.leftover", "session": sid, "count": steer_queue.pending(&sid), "note": "续跑轮数用尽，消息还回队列等下一轮" }),
                     );
-                    status = "error".into();
-                    error = Some(e.to_string());
                     break;
                 }
-            }
-            // 收尾：UI 给这条会话发的排队消息（会话在跑 → chat 走排队路径）→
-            // 有界续跑（最多 3 轮），不丢消息也不无限循环
-            let extra = steer_queue.drain_all(&sid);
-            if extra.is_empty() {
-                break;
-            }
-            followups += 1;
-            if followups > 3 {
-                // 2026-10-08 修：超上限时把取走的消息**还回队列**（先 drain 后判上限，
-                // 旧代码在这里直接 break，第 4 个非空批次被取出即弃——用户发了却
-                // 静默消失，只有一条内部事件，与「不丢消息」的注释正相反）。
-                // 口径同聊天路径抢不到占位时 push 回去：留给下一轮/下一次唤醒跑。
-                for msg in extra {
-                    steer_queue.push(&sid, msg.text, msg.mode);
+                let mut next = col_task
+                    .last_snapshot
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if next.is_empty() {
+                    next = history.clone();
                 }
-                observability::event(
-                    EventType::State,
-                    json!({ "kind": "headless.leftover", "session": sid, "count": steer_queue.pending(&sid), "note": "续跑轮数用尽，消息还回队列等下一轮" }),
+                // 续跑轮的第一条用户消息：不标 steered（没并进上一轮，见 SteerMsg::to_turn_message）
+                let turn_msgs: Vec<Value> = extra.iter().map(|s| s.to_turn_message()).collect();
+                next.extend(turn_msgs);
+                history = next;
+            }
+            // 静默压缩：无头轮（定时任务/CLI）收尾同样触发（2026-11-10 用户拍板启用）——
+            // fixed 会话长跑不再无限增长。取消/出错的轮不压（与前台同纪律）；尺子用本轮
+            // 最后一次 ContextUsage，与圆环/前台触发同源。
+            if status == "done"
+                && let Some((pre, window, sys, tools_schema)) =
+                    *last_ctx.lock().unwrap_or_else(|e| e.into_inner())
+            {
+                crate::server::compact::maybe_start(
+                    &state_for_compact,
+                    crate::server::compact::CompactTrigger {
+                        session_id: sid.clone(),
+                        gateway: gateway.clone(),
+                        primary: ch.primary.clone(),
+                        summary_role: ch.summary.clone(),
+                        emit: None,
+                        pre_tokens: pre,
+                        tools_schema_tokens: tools_schema,
+                        system_tokens: sys,
+                        max_tool_result_chars: ctx_cfg.max_tool_result_chars,
+                        window,
+                    },
                 );
-                break;
             }
-            let mut next = col_task
-                .last_snapshot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            if next.is_empty() {
-                next = history.clone();
-            }
-            // 续跑轮的第一条用户消息：不标 steered（没并进上一轮，见 SteerMsg::to_turn_message）
-            let turn_msgs: Vec<Value> = extra.iter().map(|s| s.to_turn_message()).collect();
-            next.extend(turn_msgs);
-            history = next;
-        }
-        // 静默压缩：无头轮（定时任务/CLI）收尾同样触发（2026-11-10 用户拍板启用）——
-        // fixed 会话长跑不再无限增长。取消/出错的轮不压（与前台同纪律）；尺子用本轮
-        // 最后一次 ContextUsage，与圆环/前台触发同源。
-        if status == "done"
-            && let Some((pre, window, sys, tools_schema)) =
-                *last_ctx.lock().unwrap_or_else(|e| e.into_inner())
-        {
-            crate::server::compact::maybe_start(
-                &state_for_compact,
-                crate::server::compact::CompactTrigger {
-                    session_id: sid.clone(),
-                    gateway: gateway.clone(),
-                    primary: ch.primary.clone(),
-                    summary_role: ch.summary.clone(),
-                    emit: None,
-                    pre_tokens: pre,
-                    tools_schema_tokens: tools_schema,
-                    system_tokens: sys,
-                    max_tool_result_chars: ctx_cfg.max_tool_result_chars,
-                    window,
-                },
-            );
-        }
-        // 钩子（027）：任务结束挂点（Done / Cancelled / 出错都算结束；含续跑轮）
-        crate::hooks::session_end(&sid).await;
-        // 档位登记只属于这一轮：跑完还原成跑前的值（跑前没有就摘掉，新会话不留
-        // 隐性档位）。用户中途在界面切过档（当前值不再是本轮写入的）就以用户为准。
-        if let Ok(mut m) = approval_modes.write()
-            && m.get(&sid).map(String::as_str) == Some(inserted_mode.as_str())
-        {
-            match &prev_approval {
-                Some(v) => {
-                    m.insert(sid.clone(), v.clone());
-                }
-                None => {
-                    m.remove(&sid);
+            // 钩子（027）：任务结束挂点（Done / Cancelled / 出错都算结束；含续跑轮）
+            crate::hooks::session_end(&sid).await;
+            // 档位登记只属于这一轮：跑完还原成跑前的值（跑前没有就摘掉，新会话不留
+            // 隐性档位）。用户中途在界面切过档（当前值不再是本轮写入的）就以用户为准。
+            if let Ok(mut m) = approval_modes.write()
+                && m.get(&sid).map(String::as_str) == Some(inserted_mode.as_str())
+            {
+                match &prev_approval {
+                    Some(v) => {
+                        m.insert(sid.clone(), v.clone());
+                    }
+                    None => {
+                        m.remove(&sid);
+                    }
                 }
             }
-        }
-        (status, error)
-    })));
+            (status, error)
+        }),
+    ));
 
     // 等整轮跑完（超时 = 取消本轮 + 返回已产出的部分；任务自己在后台收尾）
     let (mut status, mut error) = if timeout_secs == 0 {
@@ -682,7 +802,9 @@ pub(crate) async fn run_headless_inner(
         }
     };
     if status == "timeout" {
-        error = Some(format!("整轮超过 {timeout_secs} 秒已取消；任务在后台收尾，回答为已产出的部分"));
+        error = Some(format!(
+            "整轮超过 {timeout_secs} 秒已取消；任务在后台收尾，回答为已产出的部分"
+        ));
     }
 
     let answer = std::mem::take(&mut *col.answer.lock().unwrap_or_else(|e| e.into_inner()));
@@ -765,7 +887,9 @@ mod tests {
         let deny = gate(false);
         // auto 档下高危操作（删文件类）才需要审批——判定尺子与 /api/chat 同一把
         assert!(deny.needs_approval_for("shell", r#"{"command":"del /f /q important.txt"}"#));
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
         assert!(!rt.block_on(deny.ask("shell", r#"{"command":"del /f /q important.txt"}"#)));
         let approve = gate(true);
         assert!(rt.block_on(approve.ask("shell", r#"{"command":"del /f /q important.txt"}"#)));
@@ -789,7 +913,8 @@ mod tests {
         assert!(req.on_approval.is_empty(), "缺省不是 approve");
         assert_eq!(req.timeout_secs, 0, "缺省 0 = 不限时由 handler 解释");
         let req: HeadlessRequest =
-            serde_json::from_str(r#"{"message":"m","on_approval":"approve","timeout_secs":30}"#).unwrap();
+            serde_json::from_str(r#"{"message":"m","on_approval":"approve","timeout_secs":30}"#)
+                .unwrap();
         assert!(req.on_approval.eq_ignore_ascii_case("approve"));
         assert_eq!(req.timeout_secs, 30);
     }

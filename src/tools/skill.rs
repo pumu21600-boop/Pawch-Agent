@@ -60,7 +60,9 @@ fn save_skill(name: &str, description: &str, content: &str) -> Result<String, St
         return Err("缺少 content（技能正文：触发时机 + 步骤/纪律，markdown）".into());
     }
     let dir = crate::skills::save(name, description, content)?;
-    Ok(format!("技能「{name}」已保存到 {dir}，下一轮对话起进系统提示索引"))
+    Ok(format!(
+        "技能「{name}」已保存到 {dir}，下一轮对话起进系统提示索引"
+    ))
 }
 
 fn delete_skill(name: &str) -> Result<String, String> {
@@ -77,7 +79,10 @@ mod tests {
         let r = save_skill("zz-tool-skill", "工具链路测试", "步骤一").unwrap();
         assert!(r.contains("已保存"), "{r}");
         let r = list_skills().unwrap();
-        assert!(r.contains("zz-tool-skill") && r.contains("\"source\":\"global\""), "{r}");
+        assert!(
+            r.contains("zz-tool-skill") && r.contains("\"source\":\"global\""),
+            "{r}"
+        );
         // 自建技能立刻进系统提示索引（index 每轮现读盘）
         let idx = crate::skills::index_prompt();
         assert!(idx.contains("- /zz-tool-skill"), "{idx}");
@@ -104,8 +109,13 @@ mod tests {
         let e = run(r#"{"action":"save","name":"zz-gate","description":"x","content":"y"}"#)
             .await
             .unwrap_err();
-        assert!(e.contains("允许Pawch调整自身界面和设置") && e.contains("设置→通用"), "{e}");
-        let e = run(r#"{"action":"delete","name":"zz-gate"}"#).await.unwrap_err();
+        assert!(
+            e.contains("允许Pawch调整自身界面和设置") && e.contains("设置→通用"),
+            "{e}"
+        );
+        let e = run(r#"{"action":"delete","name":"zz-gate"}"#)
+            .await
+            .unwrap_err();
         assert!(e.contains("允许Pawch调整自身界面和设置"), "{e}");
         // list 只读不受闸（共享未安装时是空清单，但不应报闸错）
         let r = run(r#"{"action":"list"}"#).await.unwrap();

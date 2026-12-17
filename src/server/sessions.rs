@@ -1,7 +1,7 @@
 //! 会话列表/元信息/分叉/批量/打开/清空/HANDOFF 端点（自 server.rs 按域拆出）
 
-use super::*;
 use super::workspace::{apply_workspace, canon_workspace, same_workspace};
+use super::*;
 
 /// GET /api/sessions —— 会话列表（新→旧）+ 项目名（多会话）。
 /// `?scope=workspace` 只返回当前工作区的会话（composer @ 上下文「选对话加入」用；
@@ -65,11 +65,18 @@ pub(super) async fn session_transcript(
     State(state): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(id) = q.get("id").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+    let Some(id) = q
+        .get("id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 id" })));
     };
     let Some(f) = state.session.get(&id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "会话不存在" })));
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "会话不存在" })),
+        );
     };
     let (kept, omitted) = crate::session::transcript(&f, 16_000, 2_500);
     (
@@ -115,8 +122,14 @@ pub(super) async fn session_meta(
     .await;
     match res {
         Ok(Ok(())) => (StatusCode::OK, Json(json!({ "ok": true }))),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -138,19 +151,33 @@ pub(super) async fn fork_session(
     let id = req.id.clone();
     match tokio::task::spawn_blocking(move || sess.fork(&id, req.user_index)).await {
         Ok(Ok(new_id)) => (StatusCode::OK, Json(json!({ "ok": true, "id": new_id }))),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
 /// GET /api/session?id=xxx —— 恢复指定会话；缺省返回最近更新的一条。
-pub(super) async fn get_session(State(state): State<AppState>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> (StatusCode, Json<Value>) {
+pub(super) async fn get_session(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> (StatusCode, Json<Value>) {
     let f = match q.get("id") {
         Some(id) => state.session.get(id),
         None => state.session.latest(),
     };
     match f {
-        Some(f) => (StatusCode::OK, Json(json!({ "id": f.id, "title": f.title, "updated_at": f.updated_at, "summary": f.summary, "workspace": f.workspace, "messages": f.messages }))),
+        Some(f) => (
+            StatusCode::OK,
+            Json(
+                json!({ "id": f.id, "title": f.title, "updated_at": f.updated_at, "summary": f.summary, "workspace": f.workspace, "messages": f.messages }),
+            ),
+        ),
         None => (StatusCode::OK, Json(json!({ "messages": [] }))),
     }
 }
@@ -164,7 +191,10 @@ pub struct SessionOpenRequest {
 /// 侧栏马上能见到该会话；首条消息随后写入同一条。同工作区已有空会话则复用。
 pub(super) async fn new_session(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
     let ws = crate::tools::workspace_root().display().to_string();
-    match state.session.create_empty(&ws, crate::session::PLACEHOLDER_TITLE) {
+    match state
+        .session
+        .create_empty(&ws, crate::session::PLACEHOLDER_TITLE)
+    {
         Ok(f) => {
             observability::event(
                 EventType::State,
@@ -172,10 +202,15 @@ pub(super) async fn new_session(State(state): State<AppState>) -> (StatusCode, J
             );
             (
                 StatusCode::OK,
-                Json(json!({ "ok": true, "id": f.id, "title": f.title, "workspace": ws, "created_at": f.created_at })),
+                Json(
+                    json!({ "ok": true, "id": f.id, "title": f.title, "workspace": ws, "created_at": f.created_at }),
+                ),
             )
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -186,7 +221,10 @@ pub(super) async fn open_session(
     Json(req): Json<SessionOpenRequest>,
 ) -> (StatusCode, Json<Value>) {
     let Some(f) = state.session.get(&req.id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "会话不存在" })));
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "会话不存在" })),
+        );
     };
     let current = crate::tools::workspace_root().display().to_string();
     let mut switched = false;
@@ -201,7 +239,9 @@ pub(super) async fn open_session(
                 Err(e) => warning = Some(format!("切换项目失败：{e}")),
             }
         } else {
-            warning = Some(format!("原项目目录已不存在，仍在当前项目里打开该会话：{target}"));
+            warning = Some(format!(
+                "原项目目录已不存在，仍在当前项目里打开该会话：{target}"
+            ));
         }
     }
     (
@@ -224,7 +264,10 @@ pub(super) async fn open_session(
 }
 
 /// DELETE /api/session?id=xxx —— 删除一条会话（其余不受影响）。
-pub(super) async fn clear_session(State(state): State<AppState>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> (StatusCode, Json<Value>) {
+pub(super) async fn clear_session(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> (StatusCode, Json<Value>) {
     let Some(id) = q.get("id") else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 id" })));
     };
@@ -244,10 +287,16 @@ pub(super) async fn clear_session(State(state): State<AppState>, axum::extract::
             if let Ok(mut m) = state.session_approval.write() {
                 m.remove(id);
             }
-            observability::event(EventType::State, json!({ "kind": "session.cleared", "session": id }));
+            observability::event(
+                EventType::State,
+                json!({ "kind": "session.cleared", "session": id }),
+            );
             (StatusCode::OK, Json(json!({ "ok": true })))
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -285,18 +334,33 @@ pub(super) async fn truncate_session(
     let Some(id) = req.get("id").and_then(|v| v.as_str()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 id" })));
     };
-    let mode0 = req.get("mode").and_then(|v| v.as_str()).unwrap_or("rollback");
+    let mode0 = req
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("rollback");
     let user_index: usize = match req.get("user_index").and_then(|v| v.as_u64()) {
         Some(v) => v as usize,
         // delete_selected 按 targets 删，不需要 user 序数
         None if mode0 == "delete_selected" => 0,
         None => {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 user_index" })));
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "缺少 user_index" })),
+            );
         }
     };
-    let mode = req.get("mode").and_then(|v| v.as_str()).unwrap_or("rollback");
-    if !matches!(mode, "rollback" | "delete_turn" | "delete_user" | "delete_selected") {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("未知 mode: {mode}") })));
+    let mode = req
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("rollback");
+    if !matches!(
+        mode,
+        "rollback" | "delete_turn" | "delete_user" | "delete_selected"
+    ) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("未知 mode: {mode}") })),
+        );
     }
     // delete_selected：按 (role, content) 精确删除勾选的消息（不连带问答对另一方，
     // 仅被删 assistant 的 tool 结果消息结构性跟随——否则下轮请求带悬空 tool_result 必 400）
@@ -306,14 +370,23 @@ pub(super) async fn truncate_session(
                 .iter()
                 .map(|t| {
                     Ok((
-                        t.get("role").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                        t.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        t.get("role")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        t.get("content")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
                     ))
                 })
                 .collect::<Result<Vec<_>, ()>>()
                 .unwrap_or_default(),
             _ => {
-                return (StatusCode::BAD_REQUEST, Json(json!({ "error": "delete_selected 需要 targets" })));
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "delete_selected 需要 targets" })),
+                );
             }
         }
     } else {
@@ -326,14 +399,23 @@ pub(super) async fn truncate_session(
         .trim()
         .to_string();
     if !restore_cp.is_empty()
-        && (restore_cp.len() > 64 || !restore_cp.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && (restore_cp.len() > 64
+            || !restore_cp
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-'))
     {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "检查点 id 形状不对" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "检查点 id 形状不对" })),
+        );
     }
     // 占位探测：拿得到标志=空闲（立刻还回去）；拿不到=有任务在跑
     match state.cancel.try_begin(id) {
         None => {
-            return (StatusCode::CONFLICT, Json(json!({ "error": "这个会话正在跑，先停止再操作" })));
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "这个会话正在跑，先停止再操作" })),
+            );
         }
         Some(flag) => state.cancel.end(id, &flag),
     }
@@ -341,9 +423,18 @@ pub(super) async fn truncate_session(
     // 错位就会静默删错段（引导行被展示层合并透明化 → 序数少 1，真机两次「一次回滚
     // 冲掉两轮问答」）。expect = 目标 user 消息的内容前缀——第 N 条对不上就拒绝，
     // 错要「响」，不能删完再说。放在文件恢复之前：校验不过连文件都不许动。
-    let expect = req.get("expect").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let expect = req
+        .get("expect")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if !expect.is_empty() && mode != "delete_selected" {
-        let snap = state.session.get(id).map(|f| f.messages).unwrap_or_default();
+        let snap = state
+            .session
+            .get(id)
+            .map(|f| f.messages)
+            .unwrap_or_default();
         let actual = snap
             .iter()
             .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
@@ -361,7 +452,9 @@ pub(super) async fn truncate_session(
             );
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "页面的消息序号和会话文件对不上（页面数据可能过期），没有删除任何内容。请刷新页面后再试一次。" })),
+                Json(
+                    json!({ "error": "页面的消息序号和会话文件对不上（页面数据可能过期），没有删除任何内容。请刷新页面后再试一次。" }),
+                ),
             );
         }
     }
@@ -369,14 +462,21 @@ pub(super) async fn truncate_session(
     if !restore_cp.is_empty() {
         let ws = crate::tools::workspace_root().to_path_buf();
         let cp = restore_cp.clone();
-        let restored = tokio::task::spawn_blocking(move || crate::recovery::restore(&ws, &cp)).await;
+        let restored =
+            tokio::task::spawn_blocking(move || crate::recovery::restore(&ws, &cp)).await;
         match restored {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("文件恢复失败: {e}") })));
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("文件恢复失败: {e}") })),
+                );
             }
             Err(e) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("文件恢复任务失败: {e}") })));
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("文件恢复任务失败: {e}") })),
+                );
             }
         }
     }
@@ -392,7 +492,10 @@ pub(super) async fn truncate_session(
                 refresh_ring_after_truncate(&state, id);
                 (StatusCode::OK, Json(json!({ "ok": true, "deleted": n })))
             }
-            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+            Err(e) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            ),
         };
     }
     match state.session.truncate(id, user_index, mode) {
@@ -413,7 +516,10 @@ pub(super) async fn truncate_session(
             refresh_ring_after_truncate(&state, id);
             (StatusCode::OK, Json(json!({ "ok": true, "messages": n })))
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -430,7 +536,9 @@ pub(super) async fn truncate_session(
 /// 重算**保留锚点的校准偏差**（只按构成增减平移），否则删消息后圆环可能不降反升。
 /// 回滚到一条消息都不剩时直接清零（与「新建对话」同口径，见下方空视图分支）。
 pub(super) fn refresh_ring_after_truncate(state: &AppState, id: &str) {
-    let Some(f) = state.session.get(id) else { return };
+    let Some(f) = state.session.get(id) else {
+        return;
+    };
     let prev = f.usage.unwrap_or_default();
     let window = prev.window;
     let view = crate::server::compact::build_view(&f.messages, f.compact.as_ref());
@@ -451,7 +559,11 @@ pub(super) fn refresh_ring_after_truncate(state: &AppState, id: &str) {
         return;
     }
     let count_reasoning = {
-        let s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let s = state
+            .settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         // 一套配置都没有（极端/测试态）= 按不计入处理，绝不 panic（请求路径不许崩）
         if s.configs.is_empty() {
             crate::context::ReasoningCount::None

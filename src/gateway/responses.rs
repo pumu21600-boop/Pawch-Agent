@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::compat::ThinkingFormat;
 
@@ -105,14 +105,21 @@ fn replay_reasoning_items(m: &Value, model: &str, current_source: Option<&str>) 
         let mut out = Vec::new();
         for b in arr {
             if b.get("type").and_then(Value::as_str) == Some("reasoning")
-                && let Some(enc) = b.get("encrypted_content").and_then(Value::as_str).filter(|e| !e.is_empty())
+                && let Some(enc) = b
+                    .get("encrypted_content")
+                    .and_then(Value::as_str)
+                    .filter(|e| !e.is_empty())
             {
                 out.push(json!({ "type": "reasoning", "encrypted_content": enc, "summary": [] }));
             }
         }
         return out;
     }
-    if let Some(enc) = m.get("reasoning_encrypted").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+    if let Some(enc) = m
+        .get("reasoning_encrypted")
+        .and_then(Value::as_str)
+        .filter(|e| !e.is_empty())
+    {
         return vec![json!({ "type": "reasoning", "encrypted_content": enc, "summary": [] })];
     }
     Vec::new()
@@ -163,16 +170,24 @@ pub fn build_body(
                         for p in a {
                             match p.get("type").and_then(Value::as_str).unwrap_or("") {
                                 "text" | "input_text" => {
-                                    if let Some(t) = p.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                                    if let Some(t) = p
+                                        .get("text")
+                                        .and_then(Value::as_str)
+                                        .filter(|t| !t.is_empty())
+                                    {
                                         parts.push(input_text(t));
                                     }
                                 }
                                 // 视觉投递（2026-11-02 统一）：图片进 user 消息，同一形状换名字
                                 "image_url" => {
-                                    if let Some(url) =
-                                        p.pointer("/image_url/url").and_then(Value::as_str).filter(|u| !u.is_empty())
+                                    if let Some(url) = p
+                                        .pointer("/image_url/url")
+                                        .and_then(Value::as_str)
+                                        .filter(|u| !u.is_empty())
                                     {
-                                        parts.push(json!({ "type": "input_image", "image_url": url }));
+                                        parts.push(
+                                            json!({ "type": "input_image", "image_url": url }),
+                                        );
                                     }
                                 }
                                 // 音频投递（媒体旁路）：Responses 的输入内容块与 Chat 同形，
@@ -299,7 +314,11 @@ pub fn build_body(
     // 渠道显式关思考（thinking_style=none）一律不发，尊重渠道默认；不认该字段的
     // 兼容端点由网关 400 剥参重试兜底（reasoning 已进 body_has_thinking_params）。
     if compat.thinking_format != ThinkingFormat::None
-        && let Some(t) = params.thinking.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Some(t) = params
+            .thinking
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         && let Some(effort) = reasoning_effort_for(model, t)
     {
         let mut reasoning = json!({ "effort": effort });
@@ -344,7 +363,11 @@ pub fn to_openai_completion(data: &Value) -> Value {
             }
         }
     }
-    let finish = if tool_calls.is_empty() { "stop" } else { "tool_calls" };
+    let finish = if tool_calls.is_empty() {
+        "stop"
+    } else {
+        "tool_calls"
+    };
     let mut message = json!({ "role": "assistant", "content": content });
     if !tool_calls.is_empty() {
         message["tool_calls"] = json!(tool_calls);
@@ -378,7 +401,8 @@ pub enum Translated {
     /// 合成出的 OpenAI 形状分片（走下游既有处理）
     Chunk(Value),
     /// 流正常结束
-    #[allow(dead_code)] // Responses 流以 response.completed 收尾（无独立结束事件）；保留备中转补 [DONE] 形态
+    #[allow(dead_code)]
+    // Responses 流以 response.completed 收尾（无独立结束事件）；保留备中转补 [DONE] 形态
     Done,
     /// created/queued/content_part.added 等无需处理的事件
     Ignore,
@@ -402,9 +426,19 @@ pub struct SseTranslator {
 
 impl SseTranslator {
     fn finish_chunk(&self, usage: &Value) -> Value {
-        let finish = if self.call_count > 0 { "tool_calls" } else { "stop" };
-        let prompt = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-        let completion = usage.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+        let finish = if self.call_count > 0 {
+            "tool_calls"
+        } else {
+            "stop"
+        };
+        let prompt = usage
+            .get("input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let completion = usage
+            .get("output_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         // 缓存命中数（子集）：不映射会让 Responses 配置的命中率恒 0
         let cached = usage
             .pointer("/input_tokens_details/cached_tokens")
@@ -550,7 +584,10 @@ impl SseTranslator {
                 Err(msg)
             }
             "error" => {
-                let msg = data.pointer("/error/message").and_then(Value::as_str).unwrap_or("未知错误");
+                let msg = data
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("未知错误");
                 Err(msg.to_string())
             }
             _ => Ok(Translated::Ignore),
@@ -558,11 +595,10 @@ impl SseTranslator {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::Translated::*;
+    use super::*;
 
     #[allow(dead_code)] // 部分用例走 chunk_of 解包
     fn feed(tr: &mut SseTranslator, v: Value) -> Result<Translated, String> {
@@ -610,7 +646,11 @@ mod tests {
         let params = super::super::ChatParams::default();
         let body = build_body("m", &msgs, false, &params, None, &openai_compat(), "");
         assert_eq!(body["instructions"], json!("你是助手"));
-        assert_eq!(body["input"].as_array().unwrap().len(), 4, "null 正文不产生条目");
+        assert_eq!(
+            body["input"].as_array().unwrap().len(),
+            4,
+            "null 正文不产生条目"
+        );
         assert_eq!(body["input"][0]["role"], json!("user"));
         assert_eq!(body["input"][1]["type"], json!("function_call"));
         assert_eq!(body["input"][1]["call_id"], json!("call_1"));
@@ -632,7 +672,11 @@ mod tests {
         let params = super::super::ChatParams::default();
         let body = build_body("gpt-5", &msgs, false, &params, None, &openai_compat(), "");
         assert_eq!(body["instructions"], json!("你是 Pawch"));
-        assert_eq!(body["input"].as_array().unwrap().len(), 1, "developer 不进 input");
+        assert_eq!(
+            body["input"].as_array().unwrap().len(),
+            1,
+            "developer 不进 input"
+        );
     }
 
     #[test]
@@ -650,12 +694,23 @@ mod tests {
             max_tokens: Some(100),
             ..super::super::ChatParams::default()
         };
-        let body = build_body("m", &msgs, true, &params, Some(&tools), &openai_compat(), "");
+        let body = build_body(
+            "m",
+            &msgs,
+            true,
+            &params,
+            Some(&tools),
+            &openai_compat(),
+            "",
+        );
         assert_eq!(body["max_output_tokens"], json!(100));
         assert_eq!(body["stream"], json!(true));
         assert_eq!(body["input"][0]["content"][1]["type"], json!("input_image"));
         assert_eq!(body["tools"][0]["name"], json!("f"), "工具定义拆平");
-        assert!(body["tools"][0].get("function").is_none(), "不再嵌套 function");
+        assert!(
+            body["tools"][0].get("function").is_none(),
+            "不再嵌套 function"
+        );
     }
 
     #[test]
@@ -692,14 +747,47 @@ mod tests {
             ..ChatParams::default()
         };
         let b = build_body("gpt-5.1", &msgs, true, &p, None, &official, "sess-1");
-        assert_eq!(b["reasoning"], json!({ "effort": "high", "summary": "auto" }));
+        assert_eq!(
+            b["reasoning"],
+            json!({ "effort": "high", "summary": "auto" })
+        );
         assert_eq!(b["prompt_cache_key"], json!("sess-1"));
         // on 折算 medium；off / 未设置不发
-        let b = build_body("gpt-5.1", &msgs, true, &ChatParams { thinking: Some("on".into()), ..ChatParams::default() }, None, &official, "s");
+        let b = build_body(
+            "gpt-5.1",
+            &msgs,
+            true,
+            &ChatParams {
+                thinking: Some("on".into()),
+                ..ChatParams::default()
+            },
+            None,
+            &official,
+            "s",
+        );
         assert_eq!(b["reasoning"]["effort"], json!("medium"));
-        let b = build_body("gpt-5.1", &msgs, true, &ChatParams { thinking: Some("off".into()), ..ChatParams::default() }, None, &official, "s");
+        let b = build_body(
+            "gpt-5.1",
+            &msgs,
+            true,
+            &ChatParams {
+                thinking: Some("off".into()),
+                ..ChatParams::default()
+            },
+            None,
+            &official,
+            "s",
+        );
         assert!(b.get("reasoning").is_none());
-        let b = build_body("gpt-5.1", &msgs, true, &ChatParams::default(), None, &official, "s");
+        let b = build_body(
+            "gpt-5.1",
+            &msgs,
+            true,
+            &ChatParams::default(),
+            None,
+            &official,
+            "s",
+        );
         assert!(b.get("reasoning").is_none());
         // 渠道显式关思考（thinking_style=none）不发
         let mut none = official.clone();
@@ -708,7 +796,10 @@ mod tests {
             "gpt-5.1",
             &msgs,
             true,
-            &ChatParams { thinking: Some("high".into()), ..ChatParams::default() },
+            &ChatParams {
+                thinking: Some("high".into()),
+                ..ChatParams::default()
+            },
             None,
             &none,
             "s",
@@ -721,12 +812,19 @@ mod tests {
             "deepseek-flash",
             &msgs,
             true,
-            &ChatParams { thinking: Some("max".into()), ..ChatParams::default() },
+            &ChatParams {
+                thinking: Some("max".into()),
+                ..ChatParams::default()
+            },
             None,
             &compat,
             "s",
         );
-        assert_eq!(b["reasoning"], json!({ "effort": "high" }), "max 夹到 high 而不是 low");
+        assert_eq!(
+            b["reasoning"],
+            json!({ "effort": "high" }),
+            "max 夹到 high 而不是 low"
+        );
         assert!(b.get("prompt_cache_key").is_none(), "非官方端点不发缓存键");
     }
 
@@ -744,12 +842,18 @@ mod tests {
         });
         let out = to_openai_completion(&data);
         assert_eq!(out["choices"][0]["message"]["content"], json!("你好"));
-        assert_eq!(out["choices"][0]["message"]["tool_calls"][0]["id"], json!("call_9"));
+        assert_eq!(
+            out["choices"][0]["message"]["tool_calls"][0]["id"],
+            json!("call_9")
+        );
         assert_eq!(out["choices"][0]["finish_reason"], json!("tool_calls"));
         assert_eq!(out["usage"]["prompt_tokens"], json!(12));
         assert_eq!(out["usage"]["completion_tokens"], json!(34));
         // 缓存命中数（input_tokens 的子集）要带给用量面板；缺了命中率恒 0
-        assert_eq!(out["usage"]["prompt_tokens_details"]["cached_tokens"], json!(8));
+        assert_eq!(
+            out["usage"]["prompt_tokens_details"]["cached_tokens"],
+            json!(8)
+        );
     }
 
     #[test]
@@ -765,7 +869,10 @@ mod tests {
             json!({"type":"response.output_item.added","item":{
                 "type":"function_call","call_id":"call_2","name":"get_weather"}}),
         );
-        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["id"], json!("call_2"));
+        assert_eq!(
+            c["choices"][0]["delta"]["tool_calls"][0]["id"],
+            json!("call_2")
+        );
         assert_eq!(
             c["choices"][0]["delta"]["tool_calls"][0]["function"]["name"],
             json!("get_weather")
@@ -788,7 +895,10 @@ mod tests {
         assert_eq!(c["choices"][0]["finish_reason"], json!("tool_calls"));
         assert_eq!(c["usage"]["prompt_tokens"], json!(7));
         assert_eq!(c["usage"]["completion_tokens"], json!(9));
-        assert_eq!(c["usage"]["prompt_tokens_details"]["cached_tokens"], json!(5));
+        assert_eq!(
+            c["usage"]["prompt_tokens_details"]["cached_tokens"],
+            json!(5)
+        );
     }
 
     /// 审计 A10：并行 function_call 的参数 delta 交错到达时，按 item_id 回到各自
@@ -813,7 +923,11 @@ mod tests {
             &mut tr,
             json!({"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"a\":"}),
         );
-        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["index"], json!(0), "参数必须回到 fc_1");
+        assert_eq!(
+            c["choices"][0]["delta"]["tool_calls"][0]["index"],
+            json!(0),
+            "参数必须回到 fc_1"
+        );
         let c = chunk_of(
             &mut tr,
             json!({"type":"response.function_call_arguments.delta","item_id":"fc_2","delta":"1}"}),
@@ -825,7 +939,10 @@ mod tests {
         );
         assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["index"], json!(0));
         // 不带 item_id 的老端点：退回最后一个开始的调用（保持原行为）
-        let c = chunk_of(&mut tr, json!({"type":"response.function_call_arguments.delta","delta":"x"}));
+        let c = chunk_of(
+            &mut tr,
+            json!({"type":"response.function_call_arguments.delta","delta":"x"}),
+        );
         assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["index"], json!(1));
     }
 
@@ -837,8 +954,14 @@ mod tests {
             "type":"response.output_item.done",
             "item":{"type":"reasoning","encrypted_content":"enc-1"}
         }));
-        let c = chunk_of(&mut tr, json!({"type":"response.completed","response":{"usage":{}}}));
-        assert_eq!(c["choices"][0]["delta"]["reasoning_encrypted"], json!("enc-1"));
+        let c = chunk_of(
+            &mut tr,
+            json!({"type":"response.completed","response":{"usage":{}}}),
+        );
+        assert_eq!(
+            c["choices"][0]["delta"]["reasoning_encrypted"],
+            json!("enc-1")
+        );
     }
 
     /// 一条回答多个 reasoning 条目：按到达顺序收集、重复报告去重。
@@ -852,7 +975,9 @@ mod tests {
             &mut tr,
             json!({"type":"response.completed","response":{"usage":{},"output":[{"type":"reasoning","encrypted_content":"enc-1"}]}}),
         );
-        let blocks = c["choices"][0]["delta"]["reasoning_blocks"].as_array().unwrap();
+        let blocks = c["choices"][0]["delta"]["reasoning_blocks"]
+            .as_array()
+            .unwrap();
         assert_eq!(blocks.len(), 2, "去重后保留两条");
         assert_eq!(blocks[0]["type"], json!("reasoning"));
         assert_eq!(blocks[0]["encrypted_content"], json!("enc-1"));
@@ -877,7 +1002,10 @@ mod tests {
         };
         let b = build_body("m", &msgs, false, &p, None, &openai_compat(), "s");
         let input = b["input"].as_array().unwrap();
-        let items: Vec<&Value> = input.iter().filter(|it| it["type"] == json!("reasoning")).collect();
+        let items: Vec<&Value> = input
+            .iter()
+            .filter(|it| it["type"] == json!("reasoning"))
+            .collect();
         assert_eq!(items.len(), 2, "{input:?}");
         assert_eq!(items[0]["encrypted_content"], json!("enc-1"));
         assert_eq!(items[1]["encrypted_content"], json!("enc-2"));
@@ -885,7 +1013,11 @@ mod tests {
         p.base_url = Some("https://relay.example.com".into());
         let b = build_body("m", &msgs, false, &p, None, &openai_compat(), "s");
         assert!(
-            !b["input"].as_array().unwrap().iter().any(|it| it["type"] == json!("reasoning")),
+            !b["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|it| it["type"] == json!("reasoning")),
             "换端点不应回放"
         );
     }
@@ -898,10 +1030,21 @@ mod tests {
             {"role":"user","content":"2+2?"}
         ]);
         let p = super::super::ChatParams::default();
-        let b = build_body("deepseek-flash", &msgs, false, &p, None, &openai_compat(), "");
+        let b = build_body(
+            "deepseek-flash",
+            &msgs,
+            false,
+            &p,
+            None,
+            &openai_compat(),
+            "",
+        );
         let input = b["input"].as_array().unwrap();
         assert!(
-            input.iter().any(|it| it["type"] == json!("reasoning") && it["encrypted_content"] == json!("enc-1")),
+            input
+                .iter()
+                .any(|it| it["type"] == json!("reasoning")
+                    && it["encrypted_content"] == json!("enc-1")),
             "{input:?}"
         );
         assert_eq!(b["store"], json!(false));
@@ -909,7 +1052,10 @@ mod tests {
 
         let b = build_body("other-model", &msgs, false, &p, None, &openai_compat(), "");
         let input = b["input"].as_array().unwrap();
-        assert!(!input.iter().any(|it| it["type"] == json!("reasoning")), "换模型不回放");
+        assert!(
+            !input.iter().any(|it| it["type"] == json!("reasoning")),
+            "换模型不回放"
+        );
     }
 
     #[test]

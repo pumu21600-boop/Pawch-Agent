@@ -1,6 +1,7 @@
 <script>
   import Select from '../Select.svelte';
   import ScheduleCronPicker from '../ScheduleCronPicker.svelte';
+  import { apiDelete, apiGet, apiPost } from './api';
 
   export let tab = '';
   export let workspace = '';
@@ -154,8 +155,8 @@
     if (schedMsg.startsWith('读取失败')) schedMsg = '';
     try {
       const [r, st] = await Promise.all([
-        fetch('/api/schedules').then((r) => r.json()),
-        fetch('/api/settings', { cache: 'no-store' }).then((r) => r.json()).catch(() => ({})),
+        apiGet('/api/schedules'),
+        apiGet('/api/settings', { cache: 'no-store' }).catch(() => ({})),
       ]);
       schedConfigs = (st.configs || []).map((c) => ({
         id: c.id,
@@ -270,11 +271,7 @@
     }
     schedSaving = true;
     try {
-      const r = await fetch('/api/schedules', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }).then((r) => r.json());
+      const r = await apiPost('/api/schedules', body);
       if (r.ok) {
         schedEditor = null;
         schedOpenId = null;
@@ -297,7 +294,7 @@
   async function deleteSchedule(id) {
     if (!(await confirmAsk('删除这条定时任务？（已跑出的会话与记录保留）'))) return;
     try {
-      const r = await fetch(`/api/schedules?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).then((r) => r.json());
+      const r = await apiDelete(`/api/schedules?id=${encodeURIComponent(id)}`);
       if (r.ok) {
         if (schedOpenId === id) schedOpenId = null;
         await loadSchedules();
@@ -340,11 +337,7 @@
     }
     togglingIds = { ...togglingIds, [t.id]: true };
     try {
-      const r = await fetch('/api/schedules', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(scheduleBody(t, turnOn)),
-      }).then((r) => r.json());
+      const r = await apiPost('/api/schedules', scheduleBody(t, turnOn));
       if (r.ok) {
         await loadSchedules();
         schedMsg = turnOn ? '已启用' : '已停用';

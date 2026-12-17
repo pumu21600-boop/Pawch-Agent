@@ -15,8 +15,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const API_URL: &str =
-    "https://api.github.com/repos/pumu21600-boop/Pawch-Agent/releases/latest";
+const API_URL: &str = "https://api.github.com/repos/pumu21600-boop/Pawch-Agent/releases/latest";
 /// GitHub API 走这个镜像（ghfast 对 api.github.com 返回 403，实测 gh-proxy 可以）
 const API_MIRROR: &str = "https://gh-proxy.com/";
 /// 测速替身：该 tag 的源码包。GitHub 只给**上传的 Release 资产**计下载数，自动生成的
@@ -32,8 +31,16 @@ const MIRROR_DEFS: &[(&str, &str, &str)] = &[
     ("ghproxy-cc", "ghproxy.cc", "https://ghproxy.cc/"),
     ("llkk", "gh.llkk.cc", "https://gh.llkk.cc/"),
     ("ghproxy-cn", "ghproxy.cn", "https://ghproxy.cn/"),
-    ("gitproxy-click", "gitproxy.click", "https://gitproxy.click/"),
-    ("ghproxy-imciel", "ghproxy.imciel.com", "https://ghproxy.imciel.com/"),
+    (
+        "gitproxy-click",
+        "gitproxy.click",
+        "https://gitproxy.click/",
+    ),
+    (
+        "ghproxy-imciel",
+        "ghproxy.imciel.com",
+        "https://ghproxy.imciel.com/",
+    ),
     ("gh-monlor", "gh.monlor.com", "https://gh.monlor.com/"),
     ("gh-proxy-org", "gh-proxy.org", "https://gh-proxy.org/"),
     ("gh-nxnow", "gh.nxnow.top", "https://gh.nxnow.top/"),
@@ -51,7 +58,11 @@ fn mirror_defs() -> Vec<(String, String, String)> {
     if let Ok(m) = std::env::var("PAWCH_GITHUB_MIRROR") {
         let m = m.trim();
         if !m.is_empty() {
-            let prefix = if m.ends_with('/') { m.to_string() } else { format!("{m}/") };
+            let prefix = if m.ends_with('/') {
+                m.to_string()
+            } else {
+                format!("{m}/")
+            };
             return vec![("custom".to_string(), "自定义镜像".to_string(), prefix)];
         }
     }
@@ -62,7 +73,10 @@ fn mirror_defs() -> Vec<(String, String, String)> {
 }
 
 fn mirrors() -> Vec<String> {
-    mirror_defs().into_iter().map(|(_, _, prefix)| prefix).collect()
+    mirror_defs()
+        .into_iter()
+        .map(|(_, _, prefix)| prefix)
+        .collect()
 }
 
 fn client(timeout: Duration) -> Result<reqwest::Client, String> {
@@ -96,7 +110,11 @@ struct Release {
 fn parse_version(s: &str) -> (u64, u64, u64) {
     let s = s.trim().trim_start_matches('v');
     let mut it = s.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
-    (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+    (
+        it.next().unwrap_or(0),
+        it.next().unwrap_or(0),
+        it.next().unwrap_or(0),
+    )
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
@@ -118,7 +136,10 @@ fn pick_asset(v: &Value, pred: impl Fn(&str) -> bool) -> Option<Asset> {
                 .unwrap_or("")
                 .to_string(),
             size: a.get("size").and_then(|x| x.as_u64()).unwrap_or(0),
-            digest: a.get("digest").and_then(|x| x.as_str()).map(|s| s.to_string()),
+            digest: a
+                .get("digest")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string()),
         });
     }
     None
@@ -130,17 +151,27 @@ async fn fetch_release_uncached() -> Result<Release, String> {
     urls.push(format!("{API_MIRROR}{API_URL}"));
     let mut last_err = String::new();
     for (i, url) in urls.iter().enumerate() {
-        match c.get(url).header("Accept", "application/vnd.github+json").send().await {
+        match c
+            .get(url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
             Ok(r) if r.status().is_success() => {
                 let via_mirror = i > 0;
-                let v: Value = r.json().await.map_err(|e| format!("解析 Release 失败: {e}"))?;
+                let v: Value = r
+                    .json()
+                    .await
+                    .map_err(|e| format!("解析 Release 失败: {e}"))?;
                 let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("");
                 if tag.is_empty() {
                     last_err = "Release 里没有 tag_name".into();
                     continue;
                 }
-                let setup = pick_asset(&v, |n| n.starts_with("Pawch-Agent-Setup-") && n.ends_with(".exe"))
-                    .ok_or("Release 里没有安装包资产")?;
+                let setup = pick_asset(&v, |n| {
+                    n.starts_with("Pawch-Agent-Setup-") && n.ends_with(".exe")
+                })
+                .ok_or("Release 里没有安装包资产")?;
                 let checksums = pick_asset(&v, |n| n == "SHA256SUMS").map(|a| a.url);
                 return Ok(Release {
                     tag: tag.to_string(),
@@ -244,7 +275,9 @@ async fn probe_one(id: String, label: String, url: String, direct: bool) -> Mirr
             // 首字节之前最多等到「现在 + 取样窗口」；首字节之后从首字节起算——
             // 源码包要 GitHub 现生成，这段等待属于延迟，不能算进速度
             let deadline = first_byte.unwrap_or_else(Instant::now) + PROBE_SAMPLE_WINDOW;
-            match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), stream.next()).await {
+            match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), stream.next())
+                .await
+            {
                 Ok(Some(Ok(b))) => {
                     first_byte.get_or_insert_with(Instant::now);
                     bytes += b.len() as u64;
@@ -264,7 +297,10 @@ async fn probe_one(id: String, label: String, url: String, direct: bool) -> Mirr
         if !probe_body_is_zip(&head) {
             return Err("返回的不是文件".to_string());
         }
-        let secs = first_byte.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0).max(0.05);
+        let secs = first_byte
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0)
+            .max(0.05);
         Ok((latency, (bytes as f64 / secs) as u64))
     }
     .await;
@@ -445,7 +481,12 @@ async fn fetch_checksum(release: &Release) -> Option<String> {
     None
 }
 
-async fn download_to(url: &str, dest: &Path, total_hint: u64, generation: u64) -> Result<(), String> {
+async fn download_to(
+    url: &str,
+    dest: &Path,
+    total_hint: u64,
+    generation: u64,
+) -> Result<(), String> {
     use futures_util::StreamExt;
     use std::io::Write;
     let c = client(Duration::from_secs(900))?;
@@ -492,7 +533,9 @@ pub(super) async fn update_download(
     Json(req): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if get_dl().running {
-        return Ok(Json(json!({ "ok": true, "started": false, "reason": "already running" })));
+        return Ok(Json(
+            json!({ "ok": true, "started": false, "reason": "already running" }),
+        ));
     }
     let selected = req
         .get("mirror")
@@ -504,8 +547,12 @@ pub(super) async fn update_download(
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))))?;
     let dest_dir = crate::config::data_root().join("cache").join("updates");
-    std::fs::create_dir_all(&dest_dir)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("建下载目录失败: {e}") }))))?;
+    std::fs::create_dir_all(&dest_dir).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("建下载目录失败: {e}") })),
+        )
+    })?;
     // 上次进程被停/崩溃留下的 .part 清掉（当前没有在跑的下载；running 已在上面拦过）
     if let Ok(entries) = std::fs::read_dir(&dest_dir) {
         for e in entries.flatten() {
@@ -537,7 +584,8 @@ pub(super) async fn update_download(
         let mut sources: Vec<(bool, String)> = Vec::new();
         if selected == "direct" || selected.is_empty() {
             sources.push((false, release.setup.url.clone()));
-        } else if let Some((_, _, prefix)) = mirror_defs().iter().find(|(id, _, _)| id == &selected) {
+        } else if let Some((_, _, prefix)) = mirror_defs().iter().find(|(id, _, _)| id == &selected)
+        {
             sources.push((true, format!("{prefix}{}", release.setup.url)));
         }
         for (id, _, prefix) in mirror_defs() {
@@ -683,7 +731,10 @@ pub(super) async fn update_install() -> Result<Json<Value>, (StatusCode, Json<Va
     };
     let setup = PathBuf::from(path);
     if !setup.is_file() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "安装包文件不存在" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "安装包文件不存在" })),
+        ));
     }
     let install = crate::config::app_root();
     let data = crate::config::data_root();
@@ -722,9 +773,18 @@ fn spawn_ps(script: &str) -> Result<(), String> {
     bytes.extend_from_slice(script.as_bytes());
     std::fs::write(&path, bytes).map_err(|e| format!("写更新脚本失败: {e}"))?;
     let out = std::fs::File::create(&log).map_err(|e| format!("建更新日志失败: {e}"))?;
-    let err = out.try_clone().map_err(|e| format!("复制日志句柄失败: {e}"))?;
+    let err = out
+        .try_clone()
+        .map_err(|e| format!("复制日志句柄失败: {e}"))?;
     std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File"])
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
         .arg(&path)
         .stdout(out)
         .stderr(err)

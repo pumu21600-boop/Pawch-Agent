@@ -7,17 +7,16 @@
 use std::mem::size_of;
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_ACCEPT, VK_ADD, VK_BACK, VK_CAPITAL,
-    VK_CONTROL, VK_DECIMAL, VK_DELETE, VK_DIVIDE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10,
-    VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT,
-    VK_LEFT, VK_LWIN, VK_MENU, VK_MULTIPLY, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4,
-    VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS,
-    VK_PAUSE, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_SPACE,
-    VK_TAB, VK_UP,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_ACCEPT, VK_ADD, VK_BACK, VK_CAPITAL, VK_CONTROL,
+    VK_DECIMAL, VK_DELETE, VK_DIVIDE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_F4,
+    VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11, VK_F12, VK_HOME, VK_INSERT, VK_LEFT,
+    VK_LWIN, VK_MENU, VK_MULTIPLY, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5,
+    VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PAUSE, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
 };
 
 use super::screen;
@@ -72,7 +71,13 @@ fn send(inputs: &[INPUT]) -> u32 {
     // SAFETY: SendInput 要求 cbSize 等于 size_of::<INPUT>()，这里由同一常量传入；数组指针
     // 来自 &[INPUT] 且长度如实（inputs.len()），调用期间切片存活，元素均由 mouse_input/
     // key_input 以 INPUT 构造器生成、布局与 INPUT 一致。
-    let n = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32) };
+    let n = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            size_of::<INPUT>() as i32,
+        )
+    };
     #[cfg(debug_assertions)]
     if n != inputs.len() as u32 {
         eprintln!("[computer] SendInput 只收了 {n}/{} 条", inputs.len());
@@ -128,7 +133,12 @@ pub fn scroll(x: i32, y: i32, dx: i32, dy: i32) {
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
     if dx != 0 {
-        let _ = send(&[mouse_input(0, 0, MOUSEEVENTF_WHEEL | MOUSEEVENTF_HWHEEL, (dx * 120) as u32)]);
+        let _ = send(&[mouse_input(
+            0,
+            0,
+            MOUSEEVENTF_WHEEL | MOUSEEVENTF_HWHEEL,
+            (dx * 120) as u32,
+        )]);
     }
 }
 
@@ -244,7 +254,9 @@ pub fn vk_from_name(name: &str) -> Option<VIRTUAL_KEY> {
             // 单字符：a-z / 0-9 直取 VK 码（ASCII 一致）；F1-F12 走前缀解析
             if n.len() == 1 {
                 let c = n.chars().next().unwrap();
-                return c.is_ascii_alphanumeric().then(|| c.to_ascii_uppercase() as VIRTUAL_KEY);
+                return c
+                    .is_ascii_alphanumeric()
+                    .then(|| c.to_ascii_uppercase() as VIRTUAL_KEY);
             }
             if let Some(num) = n.strip_prefix('f')
                 && let Ok(k) = num.parse::<u16>()
@@ -273,7 +285,11 @@ pub fn vk_from_name(name: &str) -> Option<VIRTUAL_KEY> {
 /// 解析组合键为虚拟键码序列（纯函数，不发任何键）。
 /// 单测只测它——**绝不**在单测里调 key_combo：那会真的向系统发全局按键。
 pub fn parse_combo(combo: &str) -> Result<Vec<VIRTUAL_KEY>, String> {
-    let parts: Vec<&str> = combo.split('+').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let parts: Vec<&str> = combo
+        .split('+')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
     if parts.is_empty() {
         return Err("组合键为空".into());
     }
@@ -340,14 +356,21 @@ mod tests {
     /// 组合键解析覆盖生产入口用到的写法。**只测解析，不发键**——
     /// 真发键的单测会打到用户当前桌面（alt+f4 在无焦点窗口时弹「关闭 Windows」，
     /// 2026-10-21 实测）。真正发键的通路由 PAWCH_AGENT_COMPUTER_E2E（旧名 AGENT_COMPUTER_E2E
-/// 兼容一个版本）那条记事本 e2e 覆盖。
+    /// 兼容一个版本）那条记事本 e2e 覆盖。
     #[test]
     fn combo_requires_known_keys() {
         assert_eq!(parse_combo("ctrl+c").unwrap(), vec![VK_CONTROL, 0x43]);
         assert_eq!(parse_combo("alt+f4").unwrap(), vec![VK_MENU, VK_F4]);
         assert_eq!(parse_combo("end").unwrap(), vec![VK_END]);
-        assert_eq!(parse_combo("ctrl+shift+t").unwrap(), vec![VK_CONTROL, VK_SHIFT, 0x54]);
-        assert_eq!(parse_combo(" ctrl + c ").unwrap(), vec![VK_CONTROL, 0x43], "空白宽容");
+        assert_eq!(
+            parse_combo("ctrl+shift+t").unwrap(),
+            vec![VK_CONTROL, VK_SHIFT, 0x54]
+        );
+        assert_eq!(
+            parse_combo(" ctrl + c ").unwrap(),
+            vec![VK_CONTROL, 0x43],
+            "空白宽容"
+        );
         assert!(parse_combo("ctrl+不懂").is_err());
         assert!(parse_combo("").is_err());
         assert!(parse_combo("   ").is_err());
@@ -357,9 +380,17 @@ mod tests {
     fn abs_mapping_stays_in_range() {
         // 任意（含虚拟屏外）坐标都必须落在 0..=65535
         let (vx, vy, vw, vh) = screen::virtual_screen();
-        for (x, y) in [(vx, vy), (vx + vw as i32 - 1, vy + vh as i32 - 1), (-9999, -9999), (99999, 99999)] {
+        for (x, y) in [
+            (vx, vy),
+            (vx + vw as i32 - 1, vy + vh as i32 - 1),
+            (-9999, -9999),
+            (99999, 99999),
+        ] {
             let (nx, ny) = to_abs(x, y);
-            assert!((0..=65535).contains(&nx) && (0..=65535).contains(&ny), "({x},{y}) → ({nx},{ny}) 越界");
+            assert!(
+                (0..=65535).contains(&nx) && (0..=65535).contains(&ny),
+                "({x},{y}) → ({nx},{ny}) 越界"
+            );
         }
     }
 }

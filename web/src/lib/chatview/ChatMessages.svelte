@@ -562,6 +562,12 @@
                                 </div>
                               {/if}
                             </div>
+                          {:else if it.type === 'compact'}
+                            <div
+                              class="compact-divider in-process"
+                              class:running={it.state === 'running'}
+                              class:failed={it.state === 'failed'}
+                            >{it.text}</div>
                           {:else if it.type === 'content'}
                             <!-- 完成态折叠进来的中途说明：保留原文与 markdown 结构，颜色压暗 -->
                             <div class="content process-note" on:click={(e) => dispatch('contentclick', e)}>{@html md(it.text)}</div>

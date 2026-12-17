@@ -54,13 +54,11 @@ const SKIP_DIRS: &[&str] = &[
 
 /// 已知二进制/大锁文件后缀（不读正文、不进 FTS/符号表，但仍记录在 `files` 元数据中）。
 const SKIP_CONTENT_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svgz", "psd", "ai",
-    "pdf", "zip", "gz", "tar", "tgz", "bz2", "xz", "7z", "rar", "zst",
-    "exe", "dll", "so", "dylib", "lib", "a", "o", "obj", "pdb", "wasm", "class", "jar",
-    "ttf", "otf", "woff", "woff2", "eot",
-    "mp3", "wav", "ogg", "flac", "mp4", "mkv", "avi", "mov", "webm",
-    "db", "sqlite", "sqlite3", "db-wal", "db-shm",
-    "lock", "min.js", "min.css", "map",
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svgz", "psd", "ai", "pdf", "zip", "gz",
+    "tar", "tgz", "bz2", "xz", "7z", "rar", "zst", "exe", "dll", "so", "dylib", "lib", "a", "o",
+    "obj", "pdb", "wasm", "class", "jar", "ttf", "otf", "woff", "woff2", "eot", "mp3", "wav",
+    "ogg", "flac", "mp4", "mkv", "avi", "mov", "webm", "db", "sqlite", "sqlite3", "db-wal",
+    "db-shm", "lock", "min.js", "min.css", "map",
 ];
 
 /// `<workspace>/.agent/index.db` 路径。
@@ -112,7 +110,11 @@ pub fn open_workspace_index(ws: &Path) -> anyhow::Result<Connection> {
 fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
     // 快路径：schema 已是当前版本时不做任何 DDL / 写入，并发只读查询零写锁竞争
     if let Ok(Some(ver)) = conn
-        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get::<_, String>(0))
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
         .optional()
         && ver == INDEX_SCHEMA_VERSION
     {
@@ -125,7 +127,11 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
         );",
     )?;
     let cur_ver: Option<String> = conn
-        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
         .optional()?;
     if cur_ver.as_deref() != Some(INDEX_SCHEMA_VERSION) {
         conn.execute_batch(
@@ -252,7 +258,11 @@ fn sync_workspace_locked(ws: &Path, force: bool) -> anyhow::Result<SyncStats> {
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(1)?,
-                (r.get::<_, i64>(0)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?),
+                (
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ),
             ))
         })?;
         for row in rows.flatten() {
@@ -353,7 +363,8 @@ fn sync_workspace_locked(ws: &Path, force: bool) -> anyhow::Result<SyncStats> {
                 let mut indexed = 0i64;
                 let mut text_opt: Option<String> = None;
 
-                if *size <= MAX_INDEX_FILE_BYTES && !should_skip_content(rel, &ext)
+                if *size <= MAX_INDEX_FILE_BYTES
+                    && !should_skip_content(rel, &ext)
                     && let Ok(bytes) = std::fs::read(abs)
                     && !looks_binary(&bytes)
                     && let Ok(text) = String::from_utf8(bytes)
@@ -364,12 +375,28 @@ fn sync_workspace_locked(ws: &Path, force: bool) -> anyhow::Result<SyncStats> {
                 }
 
                 let file_id = if let Some(id) = *old_id {
-                    upd_f.execute(params![*size as i64, *mtime_ms, ext, lang, lines as i64, indexed, id])?;
+                    upd_f.execute(params![
+                        *size as i64,
+                        *mtime_ms,
+                        ext,
+                        lang,
+                        lines as i64,
+                        indexed,
+                        id
+                    ])?;
                     del_fts.execute(params![id])?;
                     del_sym.execute(params![rel])?;
                     id
                 } else {
-                    ins_f.execute(params![rel, *size as i64, *mtime_ms, ext, lang, lines as i64, indexed])?;
+                    ins_f.execute(params![
+                        rel,
+                        *size as i64,
+                        *mtime_ms,
+                        ext,
+                        lang,
+                        lines as i64,
+                        indexed
+                    ])?;
                     tx.last_insert_rowid()
                 };
 
@@ -379,7 +406,13 @@ fn sync_workspace_locked(ws: &Path, force: bool) -> anyhow::Result<SyncStats> {
                     ins_fts.execute(params![file_id, fts_rel, fts_body])?;
                     if !lang.is_empty() {
                         for sym in extract_symbols(lang, &text) {
-                            ins_sym.execute(params![rel, sym.name, sym.kind, sym.line as i64, sym.signature])?;
+                            ins_sym.execute(params![
+                                rel,
+                                sym.name,
+                                sym.kind,
+                                sym.line as i64,
+                                sym.signature
+                            ])?;
                         }
                     }
                 }
@@ -392,7 +425,9 @@ fn sync_workspace_locked(ws: &Path, force: bool) -> anyhow::Result<SyncStats> {
         .query_row("SELECT COUNT(*) FROM files", [], |r| r.get::<_, i64>(0))
         .unwrap_or(0) as usize;
     let indexed_files: usize = conn
-        .query_row("SELECT COUNT(*) FROM files WHERE indexed = 1", [], |r| r.get::<_, i64>(0))
+        .query_row("SELECT COUNT(*) FROM files WHERE indexed = 1", [], |r| {
+            r.get::<_, i64>(0)
+        })
         .unwrap_or(0) as usize;
     let symbols_count: usize = conn
         .query_row("SELECT COUNT(*) FROM symbols", [], |r| r.get::<_, i64>(0))
@@ -432,7 +467,9 @@ pub fn overview(ws: &Path, force: bool) -> anyhow::Result<IndexOverview> {
          LIMIT 12",
     )?;
     let languages: Vec<(String, usize)> = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize)))?
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+        })?
         .flatten()
         .collect();
     let db_file = index_db_path(ws);
@@ -499,8 +536,12 @@ pub fn search_files(
     let conn = open_workspace_index(ws)?;
     let limit = limit.clamp(1, 200) as i64;
     let q_like = format!("%{}%", escape_like(&query.trim().to_lowercase()));
-    let ext_norm = ext.map(|s| s.trim().trim_start_matches('.').to_lowercase()).filter(|s| !s.is_empty());
-    let lang_norm = lang.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let ext_norm = ext
+        .map(|s| s.trim().trim_start_matches('.').to_lowercase())
+        .filter(|s| !s.is_empty());
+    let lang_norm = lang
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
 
     let mut stmt = conn.prepare(
         "SELECT rel_path, lang, lines, size
@@ -543,9 +584,16 @@ pub fn search_symbols(
     let q_lower = q.to_lowercase();
     let q_prefix = format!("{}%", escape_like(&q_lower));
     let q_like = format!("%{}%", escape_like(&q_lower));
-    let kind_norm = kind.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let kind_norm = kind
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
     let path_like = path_prefix
-        .map(|s| s.trim().replace('\\', "/").trim_start_matches("./").to_string())
+        .map(|s| {
+            s.trim()
+                .replace('\\', "/")
+                .trim_start_matches("./")
+                .to_string()
+        })
         .filter(|s| !s.is_empty() && s != ".")
         .map(|s| format!("{}%", escape_like(&s.to_lowercase())));
 
@@ -600,7 +648,12 @@ pub fn search_text(
     let fts_q = build_fts_query_from_terms(&terms);
     let limit = limit.clamp(1, 100) as i64;
     let path_like = path_prefix
-        .map(|s| s.trim().replace('\\', "/").trim_start_matches("./").to_string())
+        .map(|s| {
+            s.trim()
+                .replace('\\', "/")
+                .trim_start_matches("./")
+                .to_string()
+        })
         .filter(|s| !s.is_empty() && s != ".")
         .map(|s| format!("{}%", escape_like(&s.to_lowercase())));
 
@@ -657,7 +710,10 @@ fn extract_disk_snippet(path: &Path, terms_lower: &[String]) -> (usize, String) 
     let mut best_text = "";
     for (idx, raw) in text.lines().enumerate() {
         let lower = raw.to_lowercase();
-        let h = terms_lower.iter().filter(|t| lower.contains(t.as_str())).count();
+        let h = terms_lower
+            .iter()
+            .filter(|t| lower.contains(t.as_str()))
+            .count();
         if h > best_hits {
             best_hits = h;
             best_line = idx + 1;
@@ -678,11 +734,15 @@ pub fn last_sync_ms(ws: &Path) -> Option<u64> {
     }
     let conn = Connection::open(&db_file).ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
-    conn.query_row("SELECT value FROM meta WHERE key = 'last_sync_ms'", [], |r| r.get::<_, String>(0))
-        .optional()
-        .ok()
-        .flatten()
-        .and_then(|s| s.parse::<u64>().ok())
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = 'last_sync_ms'",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|s| s.parse::<u64>().ok())
 }
 
 // —— 文件发现 ——
@@ -705,7 +765,13 @@ fn discover_via_git(ws: &Path) -> Option<Vec<String>> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     let out = Command::new("git")
-        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
         .current_dir(ws)
         .stdin(Stdio::null())
         .creation_flags(0x0800_0000)
@@ -898,7 +964,10 @@ fn build_fts_query_from_terms(terms: &[String]) -> String {
         .iter()
         .map(|t| {
             let body = if t.chars().any(is_cjk) {
-                t.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ")
+                t.chars()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
             } else {
                 t.replace('"', "\"\"")
             };
@@ -925,7 +994,9 @@ struct RawSymbol {
 fn extract_symbols(lang: &str, text: &str) -> Vec<RawSymbol> {
     match lang {
         "rust" => extract_rust_symbols(text),
-        "typescript" | "tsx" | "javascript" | "jsx" | "svelte" | "vue" => extract_js_ts_symbols(text),
+        "typescript" | "tsx" | "javascript" | "jsx" | "svelte" | "vue" => {
+            extract_js_ts_symbols(text)
+        }
         "python" => extract_python_symbols(text),
         "go" => extract_go_symbols(text),
         "java" | "kotlin" | "csharp" | "c" | "cpp" | "swift" => extract_c_family_symbols(text),
@@ -982,7 +1053,10 @@ fn strip_rust_vis_and_mods(mut s: &str) -> &str {
         for kw in ["async ", "unsafe ", "const ", "extern "] {
             if let Some(rest) = s.strip_prefix(kw) {
                 // `const NAME: ...` 本身是常量声明，仅在后面紧跟 `fn ` 或 `unsafe ` 时剥离
-                if kw == "const " && !rest.trim_start().starts_with("fn ") && !rest.trim_start().starts_with("unsafe ") {
+                if kw == "const "
+                    && !rest.trim_start().starts_with("fn ")
+                    && !rest.trim_start().starts_with("unsafe ")
+                {
                     continue;
                 }
                 s = rest;
@@ -1050,11 +1124,21 @@ fn extract_js_ts_symbols(text: &str) -> Vec<RawSymbol> {
     let mut out = Vec::new();
     for (idx, raw) in text.lines().enumerate() {
         let trimmed = raw.trim_start();
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('*') || trimmed.starts_with("/*") {
+        if trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with('*')
+            || trimmed.starts_with("/*")
+        {
             continue;
         }
         let mut s = trimmed;
-        for prefix in ["export default ", "export ", "declare ", "abstract ", "async "] {
+        for prefix in [
+            "export default ",
+            "export ",
+            "declare ",
+            "abstract ",
+            "async ",
+        ] {
             if let Some(rest) = s.strip_prefix(prefix) {
                 s = rest.trim_start();
             }
@@ -1074,7 +1158,10 @@ fn extract_js_ts_symbols(text: &str) -> Vec<RawSymbol> {
             // 捕获 `export const foo = (...) =>` 或 `const foo = async (` 函数式定义
             if let Some(name) = take_ident(r) {
                 let after = &r[name.len()..];
-                if after.contains("=>") || after.contains("= function") || after.contains("= async function") {
+                if after.contains("=>")
+                    || after.contains("= function")
+                    || after.contains("= async function")
+                {
                     Some(("fn", name))
                 } else {
                     None
@@ -1135,7 +1222,9 @@ fn extract_go_symbols(text: &str) -> Vec<RawSymbol> {
         let found: Option<(&'static str, &str)> = if let Some(r) = trimmed.strip_prefix("func ") {
             let r = r.trim_start();
             if r.starts_with('(') {
-                r.find(')').and_then(|close| take_ident(&r[close + 1..])).map(|n| ("method", n))
+                r.find(')')
+                    .and_then(|close| take_ident(&r[close + 1..]))
+                    .map(|n| ("method", n))
             } else {
                 take_ident(r).map(|n| ("fn", n))
             }
@@ -1169,13 +1258,28 @@ fn extract_c_family_symbols(text: &str) -> Vec<RawSymbol> {
     let mut out = Vec::new();
     for (idx, raw) in text.lines().enumerate() {
         let trimmed = raw.trim_start();
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('*') || trimmed.starts_with('#') {
+        if trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with('*')
+            || trimmed.starts_with('#')
+        {
             continue;
         }
         let mut s = trimmed;
         for kw in [
-            "public ", "private ", "protected ", "internal ", "static ", "final ",
-            "abstract ", "sealed ", "open ", "override ", "virtual ", "async ", "data ",
+            "public ",
+            "private ",
+            "protected ",
+            "internal ",
+            "static ",
+            "final ",
+            "abstract ",
+            "sealed ",
+            "open ",
+            "override ",
+            "virtual ",
+            "async ",
+            "data ",
         ] {
             while let Some(rest) = s.strip_prefix(kw) {
                 s = rest.trim_start();
@@ -1233,13 +1337,21 @@ mod tests {
         )
         .unwrap();
         // node_modules 应被跳过
-        std::fs::write(dir.join("node_modules/pkg/index.js"), "export function ignored() {}\n").unwrap();
+        std::fs::write(
+            dir.join("node_modules/pkg/index.js"),
+            "export function ignored() {}\n",
+        )
+        .unwrap();
 
         let s1 = sync_workspace(&dir, false).unwrap();
         assert_eq!(s1.total_files, 2);
         assert_eq!(s1.indexed_files, 2);
         assert_eq!(s1.added_or_updated, 2);
-        assert!(s1.symbols_count >= 4, "expected >= 4 symbols, got {}", s1.symbols_count);
+        assert!(
+            s1.symbols_count >= 4,
+            "expected >= 4 symbols, got {}",
+            s1.symbols_count
+        );
         assert!(index_db_path(&dir).is_file());
 
         // 增量二次同步：无变更应全部命中 unchanged
@@ -1262,7 +1374,11 @@ mod tests {
         let th = search_text(&dir, "WarpCore ignite_warp_drive", None, 10).unwrap();
         assert_eq!(th.len(), 1);
         assert_eq!(th[0].rel_path, "src/engine.rs");
-        assert!(th[0].line == 1 || th[0].line == 3, "unexpected hit line: {}", th[0].line);
+        assert!(
+            th[0].line == 1 || th[0].line == 3,
+            "unexpected hit line: {}",
+            th[0].line
+        );
         assert!(!th[0].snippet.is_empty());
 
         // 删除文件后增量同步应自动清理
@@ -1270,16 +1386,25 @@ mod tests {
         let s3 = sync_workspace(&dir, false).unwrap();
         assert_eq!(s3.removed, 1);
         assert_eq!(s3.total_files, 1);
-        assert!(search_symbols(&dir, "renderPanel", None, None, 10).unwrap().is_empty());
+        assert!(
+            search_symbols(&dir, "renderPanel", None, None, 10)
+                .unwrap()
+                .is_empty()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn concurrent_first_queries_never_hit_database_locked() {
-        let dir = std::env::temp_dir().join(format!("pawch-code-idx-conc-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("pawch-code-idx-conc-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/a.rs"), "pub fn alpha_fn() {}\nconst TOKEN: usize = 64;\n").unwrap();
+        std::fs::write(
+            dir.join("src/a.rs"),
+            "pub fn alpha_fn() {}\nconst TOKEN: usize = 64;\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("src/b.rs"), "pub fn beta_fn() { let _ = 64; }\n").unwrap();
 
         let handles: Vec<_> = (0..4)
@@ -1294,15 +1419,23 @@ mod tests {
             })
             .collect();
         for h in handles {
-            h.join().unwrap().expect("并发首次查询不得触发 database is locked");
+            h.join()
+                .unwrap()
+                .expect("并发首次查询不得触发 database is locked");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn fts_query_sanitizes_punctuation() {
-        assert_eq!(build_fts_query("foo::bar(baz) - \"test\""), "\"foo\" \"bar\" \"baz\" \"test\"");
-        assert_eq!(build_fts_query("权限校验 open_log_db"), "\"权 限 校 验\" \"open_log_db\"");
+        assert_eq!(
+            build_fts_query("foo::bar(baz) - \"test\""),
+            "\"foo\" \"bar\" \"baz\" \"test\""
+        );
+        assert_eq!(
+            build_fts_query("权限校验 open_log_db"),
+            "\"权 限 校 验\" \"open_log_db\""
+        );
     }
 
     #[test]
@@ -1314,10 +1447,18 @@ mod tests {
             "// 负责用户权限校验与令牌续期\npub fn check_auth() {}\n",
         )
         .unwrap();
-        std::fs::write(dir.join("src/other.rs"), "// 这里有权，后面还有别的限和校和验\n").unwrap();
+        std::fs::write(
+            dir.join("src/other.rs"),
+            "// 这里有权，后面还有别的限和校和验\n",
+        )
+        .unwrap();
 
         let hits = search_text(&dir, "权限校验", None, 10).unwrap();
-        assert_eq!(hits.len(), 1, "连续中文短语应精确命中 auth.rs 而非散落字: {hits:?}");
+        assert_eq!(
+            hits.len(),
+            1,
+            "连续中文短语应精确命中 auth.rs 而非散落字: {hits:?}"
+        );
         assert_eq!(hits[0].rel_path, "src/auth.rs");
         assert_eq!(hits[0].line, 1);
 
@@ -1326,7 +1467,8 @@ mod tests {
 
     #[test]
     fn corrupt_index_db_auto_recovers() {
-        let dir = std::env::temp_dir().join(format!("pawch-code-idx-corrupt-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("pawch-code-idx-corrupt-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join(".agent")).unwrap();
         std::fs::write(dir.join("hello.rs"), "pub fn recover_me() {}\n").unwrap();
         std::fs::write(index_db_path(&dir), b"corrupt garbage bytes not sqlite").unwrap();
@@ -1371,14 +1513,26 @@ mod tests {
 
         let t1 = Instant::now();
         let fh = search_files(&ws, "editor", Some("ts"), None, 20).unwrap();
-        println!("[bench] search_files('editor', ts): {} hits in {} ms", fh.len(), t1.elapsed().as_millis());
+        println!(
+            "[bench] search_files('editor', ts): {} hits in {} ms",
+            fh.len(),
+            t1.elapsed().as_millis()
+        );
 
         let t2 = Instant::now();
         let sh = search_symbols(&ws, "CodeEditor", None, None, 20).unwrap();
-        println!("[bench] search_symbols('CodeEditor'): {} hits in {} ms", sh.len(), t2.elapsed().as_millis());
+        println!(
+            "[bench] search_symbols('CodeEditor'): {} hits in {} ms",
+            sh.len(),
+            t2.elapsed().as_millis()
+        );
 
         let t3 = Instant::now();
         let th = search_text(&ws, "workbench layout editor", None, 20).unwrap();
-        println!("[bench] search_text('workbench layout editor'): {} hits in {} ms", th.len(), t3.elapsed().as_millis());
+        println!(
+            "[bench] search_text('workbench layout editor'): {} hits in {} ms",
+            th.len(),
+            t3.elapsed().as_millis()
+        );
     }
 }

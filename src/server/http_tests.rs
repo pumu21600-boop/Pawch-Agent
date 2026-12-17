@@ -24,9 +24,15 @@ fn test_root(tag: &str) -> PathBuf {
 fn test_state(root: &std::path::Path) -> AppState {
     // logger 是全局 OnceLock：router 的「未构建前端」分支会调 observability::debug，
     // 未初始化会 panic。先装一个（已被别的用例占用也无妨）。
-    let _ = observability::init(&root.join("logs"), "agent.jsonl", format!("http-{}", uuid::Uuid::new_v4()));
+    let _ = observability::init(
+        &root.join("logs"),
+        "agent.jsonl",
+        format!("http-{}", uuid::Uuid::new_v4()),
+    );
     let mem_cfg = Arc::new(crate::config::MemoryConfig::default());
-    let memory = Arc::new(std::sync::RwLock::new(Arc::new(crate::memory::Memory::open(root, &mem_cfg))));
+    let memory = Arc::new(std::sync::RwLock::new(Arc::new(
+        crate::memory::Memory::open(root, &mem_cfg),
+    )));
     AppState {
         gateway: Arc::new(Gateway::new()),
         cancel: Arc::new(CancelRegistry::new()),
@@ -66,7 +72,12 @@ async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
         .expect("构造请求");
     let resp = app.clone().oneshot(req).await.expect("router 不应崩溃");
     let status = resp.status();
-    let bytes = resp.into_body().collect().await.expect("读响应体").to_bytes();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("读响应体")
+        .to_bytes();
     let v = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, v)
 }
@@ -111,7 +122,10 @@ async fn usage_report_has_totals_and_empty_ledger_is_ok() {
     assert_eq!(v["group"], json!("model"));
     assert!(v["rows"].is_array(), "rows 应为数组: {v}");
     assert!(v["totals"].is_object(), "totals 应为对象: {v}");
-    assert!(v["totals"]["cost_usd"].is_number(), "total cost 应为数字: {v}");
+    assert!(
+        v["totals"]["cost_usd"].is_number(),
+        "total cost 应为数字: {v}"
+    );
     assert!(v["spend_total_usd"].is_number(), "累计花费应为数字: {v}");
     assert!(v["priced"].is_boolean(), "priced 应为布尔: {v}");
     let _ = std::fs::remove_dir_all(&root);
@@ -159,7 +173,10 @@ async fn api_requires_token_and_accepts_bearer_or_cookie() {
         .header("authorization", format!("Bearer {token}"))
         .body(Body::empty())
         .unwrap();
-    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     // 同源 HttpOnly cookie → 200（页面走这条，不手工加头）
     let req = Request::builder()
@@ -168,7 +185,10 @@ async fn api_requires_token_and_accepts_bearer_or_cookie() {
         .header("cookie", format!("foo=1; pawch_token={token}"))
         .body(Body::empty())
         .unwrap();
-    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::OK
+    );
 
     // 错误令牌 → 401（别把「带了头」当「带对了头」）
     let req = Request::builder()
@@ -177,7 +197,10 @@ async fn api_requires_token_and_accepts_bearer_or_cookie() {
         .header("authorization", "Bearer deadbeef")
         .body(Body::empty())
         .unwrap();
-    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
 
     // 静态首页（HTML 文档）不拦，并下发 Set-Cookie；页面内的 fetch 靠它过闸
     let req = Request::builder()
@@ -194,14 +217,21 @@ async fn api_requires_token_and_accepts_bearer_or_cookie() {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    assert!(set_cookie.contains("pawch_token="), "HTML 文档要下发令牌 cookie: {set_cookie:?}");
-    assert!(set_cookie.contains("HttpOnly"), "cookie 必须 HttpOnly: {set_cookie}");
+    assert!(
+        set_cookie.contains("pawch_token="),
+        "HTML 文档要下发令牌 cookie: {set_cookie:?}"
+    );
+    assert!(
+        set_cookie.contains("HttpOnly"),
+        "cookie 必须 HttpOnly: {set_cookie}"
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
-async fn non_loopback_host_is_rejected_with_human_message() {    let root = test_root("guard");
+async fn non_loopback_host_is_rejected_with_human_message() {
+    let root = test_root("guard");
     let app = app(&root);
     let req = Request::builder()
         .uri("/api/version")
@@ -221,7 +251,11 @@ async fn non_loopback_host_is_rejected_with_human_message() {    let root = test
 async fn unknown_api_route_is_404_not_html() {
     let root = test_root("404");
     let (status, _v) = get(&app(&root), "/api/definitely-not-a-route").await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "未知 API 必须是 404，不能掉进 SPA 兜底");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "未知 API 必须是 404，不能掉进 SPA 兜底"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -236,7 +270,12 @@ async fn post(app: &Router, uri: &str) -> (StatusCode, Value) {
         .expect("构造请求");
     let resp = app.clone().oneshot(req).await.expect("router 不应崩溃");
     let status = resp.status();
-    let bytes = resp.into_body().collect().await.expect("读响应体").to_bytes();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("读响应体")
+        .to_bytes();
     let v = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, v)
 }
@@ -253,7 +292,12 @@ async fn post_json(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) 
         .expect("构造请求");
     let resp = app.clone().oneshot(req).await.expect("router 不应崩溃");
     let status = resp.status();
-    let bytes = resp.into_body().collect().await.expect("读响应体").to_bytes();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("读响应体")
+        .to_bytes();
     let v = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, v)
 }
@@ -288,14 +332,26 @@ async fn truncate_refreshes_context_usage_ring() {
     state.session.update_usage(sid, usage).expect("写用量快照");
 
     let mut rx = crate::server::ui_events::test_subscribe();
-    let (status, v) = post_json(&app, "/api/sessions/truncate", json!({"id": sid, "mode": "rollback", "user_index": 1})).await;
+    let (status, v) = post_json(
+        &app,
+        "/api/sessions/truncate",
+        json!({"id": sid, "mode": "rollback", "user_index": 1}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "截断应成功: {v}");
-    assert_eq!(v["messages"], json!(2), "回滚到第二条用户消息，只剩一问一答: {v}");
+    assert_eq!(
+        v["messages"],
+        json!(2),
+        "回滚到第二条用户消息，只剩一问一答: {v}"
+    );
 
     // 全局事件总线可能有别的用例的噪音：只认本会话的 context_usage
     let mut ev = None;
     for _ in 0..10 {
-        let Ok(Ok(e)) = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv()).await else { break };
+        let Ok(Ok(e)) = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv()).await
+        else {
+            break;
+        };
         if e["kind"] == json!("context_usage") && e["session"] == json!(sid) {
             ev = Some(e);
             break;
@@ -307,10 +363,21 @@ async fn truncate_refreshes_context_usage_ring() {
     let projected = cu["projected"].as_u64().unwrap_or(0);
     assert!(projected > 0, "重估结果必须为正: {ev}");
     assert_eq!(cu["window"], json!(200_000), "窗口沿用上一轮快照: {ev}");
-    assert_eq!(cu["breakdown"]["system"], json!(5_000), "system 从快照带入: {ev}");
-    assert_eq!(cu["breakdown"]["tools_schema"], json!(9_000), "工具定义从快照带入: {ev}");
+    assert_eq!(
+        cu["breakdown"]["system"],
+        json!(5_000),
+        "system 从快照带入: {ev}"
+    );
+    assert_eq!(
+        cu["breakdown"]["tools_schema"],
+        json!(9_000),
+        "工具定义从快照带入: {ev}"
+    );
     // 重估口径：剩下的一问一答（含固定开销）——必须远小于截断前的 50_000 锚点
-    assert!(projected < 50_000, "回滚后上下文变小，重估不得高于截断前: {ev}");
+    assert!(
+        projected < 50_000,
+        "回滚后上下文变小，重估不得高于截断前: {ev}"
+    );
     // 校准偏差必须保留：旧快照实报 50_000、本地估价合计 59_000（偏差 -9_000），
     // 新 projected = 新构成合计 - 9_000。直接拿构成合计当 projected 会让删消息后
     // 圆环不降反升。
@@ -318,7 +385,11 @@ async fn truncate_refreshes_context_usage_ring() {
         .iter()
         .map(|k| cu["breakdown"][k].as_u64().unwrap_or(0))
         .sum();
-    assert_eq!(projected, raw.saturating_sub(9_000), "回滚重估要保留旧锚点的校准偏差: {ev}");
+    assert_eq!(
+        projected,
+        raw.saturating_sub(9_000),
+        "回滚重估要保留旧锚点的校准偏差: {ev}"
+    );
 
     // 落盘同步：重启/切回会话后圆环也是新值
     let snap = state.session.get(sid).and_then(|f| f.usage).unwrap();
@@ -326,11 +397,19 @@ async fn truncate_refreshes_context_usage_ring() {
     assert!(snap.pressure.is_none(), "旧锚点作废");
 
     // 再回滚到空（一条消息不剩）：与新建对话同口径，圆环清零、固定底不再挂着
-    let (status, v) = post_json(&app, "/api/sessions/truncate", json!({"id": sid, "mode": "rollback", "user_index": 0})).await;
+    let (status, v) = post_json(
+        &app,
+        "/api/sessions/truncate",
+        json!({"id": sid, "mode": "rollback", "user_index": 0}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "回滚到空应成功: {v}");
     let mut empty_ev = None;
     for _ in 0..10 {
-        let Ok(Ok(e)) = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv()).await else { break };
+        let Ok(Ok(e)) = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv()).await
+        else {
+            break;
+        };
         if e["kind"] == json!("context_usage")
             && e["session"] == json!(sid)
             && e["context_usage"]["projected"] == json!(0)
@@ -340,7 +419,10 @@ async fn truncate_refreshes_context_usage_ring() {
         }
     }
     let ee = empty_ev.unwrap_or_else(|| panic!("回滚到空后必须广播 projected=0 的圆环刷新"));
-    assert!(ee["context_usage"]["breakdown"].is_null(), "空会话不留构成: {ee}");
+    assert!(
+        ee["context_usage"]["breakdown"].is_null(),
+        "空会话不留构成: {ee}"
+    );
     let snap = state.session.get(sid).and_then(|f| f.usage).unwrap();
     assert_eq!(snap.projected, 0, "空会话圆环清零");
     assert_eq!(
@@ -376,9 +458,18 @@ async fn truncate_expect_guard_refuses_wrong_target() {
         json!({"id": sid, "mode": "rollback", "user_index": 1, "expect": "第二问"}),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "序数与内容对不上必须拒绝: {v}");
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "序数与内容对不上必须拒绝: {v}"
+    );
     let f = state.session.get(sid).expect("会话还在");
-    assert_eq!(f.messages.len(), 3, "拒绝 = 没删任何消息: {}", f.messages.len());
+    assert_eq!(
+        f.messages.len(),
+        3,
+        "拒绝 = 没删任何消息: {}",
+        f.messages.len()
+    );
 
     // 序数与内容都对 → 放行（delete_user 只删第 N 条 user 本身）
     let (status, v) = post_json(
@@ -392,7 +483,12 @@ async fn truncate_expect_guard_refuses_wrong_target() {
     assert_eq!(f.messages.len(), 2, "只删了引导那条: {}", f.messages.len());
 
     // 不带 expect（旧客户端/兼容路径）→ 照旧放行
-    let (status, _) = post_json(&app, "/api/sessions/truncate", json!({"id": sid, "mode": "delete_user", "user_index": 1})).await;
+    let (status, _) = post_json(
+        &app,
+        "/api/sessions/truncate",
+        json!({"id": sid, "mode": "delete_user", "user_index": 1}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "不带 expect 走原有语义");
 
     let _ = std::fs::remove_dir_all(&root);
@@ -436,15 +532,28 @@ async fn manual_checkpoint_endpoint_contract() {
         let (status2, v2) = post(&app(&root), "/api/checkpoints?session=s-manual").await;
         assert_eq!(status2, StatusCode::OK, "{v2}");
         assert_eq!(v2["ok"], Value::Bool(true), "{v2}");
-        assert!(!v2["checkpoint"]["id"].as_str().unwrap_or("").is_empty(), "{v2}");
-        assert_eq!(v2["checkpoint"]["session"], Value::String("s-manual".into()), "{v2}");
+        assert!(
+            !v2["checkpoint"]["id"].as_str().unwrap_or("").is_empty(),
+            "{v2}"
+        );
+        assert_eq!(
+            v2["checkpoint"]["session"],
+            Value::String("s-manual".into()),
+            "{v2}"
+        );
 
         // 无变更再拍：checkpoint 的 None 语义——不算失败，直接以最近检查点为起点
         let (status3, v3) = post(&app(&root), "/api/checkpoints?session=s-manual").await;
         assert_eq!(status3, StatusCode::OK, "{v3}");
         assert_eq!(v3["ok"], Value::Bool(true), "{v3}");
-        assert_eq!(v3["checkpoint"]["id"], v2["checkpoint"]["id"], "无变更应回指最近检查点: {v3}");
-        assert!(v3["note"].as_str().map(|s| !s.is_empty()).unwrap_or(false), "无变更要给人话: {v3}");
+        assert_eq!(
+            v3["checkpoint"]["id"], v2["checkpoint"]["id"],
+            "无变更应回指最近检查点: {v3}"
+        );
+        assert!(
+            v3["note"].as_str().map(|s| !s.is_empty()).unwrap_or(false),
+            "无变更要给人话: {v3}"
+        );
 
         // first = 该会话最早的检查点（产物面板基线语义，2026-10-31 实测：危险工具快照
         // 会把列表刷爆，产物面板拿「最新」当基线=会话早先的产物全部隐身）
@@ -453,7 +562,10 @@ async fn manual_checkpoint_endpoint_contract() {
         assert_eq!(v4["ok"], Value::Bool(true), "{v4}");
         let (gs, gv) = get(&app(&root), "/api/checkpoints?session=s-manual").await;
         assert_eq!(gs, StatusCode::OK);
-        assert_eq!(gv["first"]["id"], id_empty, "first 应为该会话最早的检查点（空起步基线）: {gv}");
+        assert_eq!(
+            gv["first"]["id"], id_empty,
+            "first 应为该会话最早的检查点（空起步基线）: {gv}"
+        );
     }
 
     crate::tools::set_workspace_root(&prev);
@@ -504,7 +616,11 @@ async fn changes_task_scope_includes_shell_written_files() {
         // 「shell」新建一个文件（不经 write_file/edit_file 工具，会话消息里没有痕迹）
         std::fs::write(ws.join("shell-made.txt"), "line1\nline2\n").expect("模拟 shell 写文件");
 
-        let (gs, gv) = get(&app(&root), &format!("/api/changes?baseline={base}&origin=shadow")).await;
+        let (gs, gv) = get(
+            &app(&root),
+            &format!("/api/changes?baseline={base}&origin=shadow"),
+        )
+        .await;
         assert_eq!(gs, StatusCode::OK, "{gv}");
         let files = gv["files"].as_array().cloned().unwrap_or_default();
         let hit = files
@@ -558,31 +674,48 @@ async fn git_overview_reports_counts_and_summaries() {
         assert_eq!(gv["unstaged"], Value::from(1), "{gv}");
         assert_eq!(gv["untracked"], Value::from(1), "{gv}");
         assert!(
-            gv["untracked_paths"].as_array().map(|a| a.iter().any(|p| p == "new.txt")).unwrap_or(false),
+            gv["untracked_paths"]
+                .as_array()
+                .map(|a| a.iter().any(|p| p == "new.txt"))
+                .unwrap_or(false),
             "未跟踪文件要单独列出（提交默认不勾）: {gv}"
         );
         assert_eq!(gv["task"]["base"], Value::String(base.clone()), "{gv}");
         assert_eq!(gv["task"]["files"], Value::from(2), "任务卡两个文件: {gv}");
         assert_eq!(gv["task"]["adds"], Value::from(3), "1+2 行: {gv}");
-        assert_eq!(gv["cumulative"]["files"], Value::from(2), "累计卡两个文件: {gv}");
+        assert_eq!(
+            gv["cumulative"]["files"],
+            Value::from(2),
+            "累计卡两个文件: {gv}"
+        );
 
         // 累计档：已跟踪文件照常 diff，首见之后创建的文件整文件新增
         let (cs, cv) = get(&app(&root), "/api/changes?origin=cumulative").await;
         assert_eq!(cs, StatusCode::OK, "{cv}");
         let arr = cv["files"].as_array().cloned().unwrap_or_default();
         assert!(
-            arr.iter().any(|f| f["path"] == "tracked.txt" && f["status"] == "M"),
+            arr.iter()
+                .any(|f| f["path"] == "tracked.txt" && f["status"] == "M"),
             "已跟踪文件要按真实 diff 列出: {cv}"
         );
-        let nf = arr.iter().find(|f| f["path"] == "new.txt").expect("新建文件要列出");
+        let nf = arr
+            .iter()
+            .find(|f| f["path"] == "new.txt")
+            .expect("新建文件要列出");
         assert_eq!(nf["status"], "?", "首见之后创建的文件整文件新增: {nf}");
         assert!(nf["base"].is_null(), "没有首见快照时 base 为空: {nf}");
 
         // 任务起点检查点：/api/checkpoints 要单列 task（中途快照不能冒充任务基线）
-        let task_cp = crate::recovery::checkpoint(&ws, "任务起点", "s-overview").expect("拍任务起点").expect("应有检查点");
+        let task_cp = crate::recovery::checkpoint(&ws, "任务起点", "s-overview")
+            .expect("拍任务起点")
+            .expect("应有检查点");
         let (cs, cv) = get(&app(&root), "/api/checkpoints?session=s-overview").await;
         assert_eq!(cs, StatusCode::OK, "{cv}");
-        assert_eq!(cv["task"]["id"], Value::String(task_cp.id), "task 要指向任务起点: {cv}");
+        assert_eq!(
+            cv["task"]["id"],
+            Value::String(task_cp.id),
+            "task 要指向任务起点: {cv}"
+        );
     }
 
     crate::tools::set_workspace_root(&prev);
@@ -625,16 +758,26 @@ async fn changes_pending_drops_committed_task_files() {
         let _ = git(&["add", "src/a.txt"]);
         let _ = git(&["commit", "--quiet", "-m", "feat"]); // 用户提交
 
-        let (s1, v1) = get(&app(&root), &format!("/api/changes?baseline={base}&pending=1")).await;
+        let (s1, v1) = get(
+            &app(&root),
+            &format!("/api/changes?baseline={base}&pending=1"),
+        )
+        .await;
         assert_eq!(s1, StatusCode::OK, "{v1}");
         assert!(
-            v1["files"].as_array().map(|a| a.is_empty()).unwrap_or(false),
+            v1["files"]
+                .as_array()
+                .map(|a| a.is_empty())
+                .unwrap_or(false),
             "提交后 pending 清单应为空: {v1}"
         );
         let (s2, v2) = get(&app(&root), &format!("/api/changes?baseline={base}")).await;
         assert_eq!(s2, StatusCode::OK, "{v2}");
         assert!(
-            v2["files"].as_array().map(|a| a.iter().any(|f| f["path"] == "src/a.txt")).unwrap_or(false),
+            v2["files"]
+                .as_array()
+                .map(|a| a.iter().any(|f| f["path"] == "src/a.txt"))
+                .unwrap_or(false),
             "原始任务 diff 仍保留（供累计/历史口径）: {v2}"
         );
     }
@@ -658,7 +801,9 @@ async fn html_document_gets_no_store_and_auth_cookie() {
     let resp = app(&root).oneshot(req).await.expect("router 不应崩溃");
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
-        resp.headers().get("cache-control").and_then(|v| v.to_str().ok()),
+        resp.headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
         Some("no-store"),
         "文档必须禁止缓存"
     );
@@ -667,7 +812,10 @@ async fn html_document_gets_no_store_and_auth_cookie() {
         .get("set-cookie")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    assert!(cookie.contains("pawch_token="), "首屏要下发访问令牌 cookie: {cookie}");
+    assert!(
+        cookie.contains("pawch_token="),
+        "首屏要下发访问令牌 cookie: {cookie}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -44,7 +44,11 @@ fn truncate(s: &str, max: usize) -> String {
 
 /// 组装落盘 payload（纯函数，便于单测）。
 pub(crate) fn client_event_payload(p: &ClientLog) -> (EventType, Value) {
-    let level = if p.level.is_empty() { "error" } else { p.level.as_str() };
+    let level = if p.level.is_empty() {
+        "error"
+    } else {
+        p.level.as_str()
+    };
     let event_type = if level == "error" || level == "fatal" {
         EventType::Error
     } else {

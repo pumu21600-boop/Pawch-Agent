@@ -15,7 +15,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -52,7 +52,10 @@ impl McpTokens {
 }
 
 fn now_unix() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn tokens_path() -> PathBuf {
@@ -83,11 +86,19 @@ fn persist_baseline(
 /// 从文件加载全部 token（密文 DPAPI 解密；坏条目跳过，不阻塞）。
 fn load_all() -> HashMap<String, McpTokens> {
     let path = tokens_path();
-    let Ok(text) = std::fs::read_to_string(&path) else { return HashMap::new() };
-    let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&text) else { return HashMap::new() };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&text) else {
+        return HashMap::new();
+    };
     map.into_iter()
         .filter_map(|(k, cipher)| Settings::decrypt(&cipher).map(|json| (k, json)))
-        .filter_map(|(k, json)| serde_json::from_str::<McpTokens>(&json).ok().map(|t| (k, t)))
+        .filter_map(|(k, json)| {
+            serde_json::from_str::<McpTokens>(&json)
+                .ok()
+                .map(|t| (k, t))
+        })
         .collect()
 }
 
@@ -96,7 +107,10 @@ fn save_all(map: &HashMap<String, McpTokens>) -> Result<(), String> {
     let mut out: HashMap<String, String> = HashMap::new();
     for (k, t) in map {
         let json = serde_json::to_string(t).map_err(|e| e.to_string())?;
-        out.insert(k.clone(), Settings::protect(&json).map_err(|e| e.to_string())?);
+        out.insert(
+            k.clone(),
+            Settings::protect(&json).map_err(|e| e.to_string())?,
+        );
     }
     let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
     let path = tokens_path();
@@ -175,7 +189,11 @@ pub fn status_for(name: &str) -> Value {
     match token_for(name) {
         None => json!({ "state": "none" }),
         Some(t) => {
-            let state = if t.near_expiry() { "expiring" } else { "authorized" };
+            let state = if t.near_expiry() {
+                "expiring"
+            } else {
+                "authorized"
+            };
             json!({ "state": state, "expires_at": t.expires_at })
         }
     }
@@ -198,7 +216,11 @@ fn tx_map() -> &'static Mutex<HashMap<String, Tx>> {
 
 /// 授权事务状态快照（含授权 URL——无浏览器模式下由前端展示给用户点）。
 pub fn tx_status(name: &str) -> Value {
-    let tx = tx_map().lock().ok().and_then(|m| m.get(name).cloned()).unwrap_or_default();
+    let tx = tx_map()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(name).cloned())
+        .unwrap_or_default();
     json!({
         "status": if tx.status.is_empty() { "idle".to_string() } else { tx.status.clone() },
         "message": tx.message,
@@ -255,7 +277,11 @@ pub fn start_authorize(name: &str, cfg: &McpServerCfg) -> Result<Value, String> 
     // 等一小会儿拿到授权 URL（授权码流程在开浏览器之前就能构造出来）
     for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(50));
-        let tx = tx_map().lock().ok().and_then(|m| m.get(&name).cloned()).unwrap_or_default();
+        let tx = tx_map()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&name).cloned())
+            .unwrap_or_default();
         if !tx.authorization_url.is_empty() || tx.status != "pending" {
             break;
         }
@@ -272,7 +298,9 @@ fn http_client(for_url: Option<&str>) -> Result<reqwest::blocking::Client, Strin
     if for_url.map(super::is_loopback_url).unwrap_or(false) {
         builder = builder.no_proxy();
     }
-    builder.build().map_err(|e| format!("建 HTTP 客户端失败: {e}"))
+    builder
+        .build()
+        .map_err(|e| format!("建 HTTP 客户端失败: {e}"))
 }
 
 /// protected-resource → authorization-server 两级 discovery（MCP 规范 + RFC 8414）。
@@ -297,7 +325,10 @@ fn discovery(base_url: &str) -> Result<Value, String> {
     }
     // 2) 授权服务器元数据（RFC 8414 + OIDC 双路径）
     let auth_server = &auth_servers[0];
-    for path in ["/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"] {
+    for path in [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ] {
         if let Ok(resp) = client
             .get(format!("{auth_server}{path}"))
             .header("Accept", "application/json")
@@ -308,7 +339,9 @@ fn discovery(base_url: &str) -> Result<Value, String> {
             return Ok(doc);
         }
     }
-    Err(format!("授权服务器 {auth_server} 未提供 OAuth 元数据（discovery 失败）"))
+    Err(format!(
+        "授权服务器 {auth_server} 未提供 OAuth 元数据（discovery 失败）"
+    ))
 }
 
 fn origin_of(url: &str) -> Result<String, String> {
@@ -326,7 +359,11 @@ fn origin_of(url: &str) -> Result<String, String> {
 }
 
 /// DCR 动态注册（无预置 client_id 时；服务器不支持就明说，不瞎猜）。
-fn dynamic_register(registration_endpoint: &str, redirect_uri: &str, scope: &str) -> Result<String, String> {
+fn dynamic_register(
+    registration_endpoint: &str,
+    redirect_uri: &str,
+    scope: &str,
+) -> Result<String, String> {
     let client = http_client(Some(registration_endpoint))?;
     let mut body = json!({
         "client_name": "agent（本地编码助手）",
@@ -357,7 +394,10 @@ fn dynamic_register(registration_endpoint: &str, redirect_uri: &str, scope: &str
 
 /// loopback 回调服务器：127.0.0.1:0 自选端口，等一个带 code/state 的 GET。
 /// 返回 (port, receiver)；TTL 到点或 state 不符 → receiver 收到 Err。
-fn spawn_callback_server(path: &str, state: &str) -> Result<(u16, Receiver<Result<String, String>>), String> {
+fn spawn_callback_server(
+    path: &str,
+    state: &str,
+) -> Result<(u16, Receiver<Result<String, String>>), String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("起回调监听失败: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let path = path.to_string();
@@ -454,9 +494,9 @@ fn browser_url_allowed(url: &str) -> bool {
     };
     match u.scheme() {
         "https" => true,
-        "http" => u.host_str().is_some_and(|h| {
-            h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1"
-        }),
+        "http" => u
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1"),
         _ => false,
     }
 }
@@ -479,7 +519,11 @@ fn open_system_browser(url: &str) {
         .spawn();
 }
 
-fn run_authorization_code(name: &str, base_url: &str, oauth: &McpOAuthCfg) -> Result<McpTokens, String> {
+fn run_authorization_code(
+    name: &str,
+    base_url: &str,
+    oauth: &McpOAuthCfg,
+) -> Result<McpTokens, String> {
     let doc = discovery(base_url)?;
     let auth_ep = doc
         .get("authorization_endpoint")
@@ -524,7 +568,15 @@ fn run_authorization_code(name: &str, base_url: &str, oauth: &McpOAuthCfg) -> Re
     tx_set(name, "pending", "授权进行中：请在浏览器里完成登录", &url);
 
     let code = rx.recv().map_err(|e| format!("授权回调失败: {e}"))??;
-    exchange_code(&token_ep, &client_id, oauth.client_secret.trim(), &code, &verifier, &redirect_uri, base_url)
+    exchange_code(
+        &token_ep,
+        &client_id,
+        oauth.client_secret.trim(),
+        &code,
+        &verifier,
+        &redirect_uri,
+        base_url,
+    )
 }
 
 fn exchange_code(
@@ -565,7 +617,10 @@ fn run_client_credentials(base_url: &str, oauth: &McpOAuthCfg) -> Result<McpToke
     let mut form: Vec<(String, String)> = vec![
         ("grant_type".into(), "client_credentials".into()),
         ("client_id".into(), oauth.client_id.trim().to_string()),
-        ("client_secret".into(), oauth.client_secret.trim().to_string()),
+        (
+            "client_secret".into(),
+            oauth.client_secret.trim().to_string(),
+        ),
     ];
     if !oauth.scope.trim().is_empty() {
         form.push(("scope".into(), oauth.scope.trim().to_string()));
@@ -574,7 +629,11 @@ fn run_client_credentials(base_url: &str, oauth: &McpOAuthCfg) -> Result<McpToke
     token_request(&client, &token_ep, form)
 }
 
-fn token_request(client: &reqwest::blocking::Client, token_ep: &str, form: Vec<(String, String)>) -> Result<McpTokens, String> {
+fn token_request(
+    client: &reqwest::blocking::Client,
+    token_ep: &str,
+    form: Vec<(String, String)>,
+) -> Result<McpTokens, String> {
     let resp = client
         .post(token_ep)
         .form(&form)
@@ -586,7 +645,8 @@ fn token_request(client: &reqwest::blocking::Client, token_ep: &str, form: Vec<(
         let snip: String = body.chars().take(300).collect();
         return Err(format!("token 端点返回 HTTP {}: {snip}", status.as_u16()));
     }
-    let doc: Value = serde_json::from_str(&body).map_err(|e| format!("token 响应不是 JSON: {e}"))?;
+    let doc: Value =
+        serde_json::from_str(&body).map_err(|e| format!("token 响应不是 JSON: {e}"))?;
     let access_token = doc
         .get("access_token")
         .and_then(Value::as_str)
@@ -599,14 +659,27 @@ fn token_request(client: &reqwest::blocking::Client, token_ep: &str, form: Vec<(
         .unwrap_or(0);
     Ok(McpTokens {
         access_token,
-        refresh_token: doc.get("refresh_token").and_then(Value::as_str).unwrap_or("").to_string(),
+        refresh_token: doc
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
         expires_at,
-        scope: doc.get("scope").and_then(Value::as_str).unwrap_or("").to_string(),
+        scope: doc
+            .get("scope")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
     })
 }
 
 /// 近过期则用 refresh_token 续期（ZCode 同款：过期前 60s 主动刷）。
-pub fn refresh_if_needed(name: &str, base_url: &str, oauth: &McpOAuthCfg, tokens: &McpTokens) -> Result<McpTokens, String> {
+pub fn refresh_if_needed(
+    name: &str,
+    base_url: &str,
+    oauth: &McpOAuthCfg,
+    tokens: &McpTokens,
+) -> Result<McpTokens, String> {
     if !tokens.near_expiry() || tokens.refresh_token.is_empty() {
         return Ok(tokens.clone());
     }
@@ -680,7 +753,9 @@ fn urlencoded(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -705,24 +780,42 @@ mod tests {
 
     #[test]
     fn origin_of_strips_path() {
-        assert_eq!(origin_of("https://host.example.com/mcp").unwrap(), "https://host.example.com");
-        assert_eq!(origin_of("http://127.0.0.1:9399/mcp").unwrap(), "http://127.0.0.1:9399");
+        assert_eq!(
+            origin_of("https://host.example.com/mcp").unwrap(),
+            "https://host.example.com"
+        );
+        assert_eq!(
+            origin_of("http://127.0.0.1:9399/mcp").unwrap(),
+            "http://127.0.0.1:9399"
+        );
         assert!(origin_of("host/mcp").is_err());
     }
 
     #[test]
     fn tokens_near_expiry_window() {
         let now = now_unix();
-        let t = McpTokens { expires_at: now + 30, ..Default::default() };
+        let t = McpTokens {
+            expires_at: now + 30,
+            ..Default::default()
+        };
         assert!(t.near_expiry(), "30s 内过期该刷了");
-        let t = McpTokens { expires_at: now + 600, ..Default::default() };
+        let t = McpTokens {
+            expires_at: now + 600,
+            ..Default::default()
+        };
         assert!(!t.near_expiry());
-        let t = McpTokens { expires_at: 0, ..Default::default() };
+        let t = McpTokens {
+            expires_at: 0,
+            ..Default::default()
+        };
         assert!(!t.near_expiry(), "渠道没说过期时间就不刷");
     }
 
     fn tok(access: &str) -> McpTokens {
-        McpTokens { access_token: access.to_string(), ..Default::default() }
+        McpTokens {
+            access_token: access.to_string(),
+            ..Default::default()
+        }
     }
 
     /// 2026-12-01 审计 H31：缓存是懒加载的（可能只有刚查过的 server），
@@ -737,7 +830,10 @@ mod tests {
         let mem = std::collections::HashMap::from([("B".to_string(), tok("b-old"))]);
         let mut next = persist_baseline(disk, &mem);
         next.insert("B".to_string(), tok("b-new"));
-        assert_eq!(next["A"].access_token, "a", "磁盘上的 A 不能因缓存里没有而被清掉");
+        assert_eq!(
+            next["A"].access_token, "a",
+            "磁盘上的 A 不能因缓存里没有而被清掉"
+        );
         assert_eq!(next["B"].access_token, "b-new");
         assert_eq!(next.len(), 2);
     }
@@ -790,7 +886,9 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         // 错路径（404）与错 state（400）：都不许结束本次授权
         let _ = client
-            .get(format!("http://127.0.0.1:{port}/wrong-path?code=x&state=st_right"))
+            .get(format!(
+                "http://127.0.0.1:{port}/wrong-path?code=x&state=st_right"
+            ))
             .send()
             .await
             .unwrap()
@@ -798,7 +896,9 @@ mod tests {
             .await
             .unwrap();
         let bad = client
-            .get(format!("http://127.0.0.1:{port}/callback?code=x&state=st_wrong"))
+            .get(format!(
+                "http://127.0.0.1:{port}/callback?code=x&state=st_wrong"
+            ))
             .send()
             .await
             .unwrap()
@@ -808,7 +908,9 @@ mod tests {
         assert!(bad.contains("授权失败"), "错误 state 页面应提示失败");
         // 真正的回调随后到达 → 成功
         let good = client
-            .get(format!("http://127.0.0.1:{port}/callback?code=the_code&state=st_right"))
+            .get(format!(
+                "http://127.0.0.1:{port}/callback?code=the_code&state=st_right"
+            ))
             .send()
             .await
             .unwrap()
@@ -821,7 +923,9 @@ mod tests {
 
     #[test]
     fn browser_url_only_http_s() {
-        assert!(browser_url_allowed("https://auth.example.com/authorize?x=1"));
+        assert!(browser_url_allowed(
+            "https://auth.example.com/authorize?x=1"
+        ));
         assert!(browser_url_allowed("http://127.0.0.1:8080/auth"));
         assert!(browser_url_allowed("http://localhost/auth"));
         assert!(!browser_url_allowed("file:///C:/Windows/System32/calc.exe"));

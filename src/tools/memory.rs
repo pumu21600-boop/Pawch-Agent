@@ -110,7 +110,11 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             let mut out = format!(
                 "记忆库检索「{q}」：命中 {} 条（索引共 {total} 条会话，{mode}{model}）",
                 hits.len(),
-                model = if model.is_empty() { String::new() } else { format!(" · {model}") }
+                model = if model.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {model}")
+                }
             );
             if let Some(n) = meta.get("notice").and_then(|x| x.as_str()) {
                 out.push_str(&format!("\n注意：{n}"));
@@ -155,13 +159,20 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
         }
         // 相似会话（以某条会话自己的向量当查询，不调外部渠道）
         "similar" => {
-            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let id = v
+                .get("id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if id.is_empty() {
                 return Err("缺少 id（要哪条会话的相似会话）".into());
             }
             let hits = crate::server::memory::similar_hits(&state, &id, 20);
             if hits.is_empty() {
-                return Ok(format!("没有找到与 {id} 相近的会话（或该 id 不在索引里）。"));
+                return Ok(format!(
+                    "没有找到与 {id} 相近的会话（或该 id 不在索引里）。"
+                ));
             }
             let mut out = format!("与 {id} 相似的会话 {} 条：", hits.len());
             for (i, h) in hits.iter().enumerate() {
@@ -171,16 +182,26 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
         }
         // 读某条会话的原文（命中后要真答「上次聊到哪」就得读内容）
         "read" => {
-            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let id = v
+                .get("id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if id.is_empty() {
                 return Err("缺少 id（先 action=search / recent 拿到会话 id）".into());
             }
             let Some(f) = state.session.get(&id) else {
-                return Err(format!("会话 {id} 不存在或读不出（id 要从 search/recent 的结果里拿，别自己编）"));
+                return Err(format!(
+                    "会话 {id} 不存在或读不出（id 要从 search/recent 的结果里拿，别自己编）"
+                ));
             };
             let (msgs, omitted) = crate::session::transcript(&f, 16_000, 2_500);
             if msgs.is_empty() {
-                return Ok(format!("会话「{}」（id: {id}）里没有可读的对话正文。", f.title));
+                return Ok(format!(
+                    "会话「{}」（id: {id}）里没有可读的对话正文。",
+                    f.title
+                ));
             }
             let mut out = format!(
                 "会话「{}」（{} · {} · {} 条消息 · id: {}）原文：",
@@ -206,8 +227,18 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
         }
         // 写入自动记忆（profile.md 行级操作；§3.3 安全设计 + §3.7 通知与审批）
         "write" => {
-            let op = v.get("op").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-            let section = match v.get("section").and_then(|x| x.as_str()).unwrap_or("").trim() {
+            let op = v
+                .get("op")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let section = match v
+                .get("section")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+            {
                 "prefs" => Section::Prefs,
                 "lessons" => Section::Lessons,
                 other => {
@@ -218,7 +249,11 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             };
             let mem = match crate::tools::task_workspace() {
                 Some(ws) => state.memory_for(&ws),
-                None => state.memory.read().unwrap_or_else(|e| e.into_inner()).clone(),
+                None => state
+                    .memory
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
             };
             if !mem.enabled {
                 return Err("记忆层没开（设置→记忆里把开关打开），我写不了自动记忆。".into());
@@ -230,8 +265,15 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             if !matches!(op.as_str(), "remove") && profile.chars() >= mem.profile_max_chars() {
                 return Err(mem.profile_cap_notice(profile.chars(), true));
             }
-            let today = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
-            let src = if mem.name.is_empty() { "工作区".to_string() } else { mem.name.clone() };
+            let today = chrono::Local::now()
+                .date_naive()
+                .format("%Y-%m-%d")
+                .to_string();
+            let src = if mem.name.is_empty() {
+                "工作区".to_string()
+            } else {
+                mem.name.clone()
+            };
             let field = |key: &str| {
                 v.get(key)
                     .and_then(|x| x.as_str())
@@ -267,20 +309,28 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
                 // 换一条：只改正文，元数据原样保留
                 "replace" => {
                     let (Some(m), Some(text)) = (field("match"), field("text")) else {
-                        return Err("replace 要配 match（现有条目原文，一字不差）和 text（新文）".into());
+                        return Err(
+                            "replace 要配 match（现有条目原文，一字不差）和 text（新文）".into(),
+                        );
                     };
-                    profile
-                        .replace(section, &m, &text)
-                        .map(|()| format!("已更新{}条目：{text}\n（跟用户说一句已更新就好，别展开。）", section.label()))
+                    profile.replace(section, &m, &text).map(|()| {
+                        format!(
+                            "已更新{}条目：{text}\n（跟用户说一句已更新就好，别展开。）",
+                            section.label()
+                        )
+                    })
                 }
                 // 删一条：用户说「忘了这条」就走它
                 "remove" => {
                     let Some(m) = field("match") else {
                         return Err("remove 要配 match（要删的条目原文，一字不差）".into());
                     };
-                    profile
-                        .remove(section, &m)
-                        .map(|()| format!("已从{}删掉：{m}\n（跟用户说一句已删掉就好，别展开。）", section.label()))
+                    profile.remove(section, &m).map(|()| {
+                        format!(
+                            "已从{}删掉：{m}\n（跟用户说一句已删掉就好，别展开。）",
+                            section.label()
+                        )
+                    })
                 }
                 // 合并：写入前先搜、搜到就合并——hits+1；confirm=true 且教训区观察中时转正
                 "merge" => {
@@ -335,7 +385,10 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             let chars = profile.chars();
             let mut out = msg;
             if chars > crate::memory::profile::warn_line(mem.profile_max_chars()) {
-                out.push_str(&format!("\n{}", mem.profile_cap_notice(chars, chars > mem.profile_max_chars())));
+                out.push_str(&format!(
+                    "\n{}",
+                    mem.profile_cap_notice(chars, chars > mem.profile_max_chars())
+                ));
             }
             Ok(out)
         }
@@ -412,7 +465,10 @@ mod tests {
     // 不装进程级共享句柄，AppState 本地构造，与其它测试无全局状态纠缠。
     // mem_on：记忆层开关（write 用例要开，检索数据面用例无所谓）。
     fn isolated_state(log_dir: &std::path::Path, mem_on: bool) -> crate::server::AppState {
-        use crate::config::{AgentConfig, ContextConfig, GatewayConfig, MemoryConfig, RecoveryConfig, RolesConfig, SandboxConfig, SubagentConfig};
+        use crate::config::{
+            AgentConfig, ContextConfig, GatewayConfig, MemoryConfig, RecoveryConfig, RolesConfig,
+            SandboxConfig, SubagentConfig,
+        };
         use std::sync::{Arc, Mutex, RwLock};
         let ws = log_dir.join("ws");
         std::fs::create_dir_all(&ws).unwrap();
@@ -433,7 +489,11 @@ mod tests {
             log_dir: Arc::new(log_dir.to_path_buf()),
             memory: Arc::new(RwLock::new(Arc::new(crate::memory::Memory::open_at(
                 &ws,
-                &MemoryConfig { enabled: mem_on, persist_sensitive: false, profile_max_chars: 2500 },
+                &MemoryConfig {
+                    enabled: mem_on,
+                    persist_sensitive: false,
+                    profile_max_chars: 2500,
+                },
                 crate::memory::GlobalDirs {
                     install: log_dir.join("global"),
                     user: log_dir.join("user"),
@@ -442,7 +502,11 @@ mod tests {
                 },
             )))),
             memory_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            mem_cfg: Arc::new(MemoryConfig { enabled: mem_on, persist_sensitive: false, profile_max_chars: 2500 }),
+            mem_cfg: Arc::new(MemoryConfig {
+                enabled: mem_on,
+                persist_sensitive: false,
+                profile_max_chars: 2500,
+            }),
             approvals: Arc::new(Mutex::new(std::collections::HashMap::new())),
             approval_meta: Arc::new(Mutex::new(std::collections::HashMap::new())),
             approved_scopes: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -456,26 +520,46 @@ mod tests {
 
     #[tokio::test]
     async fn data_plane_syncs_then_searches_and_reads() {
-        let dir = std::env::temp_dir().join(format!("agent-mem-tool-{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("agent-mem-tool-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let state = isolated_state(&dir, false);
         let sm = &state.session;
         let a = sm.new_id();
-        sm.save(&a, &[serde_json::json!({"role":"user","content":"插件删除能力要不要做？上次说等确认"})], Some("任务目标：插件删除缺口")).unwrap();
+        sm.save(
+            &a,
+            &[serde_json::json!({"role":"user","content":"插件删除能力要不要做？上次说等确认"})],
+            Some("任务目标：插件删除缺口"),
+        )
+        .unwrap();
         let b = sm.new_id();
-        sm.save(&b, &[serde_json::json!({"role":"user","content":"星云背景换个紫色配色"})], None).unwrap();
+        sm.save(
+            &b,
+            &[serde_json::json!({"role":"user","content":"星云背景换个紫色配色"})],
+            None,
+        )
+        .unwrap();
 
         // search：语义+词法混合，命中应带身份字段（曾经只有 id，用户问「哪条」就卡住）
         let (hits, meta) = crate::server::memory::search_hits(&state, "插件删除", 10).await;
         assert!(!hits.is_empty(), "应命中插件删除会话: {meta}");
         assert_eq!(hits[0].id, a);
-        assert_eq!(hits[0].title, "插件删除能力要不要做", "标题取首条用户消息前 10 字: {:?}", hits[0]);
+        assert_eq!(
+            hits[0].title, "插件删除能力要不要做",
+            "标题取首条用户消息前 10 字: {:?}",
+            hits[0]
+        );
         assert!(!hits[0].workspace.is_empty(), "要能说清哪个工作区");
         assert_eq!(meta["total"], 2, "同步后索引应含两条会话");
 
         // 无关查询：宁缺毋滥
-        let (none, _) = crate::server::memory::search_hits(&state, "zzzqqq 不存在的词元组合", 10).await;
-        assert!(none.is_empty(), "无关查询不该命中: {:?}", none.iter().map(|h| &h.id).collect::<Vec<_>>());
+        let (none, _) =
+            crate::server::memory::search_hits(&state, "zzzqqq 不存在的词元组合", 10).await;
+        assert!(
+            none.is_empty(),
+            "无关查询不该命中: {:?}",
+            none.iter().map(|h| &h.id).collect::<Vec<_>>()
+        );
 
         // recent：时间倒序，不带分数
         let rec = crate::server::memory::recent_hits(&state, 10);
@@ -506,14 +590,19 @@ mod tests {
             eprintln!("[skip] shared_state 已被其它测试安装，本用例无法控制全局状态");
             return;
         }
-        let dir = std::env::temp_dir().join(format!("agent-mem-exec-{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("agent-mem-exec-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         // 记忆层开着：write 用例要能落盘（隔离 install 根 = dir/global）
         let state = isolated_state(&dir, true);
         let a = state.session.new_id();
         state
             .session
-            .save(&a, &[serde_json::json!({"role":"user","content":"把记忆库接到 agent 工具上"})], None)
+            .save(
+                &a,
+                &[serde_json::json!({"role":"user","content":"把记忆库接到 agent 工具上"})],
+                None,
+            )
             .unwrap();
         crate::server::install_shared_state(state.clone());
 
@@ -530,10 +619,18 @@ mod tests {
         let call = async |args: &str| crate::tools::execute(&cfg, "memory", args).await;
 
         // 正常检索：输出要带标题、id 和下一步指引
-        let out = call(r#"{"action":"search","query":"记忆库"}"#).await.unwrap();
+        let out = call(r#"{"action":"search","query":"记忆库"}"#)
+            .await
+            .unwrap();
         assert!(out.contains("记忆库检索"), "{out}");
-        assert!(out.contains("把记忆库接到 agent 工具上"), "要带会话标题: {out}");
-        assert!(out.contains(&format!("id: {a}")), "要带 id 供 read/open: {out}");
+        assert!(
+            out.contains("把记忆库接到 agent 工具上"),
+            "要带会话标题: {out}"
+        );
+        assert!(
+            out.contains(&format!("id: {a}")),
+            "要带 id 供 read/open: {out}"
+        );
         assert!(out.contains("action=read"), "要告诉模型怎么读原文: {out}");
 
         // recent
@@ -543,13 +640,18 @@ mod tests {
         // read：读原文
         let read_args = format!(r#"{{"action":"read","id":"{a}"}}"#);
         let out = call(&read_args).await.unwrap();
-        assert!(out.contains("原文") && out.contains("把记忆库接到 agent 工具上"), "{out}");
+        assert!(
+            out.contains("原文") && out.contains("把记忆库接到 agent 工具上"),
+            "{out}"
+        );
 
         // 参数校验：缺 query 给人话，不是 panic
         let err = call(r#"{"action":"search"}"#).await.unwrap_err();
         assert!(err.contains("query"), "{err}");
         // read 一个不存在的 id：说清「别自己编」
-        let err = call(r#"{"action":"read","id":"no-such-id"}"#).await.unwrap_err();
+        let err = call(r#"{"action":"read","id":"no-such-id"}"#)
+            .await
+            .unwrap_err();
         assert!(err.contains("不存在"), "{err}");
         // 未知 action
         let err = call(r#"{"action":"fly"}"#).await.unwrap_err();
@@ -557,8 +659,14 @@ mod tests {
 
         // —— write：自动记忆行级写入全链路（落隔离 install 根的 profile.md）——
         // add：T1 偏好一次就够；教训区首记默认「观察中」
-        let out = call(r#"{"action":"write","op":"add","section":"prefs","text":"以后回答先给结论"}"#).await.unwrap();
-        assert!(out.contains("已记入偏好区") && out.contains("以后回答先给结论"), "{out}");
+        let out =
+            call(r#"{"action":"write","op":"add","section":"prefs","text":"以后回答先给结论"}"#)
+                .await
+                .unwrap();
+        assert!(
+            out.contains("已记入偏好区") && out.contains("以后回答先给结论"),
+            "{out}"
+        );
         let out = call(r#"{"action":"write","op":"add","section":"lessons","text":"cargo test 失败先看前 50 行"}"#).await.unwrap();
         assert!(out.contains("观察中"), "教训区首记默认观察中: {out}");
         // merge + confirm：第二次踩坑 → 观察中→已确认，hits+1
@@ -568,22 +676,38 @@ mod tests {
         let out = call(r#"{"action":"write","op":"replace","section":"prefs","match":"以后回答先给结论","text":"回答先给结论"}"#).await.unwrap();
         assert!(out.contains("已更新偏好区"), "{out}");
         // 匹配不上：报错 + 回带该区现有条目，不硬盖
-        let err = call(r#"{"action":"write","op":"remove","section":"prefs","match":"不存在的条目"}"#).await.unwrap_err();
+        let err =
+            call(r#"{"action":"write","op":"remove","section":"prefs","match":"不存在的条目"}"#)
+                .await
+                .unwrap_err();
         assert!(err.contains("这条不在了"), "{err}");
-        assert!(err.contains("回答先给结论"), "要回带现有条目供按原文重试: {err}");
+        assert!(
+            err.contains("回答先给结论"),
+            "要回带现有条目供按原文重试: {err}"
+        );
         // remove
-        let out = call(r#"{"action":"write","op":"remove","section":"prefs","match":"回答先给结论"}"#).await.unwrap();
+        let out =
+            call(r#"{"action":"write","op":"remove","section":"prefs","match":"回答先给结论"}"#)
+                .await
+                .unwrap();
         assert!(out.contains("已从偏好区删掉"), "{out}");
         // 落盘核验：行级内容、hits、状态、src（来源工作区名）
         let raw = std::fs::read_to_string(dir.join("global").join("profile.md")).unwrap();
         assert!(raw.contains("## 偏好区"), "{raw}");
         assert!(!raw.contains("回答先给结论"), "删掉的条目不在文件里: {raw}");
-        assert!(raw.contains("- cargo test 失败先看前 50 行 <!-- src: ws · "), "{raw}");
+        assert!(
+            raw.contains("- cargo test 失败先看前 50 行 <!-- src: ws · "),
+            "{raw}"
+        );
         assert!(raw.contains("hits: 2 · 已确认"), "{raw}");
         // 缺 section / 缺 text：给人话
-        let err = call(r#"{"action":"write","op":"add","text":"x"}"#).await.unwrap_err();
+        let err = call(r#"{"action":"write","op":"add","text":"x"}"#)
+            .await
+            .unwrap_err();
         assert!(err.contains("section"), "{err}");
-        let err = call(r#"{"action":"write","op":"add","section":"prefs"}"#).await.unwrap_err();
+        let err = call(r#"{"action":"write","op":"add","section":"prefs"}"#)
+            .await
+            .unwrap_err();
         assert!(err.contains("text"), "{err}");
 
         // —— 上限（§6.2）：硬顶拒绝 + 三选一；预警线只提醒；remove 是收缩永远放行 ——
@@ -593,7 +717,9 @@ mod tests {
                 .repeat(60)
         );
         std::fs::write(dir.join("global").join("profile.md"), &fat).unwrap();
-        let err = call(r#"{"action":"write","op":"add","section":"prefs","text":"再写一条"}"#).await.unwrap_err();
+        let err = call(r#"{"action":"write","op":"add","section":"prefs","text":"再写一条"}"#)
+            .await
+            .unwrap_err();
         assert!(err.contains("到顶") && err.contains("这次没写"), "{err}");
         for opt in ["压缩旧条目", "归档到文件", "提高上限"] {
             assert!(err.contains(opt), "硬顶也要给全三个选项: {err}");
@@ -608,9 +734,14 @@ mod tests {
                 .repeat(30)
         );
         std::fs::write(dir.join("global").join("profile.md"), &mid).unwrap();
-        let out = call(r#"{"action":"write","op":"add","section":"prefs","text":"预警线探针"}"#).await.unwrap();
+        let out = call(r#"{"action":"write","op":"add","section":"prefs","text":"预警线探针"}"#)
+            .await
+            .unwrap();
         assert!(out.contains("已记入偏好区"), "{out}");
-        assert!(out.contains("预警线") && out.contains("压缩旧条目"), "过线要提醒+三选项: {out}");
+        assert!(
+            out.contains("预警线") && out.contains("压缩旧条目"),
+            "过线要提醒+三选项: {out}"
+        );
 
         // 隐私闸（§7）：含敏感信息的候选直接丢弃不记，文件不变
         let before = std::fs::read_to_string(dir.join("global").join("profile.md")).unwrap();

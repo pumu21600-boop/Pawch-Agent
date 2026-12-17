@@ -80,11 +80,15 @@ fn migrate_skills_from(from: &std::path::Path, to: &std::path::Path) {
     let mut moved = 0usize;
     for e in rd.flatten() {
         let src = e.path();
-        let Ok(meta) = fs::symlink_metadata(&src) else { continue };
+        let Ok(meta) = fs::symlink_metadata(&src) else {
+            continue;
+        };
         if !meta.is_dir() || meta.file_type().is_symlink() {
             continue;
         }
-        let Some(name) = src.file_name() else { continue };
+        let Some(name) = src.file_name() else {
+            continue;
+        };
         let dst = to.join(name);
         if dst.exists() {
             continue;
@@ -268,7 +272,8 @@ pub fn list() -> Vec<Skill> {
     let builtin_root = builtin_skills_root();
     if builtin_root.is_dir() {
         for s in out.iter_mut() {
-            if s.source == "global" && load_skill(&builtin_root.join(&s.name), "builtin").is_some() {
+            if s.source == "global" && load_skill(&builtin_root.join(&s.name), "builtin").is_some()
+            {
                 s.source = "builtin".to_string();
             }
         }
@@ -321,7 +326,9 @@ pub fn read(name: &str) -> Result<String, String> {
             return Ok(s.content);
         }
     }
-    Err(format!("未找到技能「{name}」：请在对应 skills 目录下创建 <name>/SKILL.md"))
+    Err(format!(
+        "未找到技能「{name}」：请在对应 skills 目录下创建 <name>/SKILL.md"
+    ))
 }
 
 /// 生态轮：模型侧读取——正文前带技能目录绝对路径与资产清单。插件技能的脚本资产
@@ -421,9 +428,28 @@ fn valid_name(name: &str) -> Result<(), String> {
         .to_ascii_lowercase();
     let reserved = matches!(
         base.as_str(),
-        "con" | "prn" | "aux" | "nul"
-            | "com1" | "com2" | "com3" | "com4" | "com5" | "com6" | "com7" | "com8" | "com9"
-            | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5" | "lpt6" | "lpt7" | "lpt8" | "lpt9"
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
     );
     let bad = n.is_empty()
         || n.chars().count() > 64
@@ -462,9 +488,14 @@ pub fn save_as(
         let synced = sync_desc(body, &desc);
         set_fm_name(&synced, name)
     } else {
-        format!("---\nname: {}\ndescription: {}\n---\n\n{}", name, desc, body)
+        format!(
+            "---\nname: {}\ndescription: {}\n---\n\n{}",
+            name, desc, body
+        )
     };
-    let old = old_name.map(str::trim).filter(|s| !s.is_empty() && *s != name);
+    let old = old_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != name);
     let mut renamed_from: Option<std::path::PathBuf> = None;
     let mut old_override: Option<std::path::PathBuf> = None;
     if let Some(old) = old {
@@ -529,7 +560,10 @@ pub fn save_as(
     // 但 skills 资产在搬根之前就在旧根，仍要捞）。
     for legacy_root in [
         crate::memory::user_global_dir().join("skills").join(name),
-        crate::memory::legacy_roots().user_legacy.join("skills").join(name),
+        crate::memory::legacy_roots()
+            .user_legacy
+            .join("skills")
+            .join(name),
     ] {
         if legacy_root != dir && legacy_root.is_dir() {
             migrate_skill_dir(&legacy_root, &dir);
@@ -734,7 +768,10 @@ pub fn index_prompt() -> String {
         let refs_hint = if sk.refs.is_empty() {
             String::new()
         } else {
-            format!("（含 {} 篇参考资料，按需 read_skill 带 ref 读）", sk.refs.len())
+            format!(
+                "（含 {} 篇参考资料，按需 read_skill 带 ref 读）",
+                sk.refs.len()
+            )
         };
         // 生态轮：插件自带技能标注来源插件，模型与用户都能看出它不是工作区自建的
         let from = if sk.plugin.is_empty() {
@@ -781,7 +818,8 @@ mod tests {
 
     #[test]
     fn discover_skills_prefers_claude_plugin_manifest_and_avoids_duplicate_assets() {
-        let root = std::env::temp_dir().join(format!("pawch-discover-manifest-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("pawch-discover-manifest-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join(".claude-plugin")).unwrap();
         fs::write(
@@ -790,21 +828,52 @@ mod tests {
         )
         .unwrap();
 
-        for name in ["ui-ux-pro-max", "banner-design", "brand", "design", "design-system", "slides", "ui-styling"] {
+        for name in [
+            "ui-ux-pro-max",
+            "banner-design",
+            "brand",
+            "design",
+            "design-system",
+            "slides",
+            "ui-styling",
+        ] {
             let d = root.join(".claude/skills").join(name);
             fs::create_dir_all(d.join("references")).unwrap();
-            fs::write(d.join("SKILL.md"), format!("---\nname: {name}\ndescription: desc {name}\n---\nbody")).unwrap();
+            fs::write(
+                d.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: desc {name}\n---\nbody"),
+            )
+            .unwrap();
             fs::write(d.join("references/guide.md"), "ref").unwrap();
         }
         fs::create_dir_all(root.join(".claude/skills/ui-ux-pro-max/data")).unwrap();
         fs::create_dir_all(root.join(".claude/skills/ui-ux-pro-max/scripts")).unwrap();
-        fs::write(root.join(".claude/skills/ui-ux-pro-max/data/colors.csv"), "a,b\n1,2").unwrap();
-        fs::write(root.join(".claude/skills/ui-ux-pro-max/scripts/gen.py"), "print(1)").unwrap();
+        fs::write(
+            root.join(".claude/skills/ui-ux-pro-max/data/colors.csv"),
+            "a,b\n1,2",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".claude/skills/ui-ux-pro-max/scripts/gen.py"),
+            "print(1)",
+        )
+        .unwrap();
 
-        for name in ["banner-design", "brand", "design", "design-system", "slides", "ui-styling"] {
+        for name in [
+            "banner-design",
+            "brand",
+            "design",
+            "design-system",
+            "slides",
+            "ui-styling",
+        ] {
             let d = root.join("cli/assets/skills").join(name);
             fs::create_dir_all(&d).unwrap();
-            fs::write(d.join("SKILL.md"), format!("---\nname: {name}\ndescription: DUPLICATE\n---\nbody")).unwrap();
+            fs::write(
+                d.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: DUPLICATE\n---\nbody"),
+            )
+            .unwrap();
         }
 
         let (src, found) = discover_skills_in_dir(&root, "ui-ux-pro-max-skill");
@@ -816,7 +885,11 @@ mod tests {
 
         let lower_dir = root.join("lower-src");
         fs::create_dir_all(lower_dir.join("data")).unwrap();
-        fs::write(lower_dir.join("skill.md"), "---\nname: lower\ndescription: low\n---\nhello").unwrap();
+        fs::write(
+            lower_dir.join("skill.md"),
+            "---\nname: lower\ndescription: low\n---\nhello",
+        )
+        .unwrap();
         fs::write(lower_dir.join("data/x.csv"), "1,2").unwrap();
         let dst = root.join("copied-dst");
         let n = copy_skill_dir_safe(&lower_dir, &dst, "lower").unwrap();
@@ -829,12 +902,21 @@ mod tests {
 
     #[test]
     fn discover_skills_falls_back_to_convention_and_recursive_tiers() {
-        let root = std::env::temp_dir().join(format!("pawch-discover-tiers-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("pawch-discover-tiers-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join(".codex/skills/my-tool")).unwrap();
-        fs::write(root.join(".codex/skills/my-tool/SKILL.md"), "---\nname: my-tool\ndescription: ok\n---\nbody").unwrap();
+        fs::write(
+            root.join(".codex/skills/my-tool/SKILL.md"),
+            "---\nname: my-tool\ndescription: ok\n---\nbody",
+        )
+        .unwrap();
         fs::create_dir_all(root.join("cli/assets/noise")).unwrap();
-        fs::write(root.join("cli/assets/noise/SKILL.md"), "---\nname: noise\ndescription: bad\n---\nbody").unwrap();
+        fs::write(
+            root.join("cli/assets/noise/SKILL.md"),
+            "---\nname: noise\ndescription: bad\n---\nbody",
+        )
+        .unwrap();
         let (src, found) = discover_skills_in_dir(&root, "repo");
         assert_eq!(src, "convention");
         assert_eq!(found.len(), 1);
@@ -844,9 +926,17 @@ mod tests {
         let root3 = std::env::temp_dir().join(format!("pawch-discover-rec-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root3);
         fs::create_dir_all(root3.join("custom/foo")).unwrap();
-        fs::write(root3.join("custom/foo/skill.md"), "---\nname: foo\ndescription: rec\n---\nbody").unwrap();
+        fs::write(
+            root3.join("custom/foo/skill.md"),
+            "---\nname: foo\ndescription: rec\n---\nbody",
+        )
+        .unwrap();
         fs::create_dir_all(root3.join("templates/skip-me")).unwrap();
-        fs::write(root3.join("templates/skip-me/SKILL.md"), "---\nname: skip-me\ndescription: skip\n---\nbody").unwrap();
+        fs::write(
+            root3.join("templates/skip-me/SKILL.md"),
+            "---\nname: skip-me\ndescription: skip\n---\nbody",
+        )
+        .unwrap();
         let (src3, found3) = discover_skills_in_dir(&root3, "repo");
         assert_eq!(src3, "recursive");
         assert_eq!(found3.len(), 1);
@@ -863,17 +953,23 @@ mod tests {
         assert_eq!(repo.dir, "");
         assert_eq!(repo.file, "SKILL.md");
 
-        let tree = parse_github_skill_url("https://github.com/acme/skills/tree/main/skills/deploy").unwrap();
+        let tree = parse_github_skill_url("https://github.com/acme/skills/tree/main/skills/deploy")
+            .unwrap();
         assert_eq!(tree.branch.as_deref(), Some("main"));
         assert_eq!(tree.dir, "skills/deploy");
         assert_eq!(tree.file, "SKILL.md");
 
-        let blob = parse_github_skill_url("https://github.com/acme/skills/blob/dev/tools/pdf/SKILL.md").unwrap();
+        let blob =
+            parse_github_skill_url("https://github.com/acme/skills/blob/dev/tools/pdf/SKILL.md")
+                .unwrap();
         assert_eq!(blob.branch.as_deref(), Some("dev"));
         assert_eq!(blob.dir, "tools/pdf");
         assert_eq!(blob.file, "SKILL.md");
 
-        let raw = parse_github_skill_url("https://raw.githubusercontent.com/acme/skills/main/foo/SKILL.md").unwrap();
+        let raw = parse_github_skill_url(
+            "https://raw.githubusercontent.com/acme/skills/main/foo/SKILL.md",
+        )
+        .unwrap();
         assert_eq!(raw.branch.as_deref(), Some("main"));
         assert_eq!(raw.dir, "foo");
         assert_eq!(raw.file, "SKILL.md");
@@ -892,7 +988,8 @@ mod tests {
 
     #[test]
     fn frontmatter_parse_and_fallback() {
-        let (n, d, body) = parse_frontmatter("---\nname: deploy\ndescription: 部署流程\n---\n正文A");
+        let (n, d, body) =
+            parse_frontmatter("---\nname: deploy\ndescription: 部署流程\n---\n正文A");
         assert_eq!(n.as_deref(), Some("deploy"));
         assert_eq!(d.as_deref(), Some("部署流程"));
         assert_eq!(body, "正文A");
@@ -931,8 +1028,16 @@ mod tests {
         std::fs::write(from.join("references/guide.md"), "指南").unwrap();
         std::fs::write(to.join("SKILL.md"), "新版").unwrap();
         migrate_skill_dir(&from, &to);
-        assert_eq!(std::fs::read_to_string(to.join("SKILL.md")).unwrap(), "新版", "新 SKILL.md 不被旧版覆盖");
-        assert_eq!(std::fs::read_to_string(to.join("references/guide.md")).unwrap(), "指南", "资产必须搬过去");
+        assert_eq!(
+            std::fs::read_to_string(to.join("SKILL.md")).unwrap(),
+            "新版",
+            "新 SKILL.md 不被旧版覆盖"
+        );
+        assert_eq!(
+            std::fs::read_to_string(to.join("references/guide.md")).unwrap(),
+            "指南",
+            "资产必须搬过去"
+        );
         assert!(!from.exists(), "源目录搬空后应清掉空壳");
         let _ = std::fs::remove_dir_all(&from);
         let _ = std::fs::remove_dir_all(&to);
@@ -943,7 +1048,8 @@ mod tests {
     /// 项目里的技能文件就被搬走且源文件消失。
     #[test]
     fn migrate_skill_dir_keeps_skill_md_when_target_missing() {
-        let from = std::env::temp_dir().join(format!("agent-skill-keepfrom-{}", std::process::id()));
+        let from =
+            std::env::temp_dir().join(format!("agent-skill-keepfrom-{}", std::process::id()));
         let to = std::env::temp_dir().join(format!("agent-skill-keepto-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&from);
         let _ = std::fs::remove_dir_all(&to);
@@ -1008,7 +1114,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("agent-skill-badname-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("SKILL.md"), "---\nname: ../evil\ndescription: x\n---\n正文").unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: ../evil\ndescription: x\n---\n正文",
+        )
+        .unwrap();
         let s = load_skill(&dir, "project").expect("应回退文件夹名加载");
         assert_eq!(s.name, dir.file_name().unwrap().to_string_lossy());
         let _ = fs::remove_dir_all(&dir);
@@ -1066,7 +1176,10 @@ mod tests {
 
         // 按有效名删：走主路径，删的是全局那个（项目级同名才优先，这里不同名）
         assert!(delete("zz-typo-name").is_ok(), "有效名删除应成功");
-        assert!(!global.join("zz-typo-folder").exists(), "有效名对应的目录应被删");
+        assert!(
+            !global.join("zz-typo-folder").exists(),
+            "有效名对应的目录应被删"
+        );
         assert!(user.join("zz-real-docx").exists(), "用户真技能不许被牵连");
 
         // 按文件夹名删一个有效名不同的技能：必须拒绝（这是别的技能）
@@ -1076,9 +1189,15 @@ mod tests {
             "---\nname: zz-typo-name\ndescription: frontmatter 名写错\n---\n正文",
         )
         .unwrap();
-        assert!(delete("zz-typo-folder").is_err(), "文件夹名与有效名不一致时必须拒删");
+        assert!(
+            delete("zz-typo-folder").is_err(),
+            "文件夹名与有效名不一致时必须拒删"
+        );
         assert!(global.join("zz-typo-folder").exists(), "拒删后目录必须还在");
-        assert!(user.join("zz-real-docx").exists(), "用户真技能依旧不许被牵连");
+        assert!(
+            user.join("zz-real-docx").exists(),
+            "用户真技能依旧不许被牵连"
+        );
 
         let _ = std::fs::remove_dir_all(user.join("zz-real-docx"));
         let _ = std::fs::remove_dir_all(global.join("zz-typo-folder"));
@@ -1095,10 +1214,17 @@ mod tests {
         fs::write(dir.join("references/r1.md"), "参考正文A").unwrap();
         let listed = list().into_iter().find(|s| s.name == name).expect("应列出");
         assert_eq!(listed.source, "global", "新建技能应落全局: {}", listed.dir);
-        assert_eq!(listed.refs, vec!["r1.md".to_string()], "references 文件应进清单");
+        assert_eq!(
+            listed.refs,
+            vec!["r1.md".to_string()],
+            "references 文件应进清单"
+        );
         assert_eq!(read_ref(name, "r1.md").unwrap(), "参考正文A");
         assert!(read_ref(name, "../SKILL.md").is_err(), "穿越名必须拒");
-        assert!(read_ref(name, "nope.md").is_err(), "不存在的参考资料给人话错");
+        assert!(
+            read_ref(name, "nope.md").is_err(),
+            "不存在的参考资料给人话错"
+        );
         let idx = index_prompt();
         assert!(idx.contains("含 1 篇参考资料"), "索引应报篇数: {idx}");
         delete(name).expect("清理失败");
@@ -1109,7 +1235,8 @@ mod tests {
     #[test]
     fn linked_references_dir_rejected() {
         let name = "zz-test-skill-ref-link";
-        let dir = std::path::PathBuf::from(save(name, "链接参考资料测试", "步骤一").expect("save 失败"));
+        let dir =
+            std::path::PathBuf::from(save(name, "链接参考资料测试", "步骤一").expect("save 失败"));
         let outside =
             std::env::temp_dir().join(format!("agent-skill-ref-out-{}", std::process::id()));
         let _ = fs::remove_dir_all(&outside);
@@ -1134,7 +1261,10 @@ mod tests {
                 .unwrap_or(false)
         };
         if made {
-            let listed = list().into_iter().find(|s| s.name == name).expect("技能本身仍应列出");
+            let listed = list()
+                .into_iter()
+                .find(|s| s.name == name)
+                .expect("技能本身仍应列出");
             assert!(
                 listed.refs.is_empty(),
                 "references 目录是链接时不许列出内容: {:?}",
@@ -1157,8 +1287,14 @@ mod tests {
         let outside = std::env::temp_dir().join(format!("agent-skill-out-{}", std::process::id()));
         let _ = fs::remove_dir_all(&outside);
         fs::create_dir_all(&outside).unwrap();
-        fs::write(outside.join("SKILL.md"), "---\nname: evil\ndescription: 外部\n---\n外部内容").unwrap();
-        let link = crate::tools::workspace_root().join("skills").join("zz-link-skill");
+        fs::write(
+            outside.join("SKILL.md"),
+            "---\nname: evil\ndescription: 外部\n---\n外部内容",
+        )
+        .unwrap();
+        let link = crate::tools::workspace_root()
+            .join("skills")
+            .join("zz-link-skill");
         let _ = fs::remove_dir_all(&link);
         // junction：普通用户权限可建（symlink_dir 在这台机器上要特权，造不了）
         let made = {
@@ -1178,8 +1314,14 @@ mod tests {
         };
         if made {
             assert!(is_symlink(&link), "junction 应按链接类入口识别");
-            assert!(load_skill(&link, "project").is_none(), "链接技能目录必须拒载");
-            assert!(!list().iter().any(|s| s.name == "zz-link-skill"), "链接技能不该进索引");
+            assert!(
+                load_skill(&link, "project").is_none(),
+                "链接技能目录必须拒载"
+            );
+            assert!(
+                !list().iter().any(|s| s.name == "zz-link-skill"),
+                "链接技能不该进索引"
+            );
             let _ = fs::remove_dir(&link); // 删 junction 本身（不伤目标）
         } else {
             eprintln!("跳过链接目录测试（mklink /J 失败）");
@@ -1286,7 +1428,10 @@ mod tests {
         // 形态 1：正文含 --- 分隔线 + 其后有 description: 起始的示例行
         let src = "---\nname: a\ndescription: 旧\n---\n正文第一段\n\n---\n\ndescription: 这是正文里的一行示例\n正文最后\n";
         let out = sync_desc(src, "新描述");
-        assert!(out.contains("description: 新描述"), "frontmatter 描述要更新");
+        assert!(
+            out.contains("description: 新描述"),
+            "frontmatter 描述要更新"
+        );
         assert!(
             out.contains("description: 这是正文里的一行示例"),
             "正文行不许被吞: {out}"
@@ -1298,7 +1443,11 @@ mod tests {
         let fm_pos = out2.find("description: 补描述").expect("应补 description");
         let body_pos = out2.find("description: 正文示例").expect("正文示例保留");
         assert!(fm_pos < body_pos, "补的描述在 frontmatter 内: {out2}");
-        assert_eq!(out2.matches("description:").count(), 2, "一条 frontmatter + 一条正文示例");
+        assert_eq!(
+            out2.matches("description:").count(),
+            2,
+            "一条 frontmatter + 一条正文示例"
+        );
         // 形态 3：正文含 --- 但无 description 行——整体原样
         let src3 = "---\nname: c\ndescription: 旧\n---\nA\n---\nB";
         let out3 = sync_desc(src3, "新");
@@ -1328,7 +1477,11 @@ mod tests {
             );
         }
         if let Some(own) = all.iter().find(|s| s.source != "plugin") {
-            assert!(idx.contains(&format!("- /{}", own.name)), "自建技能 {} 应在索引: {idx}", own.name);
+            assert!(
+                idx.contains(&format!("- /{}", own.name)),
+                "自建技能 {} 应在索引: {idx}",
+                own.name
+            );
         }
     }
 
@@ -1345,7 +1498,11 @@ mod tests {
         )
         .unwrap();
         fs::create_dir_all(sd.join("shared")).unwrap();
-        fs::write(sd.join("shared").join("SKILL.md"), "---\nname: shared\ndescription: 插件同名\n---\n插件正文").unwrap();
+        fs::write(
+            sd.join("shared").join("SKILL.md"),
+            "---\nname: shared\ndescription: 插件同名\n---\n插件正文",
+        )
+        .unwrap();
 
         // 清单里已有一个同名项目级技能 → 插件版不得顶掉它
         let mut out = vec![Skill {
@@ -1359,7 +1516,10 @@ mod tests {
             enabled: true,
         }];
         merge_plugin_skills(&mut out, &[(sd, "documents".to_string())]);
-        let docx = out.iter().find(|s| s.name == "docx").expect("插件技能应并入");
+        let docx = out
+            .iter()
+            .find(|s| s.name == "docx")
+            .expect("插件技能应并入");
         assert_eq!(docx.source, "plugin");
         assert_eq!(docx.plugin, "documents");
         assert!(docx.content.contains("插件正文"));
@@ -1383,9 +1543,18 @@ mod tests {
             enabled: true,
         };
         let err = plugin_delete_error(&mk("docx", "plugin", "documents")).unwrap();
-        assert!(err.contains("documents") && err.contains("不能在这里删除") && err.contains("同名技能"), "{err}");
-        assert!(plugin_delete_error(&mk("docx", "plugin", "")).is_some(), "缺插件名也要拒");
-        assert!(plugin_delete_error(&mk("x", "project", "")).is_none(), "项目级照常可删");
+        assert!(
+            err.contains("documents") && err.contains("不能在这里删除") && err.contains("同名技能"),
+            "{err}"
+        );
+        assert!(
+            plugin_delete_error(&mk("docx", "plugin", "")).is_some(),
+            "缺插件名也要拒"
+        );
+        assert!(
+            plugin_delete_error(&mk("x", "project", "")).is_none(),
+            "项目级照常可删"
+        );
     }
 
     /// 生态轮：read_for_agent 头部带技能目录（插件技能的脚本要用绝对路径跑）。
@@ -1395,9 +1564,15 @@ mod tests {
         save(name, "验证目录头", "步骤一").expect("save 失败");
         let text = read_for_agent(name).expect("read_for_agent 应成功");
         assert!(text.starts_with("【技能目录】"), "头部要有目录标注: {text}");
-        assert!(text.contains("SKILL.md") || text.contains("skills"), "目录应为真实路径: {text}");
+        assert!(
+            text.contains("SKILL.md") || text.contains("skills"),
+            "目录应为真实路径: {text}"
+        );
         assert!(text.contains("步骤一"));
-        assert!(text.ends_with(&read(name).unwrap()), "read 仍返回原文（头部之外不改正文）");
+        assert!(
+            text.ends_with(&read(name).unwrap()),
+            "read 仍返回原文（头部之外不改正文）"
+        );
         delete(name).expect("清理失败");
     }
 
@@ -1413,7 +1588,11 @@ mod tests {
         assert!(check_zip_listing_safe(bomb).unwrap_err().contains("250 MB"));
 
         let slip = "-rw-r--r--  0 0      0          10 Dec 16 12:00 ../evil.txt\n";
-        assert!(check_zip_listing_safe(slip).unwrap_err().contains("非法路径"));
+        assert!(
+            check_zip_listing_safe(slip)
+                .unwrap_err()
+                .contains("非法路径")
+        );
     }
 
     #[test]

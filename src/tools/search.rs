@@ -16,9 +16,17 @@ pub(crate) fn rg_available() -> bool {
     })
 }
 
-pub(crate) fn search(ws: &Path, args: &str, max_chars: usize, unconfined: bool) -> Result<String, String> {
+pub(crate) fn search(
+    ws: &Path,
+    args: &str,
+    max_chars: usize,
+    unconfined: bool,
+) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
-    let query = v.get("query").and_then(Value::as_str).ok_or("缺少 query 参数")?;
+    let query = v
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or("缺少 query 参数")?;
     if query.trim().is_empty() {
         return Err("query 为空".to_string());
     }
@@ -39,7 +47,12 @@ pub(crate) fn search(ws: &Path, args: &str, max_chars: usize, unconfined: bool) 
                 .output()
         } else {
             Command::new("findstr")
-                .args(["/n", "/i", &format!("/c:{query}"), &target.to_string_lossy()])
+                .args([
+                    "/n",
+                    "/i",
+                    &format!("/c:{query}"),
+                    &target.to_string_lossy(),
+                ])
                 .current_dir(ws)
                 .stdin(Stdio::null())
                 .creation_flags(0x0800_0000)
@@ -109,7 +122,10 @@ mod tests {
         let out = search(&dir, r#"{"query":"--version"}"#, 4000, false).unwrap();
         assert_eq!(out, "（无匹配）", "query 不应被 rg 当选项解析: {out}");
         let hit = search(&dir, r#"{"query":"hello"}"#, 4000, false).unwrap();
-        assert!(hit.contains("a.txt") && hit.contains("hello"), "正常搜索应命中: {hit}");
+        assert!(
+            hit.contains("a.txt") && hit.contains("hello"),
+            "正常搜索应命中: {hit}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

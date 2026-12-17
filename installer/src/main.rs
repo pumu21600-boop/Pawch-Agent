@@ -463,14 +463,24 @@ fn run_ps(script: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let ps = ps_exe().ok_or_else(|| "系统里找不到 PowerShell，无法继续安装。".to_string())?;
     let out = Command::new(ps)
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
         .creation_flags(0x0800_0000)
         .output()
         .map_err(|e| format!("启动 powershell 失败: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).chars().take(600).collect::<String>())
+        Err(String::from_utf8_lossy(&out.stderr)
+            .chars()
+            .take(600)
+            .collect::<String>())
     }
 }
 
@@ -512,7 +522,10 @@ fn stop_app(install_dir: &Path) {
     use std::os::windows::process::CommandExt;
     let stop = install_dir.join("pawch-agent.exe");
     if stop.is_file() {
-        let _ = Command::new(&stop).arg("stop").creation_flags(0x0800_0000).status();
+        let _ = Command::new(&stop)
+            .arg("stop")
+            .creation_flags(0x0800_0000)
+            .status();
     }
     for img in ["Pawch Agent.exe", "pawch-agent.exe"] {
         let _ = Command::new("taskkill")
@@ -746,7 +759,10 @@ fn clean_packaged_dirs(payload: &[u8], install_dir: &Path) {
         }
         // 删不掉（被占用/权限）不阻断安装：退回原来的覆盖式解压
         if let Err(e) = remove_dir_all_retry(&old, 3, std::time::Duration::from_millis(400)) {
-            eprintln!("[install] 旧目录没删掉，改为覆盖安装: {} ({e})", old.display());
+            eprintln!(
+                "[install] 旧目录没删掉，改为覆盖安装: {} ({e})",
+                old.display()
+            );
         }
     }
 }
@@ -756,25 +772,30 @@ fn clean_packaged_dirs(payload: &[u8], install_dir: &Path) {
 fn payload_has(payload: &[u8], dir: &str) -> bool {
     let posix = format!("{dir}/").into_bytes();
     let win = format!("{}\\", dir.replace('/', "\\")).into_bytes();
-    [posix, win]
-        .iter()
-        .any(|needle| payload.windows(needle.len()).any(|w| w == needle.as_slice()))
+    [posix, win].iter().any(|needle| {
+        payload
+            .windows(needle.len())
+            .any(|w| w == needle.as_slice())
+    })
 }
 
-fn install(payload: &Path, install_dir: &Path, data_dir: &Path, shortcuts: bool) -> Result<(), String> {
+fn install(
+    payload: &Path,
+    install_dir: &Path,
+    data_dir: &Path,
+    shortcuts: bool,
+) -> Result<(), String> {
     // 升级：先停服务和壳，否则覆盖运行中的 exe 会失败。
     // 全新目录没有 exe，不碰机器上别的实例。
     if install_dir.join("pawch-agent.exe").is_file() {
         stop_app(install_dir);
     }
     if let Some(parent) = install_dir.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            format!("建安装目录的上级失败（{}）：{e}", parent.display())
-        })?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("建安装目录的上级失败（{}）：{e}", parent.display()))?;
     }
-    std::fs::create_dir_all(install_dir).map_err(|e| {
-        format!("建安装目录失败（{}）：{e}", install_dir.display())
-    })?;
+    std::fs::create_dir_all(install_dir)
+        .map_err(|e| format!("建安装目录失败（{}）：{e}", install_dir.display()))?;
     // 先把目录可写性试出来，别解压到一半才发现 Program Files 需要管理员
     let probe = install_dir.join(".pawch-write-test");
     std::fs::write(&probe, b"x").map_err(|e| {
@@ -808,9 +829,8 @@ fn install(payload: &Path, install_dir: &Path, data_dir: &Path, shortcuts: bool)
         return Err("解压后没有找到 pawch-agent.exe，安装包可能不完整".into());
     }
 
-    std::fs::create_dir_all(data_dir).map_err(|e| {
-        format!("建数据目录失败（{}）：{e}", data_dir.display())
-    })?;
+    std::fs::create_dir_all(data_dir)
+        .map_err(|e| format!("建数据目录失败（{}）：{e}", data_dir.display()))?;
     // 数据目录写进 config.toml [paths].data_dir（主记录，不再写指针文件）
     set_config_data_dir(install_dir, data_dir)?;
     // 老版本留下的指针文件清掉（新版本只认 config）
@@ -868,7 +888,10 @@ fn install(payload: &Path, install_dir: &Path, data_dir: &Path, shortcuts: bool)
         ps_str(&format!("{},0", icon_target.display())),
         ps_str(&install_dir.display().to_string()),
         ps_str(&format!("\"{}\" --uninstall", uninstaller.display())),
-        ps_str(&format!("\"{}\" --uninstall --silent", uninstaller.display())),
+        ps_str(&format!(
+            "\"{}\" --uninstall --silent",
+            uninstaller.display()
+        )),
     );
     let _ = run_ps(&reg); // 注册表被策略拦住时仍可用安装目录里的 Uninstall.exe
     Ok(())
@@ -1001,7 +1024,10 @@ mod tests {
             assert!(!payload_has(zip, "skills"), "包里没有的目录不许认成有");
         }
         assert!(!payload_has(b"", "plugins"));
-        assert!(!payload_has(b"web/distiller/index.html", "web/dist"), "目录名后面必须紧跟分隔符");
+        assert!(
+            !payload_has(b"web/distiller/index.html", "web/dist"),
+            "目录名后面必须紧跟分隔符"
+        );
     }
 
     #[test]
@@ -1017,22 +1043,37 @@ mod tests {
 
         // 包里只带 web/dist（官方包的反斜杠写法）：旧前端产物清掉；没带的目录原样留着
         clean_packaged_dirs(b"PKweb\\dist\\index.html", &base);
-        assert!(!base.join("web").join("dist").exists(), "包里带着的目录要先删旧");
-        assert!(untouched.join("manifest.json").is_file(), "包里没带的目录不许动");
+        assert!(
+            !base.join("web").join("dist").exists(),
+            "包里带着的目录要先删旧"
+        );
+        assert!(
+            untouched.join("manifest.json").is_file(),
+            "包里没带的目录不许动"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn remove_dir_retry_eventually_reports() {
         // 不存在的目录直接算成功
-        assert!(remove_dir_all_retry(Path::new("Z:\\definitely-not-here\\pawch-test"), 2, std::time::Duration::from_millis(1)).is_ok());
+        assert!(remove_dir_all_retry(
+            Path::new("Z:\\definitely-not-here\\pawch-test"),
+            2,
+            std::time::Duration::from_millis(1)
+        )
+        .is_ok());
     }
 
     #[test]
     fn uninstaller_filename_defaults_to_uninstall() {
-        assert!(looks_like_uninstaller(Path::new("D:\\Pawch Agent\\Uninstall.exe")));
+        assert!(looks_like_uninstaller(Path::new(
+            "D:\\Pawch Agent\\Uninstall.exe"
+        )));
         assert!(looks_like_uninstaller(Path::new("d:\\x\\UNINSTALL.EXE")));
-        assert!(!looks_like_uninstaller(Path::new("D:\\dist\\Pawch Agent Setup.exe")));
+        assert!(!looks_like_uninstaller(Path::new(
+            "D:\\dist\\Pawch Agent Setup.exe"
+        )));
         assert!(!looks_like_uninstaller(Path::new("payload.zip")));
     }
 
@@ -1098,7 +1139,9 @@ mod tests {
     #[test]
     fn embedded_payload_layout_roundtrip() {
         // 最小合法 zip 头：PK\x03\x04 + 18 字节凑满 EOCD 下限
-        let zip = [b'P', b'K', 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let zip = [
+            b'P', b'K', 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
         let img = embed_image(&zip);
         let tail = img.len() - EMBED_MAGIC.len();
         assert_eq!(&img[tail..], EMBED_MAGIC);
@@ -1115,7 +1158,9 @@ mod tests {
         let short = vec![0u8; short_len];
         assert!(short.len() < (EMBED_TRAILER as usize) + EMBED_MAGIC.len());
         // 魔数不对
-        let zip = [b'P', b'K', 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let zip = [
+            b'P', b'K', 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
         let mut bad = embed_image(&zip);
         let n = bad.len();
         bad[n - 1] = b'X';

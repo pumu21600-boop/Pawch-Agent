@@ -36,7 +36,7 @@ use crate::gateway::providers;
 const ENTROPY: &[u8] = b"agent-gateway-settings-v1";
 
 /// 模型能力标记（：支持工具调用、图片解析、视频解析、音频解析）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 pub struct ModelCapabilities {
     #[serde(default = "default_true")]
     pub tools: bool,
@@ -66,11 +66,13 @@ impl Default for ModelCapabilities {
 /// 单个模型的参数覆盖（「同渠道不同模型各自调参」）。
 /// 全部 Option：None = 回落配置级字段（渠道默认更远）；capabilities 为 Some
 /// 时整体覆盖（「这个模型不支持音频」是明确声明，不做字段级回落）。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 pub struct ModelParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number | null")]
     pub context_length: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number | null")]
     pub max_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
@@ -90,7 +92,7 @@ pub struct ModelParams {
 // 新建/迁移配置用 Default（tools 开、其余关，user_set=false），媒体门控只认勾选值。
 
 /// 角色路由配置（：支持主力、摘要、标题及多模态视觉/视频/音频路由，解决 config.toml 割裂）。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ts_rs::TS)]
 pub struct RolesSettings {
     /// 滚动摘要专用配置名或 id（未设回落主力渠道）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,7 +129,7 @@ pub struct RolesSettings {
 
 /// 内置功能开关（插件页「内置」组的可开关功能行）。缺省全开——旧 settings.json
 /// 无此字段时行为与从前完全一致；关掉的语义见各字段注释（全部复用现成的退化路径）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 pub struct FeatureSettings {
     /// 功能桥接（原「角色分工」渠道路由）：关 = 摘要/嵌入/多模态/子代理/预算降级
     /// 全部回主渠道或默认退化（config.toml [roles] 一并不再生效）
@@ -157,7 +159,14 @@ pub struct FeatureSettings {
 
 impl Default for FeatureSettings {
     fn default() -> Self {
-        Self { roles: true, css_tool: true, galaxy: true, cancel_on_disconnect: false, self_mod: true, computer: true }
+        Self {
+            roles: true,
+            css_tool: true,
+            galaxy: true,
+            cancel_on_disconnect: false,
+            self_mod: true,
+            computer: true,
+        }
     }
 }
 
@@ -229,7 +238,15 @@ pub struct AndroidSettings {
 
 impl Default for AndroidSettings {
     fn default() -> Self {
-        Self { sdk_path: None, avd: None, grpc_port: 8554, no_window: true, memory_mb: 2048, cores: 2, gpu: None }
+        Self {
+            sdk_path: None,
+            avd: None,
+            grpc_port: 8554,
+            no_window: true,
+            memory_mb: 2048,
+            cores: 2,
+            gpu: None,
+        }
     }
 }
 
@@ -240,10 +257,18 @@ fn default_android_no_window() -> bool {
 impl AndroidSettings {
     /// 归一化：0 值回落默认（旧 settings.json 里 grpc_port/memory_mb/cores 缺省是 0）
     pub fn port(&self) -> u16 {
-        if self.grpc_port == 0 { 8554 } else { self.grpc_port }
+        if self.grpc_port == 0 {
+            8554
+        } else {
+            self.grpc_port
+        }
     }
     pub fn mem(&self) -> u32 {
-        if self.memory_mb == 0 { 2048 } else { self.memory_mb }
+        if self.memory_mb == 0 {
+            2048
+        } else {
+            self.memory_mb
+        }
     }
     pub fn cpu(&self) -> u32 {
         if self.cores == 0 { 2 } else { self.cores }
@@ -376,12 +401,19 @@ impl Config {
             Some("anthropic") => Protocol::AnthropicMessages,
             Some("responses") => Protocol::OpenAiResponses,
             Some("openai") => Protocol::OpenAiCompletions,
+            Some("gemini") | Some("google") | Some("google-gemini") => Protocol::GoogleGemini,
             _ => {
+                let eff = self.effective_base_url();
+                let leff = eff.to_ascii_lowercase();
                 if crate::gateway::anthropic::is_anthropic_endpoint(
                     Some(&self.provider_id),
-                    Some(&self.effective_base_url()),
+                    Some(&eff),
                 ) {
                     Protocol::AnthropicMessages
+                } else if leff.contains("generativelanguage.googleapis.com")
+                    && !leff.contains("/openai")
+                {
+                    Protocol::GoogleGemini
                 } else {
                     Protocol::OpenAiCompletions
                 }
@@ -429,9 +461,7 @@ impl Config {
         };
         let over = self.model_params.get(&m);
         ModelParams {
-            context_length: over
-                .and_then(|p| p.context_length)
-                .or(self.context_length),
+            context_length: over.and_then(|p| p.context_length).or(self.context_length),
             max_output_tokens: over
                 .and_then(|p| p.max_output_tokens)
                 .or(self.max_output_tokens),
@@ -512,8 +542,7 @@ pub fn infer_protocol_preset(model_id: &str) -> Option<&'static str> {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[derive(Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Settings {
     /// 当前激活配置 ID（起旧字段名 `active_profile_id` 由 parse_settings 迁移收口，垫片退役）
     #[serde(default)]
@@ -649,7 +678,6 @@ pub(crate) fn shared_settings() -> Option<std::sync::Arc<std::sync::RwLock<Setti
     SHARED_SETTINGS.get().cloned()
 }
 
-
 /// MCP OAuth 配置（授权码 / client_credentials 两种流程）：
 /// authorization_code=浏览器授权码流程（远程托管 MCP 服务登录）；
 /// client_credentials=机器凭据直换 token（无浏览器）。
@@ -771,7 +799,9 @@ impl Settings {
                 }
                 Err(e) => {
                     // 解析失败：坏文件先改名备份，绝不静默用种子覆盖用户配置
-                    crate::observability::console_err(&format!("[settings] 解析失败（{e}），坏文件备份后重建默认设置"));
+                    crate::observability::console_err(&format!(
+                        "[settings] 解析失败（{e}），坏文件备份后重建默认设置"
+                    ));
                     allow_save = backup_corrupt(&path);
                 }
             },
@@ -779,7 +809,9 @@ impl Settings {
                 // 首次启动：走下方种子
             }
             Err(e) => {
-                crate::observability::console_err(&format!("[settings] 读取失败（{e}），按坏文件处理：改名备份后重建默认设置"));
+                crate::observability::console_err(&format!(
+                    "[settings] 读取失败（{e}），按坏文件处理：改名备份后重建默认设置"
+                ));
                 allow_save = backup_corrupt(&path);
             }
         }
@@ -788,7 +820,8 @@ impl Settings {
         // 安卓模拟器默认关闭（2026-11-22 用户拍板）：模拟器/SDK 是 GB 级自备环境，
         // 没装的机器打开面板只会看到引导空态——默认关，要用的在插件页打开。
         // 只在**全新 settings.json** 时生效；老用户文件里没有这个键就尊重文件现状。
-        s.disabled_plugins.push(crate::android::ANDROID_PLUGIN.to_string());
+        s.disabled_plugins
+            .push(crate::android::ANDROID_PLUGIN.to_string());
         let model = if seed_model.is_empty() {
             "deepseek-chat".to_string()
         } else {
@@ -919,7 +952,8 @@ impl Settings {
             "usage",
             "plugin-maker",
         ];
-        self.disabled_plugins.retain(|d| !RETIRED.contains(&d.as_str()));
+        self.disabled_plugins
+            .retain(|d| !RETIRED.contains(&d.as_str()));
         self.features.roles = true;
         self.features.css_tool = true;
         self.features.galaxy = true;
@@ -956,7 +990,7 @@ impl Settings {
                 auto_suffix: true,
                 capabilities: ModelCapabilities::default(),
                 capabilities_user_set: false,
-            model_params: Default::default(),
+                model_params: Default::default(),
             });
         }
         self.assign_missing_names();
@@ -996,7 +1030,9 @@ impl Settings {
     /// 改当前激活配置的名字（空名回退自动编号）。
     pub fn set_active_name(&mut self, name: &str) {
         let name = name.trim().to_string();
-        let Some(id) = self.active_config_id.clone() else { return };
+        let Some(id) = self.active_config_id.clone() else {
+            return;
+        };
         if let Some(c) = self.configs.iter_mut().find(|c| c.id == id) {
             c.name = name;
         }
@@ -1080,7 +1116,9 @@ impl Settings {
     // —— 便捷委托方法（供 main.rs 与业务调用） ——
 
     pub fn provider_id(&self) -> String {
-        self.active().map(|c| c.provider_id.clone()).unwrap_or_else(|| "deepseek".to_string())
+        self.active()
+            .map(|c| c.provider_id.clone())
+            .unwrap_or_else(|| "deepseek".to_string())
     }
 
     pub fn effective_base_url(&self) -> String {
@@ -1116,10 +1154,21 @@ impl Settings {
 
     /// DPAPI 解密（密文 base64）。
     pub(crate) fn decrypt(cipher_b64: &str) -> Option<String> {
-        let bytes = base64::engine::general_purpose::STANDARD.decode(cipher_b64).ok()?;
-        let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr() as *mut u8 };
-        let entropy = CRYPT_INTEGER_BLOB { cbData: ENTROPY.len() as u32, pbData: ENTROPY.as_ptr() as *mut u8 };
-        let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(cipher_b64)
+            .ok()?;
+        let input = CRYPT_INTEGER_BLOB {
+            cbData: bytes.len() as u32,
+            pbData: bytes.as_ptr() as *mut u8,
+        };
+        let entropy = CRYPT_INTEGER_BLOB {
+            cbData: ENTROPY.len() as u32,
+            pbData: ENTROPY.as_ptr() as *mut u8,
+        };
+        let mut output = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: std::ptr::null_mut(),
+        };
         let ok = unsafe {
             CryptUnprotectData(
                 &input,
@@ -1134,7 +1183,8 @@ impl Settings {
         if ok == 0 || output.pbData.is_null() {
             return None;
         }
-        let plain = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+        let plain =
+            unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
         unsafe { LocalFree(output.pbData as *mut _) };
         String::from_utf8(plain).ok()
     }
@@ -1142,9 +1192,18 @@ impl Settings {
     /// DPAPI 加密成 base64。
     pub(crate) fn protect(key: &str) -> anyhow::Result<String> {
         let data = key.as_bytes();
-        let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
-        let entropy = CRYPT_INTEGER_BLOB { cbData: ENTROPY.len() as u32, pbData: ENTROPY.as_ptr() as *mut u8 };
-        let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+        let input = CRYPT_INTEGER_BLOB {
+            cbData: data.len() as u32,
+            pbData: data.as_ptr() as *mut u8,
+        };
+        let entropy = CRYPT_INTEGER_BLOB {
+            cbData: ENTROPY.len() as u32,
+            pbData: ENTROPY.as_ptr() as *mut u8,
+        };
+        let mut output = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: std::ptr::null_mut(),
+        };
         let ok = unsafe {
             CryptProtectData(
                 &input,
@@ -1159,7 +1218,8 @@ impl Settings {
         if ok == 0 || output.pbData.is_null() {
             return Err(anyhow!("DPAPI 加密 key 失败"));
         }
-        let cipher = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+        let cipher =
+            unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
         unsafe { LocalFree(output.pbData as *mut _) };
         Ok(base64::engine::general_purpose::STANDARD.encode(cipher))
     }
@@ -1232,7 +1292,11 @@ pub(crate) fn settings_from_text(text: &str) -> Result<Settings, serde_json::Err
     if s.keys.is_empty()
         && let Some(cipher) = s.key_cipher.take()
     {
-        let pid = s.configs.first().map(|c| c.provider_id.clone()).unwrap_or_else(|| "deepseek".to_string());
+        let pid = s
+            .configs
+            .first()
+            .map(|c| c.provider_id.clone())
+            .unwrap_or_else(|| "deepseek".to_string());
         s.keys.insert(pid, cipher);
     }
     // v2 -> v2.2：provider 作用域 key 归位到 base_url 作用域
@@ -1266,7 +1330,10 @@ fn backup_corrupt(path: &std::path::Path) -> bool {
     ));
     match std::fs::rename(path, &bak) {
         Ok(()) => {
-            crate::observability::console_err(&format!("[settings] 坏文件已备份到 {}，将重建默认设置", bak.display()));
+            crate::observability::console_err(&format!(
+                "[settings] 坏文件已备份到 {}，将重建默认设置",
+                bak.display()
+            ));
             true
         }
         Err(e) => {

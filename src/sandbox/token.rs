@@ -12,11 +12,11 @@ use std::{ffi::c_void, ptr};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, HANDLE, PSID},
     Security::{
-        CopySid, CreateRestrictedToken, CreateWellKnownSid, GetLengthSid, GetTokenInformation,
-        DISABLE_MAX_PRIVILEGE, SE_PRIVILEGE_ENABLED, SID_AND_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY,
-        TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenGroups,
-        TokenPrivileges, TokenUser, WinAuthenticatedUserSid, WinBuiltinUsersSid, WinWorldSid,
-        LookupPrivilegeNameW,
+        CopySid, CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, GetLengthSid,
+        GetTokenInformation, LookupPrivilegeNameW, SE_PRIVILEGE_ENABLED, SID_AND_ATTRIBUTES,
+        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_PRIVILEGES, TOKEN_QUERY,
+        TOKEN_USER, TokenGroups, TokenPrivileges, TokenUser, WinAuthenticatedUserSid,
+        WinBuiltinUsersSid, WinWorldSid,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -54,7 +54,12 @@ pub(crate) fn full_token() -> anyhow::Result<TokenHandle> {
     // 有效输出变量，OpenProcessToken 成功时写入新句柄（由 TokenHandle 独占），失败返回 0。
     unsafe {
         let mut base: HANDLE = 0;
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY, &mut base) == 0 {
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY,
+            &mut base,
+        ) == 0
+        {
             return Err(anyhow!("OpenProcessToken 失败: {}", GetLastError()));
         }
         Ok(TokenHandle(base))
@@ -98,7 +103,10 @@ pub(crate) fn create_restricted_token() -> anyhow::Result<TokenHandle> {
 
         let attrs: Vec<SID_AND_ATTRIBUTES> = sids
             .iter()
-            .map(|b| SID_AND_ATTRIBUTES { Sid: b.as_ptr() as PSID, Attributes: 0 })
+            .map(|b| SID_AND_ATTRIBUTES {
+                Sid: b.as_ptr() as PSID,
+                Attributes: 0,
+            })
             .collect();
 
         let mut restricted: HANDLE = 0;
@@ -129,12 +137,22 @@ fn current_user_sid(token: HANDLE) -> anyhow::Result<Vec<u8>> {
         let mut len = 0u32;
         GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut len);
         if len == 0 {
-            bail!("GetTokenInformation(TokenUser) 取长度失败: {}", GetLastError());
+            bail!(
+                "GetTokenInformation(TokenUser) 取长度失败: {}",
+                GetLastError()
+            );
         }
         // 对齐缓冲区：TOKEN_USER 内含指针，要求 8 字节对齐；Vec<u8> 只保证 1 字节
         // （2026-11-30 审计 H26）。按 u64 分配，写入用 as_mut_ptr（不再从 &Vec 强转可变）。
         let mut buf = vec![0u64; (len as usize).div_ceil(8)];
-        if GetTokenInformation(token, TokenUser, buf.as_mut_ptr() as *mut c_void, len, &mut len) == 0 {
+        if GetTokenInformation(
+            token,
+            TokenUser,
+            buf.as_mut_ptr() as *mut c_void,
+            len,
+            &mut len,
+        ) == 0
+        {
             bail!("GetTokenInformation(TokenUser) 失败: {}", GetLastError());
         }
         let user = &*(buf.as_ptr() as *const TOKEN_USER);
@@ -156,10 +174,20 @@ fn logon_sid(token: HANDLE) -> anyhow::Result<Option<Vec<u8>>> {
         let mut len = 0u32;
         GetTokenInformation(token, TokenGroups, ptr::null_mut(), 0, &mut len);
         if len == 0 {
-            bail!("GetTokenInformation(TokenGroups) 取长度失败: {}", GetLastError());
+            bail!(
+                "GetTokenInformation(TokenGroups) 取长度失败: {}",
+                GetLastError()
+            );
         }
         let mut buf = vec![0u64; (len as usize).div_ceil(8)];
-        if GetTokenInformation(token, TokenGroups, buf.as_mut_ptr() as *mut c_void, len, &mut len) == 0 {
+        if GetTokenInformation(
+            token,
+            TokenGroups,
+            buf.as_mut_ptr() as *mut c_void,
+            len,
+            &mut len,
+        ) == 0
+        {
             bail!("GetTokenInformation(TokenGroups) 失败: {}", GetLastError());
         }
         let groups = &*(buf.as_ptr() as *const TOKEN_GROUPS);
@@ -213,19 +241,35 @@ pub(crate) fn enabled_privilege_names(token: HANDLE) -> anyhow::Result<Vec<Strin
         let mut len = 0u32;
         GetTokenInformation(token, TokenPrivileges, ptr::null_mut(), 0, &mut len);
         if len == 0 {
-            bail!("GetTokenInformation(TokenPrivileges) 取长度失败: {}", GetLastError());
+            bail!(
+                "GetTokenInformation(TokenPrivileges) 取长度失败: {}",
+                GetLastError()
+            );
         }
         // 与上面两处同规（B7 收尾）：TOKEN_PRIVILEGES 内含 LUID 与指针，按 u64
         // 分配对齐缓冲，写入用 as_mut_ptr（不能再从 &Vec 强转可写指针）。
         let mut buf = vec![0u64; (len as usize).div_ceil(8)];
-        if GetTokenInformation(token, TokenPrivileges, buf.as_mut_ptr() as *mut c_void, len, &mut len) == 0 {
-            bail!("GetTokenInformation(TokenPrivileges) 失败: {}", GetLastError());
+        if GetTokenInformation(
+            token,
+            TokenPrivileges,
+            buf.as_mut_ptr() as *mut c_void,
+            len,
+            &mut len,
+        ) == 0
+        {
+            bail!(
+                "GetTokenInformation(TokenPrivileges) 失败: {}",
+                GetLastError()
+            );
         }
         let privs = &*(buf.as_ptr() as *const TOKEN_PRIVILEGES);
         let list =
             std::slice::from_raw_parts(privs.Privileges.as_ptr(), privs.PrivilegeCount as usize);
         let mut names = Vec::new();
-        for p in list.iter().filter(|p| p.Attributes & SE_PRIVILEGE_ENABLED != 0) {
+        for p in list
+            .iter()
+            .filter(|p| p.Attributes & SE_PRIVILEGE_ENABLED != 0)
+        {
             let mut cap = 0u32;
             LookupPrivilegeNameW(ptr::null(), &p.Luid, ptr::null_mut(), &mut cap);
             if cap == 0 {
@@ -251,9 +295,14 @@ mod tests {
     fn restricted_token_has_no_enabled_privileges() {
         let t = create_restricted_token().expect("受限 token 构造应成功");
         let names = enabled_privilege_names(t.handle()).expect("读特权列表应成功");
-        let leaked: Vec<&String> =
-            names.iter().filter(|n| n.as_str() != "SeChangeNotifyPrivilege").collect();
-        assert!(leaked.is_empty(), "受限 token 仍启用特权（权限笼破口）: {leaked:?}");
+        let leaked: Vec<&String> = names
+            .iter()
+            .filter(|n| n.as_str() != "SeChangeNotifyPrivilege")
+            .collect();
+        assert!(
+            leaked.is_empty(),
+            "受限 token 仍启用特权（权限笼破口）: {leaked:?}"
+        );
     }
 
     /// 完整 token 可读（对照组基线），且登录会话 SID 真实存在——
@@ -262,8 +311,19 @@ mod tests {
     fn full_token_readable_and_has_logon_sid() {
         let t = base_token().expect("打开当前进程 token 应成功");
         assert!(enabled_privilege_names(t.handle()).is_ok());
-        assert!(logon_sid(t.handle()).expect("查 TokenGroups 应成功").is_some(), "token 里应有 SE_GROUP_LOGON_ID");
-        assert!(current_user_sid(t.handle()).expect("取用户 SID 应成功").len() >= 8, "用户 SID 不应是空壳");
+        assert!(
+            logon_sid(t.handle())
+                .expect("查 TokenGroups 应成功")
+                .is_some(),
+            "token 里应有 SE_GROUP_LOGON_ID"
+        );
+        assert!(
+            current_user_sid(t.handle())
+                .expect("取用户 SID 应成功")
+                .len()
+                >= 8,
+            "用户 SID 不应是空壳"
+        );
     }
 
     /// 受限 token 与完整 token 必须是两个不同句柄（曾出现过「假成功」的事故形态：

@@ -45,7 +45,7 @@ const ALLOW = [
   // 刷新回来认领在跑的一轮：发了就忘，认领结果不影响页面状态（继续由对账轮询补齐）
   [/fetch\('\/api\/chat\/revive'/, '刷新认领：发了就忘，不读响应体'],
   // 刷新后重新附着直播（/api/chat/attach）：URL 在下一行，响应体走 getReader() 流式解析（同 /api/chat）
-  [/\? await fetch\($/, '重附着 SSE：流式响应走 getReader()，不能整体 json()'],
+  [/\/api\/chat\/attach/, '重附着 SSE：流式响应走 getReader()，不能整体 json()'],
   // 压缩重试：只判 r.ok 判成败，无响应体要读
   [/await fetch\('\/api\/compact\/retry'/, '压缩重试：只判 r.ok，无响应体要读'],
   // 导入换 token 后的探活：拉一次静态首页让服务补发新 cookie，响应体本身没用

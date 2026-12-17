@@ -8,12 +8,12 @@ use std::os::raw::c_void;
 
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, SRCCOPY,
+    BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CXSCREEN, SM_CYVIRTUALSCREEN, SM_CYSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    GetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 /// 虚拟屏几何：(x, y, width, height)。多屏拼接，左上角可能是负数。
@@ -27,7 +27,12 @@ pub fn virtual_screen() -> (i32, i32, u32, u32) {
         let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
         if w <= 0 || h <= 0 {
             // 极端环境（远程桌面异常态）退主屏
-            (0, 0, GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32)
+            (
+                0,
+                0,
+                GetSystemMetrics(SM_CXSCREEN) as u32,
+                GetSystemMetrics(SM_CYSCREEN) as u32,
+            )
         } else {
             (x, y, w as u32, h as u32)
         }
@@ -78,17 +83,7 @@ pub fn capture_bgra() -> Result<(Vec<u8>, u32, u32, usize), String> {
         let old = SelectObject(mem_dc, bitmap);
         // 整屏拷贝（SRCCOPY）。锁屏/安全桌面下 BitBlt 给出全黑——不报错，
         // 由调用方看内容判断（全屏同色时人话提示）。
-        let blit_ok = BitBlt(
-            mem_dc,
-            0,
-            0,
-            w as i32,
-            h as i32,
-            screen_dc,
-            vx,
-            vy,
-            SRCCOPY,
-        ) != 0;
+        let blit_ok = BitBlt(mem_dc, 0, 0, w as i32, h as i32, screen_dc, vx, vy, SRCCOPY) != 0;
         if !blit_ok {
             SelectObject(mem_dc, old);
             DeleteObject(bitmap);
@@ -137,7 +132,9 @@ pub fn capture_bgra() -> Result<(Vec<u8>, u32, u32, usize), String> {
 
 /// 全屏同色判定（锁屏/黑屏时给一句人话，别让模型对一张全黑图发呆）。
 pub fn is_solid_color(bgra: &[u8]) -> bool {
-    let Some(first) = bgra.get(..4) else { return true };
+    let Some(first) = bgra.get(..4) else {
+        return true;
+    };
     bgra.as_chunks::<4>().0.iter().all(|px| *px == first)
 }
 
@@ -148,7 +145,10 @@ mod tests {
     #[test]
     fn solid_color_detection() {
         assert!(is_solid_color(&[0, 0, 0, 255, 0, 0, 0, 255]), "全黑=同色");
-        assert!(!is_solid_color(&[0, 0, 0, 255, 1, 0, 0, 255]), "有差异=非同色");
+        assert!(
+            !is_solid_color(&[0, 0, 0, 255, 1, 0, 0, 255]),
+            "有差异=非同色"
+        );
         assert!(is_solid_color(&[]), "空缓冲按同色处理（调用方另行判尺寸）");
     }
 }

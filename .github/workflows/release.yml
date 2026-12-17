@@ -1,0 +1,176 @@
+name: Release (Windows)
+
+# 全自动 Windows 发布流水线：
+# - 推送 v* Tag 时执行完整构建并上传资产至 GitHub Release；
+# - 支持 workflow_dispatch 手动演练（默认 dry_run=true，仅上传 Workflow Artifact，不建 Release）。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '仅演练打包与校验（不创建/上传 GitHub Release）'
+        type: boolean
+        default: true
+      expected_tag:
+        description: '可选：校验版本号对应的模拟 Tag（如 v2.4.0）'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # 复用完整 CI 质量门禁，任一检查不通过即阻断发布
+  ci:
+    name: 质量门禁（复用 ci.yml）
+    uses: ./.github/workflows/ci.yml
+
+  build-and-release:
+    name: 构建、签名与发布（Windows x64）
+    needs: ci
+    runs-on: windows-latest
+    env:
+      PAWCH_TARGET_DIR: ${{ github.workspace }}\target
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 版本号一致性门禁
+        id: version
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.expected_tag }}" }
+          if ($tag) {
+            ./scripts/check-versions.ps1 -ExpectedTag $tag
+          } else {
+            ./scripts/check-versions.ps1
+          }
+          $ver = (Get-Content Cargo.toml -TotalCount 10 | Select-String -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          "version=$ver" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            desktop
+            installer
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 构建前端（web/dist）
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: 构建主服务（release）
+        run: cargo build --release --bin pawch-agent
+
+      - name: 构建桌面壳（release）
+        shell: pwsh
+        run: |
+          Push-Location desktop
+          cargo build --release
+          $rc = $LASTEXITCODE
+          Pop-Location
+          if ($rc -ne 0) { exit $rc }
+          Copy-Item -Force "$env:PAWCH_TARGET_DIR\release\pawch-agent-desktop.exe" "$env:PAWCH_TARGET_DIR\release\Pawch Agent.exe"
+
+      - name: 组装便携版与单文件安装包（按需代码签名）
+        id: pack
+        shell: pwsh
+        env:
+          CODESIGN_PFX_BASE64: ${{ secrets.CODESIGN_PFX_BASE64 }}
+          PAWCH_SIGN_PASSWORD: ${{ secrets.CODESIGN_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '${{ steps.version.outputs.version }}'
+
+          # 1. 组装便携目录与便携压缩包
+          & powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1 -SkipBuild -SkipFrontend
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # 2. 若配置了代码签名凭据则解码临时 PFX 签名，否则记录未签名状态
+          $pfxPath = ""
+          $signed = $false
+          if ($env:CODESIGN_PFX_BASE64 -and $env:PAWCH_SIGN_PASSWORD) {
+            $pfxPath = Join-Path $env:RUNNER_TEMP "pawch-codesign.pfx"
+            [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:CODESIGN_PFX_BASE64))
+            $signed = $true
+          }
+
+          try {
+            $installerArgs = @("-SkipPackage")
+            if ($signed) {
+              $installerArgs += @("-SignPfx", $pfxPath)
+            }
+            & powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1 @installerArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if ($pfxPath -and (Test-Path $pfxPath)) {
+              Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+          # 3. 归集发布产物并生成 SHA256SUMS.txt
+          $releaseDir = Join-Path $PWD "release-assets"
+          New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
+
+          $setupSrc = "dist-installer\Pawch Agent Setup\Pawch Agent Setup.exe"
+          $setupDst = Join-Path $releaseDir "Pawch-Agent-Setup-$ver.exe"
+          Copy-Item -Force $setupSrc $setupDst
+
+          $portableZip = Get-ChildItem -Path dist -Filter "pawch-agent-*.zip" | Select-Object -First 1
+          if ($portableZip) {
+            Copy-Item -Force $portableZip.FullName (Join-Path $releaseDir $portableZip.Name)
+          }
+
+          $lines = @()
+          foreach ($f in (Get-ChildItem -Path $releaseDir -File | Sort-Object Name)) {
+            $h = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLowerInvariant()
+            $lines += "$h  $($f.Name)"
+          }
+          $sumsPath = Join-Path $releaseDir "SHA256SUMS.txt"
+          Set-Content -Path $sumsPath -Value $lines -Encoding ASCII
+
+          "signed=$signed" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+
+          $signState = if ($signed) { "已签名（Authenticode）" } else { "未签名（未配置 CODESIGN_PFX_BASE64 / CODESIGN_PFX_PASSWORD）" }
+          @"
+          ## Windows Release 产物（v$ver）
+
+          - 代码签名状态：$signState
+          - Dry-run：${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+
+          ### SHA256SUMS.txt
+          ``````
+          $($lines -join "`n")
+          ``````
+          "@ | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      - name: 上传构建产物（Artifact）
+        uses: actions/upload-artifact@v4
+        with:
+          name: pawch-agent-windows-${{ steps.version.outputs.version }}
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: 发布至 GitHub Release（仅正式 Tag 且非 dry-run）
+        if: github.ref_type == 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          prerelease: ${{ steps.pack.outputs.signed != 'true' }}

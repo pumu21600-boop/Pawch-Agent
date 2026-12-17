@@ -39,7 +39,9 @@ pub fn parse_plan(text: &str) -> Option<Plan> {
         } else if in_steps {
             // 步骤项：剥序号 "1. " / "1、" / "1)" / "- "
             let core = t
-                .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '、' || c == ')' || c == '-')
+                .trim_start_matches(|c: char| {
+                    c.is_ascii_digit() || c == '.' || c == '、' || c == ')' || c == '-'
+                })
                 .trim()
                 .to_string();
             if !core.is_empty() {
@@ -93,7 +95,11 @@ pub(crate) fn write_conflict_skips(calls: &[(String, String)]) -> std::collectio
         }
         let path = serde_json::from_str::<Value>(args_json)
             .ok()
-            .and_then(|v| v.get("path").and_then(Value::as_str).map(normalize_write_path))
+            .and_then(|v| {
+                v.get("path")
+                    .and_then(Value::as_str)
+                    .map(normalize_write_path)
+            })
             .unwrap_or_default();
         if path.is_empty() {
             continue;
@@ -109,7 +115,9 @@ pub(crate) fn write_conflict_skips(calls: &[(String, String)]) -> std::collectio
 /// 2026-11-02 并行放开后的配套——以前所有写都是串行，天然不会撞；现在并发跑时，
 /// 两个 edit_file 改同一个文件会各自 read→replace→write，后写的把前一次的改动盖掉
 /// （静默丢修改）。返回这些调用下标，调度层把它们踢回串行组，按顺序执行。
-pub(crate) fn same_path_write_indices(calls: &[(String, String)]) -> std::collections::HashSet<usize> {
+pub(crate) fn same_path_write_indices(
+    calls: &[(String, String)],
+) -> std::collections::HashSet<usize> {
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut clashing: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (i, (name, args_json)) in calls.iter().enumerate() {
@@ -118,7 +126,11 @@ pub(crate) fn same_path_write_indices(calls: &[(String, String)]) -> std::collec
         }
         let path = serde_json::from_str::<Value>(args_json)
             .ok()
-            .and_then(|v| v.get("path").and_then(Value::as_str).map(normalize_write_path))
+            .and_then(|v| {
+                v.get("path")
+                    .and_then(Value::as_str)
+                    .map(normalize_write_path)
+            })
             .unwrap_or_default();
         if path.is_empty() {
             continue;
@@ -141,7 +153,11 @@ pub(crate) fn same_path_write_indices(calls: &[(String, String)]) -> std::collec
 pub(crate) fn after_colon(line: &str) -> String {
     for (i, c) in line.char_indices() {
         if c == ':' || c == '：' {
-            return line[i + c.len_utf8()..].trim().trim_matches('*').trim().to_string();
+            return line[i + c.len_utf8()..]
+                .trim()
+                .trim_matches('*')
+                .trim()
+                .to_string();
         }
     }
     String::new()

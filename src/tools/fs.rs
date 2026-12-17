@@ -9,7 +9,10 @@ fn read_text_err(full: &std::path::Path, e: std::io::Error) -> String {
         .extension()
         .map(|x| x.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    let media = ["jpg", "jpeg", "png", "gif", "webp", "bmp", "ico", "pdf", "docx", "xlsx", "pptx", "zip", "mp3", "mp4", "wav", "exe", "dll"];
+    let media = [
+        "jpg", "jpeg", "png", "gif", "webp", "bmp", "ico", "pdf", "docx", "xlsx", "pptx", "zip",
+        "mp3", "mp4", "wav", "exe", "dll",
+    ];
     if media.contains(&ext.as_str()) {
         return format!(
             "「{}」是二进制/媒体文件（{}），不是文本，别用 read_file/read_page 读。图片请让用户直接发图（走多模态），文档类用对应的文档处理技能。",
@@ -20,8 +23,17 @@ fn read_text_err(full: &std::path::Path, e: std::io::Error) -> String {
     format!("读文件失败（可能非 UTF-8）: {e}")
 }
 
-pub(crate) fn read_file(ws: &Path, args: &str, max_chars: usize, unconfined: bool) -> Result<String, String> {    let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
-    let rel = v.get("path").and_then(Value::as_str).ok_or("缺少 path 参数")?;
+pub(crate) fn read_file(
+    ws: &Path,
+    args: &str,
+    max_chars: usize,
+    unconfined: bool,
+) -> Result<String, String> {
+    let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
+    let rel = v
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or("缺少 path 参数")?;
     let full = resolve_readable_path(ws, rel, unconfined)?;
     let meta = full.metadata().map_err(|e| format!("读取失败: {e}"))?;
     if meta.is_dir() {
@@ -70,25 +82,43 @@ fn read_line_capped<R: std::io::BufRead>(r: &mut R, buf: &mut Vec<u8>) -> std::i
     }
 }
 
-pub(crate) fn read_page(ws: &Path, args: &str, max_chars: usize, unconfined: bool) -> Result<String, String> {
+pub(crate) fn read_page(
+    ws: &Path,
+    args: &str,
+    max_chars: usize,
+    unconfined: bool,
+) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
-    let rel = v.get("path").and_then(Value::as_str).ok_or("缺少 path 参数")?;
-    let page = v.get("page").and_then(Value::as_u64).ok_or("缺少 page 参数")?;
+    let rel = v
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or("缺少 path 参数")?;
+    let page = v
+        .get("page")
+        .and_then(Value::as_u64)
+        .ok_or("缺少 page 参数")?;
     if page == 0 {
         return Err("page 从 1 开始".to_string());
     }
-    let page_size = v.get("page_size").and_then(Value::as_u64).unwrap_or(200).clamp(10, 1000) as usize;
+    let page_size = v
+        .get("page_size")
+        .and_then(Value::as_u64)
+        .unwrap_or(200)
+        .clamp(10, 1000) as usize;
     let full = resolve_readable_path(ws, rel, unconfined)?;
-    if full.metadata().map_err(|e| format!("读取失败: {e}"))?.is_dir() {
+    if full
+        .metadata()
+        .map_err(|e| format!("读取失败: {e}"))?
+        .is_dir()
+    {
         return Err("目标是目录，不是文件".to_string());
     }
     // 两遍流式扫描（2026-10-08 修）：第一遍逐行数总数（读完即丢，不存内容），
     // 第二遍只取目标页——内存与文件大小无关，GB 级日志也能分页读。
     // 原先 read_to_string 整读：分页形同虚设，大文件直接把进程撑爆。
     use std::io::BufReader;
-    let mut reader = BufReader::new(
-        std::fs::File::open(&full).map_err(|e| format!("读取失败: {e}"))?,
-    );
+    let mut reader =
+        BufReader::new(std::fs::File::open(&full).map_err(|e| format!("读取失败: {e}"))?);
     let mut buf = Vec::new();
     let mut lines_total = 0usize;
     loop {
@@ -106,9 +136,8 @@ pub(crate) fn read_page(ws: &Path, args: &str, max_chars: usize, unconfined: boo
     let page = (page as usize).min(pages);
     let start = (page - 1) * page_size;
     let end = (start + page_size).min(lines_total);
-    let mut reader = BufReader::new(
-        std::fs::File::open(&full).map_err(|e| format!("读取失败: {e}"))?,
-    );
+    let mut reader =
+        BufReader::new(std::fs::File::open(&full).map_err(|e| format!("读取失败: {e}"))?);
     let mut skipped = 0usize;
     while skipped < start {
         buf.clear();
@@ -208,11 +237,21 @@ fn build_unified_diff(old: &str, new: &str) -> String {
     let ctx_suf_end_a = (del_end + ctx).min(a.len());
     let old_count = ctx_suf_end_a - ctx_pre_start;
     let new_count = (add_end - p) + (p - ctx_pre_start) + (ctx_suf_end_a - del_end);
-    let old_start = if old_count == 0 { ctx_pre_start } else { ctx_pre_start + 1 };
-    let new_start = if new_count == 0 { ctx_pre_start } else { ctx_pre_start + 1 };
+    let old_start = if old_count == 0 {
+        ctx_pre_start
+    } else {
+        ctx_pre_start + 1
+    };
+    let new_start = if new_count == 0 {
+        ctx_pre_start
+    } else {
+        ctx_pre_start + 1
+    };
 
     let mut out = String::new();
-    out.push_str(&format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"));
+    out.push_str(&format!(
+        "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+    ));
     let mut push_line = |prefix: char, line: &str| -> bool {
         if out.len() + line.len() + 2 > MAX_SAVED_DIFF_BYTES {
             out.push_str("\\ 改动过大，剩余行已省略\n");
@@ -273,7 +312,10 @@ fn save_tool_diff(diff: &str) -> Option<String> {
             .flatten()
             .filter_map(|e| {
                 let m = e.metadata().ok()?;
-                let t = m.modified().ok().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                let t = m
+                    .modified()
+                    .ok()
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
                 Some((t, e.path()))
             })
             .collect();
@@ -291,7 +333,11 @@ fn save_tool_diff(diff: &str) -> Option<String> {
 /// 按 id 读取单步工具 diff（供 `/api/tool-diff?id=...` 展示）。
 pub(crate) fn load_tool_diff(id: &str) -> Result<String, String> {
     let id = id.trim();
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
         return Err("无效的 diff id".into());
     }
     let path = tool_diffs_dir().join(format!("{id}.diff"));
@@ -324,8 +370,14 @@ const MAX_STATS_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(crate) fn write_file(ws: &Path, args: &str, unconfined: bool) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
-    let rel = v.get("path").and_then(Value::as_str).ok_or("缺少 path 参数")?;
-    let content = v.get("content").and_then(Value::as_str).ok_or("缺少 content 参数")?;
+    let rel = v
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or("缺少 path 参数")?;
+    let content = v
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or("缺少 content 参数")?;
     if content.len() > MAX_FILE_BYTES {
         return Err(format!("内容过大（{} 字节，上限 512KB）", content.len()));
     }
@@ -347,12 +399,27 @@ pub(crate) fn write_file(ws: &Path, args: &str, unconfined: bool) -> Result<Stri
 /// 大文件改几行用它，省 token 也避免重写全文时误伤其他内容。
 pub(crate) fn edit_file(ws: &Path, args: &str, unconfined: bool) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
-    let rel = v.get("path").and_then(Value::as_str).ok_or("缺少 path 参数")?;
-    let old = v.get("old_string").and_then(Value::as_str).ok_or("缺少 old_string 参数")?;
-    let new = v.get("new_string").and_then(Value::as_str).ok_or("缺少 new_string 参数")?;
-    let replace_all = v.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
+    let rel = v
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or("缺少 path 参数")?;
+    let old = v
+        .get("old_string")
+        .and_then(Value::as_str)
+        .ok_or("缺少 old_string 参数")?;
+    let new = v
+        .get("new_string")
+        .and_then(Value::as_str)
+        .ok_or("缺少 new_string 参数")?;
+    let replace_all = v
+        .get("replace_all")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if old.is_empty() {
-        return Err("old_string 为空：本工具做定位替换，不接受空串（整文件重写请用 write_file）".to_string());
+        return Err(
+            "old_string 为空：本工具做定位替换，不接受空串（整文件重写请用 write_file）"
+                .to_string(),
+        );
     }
     if old == new {
         return Err("old_string 与 new_string 相同，无需修改".to_string());
@@ -371,7 +438,8 @@ pub(crate) fn edit_file(ws: &Path, args: &str, unconfined: bool) -> Result<Strin
             meta.len()
         ));
     }
-    let text = std::fs::read_to_string(&full).map_err(|e| format!("读文件失败（可能非 UTF-8）: {e}"))?;
+    let text =
+        std::fs::read_to_string(&full).map_err(|e| format!("读文件失败（可能非 UTF-8）: {e}"))?;
     let (out, count, line) = apply_edit(&text, old, new, replace_all, rel)?;
     if out.len() > MAX_FILE_BYTES {
         return Err(format!(
@@ -441,14 +509,20 @@ pub(crate) fn apply_edit(
 /// 未命中时的定位提示：old_string 的首个非空行若在文件中出现，报出它所在行号，
 /// 让模型知道「差不多的位置在哪、多半是缩进或空行对不上」。
 pub(crate) fn near_line_hint(text: &str, old: &str) -> String {
-    let head = old.lines().map(str::trim).find(|l| l.len() >= 8).unwrap_or("");
+    let head = old
+        .lines()
+        .map(str::trim)
+        .find(|l| l.len() >= 8)
+        .unwrap_or("");
     if head.is_empty() {
         return String::new();
     }
     match text.find(head) {
         Some(pos) => {
             let line = text[..pos].matches('\n').count() + 1;
-            format!("（old_string 首行「{head}」出现在第 {line} 行附近，多半是缩进/空行/相邻行对不上）")
+            format!(
+                "（old_string 首行「{head}」出现在第 {line} 行附近，多半是缩进/空行/相邻行对不上）"
+            )
         }
         None => String::new(),
     }
@@ -460,7 +534,11 @@ mod tests {
 
     #[test]
     fn line_change_stats_counts_localized_edits() {
-        assert_eq!(line_change_stats("a\nb\nc\n", "a\nB\nc\n"), (1, 1), "中间改一行");
+        assert_eq!(
+            line_change_stats("a\nb\nc\n", "a\nB\nc\n"),
+            (1, 1),
+            "中间改一行"
+        );
         assert_eq!(line_change_stats("a\n", "a\nb\n"), (1, 0), "追加一行");
         assert_eq!(line_change_stats("a\nb\n", "a\n"), (0, 1), "删掉一行");
         assert_eq!(line_change_stats("", "x\ny\n"), (2, 0), "空文件起步");
@@ -472,21 +550,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let out = write_file(&dir, r#"{"path":"a.txt","content":"a\nb\n"}"#, false).unwrap();
-        assert!(out.starts_with("[pawch-diff +2 -0"), "新建文件要带增删前缀: {out}");
+        assert!(
+            out.starts_with("[pawch-diff +2 -0"),
+            "新建文件要带增删前缀: {out}"
+        );
         let out2 = edit_file(
             &dir,
             r#"{"path":"a.txt","old_string":"a\nb\n","new_string":"a\nB\n"}"#,
             false,
         )
         .unwrap();
-        assert!(out2.starts_with("[pawch-diff +1 -1 #"), "替换一行要带真实增删与 diff id: {out2}");
+        assert!(
+            out2.starts_with("[pawch-diff +1 -1 #"),
+            "替换一行要带真实增删与 diff id: {out2}"
+        );
         let id = out2
             .split('#')
             .nth(1)
             .and_then(|s| s.split(']').next())
             .unwrap();
         let saved = super::load_tool_diff(id).unwrap();
-        assert!(saved.contains("-b\n") && saved.contains("+B\n"), "落盘 diff 要有真实增删行: {saved}");
+        assert!(
+            saved.contains("-b\n") && saved.contains("+B\n"),
+            "落盘 diff 要有真实增删行: {saved}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -499,7 +586,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("big.html"), "x".repeat(600 * 1024) + "\n").unwrap();
         let out = write_file(&dir, r#"{"path":"big.html","content":"y\n"}"#, false).unwrap();
-        assert!(out.starts_with("[pawch-diff +1 -1"), "大文件覆盖也要有增删统计: {out}");
+        assert!(
+            out.starts_with("[pawch-diff +1 -1"),
+            "大文件覆盖也要有增删统计: {out}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

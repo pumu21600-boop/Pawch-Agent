@@ -6,8 +6,7 @@
 //!    仍超则按「轮」（user 开头的一组）从旧到新整组折叠成占位——保持 tool_calls/tool 配对完整。
 //!    system、最后一条 user、最近 N 个工具结果永不裁。
 
-
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// 头尾压缩时插入的省略标记（工具结果 truncated 判定依据）。
 pub const OMITTED_MARK: &str = "……[中间省略";
@@ -66,20 +65,35 @@ fn counts_reasoning(m: &Value, mode: ReasoningCount) -> bool {
         ReasoningCount::Replayable => {
             // 块序列是最新形状（多思考块 / redacted 密文块 / Responses 多条 reasoning）。
             // 只认真的能回放的块：thinking 带签名、redacted 带密文、reasoning 带密文
-            let has_blocks = m.get("reasoning_blocks").and_then(Value::as_array).is_some_and(|arr| {
-                arr.iter().any(|b| match b.get("type").and_then(Value::as_str).unwrap_or("") {
-                    "thinking" => b.get("signature").and_then(Value::as_str).is_some_and(|s| !s.is_empty()),
-                    "redacted_thinking" => b.get("data").and_then(Value::as_str).is_some_and(|s| !s.is_empty()),
-                    "reasoning" => b
-                        .get("encrypted_content")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.is_empty()),
-                    _ => false,
-                })
-            });
+            let has_blocks = m
+                .get("reasoning_blocks")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter().any(
+                        |b| match b.get("type").and_then(Value::as_str).unwrap_or("") {
+                            "thinking" => b
+                                .get("signature")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty()),
+                            "redacted_thinking" => b
+                                .get("data")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty()),
+                            "reasoning" => b
+                                .get("encrypted_content")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty()),
+                            _ => false,
+                        },
+                    )
+                });
             has_blocks
-                || m.get("reasoning_signature").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
-                || m.get("reasoning_encrypted").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+                || m.get("reasoning_signature")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                || m.get("reasoning_encrypted")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
         }
     }
 }
@@ -144,13 +158,20 @@ fn value_tokens(v: &Value) -> u64 {
         Value::String(s) => {
             // 图片 data URL 不能按 base64 文本长度估 token（一张 1.5MB 截图会估出
             // 三十多万 token，圆环瞬间爆表并误裁真实历史）。按一张图固定估值。
-            if s.starts_with("data:image/") { 1500 } else { estimate_tokens(s) }
+            if s.starts_with("data:image/") {
+                1500
+            } else {
+                estimate_tokens(s)
+            }
         }
         Value::Array(a) => a.iter().map(value_tokens).sum(),
         // 2026-10-08 修：键名也要计——tool_calls 的 {"id"/"type"/"function"/"name"}
         // 这些结构键原先全漏，一次 write_file 调用少算 15-20 tokens，随步数线性
         // 累积，把裁剪时机系统性推晚（模块注释自己记录过同类偏差：估算 1866 vs 实际 4750）。
-        Value::Object(o) => o.iter().map(|(k, v)| estimate_tokens(k) + value_tokens(v)).sum(),
+        Value::Object(o) => o
+            .iter()
+            .map(|(k, v)| estimate_tokens(k) + value_tokens(v))
+            .sum(),
         Value::Null => 0,
         other => estimate_tokens(&other.to_string()),
     }
@@ -164,18 +185,23 @@ pub fn estimate_messages(messages: &[Value], count_reasoning: impl Into<Reasonin
 }
 
 /// 分类占比（前端「上下文容量」卡片用）：各分类之和 == estimate_messages。
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, ts_rs::TS)]
 pub struct Breakdown {
     /// user + assistant 正文
+    #[ts(type = "number")]
     pub messages: u64,
     /// 工具结果（role=tool）
+    #[ts(type = "number")]
     pub tools: u64,
     /// 系统提示词（role=system）
+    #[ts(type = "number")]
     pub system: u64,
     /// tool_calls 结构与每条消息的固定开销
+    #[ts(type = "number")]
     pub other: u64,
     /// 工具定义（随每次请求发送的 tools JSON Schema，渠道计入 prompt tokens；
     /// 不算它圆环会比真实用量少一大截）。由调用方（核心循环）估算后填入。
+    #[ts(type = "number")]
     pub tools_schema: u64,
 }
 
@@ -185,7 +211,10 @@ impl Breakdown {
     }
 }
 
-pub fn estimate_breakdown(messages: &[Value], count_reasoning: impl Into<ReasoningCount>) -> Breakdown {
+pub fn estimate_breakdown(
+    messages: &[Value],
+    count_reasoning: impl Into<ReasoningCount>,
+) -> Breakdown {
     let mode = count_reasoning.into();
     let mut b = Breakdown::default();
     for m in messages {
@@ -297,7 +326,9 @@ fn spill_tool_output(dir: &std::path::Path, text: &str) -> Option<std::path::Pat
 }
 
 fn prune_spill_dir(dir: &std::path::Path, keep: usize) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
         .flatten()
         .filter_map(|e| {
@@ -337,13 +368,17 @@ pub fn dedupe_tool_results(messages: &[Value]) -> (Vec<Value>, usize) {
         if m.get("role").and_then(Value::as_str) != Some("tool") {
             continue;
         }
-        let Some(content) = m.get("content").and_then(Value::as_str) else { continue };
+        let Some(content) = m.get("content").and_then(Value::as_str) else {
+            continue;
+        };
         if content.chars().count() <= 300 {
             continue; // 小结果不占地方，也可能是状态类短回包，别动
         }
         if !seen.insert(content.to_string()) {
             let name = m.get("name").and_then(Value::as_str).unwrap_or("tool");
-            m["content"] = json!(format!("[重复工具结果已省略：{name} 的内容与此前结果完全相同，未重复附上]"));
+            m["content"] = json!(format!(
+                "[重复工具结果已省略：{name} 的内容与此前结果完全相同，未重复附上]"
+            ));
             deduped += 1;
         }
     }
@@ -363,7 +398,9 @@ pub fn truncate_oversized_results(messages: &[Value], max_chars: usize) -> (Vec<
         if m.get("role").and_then(Value::as_str) != Some("tool") {
             continue;
         }
-        let Some(content) = m.get("content").and_then(Value::as_str) else { continue };
+        let Some(content) = m.get("content").and_then(Value::as_str) else {
+            continue;
+        };
         if content.chars().count() > max_chars {
             m["content"] = json!(compress(content, max_chars));
             truncated += 1;
@@ -409,7 +446,11 @@ mod tests {
         assert_eq!(compress_with_spill("short", 100, &dir), "short");
         assert!(!dir.exists(), "未截断时不应创建落盘目录");
         // 超长文本落盘并在省略标记里给出真实路径
-        let long = format!("HEAD-{}MIDDLE-SECRET-TOKEN{}-TAIL", "a".repeat(2000), "b".repeat(2000));
+        let long = format!(
+            "HEAD-{}MIDDLE-SECRET-TOKEN{}-TAIL",
+            "a".repeat(2000),
+            "b".repeat(2000)
+        );
         let out = compress_with_spill(&long, 400, &dir);
         assert!(out.contains(OMITTED_MARK));
         assert!(out.contains("完整原文已保存至 "), "应提示落盘路径: {out}");
@@ -426,8 +467,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-
-
     #[test]
     fn reasoning_counts_only_when_replayed() {
         // 思考计入与否跟随回放判定：回放渠道（DeepSeek/zai 契约、白名单）思考每轮
@@ -440,8 +479,16 @@ mod tests {
         let stripped = estimate_messages(&msgs, false);
         let replayed = estimate_messages(&msgs, true);
         assert_eq!(stripped, 4 + 2, "剥离渠道：只算 role 开销 + 正文");
-        assert_eq!(replayed, stripped + 100, "回放渠道：思考按 CJK 1 token/字计入");
-        assert_eq!(estimate_breakdown(&msgs, true).messages, 2 + 100, "breakdown 同口径");
+        assert_eq!(
+            replayed,
+            stripped + 100,
+            "回放渠道：思考按 CJK 1 token/字计入"
+        );
+        assert_eq!(
+            estimate_breakdown(&msgs, true).messages,
+            2 + 100,
+            "breakdown 同口径"
+        );
         assert_eq!(estimate_breakdown(&msgs, false).messages, 2);
     }
 
@@ -482,11 +529,11 @@ mod tests {
         // 可见摘要与密文估算取大、不重复相加
         let both = json!({"role":"assistant","content":"答","reasoning_content":"短",
             "reasoning_blocks":[{"type":"reasoning","encrypted_content":"A".repeat(160)}]});
-        assert_eq!(estimate_messages(&[both], ReasoningCount::Replayable), base + 30);
+        assert_eq!(
+            estimate_messages(&[both], ReasoningCount::Replayable),
+            base + 30
+        );
     }
-
-
-
 
     fn user_msg(s: &str) -> Value {
         json!({ "role": "user", "content": s })
@@ -501,20 +548,39 @@ mod tests {
         ];
         let b = estimate_breakdown(&msgs, false);
         assert_eq!(b.system, 4 + 1, "只算真正的 system 提示词");
-        assert_eq!(estimate_messages(&msgs, false), 4 + 1 + 4 + 2, "display_only 计价 0");
+        assert_eq!(
+            estimate_messages(&msgs, false),
+            4 + 1 + 4 + 2,
+            "display_only 计价 0"
+        );
     }
 
     #[test]
     fn projected_follows_anchor_with_signed_delta() {
         // 锚点 + 带符号增量：涨了补上（工具结果/追发消息），缩了回落（裁剪），没锚点用估算
         let anchor = Some((10_000u64, 9_000u64));
-        assert_eq!(projected_tokens(anchor, 9_000), 10_000, "上下文没变 → 就是实报值");
-        assert_eq!(projected_tokens(anchor, 12_000), 13_000, "新增 3000 估价的工具结果 → 补上");
-        assert_eq!(projected_tokens(anchor, 4_000), 5_000, "裁剪掉 5000 → 负增量，当场回落");
+        assert_eq!(
+            projected_tokens(anchor, 9_000),
+            10_000,
+            "上下文没变 → 就是实报值"
+        );
+        assert_eq!(
+            projected_tokens(anchor, 12_000),
+            13_000,
+            "新增 3000 估价的工具结果 → 补上"
+        );
+        assert_eq!(
+            projected_tokens(anchor, 4_000),
+            5_000,
+            "裁剪掉 5000 → 负增量，当场回落"
+        );
         assert_eq!(projected_tokens(anchor, 0), 1_000, "极端缩水不出现负数");
-        assert_eq!(projected_tokens(None, 7_777), 7_777, "首请求前/渠道不回 usage → 纯估算");
+        assert_eq!(
+            projected_tokens(None, 7_777),
+            7_777,
+            "首请求前/渠道不回 usage → 纯估算"
+        );
     }
-
 }
 
 #[cfg(test)]
@@ -552,14 +618,22 @@ mod protected_start_tests {
         let tools: Vec<String> = out
             .iter()
             .filter(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
-            .map(|m| m.get("content").and_then(Value::as_str).unwrap_or("").to_string())
+            .map(|m| {
+                m.get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            })
             .collect();
         assert_eq!(tools[0], big, "第一份保留原文");
-        assert!(tools[1].starts_with("[重复工具结果已省略"), "第二份是占位符: {}", tools[1]);
+        assert!(
+            tools[1].starts_with("[重复工具结果已省略"),
+            "第二份是占位符: {}",
+            tools[1]
+        );
         assert_eq!(tools[2].len(), 400, "内容不同的不受影响");
         assert_eq!(tools[3], "short");
     }
-
 
     #[test]
     fn truncate_oversized_tool_results() {
@@ -575,15 +649,19 @@ mod protected_start_tests {
         assert_eq!(n, 1);
         let c = out[2].get("content").and_then(Value::as_str).unwrap_or("");
         // 省略标记自身占字符：总长 = max + 标记开销（头 60% + 尾 40% + 中间标注）
-        assert!(c.chars().count() <= 300 + 40 && c.contains(OMITTED_MARK), "超限被头尾压缩: {c:?}");
+        assert!(
+            c.chars().count() <= 300 + 40 && c.contains(OMITTED_MARK),
+            "超限被头尾压缩: {c:?}"
+        );
         assert_eq!(out[4].get("content").and_then(Value::as_str), Some("tiny"));
         // max=0 关闭
         let (out2, n2) = truncate_oversized_results(&messages, 0);
         assert_eq!(n2, 0);
-        assert_eq!(out2[2].get("content").and_then(Value::as_str), Some(huge.as_str()));
+        assert_eq!(
+            out2[2].get("content").and_then(Value::as_str),
+            Some(huge.as_str())
+        );
     }
-
-
 
     #[test]
     fn image_data_url_is_not_counted_as_raw_base64_tokens() {

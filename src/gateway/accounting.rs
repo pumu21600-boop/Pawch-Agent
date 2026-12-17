@@ -14,12 +14,20 @@ pub struct UsageCtx {
 impl UsageCtx {
     /// 主循环对话。
     pub fn main(session_id: &str) -> Self {
-        Self { session_id: session_id.to_string(), parent_session: None, purpose: "main" }
+        Self {
+            session_id: session_id.to_string(),
+            parent_session: None,
+            purpose: "main",
+        }
     }
 
     /// 辅助调用（摘要/标题/媒体旁路）。
     pub fn aux(session_id: &str, purpose: &'static str) -> Self {
-        Self { session_id: session_id.to_string(), parent_session: None, purpose }
+        Self {
+            session_id: session_id.to_string(),
+            parent_session: None,
+            purpose,
+        }
     }
 }
 
@@ -44,18 +52,37 @@ pub(crate) struct UsageOutcome {
 
 impl UsageOutcome {
     pub(crate) fn ok(tokens: (u64, u64, u64)) -> Self {
-        Self { status: "ok", tokens, error: None, timing: None }
+        Self {
+            status: "ok",
+            tokens,
+            error: None,
+            timing: None,
+        }
     }
     pub(crate) fn err(status: &'static str, error: String) -> Self {
-        Self { status, tokens: (0, 0, 0), error: Some(error), timing: None }
+        Self {
+            status,
+            tokens: (0, 0, 0),
+            error: Some(error),
+            timing: None,
+        }
     }
     /// 失败/取消时若已经收到过 usage（如 Anthropic message_start 带回的输入 token），
     /// 一并记上——否则反复取消会让花费统计系统性偏低（2026-11-02 审计）。
     pub(crate) fn err_with(status: &'static str, error: String, tokens: (u64, u64, u64)) -> Self {
-        Self { status, tokens, error: Some(error), timing: None }
+        Self {
+            status,
+            tokens,
+            error: Some(error),
+            timing: None,
+        }
     }
     /// 带流式计时（turn 的 ttft/gen/decode 毫秒）：只有拿得到 AssistantTurn 的调用点能填。
-    pub(crate) fn timed(mut self, turn: &crate::gateway::AssistantTurn, started: std::time::Instant) -> Self {
+    pub(crate) fn timed(
+        mut self,
+        turn: &crate::gateway::AssistantTurn,
+        started: std::time::Instant,
+    ) -> Self {
         self.timing = Some((
             turn.ttft_ms(started).unwrap_or(0),
             turn.gen_ms().unwrap_or(0),
@@ -66,7 +93,14 @@ impl UsageOutcome {
 }
 
 /// 记一条台账（失败原因截断到 200 字；绝不包含 key——入参里就不放 key）。
-pub(crate) fn record_usage(ctx: &UsageCtx, base_url: &str, provider_id: Option<&str>, model: &str, latency_ms: u64, outcome: UsageOutcome) {
+pub(crate) fn record_usage(
+    ctx: &UsageCtx,
+    base_url: &str,
+    provider_id: Option<&str>,
+    model: &str,
+    latency_ms: u64,
+    outcome: UsageOutcome,
+) {
     let mut rec = crate::usage::UsageRecord::new(
         &ctx.session_id,
         ctx.purpose,
@@ -110,13 +144,13 @@ pub(crate) fn usage_triple(data: &Value) -> (u64, u64, u64) {
         .and_then(Value::as_u64)
         // OpenAI 形状的 prompt_tokens 已含缓存，直接取；Anthropic 形状才需要补
         .or_else(|| {
-            u.get("input_tokens")
-                .and_then(Value::as_u64)
-                .map(|input| {
-                    input
-                        + cache_read
-                        + u.get("cache_creation_input_tokens").and_then(Value::as_u64).unwrap_or(0)
-                })
+            u.get("input_tokens").and_then(Value::as_u64).map(|input| {
+                input
+                    + cache_read
+                    + u.get("cache_creation_input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+            })
         })
         .unwrap_or(0);
     let c = u

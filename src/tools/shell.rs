@@ -1,8 +1,8 @@
 //! shell 工具与沙箱命令执行(run_in_sandbox 为 shell / git 两族共用)。
 
 use super::*;
-use tokio::task::spawn_blocking;
 use crate::sandbox::{self, SandboxLimits, SandboxSpec};
+use tokio::task::spawn_blocking;
 
 /// shell / git 共用：沙箱（或本机直跑）内跑命令行，格式化输出。
 /// 沙箱统一：选档交给 SandboxTier 对象（探测链解析出的生效档，含 AC→受限回退），
@@ -33,7 +33,11 @@ pub(crate) async fn run_in_sandbox(
         .await
         .map_err(|e| format!("沙箱任务失败: {e}"))?
         .map_err(|e| format!("沙箱拉起失败: {e}"))?;
-    let mut text = format!("exit={} timed_out={}\n", out.exit_code.unwrap_or(0), out.timed_out);
+    let mut text = format!(
+        "exit={} timed_out={}\n",
+        out.exit_code.unwrap_or(0),
+        out.timed_out
+    );
     if !out.stdout.trim().is_empty() {
         text.push_str("--- stdout ---\n");
         text.push_str(out.stdout.trim_end());
@@ -49,7 +53,10 @@ pub(crate) async fn run_in_sandbox(
 
 pub(crate) async fn shell(args: &str, cfg: &ExecConfig) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
-    let command = v.get("command").and_then(Value::as_str).ok_or("缺少 command 参数")?;
+    let command = v
+        .get("command")
+        .and_then(Value::as_str)
+        .ok_or("缺少 command 参数")?;
     if command.trim().is_empty() {
         return Err("command 为空".to_string());
     }

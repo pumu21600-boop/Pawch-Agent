@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::config::SandboxConfig;
 
-pub(crate) mod fs;
 mod code_index;
+pub(crate) mod fs;
 mod git;
 mod memory;
 mod plugin;
@@ -97,12 +97,18 @@ pub fn task_workspace() -> Option<PathBuf> {
 
 /// 当前异步任务若通过 `with_session` 绑定了会话 id，返回它；否则返回 `None`。
 pub fn task_session_id() -> Option<String> {
-    TASK_SESSION.try_with(|s| s.clone()).ok().filter(|s| !s.is_empty())
+    TASK_SESSION
+        .try_with(|s| s.clone())
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 
 /// 进程全局 UI 工作区根（不受 `with_workspace` 任务作用域覆盖；用于比对额外根等全局视图）。
 pub fn global_workspace_root() -> PathBuf {
-    workspace_slot().read().map(|p| p.clone()).unwrap_or_else(|_| default_workspace())
+    workspace_slot()
+        .read()
+        .map(|p| p.clone())
+        .unwrap_or_else(|_| default_workspace())
 }
 
 /// 工作目录根（起运行时可切换：/api/workspace 设置，默认数据目录下的 workspace）。
@@ -137,7 +143,9 @@ pub fn workspace_extra_roots() -> Vec<PathBuf> {
 
 /// 整体替换额外根列表（切换工作区/增删文件夹/外部改 settings 时调用）。
 pub fn set_workspace_extra_roots(roots: Vec<PathBuf>) {
-    let mut slot = workspace_extra_slot().write().unwrap_or_else(|e| e.into_inner());
+    let mut slot = workspace_extra_slot()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
     *slot = roots;
 }
 
@@ -640,7 +648,7 @@ fn builtin_tools() -> Vec<ToolSpec> {
         // 挂起等用户决策。与审批门并存不混淆：审批是权限闸（这里不涉及），提问是方案决策。
         ToolSpec {
             name: "ask",
-            description: "需要用户决策时才用：一次提出 1~4 个问题（每题 2~4 个选项）并挂起等待回答，用户也可以选 Other 自由输入、或跳过不答。只用于「答案会改变你接下来做什么」的决策——有惯例默认值或能自己查证的事别问，选明显合理的做法并在回答里说明。相关的几件事一次问完（1~4 题），别拆成多次调用；题目文本必须互不相同。推荐选项放第一个并在 label 末尾加「（推荐）」。仅当某题选项不互斥时才给该题开 multiSelect。",
+            description: "需要用户决策或意图不明确时使用：一次提出 1~4 个问题（每题 2~4 个选项）并挂起等待回答，用户也可以选 Other 自由输入、或跳过不答。只要用户的目标/产出形式不明确（如只给了文件或技能名、存在多种截然不同的做法），就不要瞎猜，先用它问清再动手；有惯例默认值或能自己查证的小细节别问，选明显合理的做法并在回答里说明。相关的几件事一次问完（1~4 题），别拆成多次调用；题目文本必须互不相同。推荐选项放第一个并在 label 末尾加「（推荐）」。仅当某题选项不互斥时才给该题开 multiSelect。",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -732,7 +740,11 @@ pub async fn execute(cfg: &ExecConfig, name: &str, args: &str) -> Result<String,
 }
 
 /// 单个工具的分发。
-pub(crate) async fn execute_one(cfg: &ExecConfig, name: &str, args: &str) -> Result<String, String> {
+pub(crate) async fn execute_one(
+    cfg: &ExecConfig,
+    name: &str,
+    args: &str,
+) -> Result<String, String> {
     // MCP 动态工具分发（进程隔离自带边界，不走本地沙箱/工作区约束）
     if name.starts_with(crate::mcp::PREFIX) {
         return crate::mcp::call_tool(name, args).await;
@@ -858,7 +870,9 @@ pub fn resolve_workspace_path(rel: &str) -> Result<PathBuf, String> {
         let canon = p
             .canonicalize()
             .map_err(|e| format!("路径不存在或不可访问: {e}"))?;
-        let root = workspace_root().canonicalize().map_err(|e| format!("工作目录解析失败: {e}"))?;
+        let root = workspace_root()
+            .canonicalize()
+            .map_err(|e| format!("工作目录解析失败: {e}"))?;
         if !path_in_allowed_roots(&canon, &root) {
             return Err(format!("拒绝访问工作目录外的路径: {rel}"));
         }
@@ -901,7 +915,11 @@ pub(crate) fn selfmod_gate() -> Result<(), String> {
 /// 在常规工作区边界检查之外，额外放行 Pawch 自己的工具超长输出落盘目录
 /// (`storage::tool_outputs_dir()`)，保证即便在只读/沙箱档位下模型也能回查被截断的原文；
 /// 写类工具（write_file / edit_file）仍只走 `resolve_in_workspace`，永不放行。
-pub(crate) fn resolve_readable_path(root: &Path, rel: &str, unconfined: bool) -> Result<PathBuf, String> {
+pub(crate) fn resolve_readable_path(
+    root: &Path,
+    rel: &str,
+    unconfined: bool,
+) -> Result<PathBuf, String> {
     if !unconfined
         && Path::new(rel).is_absolute()
         && let (Ok(canon), Ok(spill_root)) = (
@@ -916,11 +934,18 @@ pub(crate) fn resolve_readable_path(root: &Path, rel: &str, unconfined: bool) ->
 }
 
 /// read-only / sandbox 档传 false，工作区边界照旧硬拦。
-fn resolve_in_workspace(root: &Path, rel: &str, must_exist: bool, unconfined: bool) -> Result<PathBuf, String> {
+fn resolve_in_workspace(
+    root: &Path,
+    rel: &str,
+    must_exist: bool,
+    unconfined: bool,
+) -> Result<PathBuf, String> {
     if rel.trim().is_empty() {
         return Err("path 为空".to_string());
     }
-    let root = root.canonicalize().map_err(|e| format!("工作目录解析失败: {e}"))?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("工作目录解析失败: {e}"))?;
     // 放行档的绝对路径：原样使用，不做工作区归属检查（相对路径仍以工作区为基准）
     if unconfined && Path::new(rel).is_absolute() {
         if must_exist {
@@ -934,7 +959,9 @@ fn resolve_in_workspace(root: &Path, rel: &str, must_exist: bool, unconfined: bo
     }
     let full = root.join(rel);
     if must_exist {
-        let canon = full.canonicalize().map_err(|e| format!("路径不存在或不可访问: {e}"))?;
+        let canon = full
+            .canonicalize()
+            .map_err(|e| format!("路径不存在或不可访问: {e}"))?;
         if !unconfined && !path_in_allowed_roots(&canon, &root) {
             return Err(format!("拒绝访问工作目录外的路径: {rel}"));
         }
@@ -983,8 +1010,7 @@ fn resolve_in_workspace(root: &Path, rel: &str, must_exist: bool, unconfined: bo
             if escapes > 0 && !unconfined {
                 return Err(format!("拒绝访问工作目录外的路径: {rel}"));
             }
-            root
-                .ancestors()
+            root.ancestors()
                 .nth(escapes)
                 .ok_or_else(|| format!("路径越出文件系统根: {rel}"))?
                 .to_path_buf()
@@ -1002,7 +1028,9 @@ fn resolve_in_workspace(root: &Path, rel: &str, must_exist: bool, unconfined: bo
                 _ => return Err(format!("路径无法解析: {rel}")),
             }
         }
-        let canon_anc = anc.canonicalize().map_err(|e| format!("父目录解析失败: {e}"))?;
+        let canon_anc = anc
+            .canonicalize()
+            .map_err(|e| format!("父目录解析失败: {e}"))?;
         let canon = tail.iter().rev().fold(canon_anc, |acc, seg| acc.join(seg));
         if !unconfined && !path_in_allowed_roots(&canon, &root) {
             return Err(format!("拒绝访问工作目录外的路径: {rel}"));
@@ -1031,12 +1059,25 @@ mod tests {
         static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         ONCE.get_or_init(|| {
             let dir = std::env::temp_dir().join("agent-test-logs");
-            let _ = crate::observability::init(&dir, "tools.jsonl", format!("tools-{}", uuid::Uuid::new_v4()));
+            let _ = crate::observability::init(
+                &dir,
+                "tools.jsonl",
+                format!("tools-{}", uuid::Uuid::new_v4()),
+            );
         });
     }
 
     fn cfg() -> ExecConfig {
-        ExecConfig { sandbox: SandboxConfig::default(), max_chars: 8000, unsandboxed: false, fs_unconfined: false, cpu_percent: 0, workspace: workspace_root(), cancel: None, ask: None }
+        ExecConfig {
+            sandbox: SandboxConfig::default(),
+            max_chars: 8000,
+            unsandboxed: false,
+            fs_unconfined: false,
+            cpu_percent: 0,
+            workspace: workspace_root(),
+            cancel: None,
+            ask: None,
+        }
     }
 
     /// 审计 05：ExecConfig.workspace 钉住的工作区优先于全局——后台任务跑到一半
@@ -1052,10 +1093,21 @@ mod tests {
         // ExecConfig.workspace，不碰全局同样能证：写读全落 pinned、与全局根无关。
         let mut c = cfg();
         c.workspace = pinned.clone();
-        let r = execute(&c, "write_file", r#"{"path":"pinned.txt","content":"钉住"}"#).await;
+        let r = execute(
+            &c,
+            "write_file",
+            r#"{"path":"pinned.txt","content":"钉住"}"#,
+        )
+        .await;
         assert!(r.is_ok(), "{r:?}");
-        assert!(pinned.join("pinned.txt").is_file(), "文件必须落在钉住的工作区");
-        assert!(!workspace_root().join("pinned.txt").exists(), "不许落到全局工作区");
+        assert!(
+            pinned.join("pinned.txt").is_file(),
+            "文件必须落在钉住的工作区"
+        );
+        assert!(
+            !workspace_root().join("pinned.txt").exists(),
+            "不许落到全局工作区"
+        );
         let r = execute(&c, "read_file", r#"{"path":"pinned.txt"}"#).await;
         assert_eq!(r.unwrap(), "钉住");
         let _ = std::fs::remove_dir_all(&pinned);
@@ -1065,13 +1117,29 @@ mod tests {
     async fn write_read_roundtrip_and_traversal() {
         init_logger();
         // 正常写入（含自动建父目录）+ 读回
-        let r = execute(&cfg(), "write_file", r#"{"path":".p4-test/sub/x.txt","content":"hello-p4"}"#).await;
-        assert!(r.as_deref().unwrap_or("").contains("hello-p4") || r.is_ok(), "{r:?}");
+        let r = execute(
+            &cfg(),
+            "write_file",
+            r#"{"path":".p4-test/sub/x.txt","content":"hello-p4"}"#,
+        )
+        .await;
+        assert!(
+            r.as_deref().unwrap_or("").contains("hello-p4") || r.is_ok(),
+            "{r:?}"
+        );
         let r = execute(&cfg(), "read_file", r#"{"path":".p4-test/sub/x.txt"}"#).await;
         assert_eq!(r.unwrap(), "hello-p4");
         // 越界拒绝
-        let r = execute(&cfg(), "write_file", r#"{"path":"../outside.txt","content":"x"}"#).await;
-        assert!(r.is_err() && r.unwrap_err().contains("拒绝"), "越界应被拒绝");
+        let r = execute(
+            &cfg(),
+            "write_file",
+            r#"{"path":"../outside.txt","content":"x"}"#,
+        )
+        .await;
+        assert!(
+            r.is_err() && r.unwrap_err().contains("拒绝"),
+            "越界应被拒绝"
+        );
         let r = execute(&cfg(), "read_file", r#"{"path":"C:\\Windows\\win.ini"}"#).await;
         assert!(r.is_err(), "绝对路径越界应被拒绝");
         std::fs::remove_dir_all(workspace_root().join(".p4-test")).ok();
@@ -1083,7 +1151,8 @@ mod tests {
     async fn extra_workspace_roots_allow_absolute_paths() {
         init_logger();
         let ws = std::env::temp_dir().join(format!("agent-ws-extra-{}", std::process::id()));
-        let extra = std::env::temp_dir().join(format!("agent-ws-extra-root-{}", std::process::id()));
+        let extra =
+            std::env::temp_dir().join(format!("agent-ws-extra-root-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&ws);
         let _ = std::fs::remove_dir_all(&extra);
         std::fs::create_dir_all(&ws).unwrap();
@@ -1093,16 +1162,28 @@ mod tests {
         let old_extra = workspace_extra_roots();
         set_workspace_extra_roots(vec![extra.clone()]);
         // 读：额外根内绝对路径放行
-        let got = resolve_workspace_path(&extra.join("note.txt").display().to_string()).expect("额外根内读取应放行");
+        let got = resolve_workspace_path(&extra.join("note.txt").display().to_string())
+            .expect("额外根内读取应放行");
         assert_eq!(std::fs::read_to_string(&got).unwrap(), "hello extra");
         // 写：额外根内不存在的新路径放行（自动建父目录）
         let target = extra.join("made").join("out.txt");
-        let r = execute(&cfg(), "write_file", &json!({ "path": target.display().to_string(), "content": "x" }).to_string()).await;
+        let r = execute(
+            &cfg(),
+            "write_file",
+            &json!({ "path": target.display().to_string(), "content": "x" }).to_string(),
+        )
+        .await;
         assert!(r.is_ok(), "额外根内写入应放行: {r:?}");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "x");
         // 根外照拒（temp 根下的无关文件）
-        let outside = std::env::temp_dir().join(format!("agent-ws-definitely-outside-{}.txt", std::process::id()));
-        assert!(resolve_workspace_path(&outside.display().to_string()).is_err(), "额外根之外照拒");
+        let outside = std::env::temp_dir().join(format!(
+            "agent-ws-definitely-outside-{}.txt",
+            std::process::id()
+        ));
+        assert!(
+            resolve_workspace_path(&outside.display().to_string()).is_err(),
+            "额外根之外照拒"
+        );
         set_workspace_root(&old_root);
         set_workspace_extra_roots(old_extra);
         let _ = std::fs::remove_dir_all(&ws);
@@ -1116,13 +1197,39 @@ mod tests {
         // 拒绝后工作区外残留空目录。默认工作区 = 工程根，../ 落在其父目录。
         let residue = workspace_root().parent().unwrap().join("audit06-residue");
         std::fs::remove_dir_all(&residue).ok();
-        let r = execute(&cfg(), "write_file", r#"{"path":"../audit06-residue/deep/x.txt","content":"x"}"#).await;
-        assert!(r.is_err() && r.unwrap_err().contains("拒绝"), "越界应被拒绝");
-        assert!(!residue.exists(), "越界拒绝后不得在工作区外残留目录: {}", residue.display());
+        let r = execute(
+            &cfg(),
+            "write_file",
+            r#"{"path":"../audit06-residue/deep/x.txt","content":"x"}"#,
+        )
+        .await;
+        assert!(
+            r.is_err() && r.unwrap_err().contains("拒绝"),
+            "越界应被拒绝"
+        );
+        assert!(
+            !residue.exists(),
+            "越界拒绝后不得在工作区外残留目录: {}",
+            residue.display()
+        );
         // 工作区内不存在的多级路径照常自动建父目录（正常路径行为不回归）
-        let r = execute(&cfg(), "write_file", r#"{"path":".audit06/inner/x.txt","content":"ok"}"#).await;
+        let r = execute(
+            &cfg(),
+            "write_file",
+            r#"{"path":".audit06/inner/x.txt","content":"ok"}"#,
+        )
+        .await;
         assert!(r.is_ok(), "{r:?}");
-        assert_eq!(std::fs::read_to_string(workspace_root().join(".audit06").join("inner").join("x.txt")).unwrap(), "ok");
+        assert_eq!(
+            std::fs::read_to_string(
+                workspace_root()
+                    .join(".audit06")
+                    .join("inner")
+                    .join("x.txt")
+            )
+            .unwrap(),
+            "ok"
+        );
         std::fs::remove_dir_all(workspace_root().join(".audit06")).ok();
     }
 
@@ -1133,7 +1240,10 @@ mod tests {
         // 审计 06 的存在段变体：已存在的 junction 把路径真实引到工作区外，
         // 校验必须 canonicalize 已存在前缀才能抓到（词汇 starts_with 抓不到）
         let link = workspace_root().join(".audit06-link");
-        let outside = workspace_root().parent().unwrap().join("audit06-junction-target");
+        let outside = workspace_root()
+            .parent()
+            .unwrap()
+            .join("audit06-junction-target");
         std::fs::remove_dir_all(&link).ok();
         std::fs::create_dir_all(&outside).unwrap();
         let st = std::process::Command::new("cmd")
@@ -1143,8 +1253,16 @@ mod tests {
             .status()
             .unwrap();
         assert!(st.success(), "mklink /J 应成功（无需特权）");
-        let r = execute(&cfg(), "write_file", r#"{"path":".audit06-link/x.txt","content":"x"}"#).await;
-        assert!(r.is_err() && r.unwrap_err().contains("拒绝"), "经 junction 越界必须被拒绝");
+        let r = execute(
+            &cfg(),
+            "write_file",
+            r#"{"path":".audit06-link/x.txt","content":"x"}"#,
+        )
+        .await;
+        assert!(
+            r.is_err() && r.unwrap_err().contains("拒绝"),
+            "经 junction 越界必须被拒绝"
+        );
         assert!(!outside.join("x.txt").exists(), "junction 外不得写入文件");
         std::fs::remove_dir_all(&link).ok();
         std::fs::remove_dir_all(&outside).ok();
@@ -1171,7 +1289,10 @@ mod tests {
 
         // 收紧回 read-only / sandbox 档：同一绝对路径被硬拦
         let r = execute(&cfg(), "read_file", &args).await;
-        assert!(r.is_err() && r.unwrap_err().contains("拒绝"), "收紧行后越界应被拒绝");
+        assert!(
+            r.is_err() && r.unwrap_err().contains("拒绝"),
+            "收紧行后越界应被拒绝"
+        );
         std::fs::remove_file(&outside).ok();
     }
 
@@ -1183,14 +1304,26 @@ mod tests {
         let root = std::env::temp_dir().join(format!("pawch-edit-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).ok();
         let dir = root.join(".p16-test-edit");
-        let cfg = ExecConfig { workspace: root.clone(), ..cfg() };
+        let cfg = ExecConfig {
+            workspace: root.clone(),
+            ..cfg()
+        };
         std::fs::create_dir_all(&dir).ok();
         std::fs::write(dir.join("a.txt"), "alpha_one\nbeta_two\ngamma_three\n").ok();
 
         // 唯一替换：内容正确落盘，结果带处数与行号
-        let r = execute(&cfg, "edit_file", r#"{"path":".p16-test-edit/a.txt","old_string":"beta_two","new_string":"BETA_TWO"}"#).await.unwrap();
+        let r = execute(
+            &cfg,
+            "edit_file",
+            r#"{"path":".p16-test-edit/a.txt","old_string":"beta_two","new_string":"BETA_TWO"}"#,
+        )
+        .await
+        .unwrap();
         assert!(r.contains("1 处替换") && r.contains("第 2 行"), "{r}");
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "alpha_one\nBETA_TWO\ngamma_three\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "alpha_one\nBETA_TWO\ngamma_three\n"
+        );
 
         // 未命中：拒绝并带定位提示（首行「gamma_three」在文件第 3 行）
         let e = execute(&cfg, "edit_file", r#"{"path":".p16-test-edit/a.txt","old_string":"gamma_three\nnope_tail","new_string":"x"}"#).await.unwrap_err();
@@ -1198,24 +1331,63 @@ mod tests {
 
         // 不唯一：要求加长上下文；replace_all 放行
         std::fs::write(dir.join("b.txt"), "dup\ndup\n").ok();
-        let e = execute(&cfg, "edit_file", r#"{"path":".p16-test-edit/b.txt","old_string":"dup","new_string":"D"}"#).await.unwrap_err();
+        let e = execute(
+            &cfg,
+            "edit_file",
+            r#"{"path":".p16-test-edit/b.txt","old_string":"dup","new_string":"D"}"#,
+        )
+        .await
+        .unwrap_err();
         assert!(e.contains("不唯一") && e.contains("2 次"), "{e}");
         let r = execute(&cfg, "edit_file", r#"{"path":".p16-test-edit/b.txt","old_string":"dup","new_string":"D","replace_all":true}"#).await.unwrap();
         assert!(r.contains("2 处替换"), "{r}");
-        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "D\nD\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "D\nD\n"
+        );
 
         // 空 old_string / 新旧相同：直接拒绝（不做猜测）
-        let e = execute(&cfg, "edit_file", r#"{"path":".p16-test-edit/a.txt","old_string":"","new_string":"x"}"#).await.unwrap_err();
+        let e = execute(
+            &cfg,
+            "edit_file",
+            r#"{"path":".p16-test-edit/a.txt","old_string":"","new_string":"x"}"#,
+        )
+        .await
+        .unwrap_err();
         assert!(e.contains("为空"), "{e}");
-        let e = execute(&cfg, "edit_file", r#"{"path":".p16-test-edit/a.txt","old_string":"alpha","new_string":"alpha"}"#).await.unwrap_err();
+        let e = execute(
+            &cfg,
+            "edit_file",
+            r#"{"path":".p16-test-edit/a.txt","old_string":"alpha","new_string":"alpha"}"#,
+        )
+        .await
+        .unwrap_err();
         assert!(e.contains("无需修改"), "{e}");
 
         // 越界与目录：拒绝（不存在的外界路径先被「路径不存在」拦下；真实存在的外部文件走「拒绝」分支）
-        let e = execute(&cfg, "edit_file", r#"{"path":"../outside.txt","old_string":"a","new_string":"b"}"#).await.unwrap_err();
+        let e = execute(
+            &cfg,
+            "edit_file",
+            r#"{"path":"../outside.txt","old_string":"a","new_string":"b"}"#,
+        )
+        .await
+        .unwrap_err();
         assert!(e.contains("路径不存在") || e.contains("拒绝"), "{e}");
-        let e = execute(&cfg, "edit_file", r#"{"path":"C:\\Windows\\win.ini","old_string":"a","new_string":"b"}"#).await.unwrap_err();
+        let e = execute(
+            &cfg,
+            "edit_file",
+            r#"{"path":"C:\\Windows\\win.ini","old_string":"a","new_string":"b"}"#,
+        )
+        .await
+        .unwrap_err();
         assert!(e.contains("拒绝"), "{e}");
-        let e = execute(&cfg, "edit_file", r#"{"path":".p16-test-edit","old_string":"a","new_string":"b"}"#).await.unwrap_err();
+        let e = execute(
+            &cfg,
+            "edit_file",
+            r#"{"path":".p16-test-edit","old_string":"a","new_string":"b"}"#,
+        )
+        .await
+        .unwrap_err();
         assert!(e.contains("目录"), "{e}");
 
         std::fs::remove_dir_all(&dir).ok();
@@ -1230,7 +1402,10 @@ mod tests {
         // 文件纯 CRLF、old_string 按 LF 写：规范化匹配，结果整体保持 CRLF
         let r = execute(&cfg(), "edit_file", r#"{"path":".p16-test-edit-crlf/c.txt","old_string":"two\nthree","new_string":"TWO\nTHREE"}"#).await.unwrap();
         assert!(r.contains("第 2 行"), "{r}");
-        assert_eq!(std::fs::read_to_string(dir.join("c.txt")).unwrap(), "one\r\nTWO\r\nTHREE\r\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("c.txt")).unwrap(),
+            "one\r\nTWO\r\nTHREE\r\n"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1243,7 +1418,13 @@ mod tests {
         // 目标文件超上限：拒绝整文件读入（N2），原文件一字节不动
         let big = "a".repeat(512 * 1024 + 1);
         std::fs::write(dir.join("big.txt"), &big).ok();
-        let e = execute(&cfg(), "edit_file", r#"{"path":".p16-test-edit-big/big.txt","old_string":"a","new_string":"b"}"#).await.unwrap_err();
+        let e = execute(
+            &cfg(),
+            "edit_file",
+            r#"{"path":".p16-test-edit-big/big.txt","old_string":"a","new_string":"b"}"#,
+        )
+        .await
+        .unwrap_err();
         assert!(e.contains("文件过大") && e.contains("512KB"), "{e}");
         assert_eq!(std::fs::read_to_string(dir.join("big.txt")).unwrap(), big);
 
@@ -1255,7 +1436,10 @@ mod tests {
         );
         let e = execute(&cfg(), "edit_file", &payload).await.unwrap_err();
         assert!(e.contains("编辑后") && e.contains("512KB"), "{e}");
-        assert_eq!(std::fs::read_to_string(dir.join("grow.txt")).unwrap().len(), 201);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("grow.txt")).unwrap().len(),
+            201
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1267,7 +1451,12 @@ mod tests {
         let dir = workspace_root().join(".p4-test-search");
         std::fs::create_dir_all(&dir).ok();
         std::fs::write(dir.join("hay.txt"), "needle_marker_p4 here\nnope\n").ok();
-        let r = execute(&cfg(), "search", r#"{"query":"needle_marker_p4","path":".p4-test-search"}"#).await;
+        let r = execute(
+            &cfg(),
+            "search",
+            r#"{"query":"needle_marker_p4","path":".p4-test-search"}"#,
+        )
+        .await;
         assert!(r.unwrap().contains("needle_marker_p4"));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1294,7 +1483,10 @@ mod tests {
         // Bing 结果链接是 ck/a 跳转（u=a1<base64url>），要还原成真 URL
         let ck = "https://www.bing.com/ck/a?!&amp;&amp;p=xx&amp;u=a1aHR0cHM6Ly9ydXN0LWxhbmcub3JnL3poLUNOLw&amp;ntb=1";
         assert_eq!(bing_real_url(ck), "https://rust-lang.org/zh-CN/");
-        assert_eq!(bing_real_url("https://example.com/plain"), "https://example.com/plain");
+        assert_eq!(
+            bing_real_url("https://example.com/plain"),
+            "https://example.com/plain"
+        );
 
         // DuckDuckGo：result__a 的 href 是 /l/?uddg= 跳转，要还原成真 URL
         let ddg = r#"
@@ -1322,7 +1514,10 @@ mod tests {
         assert_eq!(hits[0].url, "https://rust-lang.org/");
         // 描述里是转义过的 HTML：先解实体再剥标签（和 HTML 版一致）
         assert_eq!(hits[0].snippet, "Rust is & safe.");
-        assert_eq!(hits[1].url, "https://www.runoob.com/rust/rust-tutorial.html?x=1&y=2");
+        assert_eq!(
+            hits[1].url,
+            "https://www.runoob.com/rust/rust-tutorial.html?x=1&y=2"
+        );
         assert_eq!(parse_bing_rss(xml, 1).len(), 1);
     }
 
@@ -1353,7 +1548,10 @@ mod tests {
         }
         let r = execute(&cfg(), "shell", r#"{"command":"echo p4-sandbox-ok"}"#).await;
         let out = r.unwrap();
-        assert!(out.contains("p4-sandbox-ok") && out.contains("exit=0"), "{out}");
+        assert!(
+            out.contains("p4-sandbox-ok") && out.contains("exit=0"),
+            "{out}"
+        );
     }
 
     #[tokio::test]
@@ -1377,13 +1575,31 @@ mod tests {
         let body: String = (1..=250).map(|i| format!("line-{i}\n")).collect();
         std::fs::write(dir.join("big.txt"), &body).ok();
         // 第 1 页：200 行
-        let r = execute(&cfg(), "read_page", r#"{"path":".p5-test-page/big.txt","page":1}"#).await.unwrap();
+        let r = execute(
+            &cfg(),
+            "read_page",
+            r#"{"path":".p5-test-page/big.txt","page":1}"#,
+        )
+        .await
+        .unwrap();
         assert!(r.contains("1/2 页") && r.contains("line-1") && r.contains("line-200"));
         // 第 2 页：50 行
-        let r = execute(&cfg(), "read_page", r#"{"path":".p5-test-page/big.txt","page":2}"#).await.unwrap();
+        let r = execute(
+            &cfg(),
+            "read_page",
+            r#"{"path":".p5-test-page/big.txt","page":2}"#,
+        )
+        .await
+        .unwrap();
         assert!(r.contains("2/2 页") && r.contains("line-201") && r.contains("line-250"));
         // 页码越界钳到最后页
-        let r = execute(&cfg(), "read_page", r#"{"path":".p5-test-page/big.txt","page":99}"#).await.unwrap();
+        let r = execute(
+            &cfg(),
+            "read_page",
+            r#"{"path":".p5-test-page/big.txt","page":99}"#,
+        )
+        .await
+        .unwrap();
         assert!(r.contains("2/2 页"));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1404,17 +1620,51 @@ mod tests {
             body.push('\n');
         }
         std::fs::write(dir.join("huge.log"), &body).ok();
-        let e = execute(&cfg(), "read_file", r#"{"path":".p8-test-readbig/huge.log"}"#).await.unwrap_err();
-        assert!(e.contains("文件过大") && e.contains("read_page"), "应拒并指路: {e}");
-        let r = execute(&cfg(), "read_page", r#"{"path":".p8-test-readbig/huge.log","page":1,"page_size":10}"#).await.unwrap();
-        assert!(r.contains("第 1/") && r.contains("本页 1-10 行"), "分页头应正确: {}", &r[..r.len().min(120)]);
+        let e = execute(
+            &cfg(),
+            "read_file",
+            r#"{"path":".p8-test-readbig/huge.log"}"#,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            e.contains("文件过大") && e.contains("read_page"),
+            "应拒并指路: {e}"
+        );
+        let r = execute(
+            &cfg(),
+            "read_page",
+            r#"{"path":".p8-test-readbig/huge.log","page":1,"page_size":10}"#,
+        )
+        .await
+        .unwrap();
+        assert!(
+            r.contains("第 1/") && r.contains("本页 1-10 行"),
+            "分页头应正确: {}",
+            &r[..r.len().min(120)]
+        );
         // 空文件与无尾换行文件的语义不变
         std::fs::write(dir.join("empty.txt"), "").ok();
-        let r = execute(&cfg(), "read_page", r#"{"path":".p8-test-readbig/empty.txt","page":1}"#).await.unwrap();
+        let r = execute(
+            &cfg(),
+            "read_page",
+            r#"{"path":".p8-test-readbig/empty.txt","page":1}"#,
+        )
+        .await
+        .unwrap();
         assert!(r.contains("空文件"));
         std::fs::write(dir.join("notrail.txt"), "a\nb").ok();
-        let r = execute(&cfg(), "read_page", r#"{"path":".p8-test-readbig/notrail.txt","page":1}"#).await.unwrap();
-        assert!(r.contains("共 2 行") && r.contains("本页 1-2 行"), "无尾换行应算 2 行: {r}");
+        let r = execute(
+            &cfg(),
+            "read_page",
+            r#"{"path":".p8-test-readbig/notrail.txt","page":1}"#,
+        )
+        .await
+        .unwrap();
+        assert!(
+            r.contains("共 2 行") && r.contains("本页 1-2 行"),
+            "无尾换行应算 2 行: {r}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1425,10 +1675,21 @@ mod tests {
         unsafe { std::env::set_var("PAWCH_AGENT_P4_UNSAFE_MARKER", "local-run-ok") };
         let mut c = cfg();
         c.unsandboxed = true;
-        let r = execute(&c, "shell", r#"{"command":"echo %PAWCH_AGENT_P4_UNSAFE_MARKER%"}"#).await.unwrap();
+        let r = execute(
+            &c,
+            "shell",
+            r#"{"command":"echo %PAWCH_AGENT_P4_UNSAFE_MARKER%"}"#,
+        )
+        .await
+        .unwrap();
         assert!(r.contains("local-run-ok"), "本机直跑应继承完整环境: {r}");
 
-        let r2 = execute(&cfg(), "shell", r#"{"command":"echo %PAWCH_AGENT_P4_UNSAFE_MARKER%"}"#).await;
+        let r2 = execute(
+            &cfg(),
+            "shell",
+            r#"{"command":"echo %PAWCH_AGENT_P4_UNSAFE_MARKER%"}"#,
+        )
+        .await;
         let out2 = r2.unwrap();
         assert!(
             !out2.contains("local-run-ok"),
@@ -1456,7 +1717,10 @@ mod tests {
 
     #[test]
     fn bundled_runtime_dir_is_under_localappdata() {
-        if std::env::var("LOCALAPPDATA").map(|s| s.is_empty()).unwrap_or(true) {
+        if std::env::var("LOCALAPPDATA")
+            .map(|s| s.is_empty())
+            .unwrap_or(true)
+        {
             return; // 无 LOCALAPPDATA 的环境跳过
         }
         let d = bundled_runtime_dir().expect("有 LOCALAPPDATA 就应有运行时目录");
@@ -1532,7 +1796,10 @@ mod tests {
         // 关：拒，且指路「设置→通用」开「允许Pawch调整自身界面和设置」（Q4=A 口头引导，不许 agent 自开闸）
         h.write().unwrap().features.self_mod = false;
         let e = selfmod_gate().unwrap_err();
-        assert!(e.contains("允许Pawch调整自身界面和设置") && e.contains("设置→通用"), "{e}");
+        assert!(
+            e.contains("允许Pawch调整自身界面和设置") && e.contains("设置→通用"),
+            "{e}"
+        );
         // 开：放行（放行后的审批仍走档位规则，这里只验闸本身）
         h.write().unwrap().features.self_mod = true;
         assert!(selfmod_gate().is_ok());
@@ -1567,7 +1834,8 @@ mod tests {
         let path_str = spill_file.to_string_lossy().to_string();
 
         // confined (unconfined=false) 下：read_file / read_page 允许回读落盘文件
-        let resolved = resolve_readable_path(&ws, &path_str, false).expect("应允许只读回查落盘原文");
+        let resolved =
+            resolve_readable_path(&ws, &path_str, false).expect("应允许只读回查落盘原文");
         assert_eq!(resolved, spill_file.canonicalize().unwrap());
 
         // confined 下：write_file 走的 resolve_in_workspace 仍必须拒绝

@@ -9,7 +9,10 @@ pub struct CancelQuery {
 
 /// POST /cancel[?session=<id>] —— 会话级停止：只停指定会话当前这一轮；
 /// 不带 session 时停全部在跑任务。
-pub(crate) async fn cancel(State(state): State<AppState>, Query(q): Query<CancelQuery>) -> Json<Value> {
+pub(crate) async fn cancel(
+    State(state): State<AppState>,
+    Query(q): Query<CancelQuery>,
+) -> Json<Value> {
     let session = q.session.trim();
     if session.is_empty() {
         let count = state.cancel.cancel_all();
@@ -26,7 +29,9 @@ pub(crate) async fn cancel(State(state): State<AppState>, Query(q): Query<Cancel
             EventType::State,
             json!({ "kind": "cancel", "scope": "session", "session": session, "active": hit, "subagents_cancelled": cascaded }),
         );
-        Json(json!({ "cancelled": true, "scope": "session", "session": session, "active": hit, "subagents_cancelled": cascaded }))
+        Json(
+            json!({ "cancelled": true, "scope": "session", "session": session, "active": hit, "subagents_cancelled": cascaded }),
+        )
     }
 }
 
@@ -38,7 +43,10 @@ pub struct ReviveRequest {
 
 /// POST /api/chat/revive —— 页面刷新回来认领正在跑的一轮（断线取消 30 秒宽限内）。
 /// 只豁免断线看门狗；用户点过「停止」的轮次认领也救不回来。
-pub(crate) async fn revive(State(state): State<AppState>, Json(req): Json<ReviveRequest>) -> Json<Value> {
+pub(crate) async fn revive(
+    State(state): State<AppState>,
+    Json(req): Json<ReviveRequest>,
+) -> Json<Value> {
     let session = req.session.trim();
     if session.is_empty() {
         return Json(json!({ "ok": false, "error": "缺少 session" }));
@@ -62,13 +70,24 @@ pub struct AttachQuery {
 
 /// GET /api/chat/attach?session=<id>&after=<seq> —— 刷新回来后先补发漏掉的片段，
 /// 再接上正在跑的轮次的直播（否则界面冻在刷新前最后一个工具调用）。
-pub(crate) async fn attach(State(_state): State<AppState>, Query(q): Query<AttachQuery>) -> Response {
+pub(crate) async fn attach(
+    State(_state): State<AppState>,
+    Query(q): Query<AttachQuery>,
+) -> Response {
     let session = q.session.trim();
     if session.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 session" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 session" })),
+        )
+            .into_response();
     }
     let Some((backlog, mut rx)) = super::live::attach(session, q.after) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "没有正在跑的一轮" }))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "没有正在跑的一轮" })),
+        )
+            .into_response();
     };
     let (tx, srx) = mpsc::unbounded_channel::<Result<Event, Infallible>>();
     tokio::spawn(async move {
@@ -94,7 +113,10 @@ pub(crate) async fn attach(State(_state): State<AppState>, Query(q): Query<Attac
 }
 
 /// GET /api/cancel[?session=<id>] —— 带 session 查该会话；不带查「是否有在跑会话被取消」。
-pub(crate) async fn cancel_status(State(state): State<AppState>, Query(q): Query<CancelQuery>) -> Json<Value> {
+pub(crate) async fn cancel_status(
+    State(state): State<AppState>,
+    Query(q): Query<CancelQuery>,
+) -> Json<Value> {
     let session = q.session.trim();
     if session.is_empty() {
         Json(json!({
@@ -120,4 +142,3 @@ pub(crate) async fn cancel_status(State(state): State<AppState>, Query(q): Query
 }
 
 // —— trace 时间线
-

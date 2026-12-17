@@ -24,29 +24,49 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
 
 pub(crate) const ANDROID_PLUGIN: &str = "android";
-pub(crate) const ANDROID_OFF_MSG: &str = "安卓插件已停用（模拟器/adb 全部不可用）。到 设置→插件 打开「安卓」再试。";
+pub(crate) const ANDROID_OFF_MSG: &str =
+    "安卓插件已停用（模拟器/adb 全部不可用）。到 设置→插件 打开「安卓」再试。";
 
 /// 工具方法词表（工具 description 与 core/rules 分级都按它对齐）。
 pub(crate) const ALL_METHODS: &[&str] = &[
-    "env", "state", "list_avds", "start", "stop", "screenshot", "touch", "key", "text", "clip",
-    "ui", "tap_text", "install", "launch", "logcat", "shell",
+    "env",
+    "state",
+    "list_avds",
+    "start",
+    "stop",
+    "screenshot",
+    "touch",
+    "key",
+    "text",
+    "clip",
+    "ui",
+    "tap_text",
+    "install",
+    "launch",
+    "logcat",
+    "shell",
 ];
 
 /// method 是否只读（core::rules 审批分级用）。
 pub(crate) fn method_is_read_only(method: &str) -> bool {
-    matches!(method, "env" | "state" | "list_avds" | "screenshot" | "ui" | "logcat" | "clip")
+    matches!(
+        method,
+        "env" | "state" | "list_avds" | "screenshot" | "ui" | "logcat" | "clip"
+    )
 }
 
 /// 能力总闸：插件停用 = 工具拒 + API 403 + 面板标签消失（照 browser/computer 样板）。
 pub(crate) fn capability_on() -> bool {
-    !crate::plugin::ui::disabled().iter().any(|d| d == ANDROID_PLUGIN)
+    !crate::plugin::ui::disabled()
+        .iter()
+        .any(|d| d == ANDROID_PLUGIN)
 }
 
 pub(crate) fn android_enabled() -> bool {
@@ -90,7 +110,10 @@ fn latest_slot() -> &'static Mutex<Option<Arc<Frame>>> {
 }
 
 pub(crate) fn latest_frame() -> Option<Arc<Frame>> {
-    latest_slot().lock().unwrap_or_else(|e| e.into_inner()).clone()
+    latest_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 pub(crate) fn subscribe_frames() -> tokio::sync::broadcast::Receiver<Arc<Frame>> {
@@ -164,7 +187,9 @@ pub(crate) fn resolve() -> Result<Resolved, String> {
     })
 }
 
-fn find_sdk(cfg: &crate::config::settings::AndroidSettings) -> Result<(PathBuf, &'static str), String> {
+fn find_sdk(
+    cfg: &crate::config::settings::AndroidSettings,
+) -> Result<(PathBuf, &'static str), String> {
     // 显式配置优先且**不静默回落**：用户指定的路径不存在/不完整要明说，
     // 悄悄换兜底路径会让「配了没生效」变成悬案
     if let Some(p) = cfg.sdk_path.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -180,7 +205,10 @@ fn find_sdk(cfg: &crate::config::settings::AndroidSettings) -> Result<(PathBuf, 
     }
     let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
     for (key, source) in [
-        ("PAWCH_AGENT_ANDROID_SDK", "环境变量 PAWCH_AGENT_ANDROID_SDK"),
+        (
+            "PAWCH_AGENT_ANDROID_SDK",
+            "环境变量 PAWCH_AGENT_ANDROID_SDK",
+        ),
         ("ANDROID_SDK_ROOT", "环境变量 ANDROID_SDK_ROOT"),
         ("ANDROID_HOME", "环境变量 ANDROID_HOME"),
     ] {
@@ -191,7 +219,10 @@ fn find_sdk(cfg: &crate::config::settings::AndroidSettings) -> Result<(PathBuf, 
         }
     }
     if let Ok(l) = std::env::var("LOCALAPPDATA") {
-        candidates.push((PathBuf::from(l).join("Android").join("Sdk"), "默认安装路径 %LOCALAPPDATA%\\Android\\Sdk"));
+        candidates.push((
+            PathBuf::from(l).join("Android").join("Sdk"),
+            "默认安装路径 %LOCALAPPDATA%\\Android\\Sdk",
+        ));
     }
     for p in ["D:\\Android\\sdk", "C:\\Android\\sdk"] {
         candidates.push((PathBuf::from(p), "常见安装路径"));
@@ -212,7 +243,11 @@ pub(crate) fn list_avds(r: &Resolved) -> Result<Vec<String>, String> {
 
 fn list_avds_with(r: &Resolved, timeout: Duration) -> Result<Vec<String>, String> {
     let out = adb::run(&r.emulator, None, &["-list-avds"], timeout)?;
-    Ok(out.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+    Ok(out
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
 }
 
 // ———————————————————————————————————— 进程状态 ————————————————————————————————————
@@ -254,7 +289,10 @@ pub(crate) fn running() -> bool {
 }
 
 fn take_runtime() -> Option<Runtime> {
-    runtime_slot().lock().unwrap_or_else(|e| e.into_inner()).take()
+    runtime_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
 }
 
 /// 当前状态 JSON（HTTP state 与工具 state 共用）。
@@ -265,7 +303,13 @@ pub(crate) fn status_json() -> serde_json::Value {
     let run = running();
     let g = runtime_slot().lock().unwrap_or_else(|e| e.into_inner());
     let (avd, serial, pid, port, booted) = match g.as_ref() {
-        Some(rt) => (rt.avd.clone(), rt.serial.clone(), rt.pid, rt.grpc_port, rt.booted),
+        Some(rt) => (
+            rt.avd.clone(),
+            rt.serial.clone(),
+            rt.pid,
+            rt.grpc_port,
+            rt.booted,
+        ),
         None => (String::new(), String::new(), 0, 0, false),
     };
     let frame = latest_frame();
@@ -293,7 +337,12 @@ pub(crate) fn probe_json() -> serde_json::Value {
         Ok(r) => {
             let version = adb::run(&r.emulator, None, &["-version"], Duration::from_secs(5))
                 .ok()
-                .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string))
+                .and_then(|t| {
+                    t.lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .map(str::to_string)
+                })
                 .unwrap_or_default();
             let avds = list_avds_with(&r, Duration::from_secs(5));
             serde_json::json!({
@@ -313,7 +362,10 @@ pub(crate) fn probe_json() -> serde_json::Value {
 }
 
 /// 启动模拟器（wait_boot=true 时等 boot 完成，最多 180s；超时报错但进程继续跑）。
-pub(crate) async fn start(avd_override: Option<&str>, wait_boot: bool) -> Result<serde_json::Value, String> {
+pub(crate) async fn start(
+    avd_override: Option<&str>,
+    wait_boot: bool,
+) -> Result<serde_json::Value, String> {
     if !capability_on() {
         return Err(ANDROID_OFF_MSG.to_string());
     }
@@ -342,12 +394,18 @@ pub(crate) async fn start(avd_override: Option<&str>, wait_boot: bool) -> Result
         }
     }
     if grpc_port == 0 {
-        return Err(format!("gRPC 端口 {}–{} 都被占用，腾一个再启动", r.grpc_port, r.grpc_port + 7));
+        return Err(format!(
+            "gRPC 端口 {}–{} 都被占用，腾一个再启动",
+            r.grpc_port,
+            r.grpc_port + 7
+        ));
     }
 
     let mut cmd = Command::new(&r.emulator);
-    cmd.arg("-avd").arg(&avd)
-        .arg("-port").arg("5554")
+    cmd.arg("-avd")
+        .arg(&avd)
+        .arg("-port")
+        .arg("5554")
         .arg("-no-audio")
         .arg("-no-boot-anim")
         .arg("-no-snapshot")
@@ -355,20 +413,28 @@ pub(crate) async fn start(avd_override: Option<&str>, wait_boot: bool) -> Result
         // GPU 渲染后端：host = 真机 GPU 卸载（无窗口模式实测可用，2026-11-23：
         // 滑动负载 CPU 15s→3.8s/8s，视频类持续画面的差距更大）；显卡驱动异常
         // 可在设置 android.gpu 切 swiftshader_indirect（纯软件渲染，CPU 打满）。
-        .arg("-gpu").arg(r.gpu)
-        .arg("-cores").arg(r.cores.to_string())
-        .arg("-memory").arg(r.memory_mb.to_string())
-        .arg("-grpc").arg(grpc_port.to_string());
+        .arg("-gpu")
+        .arg(r.gpu)
+        .arg("-cores")
+        .arg(r.cores.to_string())
+        .arg("-memory")
+        .arg(r.memory_mb.to_string())
+        .arg("-grpc")
+        .arg(grpc_port.to_string());
     if r.no_window {
         cmd.arg("-no-window");
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：服务后台进程不弹控制台
     }
-    let child = cmd.spawn().map_err(|e| format!("emulator.exe 起不来: {e}"))?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("emulator.exe 起不来: {e}"))?;
     let job = crate::jobguard::ChildJob::new();
     #[cfg(windows)]
     {
@@ -427,9 +493,17 @@ pub(crate) async fn stop() -> Result<serde_json::Value, String> {
     if let Ok(r) = resolve() {
         let adb = r.adb.clone();
         let serial = rt.serial.clone();
-        tokio::task::spawn_blocking(move || adb::run(&adb, Some(&serial), &["emu", "kill"], Duration::from_secs(8)).ok())
-            .await
-            .ok();
+        tokio::task::spawn_blocking(move || {
+            adb::run(
+                &adb,
+                Some(&serial),
+                &["emu", "kill"],
+                Duration::from_secs(8),
+            )
+            .ok()
+        })
+        .await
+        .ok();
     }
     for _ in 0..50 {
         match rt.child.try_wait() {
@@ -446,7 +520,8 @@ pub(crate) async fn stop() -> Result<serde_json::Value, String> {
 
 // ———————————————————————————————————— gRPC 客户端 ————————————————————————————————————
 
-type Ctrl = proto::control::emulator_controller_client::EmulatorControllerClient<tonic::transport::Channel>;
+type Ctrl =
+    proto::control::emulator_controller_client::EmulatorControllerClient<tonic::transport::Channel>;
 
 async fn connect_ctrl(port: u16, wait: Duration) -> Result<Ctrl, String> {
     let addr = format!("http://127.0.0.1:{port}");
@@ -466,7 +541,9 @@ async fn connect_ctrl(port: u16, wait: Duration) -> Result<Ctrl, String> {
 
 /// gRPC getStatus().booted（boot 检测不依赖 adb server）。
 async fn boot_poll(port: u16) -> bool {
-    let Ok(mut c) = connect_ctrl(port, Duration::from_secs(2)).await else { return false };
+    let Ok(mut c) = connect_ctrl(port, Duration::from_secs(2)).await else {
+        return false;
+    };
     match c.get_status(tonic::Request::new(())).await {
         Ok(resp) => resp.into_inner().booted,
         Err(_) => false,
@@ -488,7 +565,10 @@ async fn screenshot_grpc(port: u16) -> Result<proto::control::Image, String> {
 
 /// gRPC streamInputEvent 送触点序列。`items = (触点事件, 其后延时 ms)`——
 /// down/up 之间必须留 hold（实测立即连发会被模拟器吞掉）。
-async fn send_touch_stream(port: u16, items: Vec<(proto::control::TouchEvent, u64)>) -> Result<(), String> {
+async fn send_touch_stream(
+    port: u16,
+    items: Vec<(proto::control::TouchEvent, u64)>,
+) -> Result<(), String> {
     use tokio_stream::wrappers::ReceiverStream;
     let mut c = connect_ctrl(port, Duration::from_secs(5)).await?;
     let (tx, rx) = tokio::sync::mpsc::channel::<proto::control::InputEvent>(16);
@@ -526,16 +606,30 @@ fn touch(x: i64, y: i64, pressure: i64) -> proto::control::Touch {
 }
 
 fn touch_event(x: i64, y: i64, pressure: i64) -> proto::control::TouchEvent {
-    proto::control::TouchEvent { touches: vec![touch(x, y, pressure)], display: 0 }
+    proto::control::TouchEvent {
+        touches: vec![touch(x, y, pressure)],
+        display: 0,
+    }
 }
 
 /// 点击（down → 80ms hold → up）。
 pub(crate) async fn tap(port: u16, x: i64, y: i64) -> Result<(), String> {
-    send_touch_stream(port, vec![(touch_event(x, y, 100), 80), (touch_event(x, y, 0), 0)]).await
+    send_touch_stream(
+        port,
+        vec![(touch_event(x, y, 100), 80), (touch_event(x, y, 0), 0)],
+    )
+    .await
 }
 
 /// 滑动（直线，默认 240ms）。
-pub(crate) async fn swipe(port: u16, x1: i64, y1: i64, x2: i64, y2: i64, duration_ms: u64) -> Result<(), String> {
+pub(crate) async fn swipe(
+    port: u16,
+    x1: i64,
+    y1: i64,
+    x2: i64,
+    y2: i64,
+    duration_ms: u64,
+) -> Result<(), String> {
     let steps: i64 = ((duration_ms.max(60) as f64 / 16.0).round() as i64).clamp(4, 40);
     let mut items = vec![(touch_event(x1, y1, 100), 0)];
     for i in 1..steps {
@@ -551,10 +645,15 @@ pub(crate) async fn swipe(port: u16, x1: i64, y1: i64, x2: i64, y2: i64, duratio
 /// ASCII 文本直送（gRPC sendKey{text}，按键级 press-and-release；非 ASCII 走 clip）。
 pub(crate) async fn text(port: u16, text: &str) -> Result<(), String> {
     if !text.is_ascii() {
-        return Err("text 只收 ASCII（中文请用 method=clip 设置剪贴板，再在输入框长按粘贴）".to_string());
+        return Err(
+            "text 只收 ASCII（中文请用 method=clip 设置剪贴板，再在输入框长按粘贴）".to_string(),
+        );
     }
     let mut c = connect_ctrl(port, Duration::from_secs(5)).await?;
-    let ev = proto::control::KeyboardEvent { text: text.to_string(), ..Default::default() };
+    let ev = proto::control::KeyboardEvent {
+        text: text.to_string(),
+        ..Default::default()
+    };
     c.send_key(tonic::Request::new(ev))
         .await
         .map(|_| ())
@@ -565,9 +664,11 @@ pub(crate) async fn text(port: u16, text: &str) -> Result<(), String> {
 pub(crate) async fn clip(port: u16, set_text: Option<&str>) -> Result<String, String> {
     let mut c = connect_ctrl(port, Duration::from_secs(5)).await?;
     if let Some(t) = set_text {
-        c.set_clipboard(tonic::Request::new(proto::control::ClipData { text: t.to_string() }))
-            .await
-            .map_err(|e| format!("setClipboard 失败: {e}"))?;
+        c.set_clipboard(tonic::Request::new(proto::control::ClipData {
+            text: t.to_string(),
+        }))
+        .await
+        .map_err(|e| format!("setClipboard 失败: {e}"))?;
     }
     c.get_clipboard(tonic::Request::new(()))
         .await
@@ -581,7 +682,12 @@ pub(crate) async fn key(r: &Resolved, serial: &str, keycode: i32) -> Result<(), 
     let adb = r.adb.clone();
     let serial = serial.to_string();
     tokio::task::spawn_blocking(move || {
-        adb::run(&adb, Some(&serial), &["shell", "input", "keyevent", &code], Duration::from_secs(15))
+        adb::run(
+            &adb,
+            Some(&serial),
+            &["shell", "input", "keyevent", &code],
+            Duration::from_secs(15),
+        )
     })
     .await
     .map_err(|e| format!("keyevent 任务失败: {e}"))?
@@ -594,7 +700,9 @@ pub(crate) async fn key(r: &Resolved, serial: &str, keycode: i32) -> Result<(), 
 /// 流断开自动重连；模拟器退出（running() 假）即停。
 fn spawn_pump(port: u16) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let Ok(mut ctrl) = connect_ctrl(port, Duration::from_secs(90)).await else { return };
+        let Ok(mut ctrl) = connect_ctrl(port, Duration::from_secs(90)).await else {
+            return;
+        };
         // 等 boot（start 的 wait_boot 是一层，这里是泵自己的双保险）
         for _ in 0..400 {
             let booted = match ctrl.get_status(tonic::Request::new(())).await {
@@ -639,7 +747,8 @@ fn spawn_pump(port: u16) -> tokio::task::JoinHandle<()> {
                             w,
                             h,
                         });
-                        *latest_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(frame.clone());
+                        *latest_slot().lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(frame.clone());
                         let _ = frame_tx().send(frame);
                     }
                     Ok(None) => break, // 流结束（模拟器退了/被取消）→ 外层重连
@@ -693,10 +802,17 @@ pub(crate) async fn current_png() -> Result<Vec<u8>, String> {
 async fn screenshot_impl(workspace: &Path) -> Result<String, String> {
     let (port, _) = active_runtime()?;
     let img = screenshot_grpc(port).await?;
-    let (w, h) = img.format.as_ref().map(|f| (f.width, f.height)).unwrap_or((0, 0));
+    let (w, h) = img
+        .format
+        .as_ref()
+        .map(|f| (f.width, f.height))
+        .unwrap_or((0, 0));
     let dir = workspace.join("screenshots");
     std::fs::create_dir_all(&dir).map_err(|e| format!("建 screenshots/ 失败: {e}"))?;
-    let path = dir.join(format!("android_{}.png", chrono::Local::now().format("%Y%m%d_%H%M%S")));
+    let path = dir.join(format!(
+        "android_{}.png",
+        chrono::Local::now().format("%Y%m%d_%H%M%S")
+    ));
     std::fs::write(&path, &img.image).map_err(|e| format!("写截图失败: {e}"))?;
     let body = format!(
         "已截图 {}×{}（{} KB），全图存 {}；画面内容看下面这张图",
@@ -705,13 +821,23 @@ async fn screenshot_impl(workspace: &Path) -> Result<String, String> {
         img.image.len() / 1024,
         path.display()
     );
-    Ok(format!("{body}{}{}{}", crate::computer::IMG_OPEN, b64(&img.image), crate::computer::IMG_CLOSE))
+    Ok(format!(
+        "{body}{}{}{}",
+        crate::computer::IMG_OPEN,
+        b64(&img.image),
+        crate::computer::IMG_CLOSE
+    ))
 }
 
 /// android 工具入口（tools::execute_one 分发到这里）。args 是原始 JSON 串
 /// （与 browser/computer 同口径：字符串进来自己 parse）。
-pub(crate) async fn execute(args: &str, max_chars: usize, workspace: &Path) -> Result<String, String> {
-    let args: serde_json::Value = serde_json::from_str(args).unwrap_or_else(|_| serde_json::json!({}));
+pub(crate) async fn execute(
+    args: &str,
+    max_chars: usize,
+    workspace: &Path,
+) -> Result<String, String> {
+    let args: serde_json::Value =
+        serde_json::from_str(args).unwrap_or_else(|_| serde_json::json!({}));
     let method = args
         .get("method")
         .and_then(|m| m.as_str())
@@ -732,7 +858,11 @@ pub(crate) async fn execute(args: &str, max_chars: usize, workspace: &Path) -> R
                 r.sdk.display(),
                 r.adb.display(),
                 r.emulator.display(),
-                if avds.is_empty() { "（无，先 avdmanager create avd）".to_string() } else { avds.join("、") },
+                if avds.is_empty() {
+                    "（无，先 avdmanager create avd）".to_string()
+                } else {
+                    avds.join("、")
+                },
                 r.grpc_port,
                 r.no_window,
                 r.memory_mb,
@@ -744,7 +874,11 @@ pub(crate) async fn execute(args: &str, max_chars: usize, workspace: &Path) -> R
         "list_avds" => {
             let r = resolve()?;
             let avds = list_avds(&r)?;
-            Ok(cap(if avds.is_empty() { "（无 AVD）".to_string() } else { avds.join("\n") }))
+            Ok(cap(if avds.is_empty() {
+                "（无 AVD）".to_string()
+            } else {
+                avds.join("\n")
+            }))
         }
         "start" => {
             let avd = args.get("avd").and_then(|v| v.as_str());
@@ -756,9 +890,15 @@ pub(crate) async fn execute(args: &str, max_chars: usize, workspace: &Path) -> R
             let (port, _) = active_runtime()?;
             let x = args.get("x").and_then(|v| v.as_i64()).ok_or("x 缺失")?;
             let y = args.get("y").and_then(|v| v.as_i64()).ok_or("y 缺失")?;
-            match (args.get("x2").and_then(|v| v.as_i64()), args.get("y2").and_then(|v| v.as_i64())) {
+            match (
+                args.get("x2").and_then(|v| v.as_i64()),
+                args.get("y2").and_then(|v| v.as_i64()),
+            ) {
                 (Some(x2), Some(y2)) => {
-                    let d = args.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(240);
+                    let d = args
+                        .get("duration_ms")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(240);
                     swipe(port, x, y, x2, y2, d).await?;
                     Ok(cap(format!("已滑动 ({x},{y})→({x2},{y2})")))
                 }
@@ -773,13 +913,17 @@ pub(crate) async fn execute(args: &str, max_chars: usize, workspace: &Path) -> R
             let code = args
                 .get("keycode")
                 .and_then(|v| v.as_i64())
-                .ok_or("keycode 缺失（Android keycode：4=返回 3=HOME 187=最近任务）")? as i32;
+                .ok_or("keycode 缺失（Android keycode：4=返回 3=HOME 187=最近任务）")?
+                as i32;
             key(&r, &serial, code).await?;
             Ok(cap(format!("已发送 keyevent {code}")))
         }
         "text" => {
             let (port, _) = active_runtime()?;
-            let t = args.get("text").and_then(|v| v.as_str()).ok_or("text 缺失")?;
+            let t = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("text 缺失")?;
             text(port, t).await?;
             Ok(cap(format!("已输入 {} 个字符", t.len())))
         }
@@ -815,13 +959,20 @@ pub(crate) async fn execute(args: &str, max_chars: usize, workspace: &Path) -> R
                         (x1 + x2) / 2,
                         (y1 + y2) / 2,
                         if n.clickable { "[可点] " } else { "" },
-                        if n.resource.is_empty() { String::new() } else { format!("{} ", n.resource) },
+                        if n.resource.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{} ", n.resource)
+                        },
                         label
                     )
                 })
                 .collect();
             lines.sort();
-            Ok(cap(format!("界面控件（中心坐标 可点标记 资源id 文本）：\n{}", lines.join("\n"))))
+            Ok(cap(format!(
+                "界面控件（中心坐标 可点标记 资源id 文本）：\n{}",
+                lines.join("\n")
+            )))
         }
         "tap_text" => {
             let (r, port, serial) = {
@@ -829,13 +980,18 @@ pub(crate) async fn execute(args: &str, max_chars: usize, workspace: &Path) -> R
                 let (port, serial) = active_runtime()?;
                 (rr, port, serial)
             };
-            let want = args.get("text").and_then(|v| v.as_str()).ok_or("text 缺失（要点的控件文本）")?;
+            let want = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("text 缺失（要点的控件文本）")?;
             let xml = adb::ui_dump(&r.adb, &serial)?;
             let nodes = adb::parse_ui_nodes(&xml);
             let hit = nodes
                 .iter()
                 .find(|n| n.text.contains(want) || n.desc.contains(want))
-                .ok_or_else(|| format!("界面上没找到文本含「{want}」的控件（先 method=ui 看有哪些）"))?;
+                .ok_or_else(|| {
+                    format!("界面上没找到文本含「{want}」的控件（先 method=ui 看有哪些）")
+                })?;
             let (x1, y1, x2, y2) = hit.bounds;
             let (cx, cy) = ((x1 + x2) / 2, (y1 + y2) / 2);
             tap(port, cx, cy).await?;
@@ -843,7 +999,10 @@ pub(crate) async fn execute(args: &str, max_chars: usize, workspace: &Path) -> R
         }
         "install" => {
             let (r, serial) = (resolve()?, active_runtime()?.1);
-            let p = args.get("path").and_then(|v| v.as_str()).ok_or("path 缺失（APK 路径）")?;
+            let p = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("path 缺失（APK 路径）")?;
             let apk = resolve_apk_path(workspace, p)?;
             if !apk.exists() {
                 return Err(format!("APK 不存在: {}", apk.display()));
@@ -857,14 +1016,22 @@ pub(crate) async fn execute(args: &str, max_chars: usize, workspace: &Path) -> R
         }
         "launch" => {
             let (r, serial) = (resolve()?, active_runtime()?.1);
-            let package = args.get("package").and_then(|v| v.as_str()).ok_or("package 缺失")?;
-            let activity = args.get("activity").and_then(|v| v.as_str()).map(str::to_string);
+            let package = args
+                .get("package")
+                .and_then(|v| v.as_str())
+                .ok_or("package 缺失")?;
+            let activity = args
+                .get("activity")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             let adb = r.adb.clone();
             let serial2 = serial.clone();
             let package = package.to_string();
-            let out = tokio::task::spawn_blocking(move || adb::launch(&adb, &serial2, &package, activity.as_deref()))
-                .await
-                .map_err(|e| format!("launch 任务失败: {e}"))??;
+            let out = tokio::task::spawn_blocking(move || {
+                adb::launch(&adb, &serial2, &package, activity.as_deref())
+            })
+            .await
+            .map_err(|e| format!("launch 任务失败: {e}"))??;
             Ok(cap(out.trim().to_string()))
         }
         "logcat" => {
@@ -888,6 +1055,9 @@ pub(crate) async fn execute(args: &str, max_chars: usize, workspace: &Path) -> R
                 .map_err(|e| format!("shell 任务失败: {e}"))??;
             Ok(cap(out))
         }
-        other => Err(format!("未知 method: {other}（可选：{}）", ALL_METHODS.join("/"))),
+        other => Err(format!(
+            "未知 method: {other}（可选：{}）",
+            ALL_METHODS.join("/")
+        )),
     }
 }

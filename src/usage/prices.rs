@@ -23,12 +23,22 @@ pub fn lookup<'a>(prices: &'a [ModelPrice], provider: &str, model: &str) -> Opti
 
 /// 算费用（美元）；没有命中任何价格行返回 None = 未计价（不静默当 0 元）。
 /// 缓存 token 是 prompt_tokens 的子集（OpenAI/DeepSeek 语义）：未命中部分按 prompt 单价。
-pub fn cost(prices: &[ModelPrice], tokens: (u64, u64, u64), provider: &str, model: &str) -> Option<f64> {
+pub fn cost(
+    prices: &[ModelPrice],
+    tokens: (u64, u64, u64),
+    provider: &str,
+    model: &str,
+) -> Option<f64> {
     let p = lookup(prices, provider, model)?;
     let (prompt, completion, cached) = tokens;
     let cached = cached.min(prompt);
     let billable_prompt = prompt - cached;
-    Some((billable_prompt as f64 * p.prompt + cached as f64 * p.cached + completion as f64 * p.completion) / 1_000_000.0)
+    Some(
+        (billable_prompt as f64 * p.prompt
+            + cached as f64 * p.cached
+            + completion as f64 * p.completion)
+            / 1_000_000.0,
+    )
 }
 
 #[cfg(test)]
@@ -37,7 +47,13 @@ mod tests {
     use crate::config::settings::ModelPrice;
 
     fn row(provider: &str, model: &str, prompt: f64, cached: f64, completion: f64) -> ModelPrice {
-        ModelPrice { provider: provider.into(), model: model.into(), prompt, cached, completion }
+        ModelPrice {
+            provider: provider.into(),
+            model: model.into(),
+            prompt,
+            cached,
+            completion,
+        }
     }
 
     #[test]
@@ -47,8 +63,20 @@ mod tests {
             row("api.stepfun.com", "step-5-preview", 1.0, 0.1, 2.0),
             row("relay.example.com", "step-5-preview", 0.5, 0.05, 1.0),
         ];
-        let a = cost(&prices, (1_000_000, 0, 0), "api.stepfun.com", "step-5-preview").unwrap();
-        let b = cost(&prices, (1_000_000, 0, 0), "relay.example.com", "step-5-preview").unwrap();
+        let a = cost(
+            &prices,
+            (1_000_000, 0, 0),
+            "api.stepfun.com",
+            "step-5-preview",
+        )
+        .unwrap();
+        let b = cost(
+            &prices,
+            (1_000_000, 0, 0),
+            "relay.example.com",
+            "step-5-preview",
+        )
+        .unwrap();
         assert!((a - 1.0).abs() < 1e-9, "StepFun 应 1.0，实际 {a}");
         assert!((b - 0.5).abs() < 1e-9, "中转应 0.5，实际 {b}");
     }
@@ -64,9 +92,15 @@ mod tests {
         let exact = cost(&prices, (1_000_000, 0, 0), "h.com", "m1").unwrap();
         assert!((exact - 2.0).abs() < 1e-9, "精确匹配应赢，实际 {exact}");
         let by_model = cost(&prices, (1_000_000, 0, 0), "other.com", "m1").unwrap();
-        assert!((by_model - 9.0).abs() < 1e-9, "* + 指定模型应次之，实际 {by_model}");
+        assert!(
+            (by_model - 9.0).abs() < 1e-9,
+            "* + 指定模型应次之，实际 {by_model}"
+        );
         let by_provider = cost(&prices, (1_000_000, 0, 0), "h.com", "mX").unwrap();
-        assert!((by_provider - 5.0).abs() < 1e-9, "指定供应商 + * 应再次，实际 {by_provider}");
+        assert!(
+            (by_provider - 5.0).abs() < 1e-9,
+            "指定供应商 + * 应再次，实际 {by_provider}"
+        );
         let global = cost(&prices, (1_000_000, 0, 0), "zz.com", "mZ").unwrap();
         assert!((global - 1.0).abs() < 1e-9, "全局兜底，实际 {global}");
     }
@@ -84,7 +118,10 @@ mod tests {
 
     #[test]
     fn no_match_is_unpriced_not_zero() {
-        assert!(cost(&[], (1, 1, 0), "h", "m").is_none(), "空价格表 = 未计价");
+        assert!(
+            cost(&[], (1, 1, 0), "h", "m").is_none(),
+            "空价格表 = 未计价"
+        );
         assert!(cost(&[row("a.com", "m", 1.0, 0.0, 0.0)], (1, 0, 0), "b.com", "m").is_none());
     }
 }

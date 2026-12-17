@@ -66,7 +66,11 @@ pub struct Library {
 
 impl Default for Library {
     fn default() -> Self {
-        Self { version: LIB_VERSION, model: String::new(), entries: Vec::new() }
+        Self {
+            version: LIB_VERSION,
+            model: String::new(),
+            entries: Vec::new(),
+        }
     }
 }
 
@@ -121,7 +125,11 @@ pub fn load(log_dir: &Path) -> Library {
                     entries.push(row);
                 }
             }
-            return Library { version, model, entries };
+            return Library {
+                version,
+                model,
+                entries,
+            };
         }
     }
     // 兼容旧版：首次从 library.json 迁移入 SQLite
@@ -226,7 +234,12 @@ pub fn digest_of(f: &SessionFile) -> String {
     if !f.title.trim().is_empty() {
         parts.push(f.title.clone());
     }
-    if let Some(sm) = f.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sm) = f
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         parts.push(sm.to_string());
     }
     let users: Vec<&serde_json::Value> = f
@@ -266,7 +279,12 @@ pub fn digest_of(f: &SessionFile) -> String {
 
 /// 卡片短句：摘要优先，其次首条用户消息。
 pub fn snippet_of(f: &SessionFile) -> String {
-    if let Some(sm) = f.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sm) = f
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return clip(sm, SNIPPET_MAX);
     }
     if let Some(m) = f
@@ -389,7 +407,11 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if a.is_empty() || a.len() != b.len() {
         return 0.0;
     }
-    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum::<f32>().clamp(-1.0, 1.0)
+    a.iter()
+        .zip(b.iter())
+        .map(|(x, y)| x * y)
+        .sum::<f32>()
+        .clamp(-1.0, 1.0)
 }
 
 // —— 检索 ——
@@ -426,10 +448,17 @@ fn idf_map(entries: &[Entry]) -> HashMap<String, f32> {
             }
         }
     }
-    df.into_iter().map(|(t, c)| (t, (1.0 + n / (1.0 + c as f32)).ln())).collect()
+    df.into_iter()
+        .map(|(t, c)| (t, (1.0 + n / (1.0 + c as f32)).ln()))
+        .collect()
 }
 
-fn lexical_score(qt: &[String], doc_toks: &[String], title: &str, idf: &HashMap<String, f32>) -> f32 {
+fn lexical_score(
+    qt: &[String],
+    doc_toks: &[String],
+    title: &str,
+    idf: &HashMap<String, f32>,
+) -> f32 {
     if qt.is_empty() {
         return 0.0;
     }
@@ -476,13 +505,19 @@ fn best_window(digest: &str, q: &str) -> String {
     }
     let ql = q.trim().to_lowercase();
     let dl = digest.to_lowercase();
-    let byte_pos = if ql.chars().count() >= 2 { dl.find(&ql) } else { None };
+    let byte_pos = if ql.chars().count() >= 2 {
+        dl.find(&ql)
+    } else {
+        None
+    };
     // 2026-10-08 修：窗口起点曾直接按 dl 的字符下标算——小写化膨胀字符
     // （'İ' → "i̇"）让 dl 字符数多于 d，end < start 时 `d[start..end]` 直接
     // panic（slice index starts at 370 but ends at 206）。先映射回原文下标，
     // 再钳进合法区间；映射失败退回首段，位置本就只是「大致窗口」。
     let want = match byte_pos {
-        Some(b) => dl_index_to_d(digest, &dl, dl[..b].chars().count()).unwrap_or(0).saturating_sub(30),
+        Some(b) => dl_index_to_d(digest, &dl, dl[..b].chars().count())
+            .unwrap_or(0)
+            .saturating_sub(30),
         None => 0,
     };
     let start = want.min(d.len().saturating_sub(1));
@@ -502,7 +537,14 @@ fn best_window(digest: &str, q: &str) -> String {
 pub fn search(lib: &Library, qvec: &[f32], query: &str, top_k: usize, min_score: f32) -> Vec<Hit> {
     let local = lib.model.is_empty() || lib.model == LOCAL_MODEL;
     // 本地哈希向量对短查询只是噪声（实测无关文本余弦也常在 0.1+），本地模式只认词元分。
-    rank(lib, qvec, query, top_k, min_score, if local { 0.0 } else { 0.62 })
+    rank(
+        lib,
+        qvec,
+        query,
+        top_k,
+        min_score,
+        if local { 0.0 } else { 0.62 },
+    )
 }
 
 /// 「相似会话」：拿这条会话自己的向量当查询（长文本 vs 长文本，哈希向量才有效）。
@@ -548,7 +590,14 @@ pub fn recent(lib: &Library, limit: usize) -> Vec<Hit> {
 }
 
 /// 排序内核：`vector_weight` = 向量分权重（0=纯词法；本地哈希向量对短查询无意义）。
-fn rank(lib: &Library, qvec: &[f32], query: &str, top_k: usize, min_score: f32, vector_weight: f32) -> Vec<Hit> {
+fn rank(
+    lib: &Library,
+    qvec: &[f32],
+    query: &str,
+    top_k: usize,
+    min_score: f32,
+    vector_weight: f32,
+) -> Vec<Hit> {
     let qt = tokens(query);
     if qt.is_empty() {
         return Vec::new();
@@ -594,7 +643,11 @@ fn rank(lib: &Library, qvec: &[f32], query: &str, top_k: usize, min_score: f32, 
             });
         }
     }
-    hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    hits.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     hits.truncate(top_k.max(1));
     hits
 }
@@ -625,16 +678,30 @@ pub struct SyncReport {
 
 /// 需要重算正文（digest/snippet/chars）的条件：无旧条目、指纹变了、force，
 /// 或旧索引缺 chars（chars 之前落的库没有该字段，count>0 却 chars=0 视为待回填）。
-fn needs_text(m: &crate::session::SessionMeta, prev: Option<&Entry>, fp: &str, force: bool) -> bool {
+fn needs_text(
+    m: &crate::session::SessionMeta,
+    prev: Option<&Entry>,
+    fp: &str,
+    force: bool,
+) -> bool {
     match prev {
         None => true,
         Some(p) => force || p.fp != fp || (p.chars == 0 && m.count > 0),
     }
 }
 
-fn build_entry(m: &crate::session::SessionMeta, f: Option<&SessionFile>, prev: Option<&Entry>, force: bool) -> Option<Entry> {
+fn build_entry(
+    m: &crate::session::SessionMeta,
+    f: Option<&SessionFile>,
+    prev: Option<&Entry>,
+    force: bool,
+) -> Option<Entry> {
     let fp = format!("{}|{}|{}", m.updated_at, m.count, m.title);
-    let reuse_text = if !needs_text(m, prev, &fp, force) { prev } else { None };
+    let reuse_text = if !needs_text(m, prev, &fp, force) {
+        prev
+    } else {
+        None
+    };
     let (digest, snippet, chars) = match reuse_text {
         // chars 只随消息变化，而消息变化必然改动 updated_at → 指纹，随指纹一起复用即保新鲜
         Some(p) => (p.digest.clone(), p.snippet.clone(), p.chars),
@@ -644,7 +711,10 @@ fn build_entry(m: &crate::session::SessionMeta, f: Option<&SessionFile>, prev: O
         }
     };
     // 向量只认指纹：正文重算（chars 回填）不代表内容变了，向量照旧复用
-    let vec = prev.filter(|p| p.fp == fp && !force).map(|p| p.vec.clone()).unwrap_or_default();
+    let vec = prev
+        .filter(|p| p.fp == fp && !force)
+        .map(|p| p.vec.clone())
+        .unwrap_or_default();
     Some(Entry {
         id: m.id.clone(),
         title: m.title.clone(),
@@ -675,7 +745,10 @@ pub async fn sync(
     // 整条链路串行化（含 embedder 的 await）：两个 sync 并发时后写者会拿陈旧基线
     // 整份覆写，先同步算好的向量/已删会话状态被静默抹掉。
     let _g = WRITE_LOCK.lock().await;
-    let label = embedder.as_ref().map(|e| e.model.clone()).unwrap_or_else(|| LOCAL_MODEL.to_string());
+    let label = embedder
+        .as_ref()
+        .map(|e| e.model.clone())
+        .unwrap_or_else(|| LOCAL_MODEL.to_string());
     let mut lib = load(log_dir);
     if lib.model != label || force {
         for e in lib.entries.iter_mut() {
@@ -686,7 +759,10 @@ pub async fn sync(
     lib.version = LIB_VERSION;
 
     let metas = sessions.list();
-    let mut old: HashMap<String, Entry> = std::mem::take(&mut lib.entries).into_iter().map(|e| (e.id.clone(), e)).collect();
+    let mut old: HashMap<String, Entry> = std::mem::take(&mut lib.entries)
+        .into_iter()
+        .map(|e| (e.id.clone(), e))
+        .collect();
     let mut entries: Vec<Entry> = Vec::with_capacity(metas.len());
     for m in &metas {
         let prev = old.remove(&m.id);
@@ -704,11 +780,20 @@ pub async fn sync(
         indexed: 0,
         pending: 0,
         model: lib.model.clone(),
-        mode: if embedder.is_some() { "external".into() } else { "local".into() },
+        mode: if embedder.is_some() {
+            "external".into()
+        } else {
+            "local".into()
+        },
         error: None,
     };
 
-    let todo: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| e.vec.is_empty()).map(|(i, _)| i).collect();
+    let todo: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.vec.is_empty())
+        .map(|(i, _)| i)
+        .collect();
     if !todo.is_empty() {
         match embedder.as_ref() {
             // 外部嵌入：分批补齐，失败只记错误不翻口径（待索引条目下轮再试；
@@ -722,8 +807,13 @@ pub async fn sync(
                     todo.iter().copied().take(MAX_EMBED_PER_SYNC).collect()
                 };
                 for chunk in batch_idx.chunks(EMBED_BATCH) {
-                    let inputs: Vec<String> = chunk.iter().map(|&i| entries[i].digest.clone()).collect();
-                    match emb.gw.embed(&emb.base_url, &emb.model, &emb.api_key, &inputs).await {
+                    let inputs: Vec<String> =
+                        chunk.iter().map(|&i| entries[i].digest.clone()).collect();
+                    match emb
+                        .gw
+                        .embed(&emb.base_url, &emb.model, &emb.api_key, &inputs)
+                        .await
+                    {
                         Ok(vs) if vs.len() == chunk.len() && vs.iter().all(|v| !v.is_empty()) => {
                             for (k, &i) in chunk.iter().enumerate() {
                                 entries[i].vec = norm_vec(&vs[k]);
@@ -731,11 +821,13 @@ pub async fn sync(
                             report.indexed += chunk.len();
                         }
                         Ok(_) => {
-                            report.error = Some("嵌入渠道返回的向量条数不符；本次未索引，下次同步重试".into());
+                            report.error =
+                                Some("嵌入渠道返回的向量条数不符；本次未索引，下次同步重试".into());
                             break;
                         }
                         Err(e) => {
-                            report.error = Some(format!("嵌入渠道调用失败（{e}）；本次未索引，下次同步重试"));
+                            report.error =
+                                Some(format!("嵌入渠道调用失败（{e}）；本次未索引，下次同步重试"));
                             break;
                         }
                     }
@@ -774,7 +866,10 @@ mod tests {
     use serde_json::json;
 
     fn tmp(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("agent-galaxy-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        let p = std::env::temp_dir().join(format!(
+            "agent-galaxy-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(&p).unwrap();
         p
     }
@@ -783,8 +878,14 @@ mod tests {
     fn tokens_and_local_vectors() {
         let ts = tokens("修复 login.rs 的 Bug，登录失败");
         assert!(ts.contains(&"login.rs".to_string()), "{ts:?}");
-        assert!(ts.contains(&"登录".to_string()) && ts.contains(&"失败".to_string()), "应有 CJK 双字: {ts:?}");
-        assert!(!ts.contains(&"修".to_string()), "多字串里不取单字（噪声）: {ts:?}");
+        assert!(
+            ts.contains(&"登录".to_string()) && ts.contains(&"失败".to_string()),
+            "应有 CJK 双字: {ts:?}"
+        );
+        assert!(
+            !ts.contains(&"修".to_string()),
+            "多字串里不取单字（噪声）: {ts:?}"
+        );
         assert!(ts.contains(&"的".to_string()), "孤立单字仍保留: {ts:?}");
 
         let a = local_vec("修复登录接口的 JWT 校验失败");
@@ -795,7 +896,11 @@ mod tests {
         let ab = cosine(&a, &b);
         let ac = cosine(&a, &c);
         assert!(ab > ac + 0.2, "相近文本余弦应明显更高: ab={ab} ac={ac}");
-        assert_eq!(local_vec("同一段文字"), local_vec("同一段文字"), "本地向量须确定");
+        assert_eq!(
+            local_vec("同一段文字"),
+            local_vec("同一段文字"),
+            "本地向量须确定"
+        );
     }
 
     #[test]
@@ -815,13 +920,16 @@ mod tests {
             pinned: false,
             archived: false,
             usage: None,
-                compact: None,
-                worktree: None,
+            compact: None,
+            worktree: None,
         };
         let d = digest_of(&f);
         assert!(d.contains("修登录") && d.contains("登录改 JWT"), "{d}");
         assert!(d.contains("把登录改成 JWT"), "投影块应剥离后保留原文: {d}");
-        assert!(!d.contains("Audio understanding"), "投影块不该进 digest: {d}");
+        assert!(
+            !d.contains("Audio understanding"),
+            "投影块不该进 digest: {d}"
+        );
         let s = snippet_of(&f);
         assert!(s.contains("登录改 JWT"), "摘要优先作短句: {s}");
         assert_eq!(project_name("C:\\ws\\demo"), "demo");
@@ -835,7 +943,10 @@ mod tests {
         let mut digest = "İ".repeat(40);
         digest.push_str("登录接口 JWT 校验失败，需要修复");
         let s = best_window(&digest, "JWT");
-        assert!(s.contains("JWT") || s.contains("登录"), "窗口应覆盖命中处: {s}");
+        assert!(
+            s.contains("JWT") || s.contains("登录"),
+            "窗口应覆盖命中处: {s}"
+        );
         // 查询词在很后面（起点被钳回首部）也不能 panic
         let s2 = best_window(&digest, "修复");
         assert!(!s2.is_empty());
@@ -844,19 +955,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_serializes_under_write_lock() {        // 2026-10-08：sync 的「读-算-写」必须整条串行化——设置工具强制重建与星云
+    async fn sync_serializes_under_write_lock() {
+        // 2026-10-08：sync 的「读-算-写」必须整条串行化——设置工具强制重建与星云
         // 面板刷新并发时，后写者拿陈旧基线整份覆写，先同步算好的向量被抹掉。
         // 占住写锁 → 并发的 sync 必须阻塞（而不是各写各的）。
         let dir = tmp("memlock");
         let sessions = SessionManager::new(&dir);
         let a = sessions.new_id();
-        sessions.save(&a, &[json!({"role":"user","content":"把登录接口改成 JWT"})], None).unwrap();
+        sessions
+            .save(
+                &a,
+                &[json!({"role":"user","content":"把登录接口改成 JWT"})],
+                None,
+            )
+            .unwrap();
 
         let _held = WRITE_LOCK.lock().await; // 测试占住锁
         let d2 = dir.clone();
-        let handle = tokio::spawn(async move { sync_local(&SessionManager::new(&d2), &d2, false).await });
+        let handle =
+            tokio::spawn(async move { sync_local(&SessionManager::new(&d2), &d2, false).await });
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        assert!(!handle.is_finished(), "写锁被占时 sync 必须等待，不得并行读写");
+        assert!(
+            !handle.is_finished(),
+            "写锁被占时 sync 必须等待，不得并行读写"
+        );
         drop(_held);
         let rep = handle.await.unwrap();
         assert_eq!(rep.total, 1, "锁释放后 sync 必须正常跑完");
@@ -883,12 +1005,28 @@ mod tests {
         let sessions = SessionManager::new(&dir);
         let a = sessions.new_id();
         sessions
-            .save(&a, &[json!({"role":"user","content":"把登录接口改成 JWT 并补校验"})], Some("任务目标：登录改 JWT"))
+            .save(
+                &a,
+                &[json!({"role":"user","content":"把登录接口改成 JWT 并补校验"})],
+                Some("任务目标：登录改 JWT"),
+            )
             .unwrap();
         let b = sessions.new_id();
-        sessions.save(&b, &[json!({"role":"user","content":"调星云背景的配色，紫色多一点"})], None).unwrap();
+        sessions
+            .save(
+                &b,
+                &[json!({"role":"user","content":"调星云背景的配色，紫色多一点"})],
+                None,
+            )
+            .unwrap();
         let c = sessions.new_id();
-        sessions.save(&c, &[json!({"role":"user","content":"修一下 README 错别字"})], None).unwrap();
+        sessions
+            .save(
+                &c,
+                &[json!({"role":"user","content":"修一下 README 错别字"})],
+                None,
+            )
+            .unwrap();
 
         let rep = sync_local(&sessions, &dir, false).await;
         assert_eq!(rep.total, 3);
@@ -904,9 +1042,21 @@ mod tests {
         let q = local_vec("登录 JWT 校验");
         let hits = search(&lib, &q, "登录 JWT 校验", 10, 0.15);
         assert!(!hits.is_empty(), "应有命中");
-        assert_eq!(hits[0].id, a, "登录相关会话应排第一: {:?}", hits.iter().map(|h| (&h.id, h.score)).collect::<Vec<_>>());
-        assert!(!hits.iter().any(|h| h.id == c), "无关会话不应出现: {:?}", hits.len());
-        assert!(hits[0].snippet.contains("JWT") || hits[0].snippet.contains("登录"), "应给出命中窗口");
+        assert_eq!(
+            hits[0].id,
+            a,
+            "登录相关会话应排第一: {:?}",
+            hits.iter().map(|h| (&h.id, h.score)).collect::<Vec<_>>()
+        );
+        assert!(
+            !hits.iter().any(|h| h.id == c),
+            "无关会话不应出现: {:?}",
+            hits.len()
+        );
+        assert!(
+            hits[0].snippet.contains("JWT") || hits[0].snippet.contains("登录"),
+            "应给出命中窗口"
+        );
 
         // 无意义查询 → 空（宁缺毋滥）
         let q2 = local_vec("zzzqqq 完全不存在的词元组合");
@@ -918,14 +1068,24 @@ mod tests {
         sessions
             .save(
                 &b,
-                &[json!({"role":"user","content":"调星云背景的配色"}), json!({"role":"assistant","content":"好"})],
+                &[
+                    json!({"role":"user","content":"调星云背景的配色"}),
+                    json!({"role":"assistant","content":"好"}),
+                ],
                 Some("任务目标：星云配色改紫色"),
             )
             .unwrap();
         let rep3 = sync_local(&sessions, &dir, false).await;
         assert_eq!(rep3.indexed, 1, "变更会话应重算");
         let lib = load(&dir);
-        assert!(lib.entries.iter().find(|e| e.id == b).unwrap().digest.contains("紫色"));
+        assert!(
+            lib.entries
+                .iter()
+                .find(|e| e.id == b)
+                .unwrap()
+                .digest
+                .contains("紫色")
+        );
 
         // 删除会话 → 索引里剔除
         sessions.delete(&c).unwrap();
@@ -940,21 +1100,33 @@ mod tests {
         // 相似会话：同主题的 d 应排最前，且列表不含自己
         let d = sessions.new_id();
         sessions
-            .save(&d, &[json!({"role":"user","content":"登录鉴权改 JWT：签发与校验都要补齐"})], Some("任务目标：JWT 登录鉴权"))
+            .save(
+                &d,
+                &[json!({"role":"user","content":"登录鉴权改 JWT：签发与校验都要补齐"})],
+                Some("任务目标：JWT 登录鉴权"),
+            )
             .unwrap();
         sync_local(&sessions, &dir, false).await;
         let lib = load(&dir);
         let sim = similar(&lib, &a, 5, 0.2);
         assert!(sim.iter().all(|h| h.id != a), "相似列表不该含自己");
         assert!(!sim.is_empty(), "应能找到相似会话");
-        assert_eq!(sim[0].id, d, "最相似的应是同主题会话: {:?}", sim.iter().map(|h| (&h.id, h.score)).collect::<Vec<_>>());
+        assert_eq!(
+            sim[0].id,
+            d,
+            "最相似的应是同主题会话: {:?}",
+            sim.iter().map(|h| (&h.id, h.score)).collect::<Vec<_>>()
+        );
         assert!((sim[0].score - 1.0).abs() < 1e-3, "最高分归一化到 1");
 
         // 命中带身份字段：agent 侧要能说清「哪条对话、什么时候、哪个工作区」，
         // 只有 id 和片段是不够的（曾因此只能回 session id，用户问是哪条就卡住）
         let hits = search(&lib, &local_vec("JWT 登录"), "JWT 登录", 5, 0.1);
         let top = &hits[0];
-        assert!(!top.title.is_empty() && !top.workspace.is_empty(), "身份字段必须带全: {top:?}");
+        assert!(
+            !top.title.is_empty() && !top.workspace.is_empty(),
+            "身份字段必须带全: {top:?}"
+        );
         let ws_tail = std::path::Path::new(&top.workspace)
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -965,10 +1137,17 @@ mod tests {
         // recent：按 updated_at 倒序，score 恒 0（没有相关性，别让调用方误读）
         let rec = recent(&lib, 2);
         assert_eq!(rec.len(), 2);
-        assert!(rec.iter().all(|h| h.score == 0.0), "recent 不产分数: {:?}", rec.iter().map(|h| h.score).collect::<Vec<_>>());
+        assert!(
+            rec.iter().all(|h| h.score == 0.0),
+            "recent 不产分数: {:?}",
+            rec.iter().map(|h| h.score).collect::<Vec<_>>()
+        );
         assert!(rec[0].updated_at >= rec[1].updated_at, "应按时间倒序");
         assert_eq!(rec[0].id, d, "最后动过的会话排最前");
-        assert!(rec.iter().all(|h| !h.title.is_empty()), "recent 也要带身份字段");
+        assert!(
+            rec.iter().all(|h| !h.title.is_empty()),
+            "recent 也要带身份字段"
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -995,7 +1174,11 @@ mod tests {
         let rep = sync_local(&sessions, &dir, false).await;
         assert_eq!(rep.indexed, 0, "向量不该重算");
         let lib = load(&dir);
-        assert!(lib.entries.iter().all(|e| e.chars > 0), "chars 应回填: {:?}", lib.entries.iter().map(|e| e.chars).collect::<Vec<_>>());
+        assert!(
+            lib.entries.iter().all(|e| e.chars > 0),
+            "chars 应回填: {:?}",
+            lib.entries.iter().map(|e| e.chars).collect::<Vec<_>>()
+        );
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1019,7 +1202,11 @@ mod tests {
                 let inputs: Vec<String> = b
                     .get("input")
                     .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let data: Vec<serde_json::Value> = inputs
                     .iter()
@@ -1044,10 +1231,20 @@ mod tests {
         let sessions = SessionManager::new(&dir);
         let a = sessions.new_id();
         sessions
-            .save(&a, &[json!({"role":"user","content":"把登录接口改成 JWT 并补校验"})], Some("任务目标：登录改 JWT"))
+            .save(
+                &a,
+                &[json!({"role":"user","content":"把登录接口改成 JWT 并补校验"})],
+                Some("任务目标：登录改 JWT"),
+            )
             .unwrap();
         let b = sessions.new_id();
-        sessions.save(&b, &[json!({"role":"user","content":"调星云背景的配色，紫色多一点"})], None).unwrap();
+        sessions
+            .save(
+                &b,
+                &[json!({"role":"user","content":"调星云背景的配色，紫色多一点"})],
+                None,
+            )
+            .unwrap();
 
         // 并发跑的 gateway 代理测试会把 HTTP(S)_PROXY 指到死端口（进程级 env），
         // 显式声明 localhost 不走代理，保证本测试的 mock 渠道可达。
@@ -1069,22 +1266,44 @@ mod tests {
 
         let lib = load(&dir);
         assert_eq!(lib.model, "mock-embed");
-        assert!(lib.entries.iter().all(|e| e.vec.len() == 32), "应存外部向量而非本地向量");
+        assert!(
+            lib.entries.iter().all(|e| e.vec.len() == 32),
+            "应存外部向量而非本地向量"
+        );
 
         // 查询向量走同一渠道（外部口径），混合检索命中登录那条
         let vs = gw
-            .embed(&format!("http://{addr}"), "mock-embed", "sk-test", &["登录 JWT".to_string()])
+            .embed(
+                &format!("http://{addr}"),
+                "mock-embed",
+                "sk-test",
+                &["登录 JWT".to_string()],
+            )
             .await
             .unwrap();
         let hits = search(&lib, &norm_vec(&vs[0]), "登录 JWT", 5, 0.15);
-        assert_eq!(hits.first().map(|h| h.id.as_str()), Some(a.as_str()), "外部向量检索应命中");
+        assert_eq!(
+            hits.first().map(|h| h.id.as_str()),
+            Some(a.as_str()),
+            "外部向量检索应命中"
+        );
 
         // 渠道挂掉：只记错误 + 留 pending，不崩；检索退化纯词法仍可用
         let dir2 = tmp("extfail");
         let s2 = SessionManager::new(&dir2);
         let c = s2.new_id();
-        s2.save(&c, &[json!({"role":"user","content":"沙箱探针的内存上限怎么测"})], None).unwrap();
-        let dead = Embedder { gw: &gw, base_url: "http://127.0.0.1:1".into(), model: "mock-embed".into(), api_key: "k".into() };
+        s2.save(
+            &c,
+            &[json!({"role":"user","content":"沙箱探针的内存上限怎么测"})],
+            None,
+        )
+        .unwrap();
+        let dead = Embedder {
+            gw: &gw,
+            base_url: "http://127.0.0.1:1".into(),
+            model: "mock-embed".into(),
+            api_key: "k".into(),
+        };
         let r2 = sync(&s2, &dir2, Some(dead), false).await;
         assert!(r2.error.is_some(), "失败必须记错误给前端提示");
         assert_eq!(r2.pending, 1, "未索引条目留给下轮同步");

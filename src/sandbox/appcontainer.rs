@@ -177,7 +177,10 @@ unsafe fn recreate_profile(name: &str, allow_network: bool) -> Result<SidGuard, 
         .iter()
         // 能力必须带 SE_GROUP_ENABLED（与进程级 SECURITY_CAPABILITIES 同规）：
         // 属性 0 不算启用，profile 上声明了也不生效（2026-12-01 审计 C1）。
-        .map(|sid| SID_AND_ATTRIBUTES { Sid: *sid, Attributes: SE_GROUP_ENABLED })
+        .map(|sid| SID_AND_ATTRIBUTES {
+            Sid: *sid,
+            Attributes: SE_GROUP_ENABLED,
+        })
         .collect();
 
     // 显示名/描述会出现在 Windows 的 AppContainer 列表里；profile 名是删除/重建用的
@@ -193,7 +196,11 @@ unsafe fn recreate_profile(name: &str, allow_network: bool) -> Result<SidGuard, 
             name_w.as_ptr(),
             display.as_ptr(),
             desc.as_ptr(),
-            if caps.is_empty() { ptr::null_mut() } else { caps.as_mut_ptr() },
+            if caps.is_empty() {
+                ptr::null_mut()
+            } else {
+                caps.as_mut_ptr()
+            },
             caps.len() as u32,
             &mut sid,
         )
@@ -276,7 +283,10 @@ pub fn grant_dir_access(dir: &Path, sid_str: &str) -> Result<(), String> {
         .output()
         .map_err(|e| format!("icacls 执行失败: {e}"))?;
     if !out.status.success() {
-        return Err(format!("icacls 授权失败: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "icacls 授权失败: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(())
 }
@@ -299,7 +309,8 @@ mod tests {
         assert_ne!(na, profile_name_for(&b), "不同目录必须不同 SID");
         assert!(na.starts_with(PROFILE_PREFIX));
         assert!(
-            na.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+            na.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
             "profile 名只能字母数字-_（不能有点）: {na}"
         );
         assert!(na.len() <= 64, "profile 名过长: {}", na.len());

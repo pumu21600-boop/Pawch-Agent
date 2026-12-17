@@ -14,9 +14,9 @@
 //! 4. write_file 敏感清单扩展（.env / 密钥文件 / .agent 记忆层等）；
 //! 5. 工作区越界判定在 Windows 上大小写不敏感（盘符/目录名大小写差异不再误判）。
 
-use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[repr(u8)]
@@ -50,12 +50,22 @@ impl RiskLevel {
 /// 否则未登记工具会走 Dangerous 默认策略（见 `evaluate_risk` 末尾分支）。
 /// 的 MCP 工具接入时同样在此登记。
 const KNOWN_TOOLS: &[&str] = &[
-    "read_file", "read_page", "read_skill", "search", "code_index", "web_fetch", "web_search", "write_file",
-    "edit_file", "shell", "git",
+    "read_file",
+    "read_page",
+    "read_skill",
+    "search",
+    "code_index",
+    "web_fetch",
+    "web_search",
+    "write_file",
+    "edit_file",
+    "shell",
+    "git",
     // 浏览器内核：统一 browser 工具（method 判别；逐方法分级见 evaluate_risk）
     "browser",
     // 子代理派发/停止（核心循环拦截，实现见 server/subagent.rs）
-    "subagent_spawn", "subagent_stop",
+    "subagent_spawn",
+    "subagent_stop",
     // 2026-10-03 agent 自改设置（get/set；分级与红线见 risk_settings / red_line_hold）
     "settings",
     // 2026-12-08 读本应用自身状态（只读快照）
@@ -91,9 +101,30 @@ const KNOWN_TOOLS: &[&str] = &[
 /// 静态判不了（见下方 `test_shell_indirect_forms_are_documented_limits`）。
 /// 不可信输入别交给 agent；要硬隔离用 `appcontainer` 实验档 + 断网。
 const DANGEROUS_PROGRAMS: &[&str] = &[
-    "del", "erase", "rm", "rmdir", "rd", "format", "diskpart", "cipher",
-    "reg", "net", "shutdown", "taskkill", "remove-item", "ri", "del-item", "rm-item",
-    "takeown", "icacls", "bcdedit", "schtasks", "sc", "wmic", "mklink", "attrib",
+    "del",
+    "erase",
+    "rm",
+    "rmdir",
+    "rd",
+    "format",
+    "diskpart",
+    "cipher",
+    "reg",
+    "net",
+    "shutdown",
+    "taskkill",
+    "remove-item",
+    "ri",
+    "del-item",
+    "rm-item",
+    "takeown",
+    "icacls",
+    "bcdedit",
+    "schtasks",
+    "sc",
+    "wmic",
+    "mklink",
+    "attrib",
 ];
 
 /// 只读/诊断类程序（无论参数如何都判 Safe）。
@@ -101,9 +132,8 @@ const DANGEROUS_PROGRAMS: &[&str] = &[
 /// 刻意不含解释器（python/pytest/npx 等）：`python -c "任删全盘"` 首 token 也是
 /// python——解释器见 INTERPRETER_PROGRAMS 单独判，不进这张表（2026-10-04 审计）。
 const SAFE_PROGRAMS: &[&str] = &[
-    "dir", "ls", "type", "cat", "echo", "pwd", "where", "which", "head", "tail",
-    "findstr", "grep", "wc", "sort", "tree", "hostname", "whoami", "date", "time",
-    "ver",
+    "dir", "ls", "type", "cat", "echo", "pwd", "where", "which", "head", "tail", "findstr", "grep",
+    "wc", "sort", "tree", "hostname", "whoami", "date", "time", "ver",
 ];
 
 /// 解释器类程序：能执行任意代码（`-c`/脚本参数/自动发现 conftest/拉包执行），
@@ -118,16 +148,30 @@ const INTERPRETER_PROGRAMS: &[&str] = &["python", "python3", "pytest", "npx"];
 /// 首 token 精确匹配只看程序名，危险动词藏在参数里就漏判。对这批载体扫剩余
 /// token（剥包裹引号后与高危表精确比对）。`echo "del x"` 不受影响：echo 不是载体。
 const COMPOUND_WRAPPERS: &[&str] = &[
-    "if", "for", "forfiles", "cmd", "cmd.exe", "call", "start",
-    "powershell", "powershell.exe", "pwsh", "pwsh.exe", "bash", "sh", "wsl",
+    "if",
+    "for",
+    "forfiles",
+    "cmd",
+    "cmd.exe",
+    "call",
+    "start",
+    "powershell",
+    "powershell.exe",
+    "pwsh",
+    "pwsh.exe",
+    "bash",
+    "sh",
+    "wsl",
 ];
 
 /// 剥掉 token 两端包裹引号后与高危程序表精确比对（大小写不敏感）。
 fn dangerous_token_in(tokens: &[&str]) -> Option<&'static str> {
-    DANGEROUS_PROGRAMS
-        .iter()
-        .copied()
-        .find(|d| tokens.iter().any(|t| t.trim_matches(|c| c == '"' || c == '\'').eq_ignore_ascii_case(d)))
+    DANGEROUS_PROGRAMS.iter().copied().find(|d| {
+        tokens.iter().any(|t| {
+            t.trim_matches(|c| c == '"' || c == '\'')
+                .eq_ignore_ascii_case(d)
+        })
+    })
 }
 
 /// 需要看子命令才能判安全的程序（程序 + 第二个 token 精确匹配）。
@@ -201,9 +245,18 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
                 RiskLevel::Dangerous,
                 format!("WASM 插件工具（可写文件/执行命令）: {rest}"),
             ),
-            Some(2) => (RiskLevel::Dangerous, format!("WASM 插件工具（加载失败/未知）: {rest}")),
-            Some(_) => (RiskLevel::Normal, format!("WASM 插件工具（本地可信目录）: {rest}")),
-            None => (RiskLevel::Dangerous, format!("未知 WASM 插件工具: {tool_name}")),
+            Some(2) => (
+                RiskLevel::Dangerous,
+                format!("WASM 插件工具（加载失败/未知）: {rest}"),
+            ),
+            Some(_) => (
+                RiskLevel::Normal,
+                format!("WASM 插件工具（本地可信目录）: {rest}"),
+            ),
+            None => (
+                RiskLevel::Dangerous,
+                format!("未知 WASM 插件工具: {tool_name}"),
+            ),
         };
     }
     if let Some(rest) = tool_name.strip_prefix(crate::mcp::PREFIX) {
@@ -231,7 +284,10 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
         "browser" => {
             let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("");
             if crate::browser::method_is_read_only(method) {
-                (RiskLevel::Safe, "浏览器只读操作（导航/快照/列表/等待）".into())
+                (
+                    RiskLevel::Safe,
+                    "浏览器只读操作（导航/快照/列表/等待）".into(),
+                )
             } else {
                 (
                     RiskLevel::Normal,
@@ -245,11 +301,17 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
         "computer" => {
             let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("");
             if crate::computer::method_is_read_only(method) {
-                (RiskLevel::Safe, "电脑只读操作（截图/光标/屏幕/窗口清单）".into())
+                (
+                    RiskLevel::Safe,
+                    "电脑只读操作（截图/光标/屏幕/窗口清单）".into(),
+                )
             } else if method == "launch" {
                 // 启动应用 = 拉起一个独立进程（不进沙箱、不随命令结束清理），
                 // 风险同 shell 的常规命令：按常规改动走闸（auto 档放行，只读/沙箱档逐次问）
-                (RiskLevel::Normal, "启动应用（独立进程，不随命令结束清理）".into())
+                (
+                    RiskLevel::Normal,
+                    "启动应用（独立进程，不随命令结束清理）".into(),
+                )
             } else {
                 (
                     RiskLevel::Normal,
@@ -265,7 +327,10 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
         "android" => {
             let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("");
             if crate::android::method_is_read_only(method) {
-                (RiskLevel::Safe, "安卓只读操作（状态/截图/控件树/logcat）".into())
+                (
+                    RiskLevel::Safe,
+                    "安卓只读操作（状态/截图/控件树/logcat）".into(),
+                )
             } else {
                 (
                     RiskLevel::Normal,
@@ -296,7 +361,10 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
         "auto" => {
             let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("");
             if method == "undo_checkpoint" {
-                (RiskLevel::Dangerous, "撤销检查点：回滚工作区文件（不可逆）".into())
+                (
+                    RiskLevel::Dangerous,
+                    "撤销检查点：回滚工作区文件（不可逆）".into(),
+                )
             } else if method == "fire_event" {
                 // 准入与工具层 event_kind_allowed 同源复核（同一批常量，不各抄一份）：
                 // 破坏 denylist → Dangerous；静态白名单 → Safe；前端 UI_OPS 清单登记的
@@ -318,9 +386,10 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
                     (RiskLevel::Safe, format!("界面事件投递: {kind}"))
                 } else {
                     match crate::server::ui_events::ops_risk(kind).as_deref() {
-                        Some("safe") => {
-                            (RiskLevel::Safe, format!("界面事件投递（界面清单登记）: {kind}"))
-                        }
+                        Some("safe") => (
+                            RiskLevel::Safe,
+                            format!("界面事件投递（界面清单登记）: {kind}"),
+                        ),
                         Some("normal") => (
                             RiskLevel::Normal,
                             format!("界面事件投递（界面清单登记，有持久副作用）: {kind}"),
@@ -334,7 +403,10 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
                     }
                 }
             } else {
-                (RiskLevel::Safe, "应用界面操作（面板/边栏/主题/标签页/CSS 等无持久破坏面）".into())
+                (
+                    RiskLevel::Safe,
+                    "应用界面操作（面板/边栏/主题/标签页/CSS 等无持久破坏面）".into(),
+                )
             }
         }
 
@@ -344,7 +416,10 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
             "list" => (RiskLevel::Safe, "列出技能（只读）".into()),
             "save" => (RiskLevel::Normal, "保存技能（写全局技能根）".into()),
             "delete" => (RiskLevel::Dangerous, "删除技能（不可逆）".into()),
-            _ => (RiskLevel::Dangerous, "skill 工具缺少合法 action（list/save/delete）".into()),
+            _ => (
+                RiskLevel::Dangerous,
+                "skill 工具缺少合法 action（list/save/delete）".into(),
+            ),
         },
 
         // 2026-10-03 会话管理：list 只读；删除不可逆 → 高危；其余界面级动作常规
@@ -362,8 +437,14 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
         // remove：删文件不可逆 → Dangerous 必问（与界面删除按钮走同一道 ConfirmModal 纪律）。
         "plugin" => match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
             "install" => (RiskLevel::Normal, "安装插件（落位即加载）".into()),
-            "remove" => (RiskLevel::Dangerous, "删除插件（连目录带文件，不可恢复）".into()),
-            _ => (RiskLevel::Dangerous, "plugin 工具缺少合法 action（install/remove）".into()),
+            "remove" => (
+                RiskLevel::Dangerous,
+                "删除插件（连目录带文件，不可恢复）".into(),
+            ),
+            _ => (
+                RiskLevel::Dangerous,
+                "plugin 工具缺少合法 action（install/remove）".into(),
+            ),
         },
 
         // 2026-10-08 记忆库检索：search/recent/similar/read 全是只读（索引同步与
@@ -376,8 +457,14 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
             "search" | "recent" | "similar" | "read" => {
                 (RiskLevel::Safe, "检索历史记忆（只读）".into())
             }
-            "write" => (RiskLevel::Normal, "写入自动记忆 profile.md（行级增删改，常规写）".into()),
-            _ => (RiskLevel::Dangerous, "memory 工具缺少合法 action（search/recent/similar/read/write）".into()),
+            "write" => (
+                RiskLevel::Normal,
+                "写入自动记忆 profile.md（行级增删改，常规写）".into(),
+            ),
+            _ => (
+                RiskLevel::Dangerous,
+                "memory 工具缺少合法 action（search/recent/similar/read/write）".into(),
+            ),
         },
 
         // 2026-11-03 任务清单 / 阻塞式提问：两者都无文件/命令副作用。todo 只改会话内
@@ -391,20 +478,29 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
 
         // Git 操作：区分只读、常规提交与破坏性命令
         "git" => {
-            let cmd_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let cmd_args = args
+                .get("args")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             risk_git(cmd_args, workspace_root)
         }
 
         // Shell 命令行：拆分后逐条判定，取最高风险
         "shell" => {
-            let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let command = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             risk_shell(command, workspace_root)
         }
 
         // 已登记但暂无专门规则的工具：按常规改动保守处理
-        other if KNOWN_TOOLS.contains(&other) => {
-            (RiskLevel::Normal, format!("已登记工具无专门规则，按常规处理: {other}"))
-        }
+        other if KNOWN_TOOLS.contains(&other) => (
+            RiskLevel::Normal,
+            format!("已登记工具无专门规则，按常规处理: {other}"),
+        ),
 
         // 未登记工具：一律高危，防止新型/伪造工具名静默执行
         unknown => (RiskLevel::Dangerous, format!("未登记工具调用: {unknown}")),
@@ -424,12 +520,18 @@ fn risk_write_file(args: &Value, workspace_root: &Path) -> (RiskLevel, String) {
     if SENSITIVE_PATTERNS.iter().any(|p| lower.contains(p))
         || SENSITIVE_SUFFIXES.iter().any(|s| lower.ends_with(s))
     {
-        return (RiskLevel::Dangerous, format!("试图修改敏感或系统关键文件: {path_str}"));
+        return (
+            RiskLevel::Dangerous,
+            format!("试图修改敏感或系统关键文件: {path_str}"),
+        );
     }
 
     // 2) 跨级路径遍历
     if path_str.starts_with("..") || lower.contains("/../") || path_str.contains("\\..\\") {
-        return (RiskLevel::Dangerous, format!("检测到跨级路径遍历: {path_str}"));
+        return (
+            RiskLevel::Dangerous,
+            format!("检测到跨级路径遍历: {path_str}"),
+        );
     }
 
     // 3) 绝对路径越界（Windows 大小写不敏感比较，避免盘符/目录名大小写差异误判）
@@ -437,13 +539,20 @@ fn risk_write_file(args: &Value, workspace_root: &Path) -> (RiskLevel, String) {
     // 词面先判：目标文件/父目录还不存在时 canonicalize 必失败，越界判定会被整段跳过——
     // `C:/外部/尚不存在.txt` 这类绝对路径就不能按常规改动静默放行
     if target_path.is_absolute() && !is_within_root(workspace_root, &target_path) {
-        return (RiskLevel::Dangerous, format!("试图修改工作区外部文件: {path_str}"));
+        return (
+            RiskLevel::Dangerous,
+            format!("试图修改工作区外部文件: {path_str}"),
+        );
     }
     if let Ok(canon_target) = target_path.canonicalize()
         && let Ok(canon_root) = workspace_root.canonicalize()
-            && !is_within_root(&canon_root, &canon_target) {
-                return (RiskLevel::Dangerous, format!("试图修改工作区外部文件: {path_str}"));
-            }
+        && !is_within_root(&canon_root, &canon_target)
+    {
+        return (
+            RiskLevel::Dangerous,
+            format!("试图修改工作区外部文件: {path_str}"),
+        );
+    }
 
     (RiskLevel::Normal, format!("项目工作区文件改写: {path_str}"))
 }
@@ -453,21 +562,40 @@ fn risk_write_file(args: &Value, workspace_root: &Path) -> (RiskLevel, String) {
 /// 是否弹卡由审批档位决定（2026-10-03 并三档轮起 red_line_hold 不再强制任何档位）。
 fn risk_settings(args: &Value) -> (RiskLevel, String) {
     match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
-        "get" => (RiskLevel::Safe, "读取应用设置（只读快照，key 只给尾号）".into()),
+        "get" => (
+            RiskLevel::Safe,
+            "读取应用设置（只读快照，key 只给尾号）".into(),
+        ),
         // 2026-10-04 真机补：阶段3 给 settings 加了 action=schema（只读合法路径清单），
         // 工具层放行但判级器漏了同名分支——纯只读查询掉进兜底判 Dangerous 弹卡。
-        "schema" => (RiskLevel::Safe, "读取可改设置路径清单（只读 manifest）".into()),
+        "schema" => (
+            RiskLevel::Safe,
+            "读取可改设置路径清单（只读 manifest）".into(),
+        ),
         // 2026-10-04 放开权限轮：config.toml 键改写走 set_config（toml_edit 保注释）。
         // 唯一红线是审批档位的持久形态 default_approval——其余键（花费上限/钩子/步数）
         // 已全部放开，Normal 按档位走。
         "set_config" => {
-            let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+            let key = args
+                .get("key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
             if key.is_empty() {
-                (RiskLevel::Dangerous, "set_config 缺少 key（形如 agent.max_steps）".into())
+                (
+                    RiskLevel::Dangerous,
+                    "set_config 缺少 key（形如 agent.max_steps）".into(),
+                )
             } else if key.contains("approval") {
-                (RiskLevel::Dangerous, format!("试图改 config.toml 的 {key}（审批档位相关，红线）"))
+                (
+                    RiskLevel::Dangerous,
+                    format!("试图改 config.toml 的 {key}（审批档位相关，红线）"),
+                )
             } else {
-                (RiskLevel::Normal, format!("改 config.toml 的 {key}（重启后生效）"))
+                (
+                    RiskLevel::Normal,
+                    format!("改 config.toml 的 {key}（重启后生效）"),
+                )
             }
         }
         "set" => {
@@ -498,7 +626,10 @@ fn risk_settings(args: &Value) -> (RiskLevel, String) {
             if !hit.is_empty() {
                 (
                     RiskLevel::Dangerous,
-                    format!("试图修改红线配置（渠道指向: {}，等于给 agent 换大脑）", hit.join("/")),
+                    format!(
+                        "试图修改红线配置（渠道指向: {}，等于给 agent 换大脑）",
+                        hit.join("/")
+                    ),
                 )
             } else if !off_table.is_empty() {
                 (
@@ -511,27 +642,45 @@ fn risk_settings(args: &Value) -> (RiskLevel, String) {
             } else if keys.is_empty() {
                 (RiskLevel::Dangerous, "settings set 缺少 patch".into())
             } else {
-                (RiskLevel::Normal, format!("修改应用常规设置: {}", keys.join("/")))
+                (
+                    RiskLevel::Normal,
+                    format!("修改应用常规设置: {}", keys.join("/")),
+                )
             }
         }
         // 渠道配置增删：新建=常规（起点复制当前，行为不变）；删除=高危（可能带 key）
         "config" => match args.get("op").and_then(|v| v.as_str()).unwrap_or("") {
-            "delete" => (RiskLevel::Dangerous, "删除渠道配置（含密钥，不可逆）".into()),
+            "delete" => (
+                RiskLevel::Dangerous,
+                "删除渠道配置（含密钥，不可逆）".into(),
+            ),
             "new" => (RiskLevel::Normal, "新建渠道配置（复制当前并激活）".into()),
-            _ => (RiskLevel::Dangerous, "config 缺少合法 op（new/delete）".into()),
+            _ => (
+                RiskLevel::Dangerous,
+                "config 缺少合法 op（new/delete）".into(),
+            ),
         },
         // MCP 重连：只重连+重新发现工具，不动配置
         "mcp" => (RiskLevel::Normal, "重连 MCP server（重新发现工具）".into()),
         // 立即跑定时任务：无头会话真跑真花钱
-        "schedule_run" => (RiskLevel::Dangerous, "立即执行定时任务（无头会话真实运行）".into()),
+        "schedule_run" => (
+            RiskLevel::Dangerous,
+            "立即执行定时任务（无头会话真实运行）".into(),
+        ),
         // 重建记忆索引：本地重建+向量计算，常规运维
         "memory" => (RiskLevel::Normal, "重建记忆库索引".into()),
         // 切换工作区：Dangerous，按档位弹卡（full-access 放行——档位即用户意愿）
-        "workspace" => (RiskLevel::Dangerous, "切换工作区（改自己的文件边界）".into()),
+        "workspace" => (
+            RiskLevel::Dangerous,
+            "切换工作区（改自己的文件边界）".into(),
+        ),
         // 工作区别名：只改侧栏显示名，不碰目录与文件边界，可逆 → Normal 按档位走。
         // 与 action=workspace 分开判——「改名」在用户语义里就是显示层的事（真机实测：
         // 用户说「把工作区名改成测试」要的是侧栏那一行字，不是把目录挪走）。
-        "alias" => (RiskLevel::Normal, "设置工作区别名（侧栏显示名，不动目录）".into()),
+        "alias" => (
+            RiskLevel::Normal,
+            "设置工作区别名（侧栏显示名，不动目录）".into(),
+        ),
         _ => (RiskLevel::Dangerous, "settings 工具缺少合法 action".into()),
     }
 }
@@ -617,7 +766,10 @@ fn git_subcommand(cmd_args: &str) -> Option<GitSub> {
         if t == "--exec-path" || t.starts_with("--exec-path=") {
             danger.get_or_insert("Git --exec-path 可替换 git 执行文件");
         }
-        if matches!(t.as_str(), "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path") {
+        if matches!(
+            t.as_str(),
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path"
+        ) {
             i += 2; // 选项 + 值
             continue;
         }
@@ -630,8 +782,15 @@ fn git_subcommand(cmd_args: &str) -> Option<GitSub> {
         if inline
             || matches!(
                 t.as_str(),
-                "--no-pager" | "-p" | "--paginate" | "--bare" | "--literal-pathspecs"
-                    | "--no-optional-locks" | "--no-replace-objects" | "--version" | "--help"
+                "--no-pager"
+                    | "-p"
+                    | "--paginate"
+                    | "--bare"
+                    | "--literal-pathspecs"
+                    | "--no-optional-locks"
+                    | "--no-replace-objects"
+                    | "--version"
+                    | "--help"
             )
         {
             i += 1;
@@ -651,13 +810,23 @@ fn git_flag(rest: &[String], names: &[&str]) -> bool {
 
 /// 不带 `-` 的参数（子命令的第二级动作、参数值）。
 fn git_words(rest: &[String]) -> Vec<String> {
-    rest.iter().filter(|t| !t.starts_with('-')).map(|t| t.to_lowercase()).collect()
+    rest.iter()
+        .filter(|t| !t.starts_with('-'))
+        .map(|t| t.to_lowercase())
+        .collect()
 }
 
 /// 任何位置出现这些 token 都按高危处理：强制/丢弃/删除语义明确。
 const GIT_FORCE_TOKENS: &[&str] = &[
-    "-f", "--force", "--hard", "-D", "--delete", "--discard-changes", "-B",
-    "--prune=now", "--expire=now",
+    "-f",
+    "--force",
+    "--hard",
+    "-D",
+    "--delete",
+    "--discard-changes",
+    "-B",
+    "--prune=now",
+    "--expire=now",
 ];
 
 /// git 子命令风险判定（工具参数与 shell 里的 git 命令共用同一套语义）。
@@ -695,8 +864,8 @@ fn risk_git(cmd_args: &str, ws: &Path) -> (RiskLevel, String) {
     match sub.as_str() {
         // —— 纯只读 ——
         "status" | "diff" | "log" | "show" | "describe" | "rev-parse" | "ls-files" | "ls-tree"
-        | "cat-file" | "blame" | "shortlog" | "grep" | "whatchanged" | "merge-base" | "name-rev"
-        | "count-objects" | "verify-pack" | "var" | "help" | "version" => {
+        | "cat-file" | "blame" | "shortlog" | "grep" | "whatchanged" | "merge-base"
+        | "name-rev" | "count-objects" | "verify-pack" | "var" | "help" | "version" => {
             read("Git 只读状态查询")
         }
 
@@ -754,7 +923,20 @@ fn risk_git(cmd_args: &str, ws: &Path) -> (RiskLevel, String) {
 
         // 建/删标签：只有「列表查询」形式算只读
         "tag" => {
-            if rest.is_empty() || git_flag(&rest, &["-l", "--list", "-n", "-v", "--verify", "--contains", "--points-at"]) {
+            if rest.is_empty()
+                || git_flag(
+                    &rest,
+                    &[
+                        "-l",
+                        "--list",
+                        "-n",
+                        "-v",
+                        "--verify",
+                        "--contains",
+                        "--points-at",
+                    ],
+                )
+            {
                 read("Git 只读状态查询")
             } else if git_flag(&rest, &["-d", "--delete"]) {
                 say(RiskLevel::Dangerous, "Git 破坏性/删除标签")
@@ -767,7 +949,23 @@ fn risk_git(cmd_args: &str, ws: &Path) -> (RiskLevel, String) {
             if git_flag(&rest, &["-d", "--delete"]) {
                 say(RiskLevel::Dangerous, "Git 破坏性/删除分支")
             } else if rest.is_empty()
-                || git_flag(&rest, &["-l", "--list", "-a", "-r", "-v", "-vv", "--show-current", "--contains", "--merged", "--no-merged", "--points-at", "--format"])
+                || git_flag(
+                    &rest,
+                    &[
+                        "-l",
+                        "--list",
+                        "-a",
+                        "-r",
+                        "-v",
+                        "-vv",
+                        "--show-current",
+                        "--contains",
+                        "--merged",
+                        "--no-merged",
+                        "--points-at",
+                        "--format",
+                    ],
+                )
             {
                 read("Git 只读状态查询")
             } else {
@@ -777,7 +975,17 @@ fn risk_git(cmd_args: &str, ws: &Path) -> (RiskLevel, String) {
 
         "config" => {
             let only_read = rest.is_empty()
-                || git_flag(&rest, &["--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin"]);
+                || git_flag(
+                    &rest,
+                    &[
+                        "--get",
+                        "--get-all",
+                        "--get-regexp",
+                        "--list",
+                        "-l",
+                        "--show-origin",
+                    ],
+                );
             if only_read {
                 read("Git 只读状态查询")
             } else if git_flag(&rest, &["--global", "--system"]) {
@@ -790,7 +998,10 @@ fn risk_git(cmd_args: &str, ws: &Path) -> (RiskLevel, String) {
         "checkout" => {
             // 还原路径 = 丢弃工作区改动；切分支 = 常规。路径判定结合工作区实际存在与否，
             // 避免把 feature/x 这类带斜杠的分支名误判成路径。
-            let paths = rest.iter().position(|t| t == "--").map(|i| rest[i + 1..].to_vec());
+            let paths = rest
+                .iter()
+                .position(|t| t == "--")
+                .map(|i| rest[i + 1..].to_vec());
             let discard = match paths {
                 Some(p) => !p.is_empty(),
                 None => words.iter().any(|w| w == "." || ws.join(w).exists()),
@@ -931,9 +1142,10 @@ fn risk_simple_command(cmd: &str, ws: &Path) -> (RiskLevel, String) {
     // 2.4) wsl 自身的破坏性动作：不带危险动词，但 --unregister 会删掉整个发行版
     // （含其文件系统）——2026-11-05 审计补的盲区。
     if prog == "wsl"
-        && rest
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case("--unregister") || t.eq_ignore_ascii_case("--unregister-distribution"))
+        && rest.iter().any(|t| {
+            t.eq_ignore_ascii_case("--unregister")
+                || t.eq_ignore_ascii_case("--unregister-distribution")
+        })
     {
         return (
             RiskLevel::Dangerous,
@@ -980,7 +1192,8 @@ fn risk_simple_command(cmd: &str, ws: &Path) -> (RiskLevel, String) {
     // 照跑脚本、`pytest -v` 整轮测试都执行），-V 才是版本，必须按原始大小写比对；
     // 带输出重定向也一律不放过（2026-11-30 审计 C03）。
     if INTERPRETER_PROGRAMS.contains(&prog.as_str()) {
-        if !writes && rest.len() == 1 && matches!(second_raw, "-V" | "--version" | "-h" | "--help") {
+        if !writes && rest.len() == 1 && matches!(second_raw, "-V" | "--version" | "-h" | "--help")
+        {
             return (RiskLevel::Safe, "解释器版本/帮助查询".into());
         }
         return (
@@ -1014,9 +1227,7 @@ fn risk_simple_command(cmd: &str, ws: &Path) -> (RiskLevel, String) {
     // 注释挂账。
     if !SAFE_PROGRAMS.contains(&prog.as_str()) {
         for tok in trimmed.split(['(', ')', '"', '\'', ' ', '\t', ',', '=']) {
-            let t = tok
-                .trim_matches(['&', '|', ';', '^'])
-                .to_lowercase();
+            let t = tok.trim_matches(['&', '|', ';', '^']).to_lowercase();
             // ^ 是 cmd 转义符：`d^el` 执行时就是 del
             let unescaped = t.replace('^', "");
             if DANGEROUS_PROGRAMS.contains(&t.as_str())
@@ -1024,7 +1235,10 @@ fn risk_simple_command(cmd: &str, ws: &Path) -> (RiskLevel, String) {
             {
                 return (
                     RiskLevel::Dangerous,
-                    format!("复合命令中出现高危程序 {}（包装/嵌套/转义形态也拦）", if t.is_empty() { unescaped } else { t }),
+                    format!(
+                        "复合命令中出现高危程序 {}（包装/嵌套/转义形态也拦）",
+                        if t.is_empty() { unescaped } else { t }
+                    ),
                 );
             }
         }
@@ -1090,7 +1304,11 @@ fn program_name(cmd: &str) -> String {
                 // 没有可执行扩展名：反斜杠路径取最后一段（该段若还带紧贴的 /参数
                 // 再取 / 前）；正斜杠路径取最后一段 basename。
                 let seg = tok.rsplit('\\').next().unwrap_or(tok);
-                let seg = if tok.contains('\\') { seg.split('/').next().unwrap_or(seg) } else { seg };
+                let seg = if tok.contains('\\') {
+                    seg.split('/').next().unwrap_or(seg)
+                } else {
+                    seg
+                };
                 seg.rsplit('/').next().unwrap_or(seg)
             }
         }
@@ -1179,7 +1397,12 @@ fn split_commands(cmd: &str) -> Vec<String> {
 
 /// target 是否位于 root 之内（Windows 上大小写不敏感，避免盘符/目录名差异误判）。
 fn is_within_root(root: &Path, target: &Path) -> bool {
-    let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase()
+    };
     let r = norm(root);
     let t = norm(target);
     if r.is_empty() {
@@ -1264,8 +1487,8 @@ pub fn should_ask_approval(mode: &str, risk: RiskLevel) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
     use serde_json::json;
+    use std::path::PathBuf;
 
     fn ws() -> PathBuf {
         PathBuf::from("C:/test/ws")
@@ -1273,84 +1496,254 @@ mod tests {
 
     #[test]
     fn test_safe_tools_always_safe() {
-        assert_eq!(evaluate_risk("read_file", &json!({"path": "src/main.rs"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("search", &json!({"query": "foo"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("web_fetch", &json!({"url": "https://example.com"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("read_file", &json!({"path": "src/main.rs"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("search", &json!({"query": "foo"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("web_fetch", &json!({"url": "https://example.com"}), &ws()).0,
+            RiskLevel::Safe
+        );
     }
 
     /// 启动应用（computer launch）：不是只读，按 Normal 走闸；截图仍 Safe。
     #[test]
     fn test_computer_launch_is_normal() {
         assert_eq!(
-            evaluate_risk("computer", &json!({"method": "launch", "path": "C:\\x\\a.exe"}), &ws()).0,
+            evaluate_risk(
+                "computer",
+                &json!({"method": "launch", "path": "C:\\x\\a.exe"}),
+                &ws()
+            )
+            .0,
             RiskLevel::Normal
         );
-        assert_eq!(evaluate_risk("computer", &json!({"method": "screenshot"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("computer", &json!({"method": "click", "x": 1, "y": 2}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("computer", &json!({"method": "screenshot"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk(
+                "computer",
+                &json!({"method": "click", "x": 1, "y": 2}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
     }
 
     #[test]
     fn test_git_readonly_vs_destructive() {
-        assert_eq!(evaluate_risk("git", &json!({"args": "status"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "diff"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "log --oneline -5"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "branch"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "remote -v"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "add ."}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("git", &json!({"args": "commit -m 'feat'"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("git", &json!({"args": "reset --hard HEAD~1"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": "push origin master -f"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "status"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "diff"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "log --oneline -5"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "branch"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "remote -v"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "add ."}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "commit -m 'feat'"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "reset --hard HEAD~1"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "push origin master -f"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
     }
 
     // —— v1 新增：git 破坏性补充场景 ——
     #[test]
     fn test_git_extra_destructive_cases() {
         // rebase 改写历史、stash 丢弃、checkout 丢弃工作区改动、删除分支
-        assert_eq!(evaluate_risk("git", &json!({"args": "rebase main"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": "stash drop"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": "checkout ."}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": "branch -d old"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "rebase main"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "stash drop"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "checkout ."}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "branch -d old"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // 常规操作不受影响
-        assert_eq!(evaluate_risk("git", &json!({"args": "checkout feature/x"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "checkout feature/x"}), &ws()).0,
+            RiskLevel::Normal
+        );
         // 列表查询是只读，不该要审批
-        assert_eq!(evaluate_risk("git", &json!({"args": "stash list"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "stash list"}), &ws()).0,
+            RiskLevel::Safe
+        );
     }
 
     // —— v2：只读白名单收窄，堵住「子命令名对就放行」的漏洞 ——
     #[test]
     fn test_git_v2_closes_readonly_loopholes() {
         // v1 会把这四个判成 Safe（子命令在只读表里）或漏判，全是写/删操作
-        assert_eq!(evaluate_risk("git", &json!({"args": "tag -d v1.0"}), &ws()).0, RiskLevel::Dangerous, "删标签");
-        assert_eq!(evaluate_risk("git", &json!({"args": "tag v1.0"}), &ws()).0, RiskLevel::Normal, "建标签");
-        assert_eq!(evaluate_risk("git", &json!({"args": "remote add origin https://x/y.git"}), &ws()).0, RiskLevel::Dangerous, "加远端");
-        assert_eq!(evaluate_risk("git", &json!({"args": "remote set-url origin https://evil/x.git"}), &ws()).0, RiskLevel::Dangerous, "改远端");
-        assert_eq!(evaluate_risk("git", &json!({"args": "restore ."}), &ws()).0, RiskLevel::Dangerous, "丢弃工作区改动");
-        assert_eq!(evaluate_risk("git", &json!({"args": "restore --staged ."}), &ws()).0, RiskLevel::Normal, "只动索引");
-        assert_eq!(evaluate_risk("git", &json!({"args": "rm src/main.rs"}), &ws()).0, RiskLevel::Dangerous, "删文件");
-        assert_eq!(evaluate_risk("git", &json!({"args": "rm --cached x.txt"}), &ws()).0, RiskLevel::Normal, "只出索引");
-        assert_eq!(evaluate_risk("git", &json!({"args": "config --global user.email a@b.c"}), &ws()).0, RiskLevel::Dangerous, "改全局配置");
-        assert_eq!(evaluate_risk("git", &json!({"args": "config --get user.email"}), &ws()).0, RiskLevel::Safe, "读配置");
-        assert_eq!(evaluate_risk("git", &json!({"args": "reflog expire --all"}), &ws()).0, RiskLevel::Dangerous, "清 reflog");
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "tag -d v1.0"}), &ws()).0,
+            RiskLevel::Dangerous,
+            "删标签"
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "tag v1.0"}), &ws()).0,
+            RiskLevel::Normal,
+            "建标签"
+        );
+        assert_eq!(
+            evaluate_risk(
+                "git",
+                &json!({"args": "remote add origin https://x/y.git"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous,
+            "加远端"
+        );
+        assert_eq!(
+            evaluate_risk(
+                "git",
+                &json!({"args": "remote set-url origin https://evil/x.git"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous,
+            "改远端"
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "restore ."}), &ws()).0,
+            RiskLevel::Dangerous,
+            "丢弃工作区改动"
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "restore --staged ."}), &ws()).0,
+            RiskLevel::Normal,
+            "只动索引"
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "rm src/main.rs"}), &ws()).0,
+            RiskLevel::Dangerous,
+            "删文件"
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "rm --cached x.txt"}), &ws()).0,
+            RiskLevel::Normal,
+            "只出索引"
+        );
+        assert_eq!(
+            evaluate_risk(
+                "git",
+                &json!({"args": "config --global user.email a@b.c"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous,
+            "改全局配置"
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "config --get user.email"}), &ws()).0,
+            RiskLevel::Safe,
+            "读配置"
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "reflog expire --all"}), &ws()).0,
+            RiskLevel::Dangerous,
+            "清 reflog"
+        );
         // 只读的仍要放行，别把白名单收得误伤
-        assert_eq!(evaluate_risk("git", &json!({"args": "status"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "log --oneline -5"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "tag"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "tag -l"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "branch --show-current"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "reflog"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "status"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "log --oneline -5"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "tag"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "tag -l"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "branch --show-current"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "reflog"}), &ws()).0,
+            RiskLevel::Safe
+        );
     }
 
     // —— v2：全局参数不能被当成子命令（`git -C repo push` 必须仍是高危）——
     #[test]
     fn test_git_global_flags_do_not_mask_subcommand() {
-        assert_eq!(evaluate_risk("git", &json!({"args": "-C . push origin main"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "-C . push origin main"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // 2026-12-01 审计：-c 是可执行配置注入面，子命令只读也按高危
-        assert_eq!(evaluate_risk("git", &json!({"args": "-c core.pager=cat log --oneline"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": "--no-pager status"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "--git-dir=.git push"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk(
+                "git",
+                &json!({"args": "-c core.pager=cat log --oneline"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "--no-pager status"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "--git-dir=.git push"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // shell 里跑的同样要剥
-        assert_eq!(evaluate_risk("shell", &json!({"command": "git -C . push"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "git -C . status"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "git -C . push"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "git -C . status"}), &ws()).0,
+            RiskLevel::Safe
+        );
     }
 
     // —— 2026-10-08 全局选项的值里带引号+空格时，split_whitespace 会把值拆开，
@@ -1358,21 +1751,86 @@ mod tests {
     #[test]
     fn test_git_quoted_global_value_cannot_mask_subcommand() {
         // 引号值是一个完整 token（git/cmd 都这么解析），子命令必须被认出来
-        assert_eq!(evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b" push origin main"#}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b" clean -fd"#}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": r#"-C "my repo" reset --hard HEAD"#}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": r#"--git-dir="a b" rebase -i"#}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk(
+                "git",
+                &json!({"args": r#"-c foo.bar="a b" push origin main"#}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "git",
+                &json!({"args": r#"-c foo.bar="a b" clean -fd"#}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "git",
+                &json!({"args": r#"-C "my repo" reset --hard HEAD"#}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "git",
+                &json!({"args": r#"--git-dir="a b" rebase -i"#}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
         // 2026-12-01 审计：-c 能写 alias/pager/fsmonitor 等可执行配置，
         // 只读子命令也挡不住——不再按 Safe 放行。
-        assert_eq!(evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b" status"#}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b" log --oneline"#}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b" status"#}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "git",
+                &json!({"args": r#"-c foo.bar="a b" log --oneline"#}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
         // shell 路径同源
-        assert_eq!(evaluate_risk("shell", &json!({"command": r#"git -c foo.bar="a b" push"#}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": r#"git -c foo.bar="a b" status"#}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": r#"git -c foo.bar="a b" push"#}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": r#"git -c foo.bar="a b" status"#}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
         // 引号不配对：解析不可靠 → 高危（不静默放行）
-        assert_eq!(evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b push"#}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": r#"-c foo.bar="a b push"#}), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // 提交信息带引号+空格：子命令仍是 commit（Normal），不能误判
-        assert_eq!(evaluate_risk("git", &json!({"args": r#"commit -m "fix: a b""#}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": r#"commit -m "fix: a b""#}), &ws()).0,
+            RiskLevel::Normal
+        );
     }
 
     // 2026-12-01 审计：-c / --exec-path 不是普通全局参数——能写可执行配置/换执行文件，
@@ -1397,31 +1855,63 @@ mod tests {
         }
         // shell 路径同源
         assert_eq!(
-            evaluate_risk("shell", &json!({"command": r#"git -c alias.pwn="!calc" pwn"#}), &ws()).0,
+            evaluate_risk(
+                "shell",
+                &json!({"command": r#"git -c alias.pwn="!calc" pwn"#}),
+                &ws()
+            )
+            .0,
             RiskLevel::Dangerous
         );
         // 子命令之后的 -c 是子命令自己的选项（git show -c / git commit -c），不能误伤
-        assert_eq!(evaluate_risk("git", &json!({"args": "show -c"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "commit -c HEAD -m x"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "show -c"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "commit -c HEAD -m x"}), &ws()).0,
+            RiskLevel::Normal
+        );
         // 不写文件的 archive、非 run 的 bisect 仍是只读
-        assert_eq!(evaluate_risk("git", &json!({"args": "archive HEAD"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("git", &json!({"args": "bisect log"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "archive HEAD"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "bisect log"}), &ws()).0,
+            RiskLevel::Safe
+        );
     }
 
     // —— v2：push 从 shell 与 git 工具走，语义必须一致（都需审批，不能一边硬禁一边放行）——
     #[test]
     fn test_git_push_uniform_risk() {
-        assert_eq!(evaluate_risk("git", &json!({"args": "push origin main"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": "push --force-with-lease"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "git push"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "git.exe push"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "push origin main"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "push --force-with-lease"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "git push"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "git.exe push"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
     }
 
     // 2026-11-02 审计：git 判级两处绕过——未知全局选项不能被当成子命令静默放行；
     // 带空格的引号路径必须仍能认出 git。
     #[test]
     fn test_git_unknown_global_option_and_quoted_path_stay_dangerous() {
-        for cmd in ["git --glob-pathspecs push", "git --icase-pathspecs clean -fd"] {
+        for cmd in [
+            "git --glob-pathspecs push",
+            "git --icase-pathspecs clean -fd",
+        ] {
             assert_eq!(
                 evaluate_risk("shell", &json!({ "command": cmd }), &ws()).0,
                 RiskLevel::Dangerous,
@@ -1445,19 +1935,46 @@ mod tests {
     // `checkout --`（-- 是最后一个 token）不能 panic：路径列表为空 → 按切分支判
     #[test]
     fn test_git_checkout_bare_double_dash_no_panic() {
-        assert_eq!(evaluate_risk("git", &json!({"args": "checkout --"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("git", &json!({"args": "checkout -- ."}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("git", &json!({"args": "checkout main"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "checkout --"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "checkout -- ."}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("git", &json!({"args": "checkout main"}), &ws()).0,
+            RiskLevel::Normal
+        );
     }
 
     #[test]
     fn test_shell_safe_vs_dangerous() {
-        assert_eq!(evaluate_risk("shell", &json!({"command": "cargo test"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "dir"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "npm run test"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "cargo build"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "del /f main.rs"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "rmdir /s /q src"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "cargo test"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "dir"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "npm run test"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "cargo build"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "del /f main.rs"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "rmdir /s /q src"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
     }
 
     // 2026-12-01 审计 B1 收尾：带路径前缀 + 紧贴 /参数 的写法不能再把程序名截成参数。
@@ -1483,46 +2000,154 @@ mod tests {
     // —— v1 修复 1：串联命令不得绕过（v0 下 `cargo test && del /f x` 被判 Safe）——
     #[test]
     fn test_shell_chained_command_not_bypassed() {
-        let r = evaluate_risk("shell", &json!({"command": "cargo test && del /f main.rs"}), &ws());
-        assert_eq!(r.0, RiskLevel::Dangerous, "串联删除不得因首条安全命令被放行: {}", r.1);
+        let r = evaluate_risk(
+            "shell",
+            &json!({"command": "cargo test && del /f main.rs"}),
+            &ws(),
+        );
+        assert_eq!(
+            r.0,
+            RiskLevel::Dangerous,
+            "串联删除不得因首条安全命令被放行: {}",
+            r.1
+        );
         // 管道与分号同理
-        assert_eq!(evaluate_risk("shell", &json!({"command": "dir | del /f x"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "echo hi; rm -rf src"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "dir | del /f x"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "echo hi; rm -rf src"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // 全安全串联仍为 Safe
-        assert_eq!(evaluate_risk("shell", &json!({"command": "cargo test && cargo fmt"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": "cargo test && cargo fmt"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Safe
+        );
         // 含 Normal 的串联取较高档
-        assert_eq!(evaluate_risk("shell", &json!({"command": "dir && cargo build"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "dir && cargo build"}), &ws()).0,
+            RiskLevel::Normal
+        );
     }
 
     // —— v1 修复 2：正文/参数里的高危字样不得误伤 ——
     #[test]
     fn test_shell_quoted_text_not_false_positive() {
         let r = evaluate_risk("shell", &json!({"command": "echo \"del x\""}), &ws());
-        assert_eq!(r.0, RiskLevel::Safe, "echo 一段含 del 的文本不应判高危: {}", r.1);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "echo taskkill not really"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            r.0,
+            RiskLevel::Safe,
+            "echo 一段含 del 的文本不应判高危: {}",
+            r.1
+        );
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": "echo taskkill not really"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Safe
+        );
         // 真删除仍然高危
-        assert_eq!(evaluate_risk("shell", &json!({"command": "del x"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "del x"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
     }
 
     // —— 2026-10-25 收口：复合/包裹命令不得藏住高危动词（2026-10-04 审计遗留口子）——
     #[test]
     fn test_shell_compound_wrapper_not_bypassed() {
         // cmd 批处理复合结构：if / for 里内嵌删除
-        assert_eq!(evaluate_risk("shell", &json!({"command": "if exist x del x"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "if not exist lock rd /s /q build"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "for %f in (*.log) do del \"%f\""}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "if exist x del x"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": "if not exist lock rd /s /q build"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": "for %f in (*.log) do del \"%f\""}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
         // 解释器/入口包裹
-        assert_eq!(evaluate_risk("shell", &json!({"command": "cmd /c del x"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "powershell -c \"del x\""}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "powershell Remove-Item -Recurse x"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "wsl rm -rf /tmp/x"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "cmd /c del x"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": "powershell -c \"del x\""}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": "powershell Remove-Item -Recurse x"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "wsl rm -rf /tmp/x"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // 无害复合/包裹不受影响（if/for 不在安全程序表，默认 Normal 不弹卡即达标）
-        assert_eq!(evaluate_risk("shell", &json!({"command": "if exist x echo hi"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "for /f %a in (x) do echo %a"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "cmd /c cargo test"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "start http://example.com"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "if exist x echo hi"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": "for /f %a in (x) do echo %a"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "cmd /c cargo test"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": "start http://example.com"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
         // echo 引文豁免依然成立（echo 不是载体）
-        assert_eq!(evaluate_risk("shell", &json!({"command": "echo \"del x\""}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "echo \"del x\""}), &ws()).0,
+            RiskLevel::Safe
+        );
     }
 
     // —— 2026-11-05 审计 D5：wsl 自身破坏性动作 + 间接调用边界写明 ——
@@ -1536,18 +2161,43 @@ mod tests {
             "wslconfig /unregister Ubuntu",
         ] {
             let r = evaluate_risk("shell", &json!({ "command": cmd }), &ws());
-            assert_eq!(r.0, RiskLevel::Dangerous, "wsl 注销发行版应判高危: {cmd}: {}", r.1);
+            assert_eq!(
+                r.0,
+                RiskLevel::Dangerous,
+                "wsl 注销发行版应判高危: {cmd}: {}",
+                r.1
+            );
         }
         // 无害 wsl 用法不误伤
-        assert_eq!(evaluate_risk("shell", &json!({"command": "wsl --status"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "wsl ls"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "wsl --status"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "wsl ls"}), &ws()).0,
+            RiskLevel::Normal
+        );
 
         // 已知边界（不是 bug，定位见 DANGEROUS_PROGRAMS 上方注释与 README）：
         // 脚本文件内容、环境变量值静态不可见——执行脚本本身按 Normal 放行，
         // 真做了什么由脚本决定。这些断言钉住当前口径，避免以后误以为黑名单已覆盖脚本。
-        assert_eq!(evaluate_risk("shell", &json!({"command": "build.bat"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "powershell -File clean.ps1"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "%MYDEL% /f x"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "build.bat"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": "powershell -File clean.ps1"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "%MYDEL% /f x"}), &ws()).0,
+            RiskLevel::Normal
+        );
         // 载体名是环境变量、但载荷仍可见的形态照拦（%COMSPEC% 就是 cmd）
         assert_eq!(
             evaluate_risk("shell", &json!({"command": "%COMSPEC% /c del x"}), &ws()).0,
@@ -1558,25 +2208,54 @@ mod tests {
     // —— v1 修复 3：程序名精确匹配，`dirname` 不因 `dir` 前缀被误判安全 ——
     #[test]
     fn test_shell_program_prefix_not_confused() {
-        assert_eq!(evaluate_risk("shell", &json!({"command": "dir"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "dirname src/main.rs"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "dir"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "dirname src/main.rs"}), &ws()).0,
+            RiskLevel::Normal
+        );
         // 带路径与扩展名的删除命令同样识别
-        assert_eq!(evaluate_risk("shell", &json!({"command": "C:\\Tools\\Del.EXE /f x"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk(
+                "shell",
+                &json!({"command": "C:\\Tools\\Del.EXE /f x"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
     }
 
     // —— v1 修复 4：shell 里跑 git push 复用 git 语义 ——
     #[test]
     fn test_shell_git_push_is_dangerous() {
-        assert_eq!(evaluate_risk("shell", &json!({"command": "git push origin main"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "git status"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "git commit -m x"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "git push origin main"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "git status"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "git commit -m x"}), &ws()).0,
+            RiskLevel::Normal
+        );
     }
 
     // —— v1 修复 5：重定向写文件降级为常规改动 ——
     #[test]
     fn test_shell_redirect_is_normal() {
-        assert_eq!(evaluate_risk("shell", &json!({"command": "echo hi > out.txt"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "dir > list.txt"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "echo hi > out.txt"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "dir > list.txt"}), &ws()).0,
+            RiskLevel::Normal
+        );
     }
 
     // —— 2026-10-04 审计修复：cmd 语法对首 token 判级的成片绕过 ——
@@ -1584,10 +2263,24 @@ mod tests {
     fn test_shell_cmd_syntax_hardening() {
         // 单 `&` 是 cmd 合法分隔符：dir 判 Safe 但后面的 del 必须被看到
         let r = evaluate_risk("shell", &json!({"command": "dir & del /f main.rs"}), &ws());
-        assert_eq!(r.0, RiskLevel::Dangerous, "单 & 串联的删除不得按首程序判 Safe: {}", r.1);
+        assert_eq!(
+            r.0,
+            RiskLevel::Dangerous,
+            "单 & 串联的删除不得按首程序判 Safe: {}",
+            r.1
+        );
         // cmd 不认单引号：原先 `'` 被当引号保护了 `& del &` 不拆分，整条判 echo Safe
-        let r = evaluate_risk("shell", &json!({"command": "echo ' & del /f main.rs & echo '"}), &ws());
-        assert_eq!(r.0, RiskLevel::Dangerous, "单引号内的 & 分隔符必须拆开判: {}", r.1);
+        let r = evaluate_risk(
+            "shell",
+            &json!({"command": "echo ' & del /f main.rs & echo '"}),
+            &ws(),
+        );
+        assert_eq!(
+            r.0,
+            RiskLevel::Dangerous,
+            "单引号内的 & 分隔符必须拆开判: {}",
+            r.1
+        );
         // 包装/嵌套形态：程序名不是 del 但命令串里出现高危程序 token
         for cmd in [
             "if exist x (del x)",
@@ -1600,17 +2293,36 @@ mod tests {
             "set d=del && %d% /f x",
         ] {
             let r = evaluate_risk("shell", &json!({ "command": cmd }), &ws());
-            assert_eq!(r.0, RiskLevel::Dangerous, "包装/嵌套删除应判高危: {cmd}: {}", r.1);
+            assert_eq!(
+                r.0,
+                RiskLevel::Dangerous,
+                "包装/嵌套删除应判高危: {cmd}: {}",
+                r.1
+            );
         }
         // base64 载荷判级不可见，盲判高危
         assert_eq!(
-            evaluate_risk("shell", &json!({"command": "powershell -EncodedCommand ZGVsIHg="}), &ws()).0,
+            evaluate_risk(
+                "shell",
+                &json!({"command": "powershell -EncodedCommand ZGVsIHg="}),
+                &ws()
+            )
+            .0,
             RiskLevel::Dangerous
         );
         // 误伤护栏：安全程序（echo/findstr/dir）打印、搜索、列举"del"字样不拦
-        assert_eq!(evaluate_risk("shell", &json!({"command": "findstr del notes.txt"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "dir del*"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "echo it's ok"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "findstr del notes.txt"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "dir del*"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "echo it's ok"}), &ws()).0,
+            RiskLevel::Safe
+        );
     }
 
     /// 2026-10-08 修：注释里挂账的两处残余盲区实测可利用，收口。
@@ -1628,15 +2340,29 @@ mod tests {
             "cmd /c \"setlocal enabledelayedexpansion & set p=del& !p! /f x\"",
         ] {
             let r = evaluate_risk("shell", &json!({ "command": cmd }), &ws());
-            assert_eq!(r.0, RiskLevel::Dangerous, "转义/延迟展开删除应判高危: {cmd}: {}", r.1);
+            assert_eq!(
+                r.0,
+                RiskLevel::Dangerous,
+                "转义/延迟展开删除应判高危: {cmd}: {}",
+                r.1
+            );
         }
         // 误伤护栏：没开延迟展开时 ! 是普通字符；安全程序打印 ^ / ! 不拦。
         // 注：`echo hello^|world` 的 | 被 split_commands 当管道拆成两条
         // （echo Safe + world Normal），结论 Normal——判级从紧但不误升危。
-        assert_eq!(evaluate_risk("shell", &json!({"command": "echo hello^|world"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "echo !important! done"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "echo hello^|world"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "echo !important! done"}), &ws()).0,
+            RiskLevel::Safe
+        );
         // 开了延迟展开但没有 !标识符! 形态（纯 /V:ON 无害用法）不拦
-        assert_eq!(evaluate_risk("shell", &json!({"command": "cmd /V:ON /C echo hi"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "cmd /V:ON /C echo hi"}), &ws()).0,
+            RiskLevel::Normal
+        );
     }
 
     // —— 2026-10-04 审计修复：解释器不再无条件 Safe ——
@@ -1644,17 +2370,40 @@ mod tests {
     fn test_shell_interpreters_not_blanket_safe() {
         // `python -c "<任意代码>"` 原先三档全静默，现按高危弹卡
         assert_eq!(
-            evaluate_risk("shell", &json!({"command": "python -c \"import shutil; shutil.rmtree(r'C:\\Users\\me')\""}), &ws()).0,
+            evaluate_risk(
+                "shell",
+                &json!({"command": "python -c \"import shutil; shutil.rmtree(r'C:\\Users\\me')\""}),
+                &ws()
+            )
+            .0,
             RiskLevel::Dangerous
         );
-        assert_eq!(evaluate_risk("shell", &json!({"command": "pytest"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "npx some-pkg"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "pytest"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "npx some-pkg"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // 版本/帮助查询仍然 Safe
-        assert_eq!(evaluate_risk("shell", &json!({"command": "python -V"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "npx --version"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "python -V"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "npx --version"}), &ws()).0,
+            RiskLevel::Safe
+        );
         // node 不在解释器名单（本机日常工具链），除版本 Safe 外维持 Normal 原口径
-        assert_eq!(evaluate_risk("shell", &json!({"command": "node -v"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "node script.js"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "node -v"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "node script.js"}), &ws()).0,
+            RiskLevel::Normal
+        );
     }
 
     #[test]
@@ -1673,8 +2422,14 @@ mod tests {
                 "{cmd} 应判高危"
             );
         }
-        assert_eq!(evaluate_risk("shell", &json!({"command": "python -V"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "pytest --version"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "python -V"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "pytest --version"}), &ws()).0,
+            RiskLevel::Safe
+        );
 
         // C04：git 只读子命令带重定向不再直接 Safe——普通文件升 Normal，敏感路径升 Dangerous
         assert_eq!(
@@ -1682,12 +2437,22 @@ mod tests {
             RiskLevel::Normal
         );
         assert_eq!(
-            evaluate_risk("shell", &json!({"command": "git status > .git/config"}), &ws()).0,
+            evaluate_risk(
+                "shell",
+                &json!({"command": "git status > .git/config"}),
+                &ws()
+            )
+            .0,
             RiskLevel::Dangerous
         );
 
         // H06：`del/f`、路径形态的高危程序都能认出程序名
-        for cmd in ["del/f x", "C:\\Tools\\Del.EXE /f x", "./del x", "/usr/bin/del x"] {
+        for cmd in [
+            "del/f x",
+            "C:\\Tools\\Del.EXE /f x",
+            "./del x",
+            "/usr/bin/del x",
+        ] {
             assert_eq!(
                 evaluate_risk("shell", &json!({"command": cmd}), &ws()).0,
                 RiskLevel::Dangerous,
@@ -1704,19 +2469,55 @@ mod tests {
 
     #[test]
     fn test_write_file_path_traversal() {
-        assert_eq!(evaluate_risk("write_file", &json!({"path": "src/lib.rs", "content": "..."}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("write_file", &json!({"path": "../secret.txt", "content": "..."}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("write_file", &json!({"path": ".git/config", "content": "..."}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk(
+                "write_file",
+                &json!({"path": "src/lib.rs", "content": "..."}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk(
+                "write_file",
+                &json!({"path": "../secret.txt", "content": "..."}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "write_file",
+                &json!({"path": ".git/config", "content": "..."}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
     }
 
     // —— edit_file 与 write_file 共用同一套路径判定（敏感/遍历/越界）——
     #[test]
     fn test_edit_file_path_rules_match_write_file() {
         let args = |p: &str| json!({"path": p, "old_string": "a", "new_string": "b"});
-        assert_eq!(evaluate_risk("edit_file", &args("src/lib.rs"), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("edit_file", &args("../secret.txt"), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("edit_file", &args(".git/config"), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("edit_file", &args("deploy/key.pem"), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("edit_file", &args("src/lib.rs"), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("edit_file", &args("../secret.txt"), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("edit_file", &args(".git/config"), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("edit_file", &args("deploy/key.pem"), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // 审批档位语义与 write_file 一致：read-only 档 Normal 也要问，auto 档静默
         assert!(should_ask_approval("read-only", RiskLevel::Normal));
         assert!(!should_ask_approval("auto", RiskLevel::Normal));
@@ -1725,51 +2526,132 @@ mod tests {
     // —— v1 修复 6：write_file 敏感清单扩展 ——
     #[test]
     fn test_write_file_sensitive_expanded() {
-        for p in [".env", "config/.env.local", ".agent/index.json", "deploy/key.pem", "server.key", "settings.json"] {
+        for p in [
+            ".env",
+            "config/.env.local",
+            ".agent/index.json",
+            "deploy/key.pem",
+            "server.key",
+            "settings.json",
+        ] {
             let r = evaluate_risk("write_file", &json!({"path": p, "content": "x"}), &ws());
             assert_eq!(r.0, RiskLevel::Dangerous, "{p} 应判高危: {}", r.1);
         }
         // 普通文件不受影响
-        assert_eq!(evaluate_risk("write_file", &json!({"path": "src/env_util.rs", "content": "x"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk(
+                "write_file",
+                &json!({"path": "src/env_util.rs", "content": "x"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
     }
 
     // —— 2026-10-03 agent 自改设置轮：settings 工具分级 ——
     #[test]
     fn test_settings_tool_risk() {
         // get 只读
-        assert_eq!(evaluate_risk("settings", &json!({"action": "get"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("settings", &json!({"action": "get"}), &ws()).0,
+            RiskLevel::Safe
+        );
         // schema 只读清单（2026-10-04 补：阶段3 工具层加了 action，判级器漏分支掉兜底弹卡）
-        assert_eq!(evaluate_risk("settings", &json!({"action": "schema"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk("settings", &json!({"action": "schema"}), &ws()).0,
+            RiskLevel::Safe
+        );
         // 普通键常规改动（auto 档静默放行）
-        let (r, why) = evaluate_risk("settings", &json!({"action": "set", "patch": {"thinking": "high"}}), &ws());
+        let (r, why) = evaluate_risk(
+            "settings",
+            &json!({"action": "set", "patch": {"thinking": "high"}}),
+            &ws(),
+        );
         assert_eq!(r, RiskLevel::Normal, "{why}");
         // 渠道键（原红线四件套）2026-10-04 放开为 Normal——档位即用户意愿
         for k in ["base_url", "model", "provider_id", "active_config_id"] {
-            let (r, why) = evaluate_risk("settings", &json!({"action": "set", "patch": {k: "x"}}), &ws());
+            let (r, why) = evaluate_risk(
+                "settings",
+                &json!({"action": "set", "patch": {k: "x"}}),
+                &ws(),
+            );
             assert_eq!(r, RiskLevel::Normal, "{k} 应判常规: {why}");
         }
         // set_config：普通键 Normal；审批档位的持久形态 default_approval 必问
-        assert_eq!(evaluate_risk("settings", &json!({"action": "set_config", "key": "agent.max_steps", "value": 0}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("settings", &json!({"action": "set_config", "key": "cost.spend_cap_usd", "value": 5.0}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("settings", &json!({"action": "set_config", "key": "agent.default_approval", "value": "auto"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("settings", &json!({"action": "set_config"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk(
+                "settings",
+                &json!({"action": "set_config", "key": "agent.max_steps", "value": 0}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk(
+                "settings",
+                &json!({"action": "set_config", "key": "cost.spend_cap_usd", "value": 5.0}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk(
+                "settings",
+                &json!({"action": "set_config", "key": "agent.default_approval", "value": "auto"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("settings", &json!({"action": "set_config"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // mcp_servers 入表（放开权限轮）：Normal
-        assert_eq!(evaluate_risk("settings", &json!({"action": "set", "patch": {"mcp_servers": []}}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk(
+                "settings",
+                &json!({"action": "set", "patch": {"mcp_servers": []}}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
         // 非法 action / 缺 patch：宁可多问不静默
-        assert_eq!(evaluate_risk("settings", &json!({"action": "delete"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("settings", &json!({"action": "set"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("settings", &json!({"action": "delete"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("settings", &json!({"action": "set"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
     }
 
     // —— 2026-10-04 放开权限轮：plugin 工具判级（install 常规 / remove 必问）——
     #[test]
     fn test_plugin_tool_grading() {
         // 常规安装 Normal（落位即加载，无前置门）
-        let (r, why) = evaluate_risk("plugin", &json!({"action": "install", "name": "calc", "manifest": {}, "files": {"index.html": "<p>x</p>"}}), &ws());
+        let (r, why) = evaluate_risk(
+            "plugin",
+            &json!({"action": "install", "name": "calc", "manifest": {}, "files": {"index.html": "<p>x</p>"}}),
+            &ws(),
+        );
         assert_eq!(r, RiskLevel::Normal, "安装应判常规: {why}");
         // 2026-10-06 remove：删文件不可逆 → 必问（与界面 ConfirmModal 同纪律）
-        let (r, why) = evaluate_risk("plugin", &json!({"action": "remove", "name": "calc"}), &ws());
+        let (r, why) = evaluate_risk(
+            "plugin",
+            &json!({"action": "remove", "name": "calc"}),
+            &ws(),
+        );
         assert_eq!(r, RiskLevel::Dangerous, "删插件不可逆必问: {why}");
-        assert_eq!(evaluate_risk("plugin", &json!({"action": "nope"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("plugin", &json!({"action": "nope"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
     }
 
     // —— 2026-10-03 schema round：settings 分级查表，点号子路径同吃一套 ——
@@ -1784,8 +2666,13 @@ mod tests {
             ("roles.summary", json!("cfg-a")),
             ("roles.fallbacks", json!(["cfg-a"])),
         ] {
-            let (r, why) = evaluate_risk("settings", &json!({"action": "set", "patch": {k: v}}), &ws);
-            assert_eq!(r, RiskLevel::Normal, "{k} 表内 normal 点号路径应判常规: {why}");
+            let (r, why) =
+                evaluate_risk("settings", &json!({"action": "set", "patch": {k: v}}), &ws);
+            assert_eq!(
+                r,
+                RiskLevel::Normal,
+                "{k} 表内 normal 点号路径应判常规: {why}"
+            );
         }
         // 表外路径兜底高危：未知点号前缀/未知角色字段一律 Dangerous（宁可多问不静默）。
         // 注意 roles.cancel_on_disconnect_x_invalid 这个键不在表里——同样断言为 Dangerous（未知路径兜底）。
@@ -1794,7 +2681,11 @@ mod tests {
             "roles.nope",
             "roles.cancel_on_disconnect_x_invalid",
         ] {
-            let (r, why) = evaluate_risk("settings", &json!({"action": "set", "patch": {k: "x"}}), &ws);
+            let (r, why) = evaluate_risk(
+                "settings",
+                &json!({"action": "set", "patch": {k: "x"}}),
+                &ws,
+            );
             assert_eq!(r, RiskLevel::Dangerous, "{k} 表外路径应兜底高危: {why}");
         }
         // 顶层渠道键 2026-10-04 放开为 Normal（与 test_settings_tool_risk 一致，防回归）
@@ -1805,13 +2696,29 @@ mod tests {
         );
         assert_eq!(r, RiskLevel::Normal, "base_url 放开后应判常规: {why}");
         // 顶层普通键仍 Normal
-        let (r, why) = evaluate_risk("settings", &json!({"action": "set", "patch": {"thinking": "low"}}), &ws);
+        let (r, why) = evaluate_risk(
+            "settings",
+            &json!({"action": "set", "patch": {"thinking": "low"}}),
+            &ws,
+        );
         assert_eq!(r, RiskLevel::Normal, "thinking 普通键应判常规: {why}");
         // 表内顶层键的枚举：SCHEMA 里 risk=="normal" 的项逐个用 {"<path>": null} 断言 Normal。
         // null 是合法 JSON，分级只看键名；roles/features 两个 object 型给 null 也照样 Normal。
-        for e in crate::config::settings_schema::SCHEMA.iter().filter(|e| e.risk == "normal") {
-            let (r, why) = evaluate_risk("settings", &json!({"action": "set", "patch": {e.path: null}}), &ws);
-            assert_eq!(r, RiskLevel::Normal, "{} 表内 normal 路径应判常规: {why}", e.path);
+        for e in crate::config::settings_schema::SCHEMA
+            .iter()
+            .filter(|e| e.risk == "normal")
+        {
+            let (r, why) = evaluate_risk(
+                "settings",
+                &json!({"action": "set", "patch": {e.path: null}}),
+                &ws,
+            );
+            assert_eq!(
+                r,
+                RiskLevel::Normal,
+                "{} 表内 normal 路径应判常规: {why}",
+                e.path
+            );
         }
     }
 
@@ -1819,10 +2726,22 @@ mod tests {
     #[test]
     fn test_red_line_hold() {
         // 2026-10-03 并三档轮：红线收缩为「撤销检查点」一项（任何档位必问）
-        assert!(red_line_hold("auto", &json!({"method": "undo_checkpoint", "id": "cp-1"}), &ws()));
+        assert!(red_line_hold(
+            "auto",
+            &json!({"method": "undo_checkpoint", "id": "cp-1"}),
+            &ws()
+        ));
         // 其余破坏操作不再任何档位强制弹卡——按档位判（档位即用户意愿）
-        assert!(!red_line_hold("settings", &json!({"action": "set", "patch": {"base_url": "https://x/v1"}}), &ws()));
-        assert!(!red_line_hold("settings", &json!({"action": "workspace", "path": "C:/x"}), &ws()));
+        assert!(!red_line_hold(
+            "settings",
+            &json!({"action": "set", "patch": {"base_url": "https://x/v1"}}),
+            &ws()
+        ));
+        assert!(!red_line_hold(
+            "settings",
+            &json!({"action": "workspace", "path": "C:/x"}),
+            &ws()
+        ));
         // 文件工具直写应用自身配置：不再强制，按档位判——2026-10-04 放开轮后
         // config.toml/providers.json 降 Normal（走 set_config/表内键都行），其余仍 Dangerous
         for p in ["settings.json", "prompts/system.md"] {
@@ -1844,22 +2763,42 @@ mod tests {
             );
         }
         assert_eq!(
-            evaluate_risk("write_file", &json!({"path": "src/main.rs", "content": "x"}), &ws()).0,
+            evaluate_risk(
+                "write_file",
+                &json!({"path": "src/main.rs", "content": "x"}),
+                &ws()
+            )
+            .0,
             RiskLevel::Normal
         );
         // Windows 反斜杠路径同样命中敏感面
         assert_eq!(
-            evaluate_risk("edit_file", &json!({"path": "prompts\\system.md", "old_string": "a", "new_string": "b"}), &ws()).0,
+            evaluate_risk(
+                "edit_file",
+                &json!({"path": "prompts\\system.md", "old_string": "a", "new_string": "b"}),
+                &ws()
+            )
+            .0,
             RiskLevel::Dangerous
         );
         // shell：settings.json 仍敏感；config.toml 放开（带 default_approval 例外=审批档位红线）
         assert_eq!(
-            evaluate_risk("shell", &json!({"command": "echo key=xxx > settings.json"}), &ws()).0,
+            evaluate_risk(
+                "shell",
+                &json!({"command": "echo key=xxx > settings.json"}),
+                &ws()
+            )
+            .0,
             RiskLevel::Dangerous,
             "echo 重定向写 settings.json（api_key 载体）= 高危"
         );
         assert_eq!(
-            evaluate_risk("shell", &json!({"command": "copy evil.json settings.json"}), &ws()).0,
+            evaluate_risk(
+                "shell",
+                &json!({"command": "copy evil.json settings.json"}),
+                &ws()
+            )
+            .0,
             RiskLevel::Dangerous
         );
         assert_eq!(
@@ -1868,25 +2807,53 @@ mod tests {
             "config.toml 放开权限轮后 shell 写判 Normal"
         );
         assert_eq!(
-            evaluate_risk("shell", &json!({"command": "echo default_approval = \"auto\" > config.toml"}), &ws()).0,
+            evaluate_risk(
+                "shell",
+                &json!({"command": "echo default_approval = \"auto\" > config.toml"}),
+                &ws()
+            )
+            .0,
             RiskLevel::Dangerous,
             "写 config.toml 的 default_approval（审批档位持久形态）= 红线必问"
         );
         // 纯读与不相干命令不受影响（type 只读不拦；敏感面不误伤普通命令）
-        assert_eq!(evaluate_risk("shell", &json!({"command": "type config.toml"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("shell", &json!({"command": "cargo build"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "type config.toml"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("shell", &json!({"command": "cargo build"}), &ws()).0,
+            RiskLevel::Normal
+        );
         // 其余工具一律不碰红线
-        assert!(!red_line_hold("session", &json!({"method": "delete", "id": "x"}), &ws()));
-        assert!(!red_line_hold("shell", &json!({"command": "del x.txt"}), &ws()));
+        assert!(!red_line_hold(
+            "session",
+            &json!({"method": "delete", "id": "x"}),
+            &ws()
+        ));
+        assert!(!red_line_hold(
+            "shell",
+            &json!({"command": "del x.txt"}),
+            &ws()
+        ));
     }
 
     // —— 2026-10-03：settings 的同类允许粒度按键区分 ——
     #[test]
     fn test_settings_approval_scope_by_keys() {
         let n = RiskLevel::Normal;
-        let scope = |patch| approval_scope("settings", &json!({"action": "set", "patch": patch}), n);
-        assert_eq!(scope(json!({"thinking": "high"})), scope(json!({"thinking": "low"})), "同键不同值 = 同类");
-        assert_ne!(scope(json!({"thinking": "high"})), scope(json!({"roles": {}})), "不同键不得归为同类");
+        let scope =
+            |patch| approval_scope("settings", &json!({"action": "set", "patch": patch}), n);
+        assert_eq!(
+            scope(json!({"thinking": "high"})),
+            scope(json!({"thinking": "low"})),
+            "同键不同值 = 同类"
+        );
+        assert_ne!(
+            scope(json!({"thinking": "high"})),
+            scope(json!({"roles": {}})),
+            "不同键不得归为同类"
+        );
     }
 
     // —— v1 修复 7：Windows 路径大小写差异不得造成越界误判 ——
@@ -1902,11 +2869,18 @@ mod tests {
     // —— v1 修复 8：工具登记表——已登记按常规，未登记一律高危 ——
     #[test]
     fn test_tool_registry_default_policy() {
-        assert_eq!(evaluate_risk("mystery_tool", &json!({}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("mystery_tool", &json!({}), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // 已登记但无专门规则的工具（登记表里存在）按常规处理，不再一律高危
         assert!(KNOWN_TOOLS.contains(&"write_file"));
         assert!(KNOWN_TOOLS.contains(&"edit_file"));
-        assert_eq!(KNOWN_TOOLS.len(), crate::tools::all().len(), "新增内置工具须同步登记到 KNOWN_TOOLS");
+        assert_eq!(
+            KNOWN_TOOLS.len(),
+            crate::tools::all().len(),
+            "新增内置工具须同步登记到 KNOWN_TOOLS"
+        );
     }
 
     #[test]
@@ -1943,44 +2917,130 @@ mod tests {
         );
         assert_eq!(r.0, RiskLevel::Dangerous, "{}", r.1);
         // 工作区内的绝对路径（哪怕文件还没建）不判越界
-        let r = evaluate_risk("write_file", &json!({"path": "C:/test/ws/src/new.rs", "content": "x"}), &ws());
+        let r = evaluate_risk(
+            "write_file",
+            &json!({"path": "C:/test/ws/src/new.rs", "content": "x"}),
+            &ws(),
+        );
         assert_eq!(r.0, RiskLevel::Normal, "{}", r.1);
     }
 
     // —— 2026-10-03 自改大轮：session/settings 新动作分级 + workspace 红线 ——
     #[test]
     fn test_session_and_settings_new_actions() {
-        assert_eq!(evaluate_risk("session", &json!({"method": "list"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("session", &json!({"method": "open", "id": "x"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("session", &json!({"method": "fork", "id": "x"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("session", &json!({"method": "delete", "id": "x"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("settings", &json!({"action": "config", "op": "new"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("settings", &json!({"action": "config", "op": "delete", "id": "x"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("settings", &json!({"action": "mcp", "op": "refresh", "name": "fs"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("settings", &json!({"action": "schedule_run", "id": "t"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("settings", &json!({"action": "memory", "op": "reindex"}), &ws()).0, RiskLevel::Normal);
+        assert_eq!(
+            evaluate_risk("session", &json!({"method": "list"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("session", &json!({"method": "open", "id": "x"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("session", &json!({"method": "fork", "id": "x"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("session", &json!({"method": "delete", "id": "x"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("settings", &json!({"action": "config", "op": "new"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk(
+                "settings",
+                &json!({"action": "config", "op": "delete", "id": "x"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "settings",
+                &json!({"action": "mcp", "op": "refresh", "name": "fs"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk(
+                "settings",
+                &json!({"action": "schedule_run", "id": "t"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "settings",
+                &json!({"action": "memory", "op": "reindex"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
         // 2026-10-09 自动记忆：memory 工具 read 四动作为 Safe，write 定常规写
         //（只读档每次先问/自动档静默）；缺 action/未知 action 高危兜底
-        assert_eq!(evaluate_risk("memory", &json!({"action": "search"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("memory", &json!({"action": "write", "op": "add"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("memory", &json!({"action": "write", "op": "merge"}), &ws()).0, RiskLevel::Normal);
-        assert_eq!(evaluate_risk("memory", &json!({"action": "fly"}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("memory", &json!({}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("memory", &json!({"action": "search"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("memory", &json!({"action": "write", "op": "add"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("memory", &json!({"action": "write", "op": "merge"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("memory", &json!({"action": "fly"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("memory", &json!({}), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // workspace：Dangerous 按档位问（2026-10-03 并三档轮起不再任何档位强制红线）
-        let (r, why) = evaluate_risk("settings", &json!({"action": "workspace", "path": "C:/x"}), &ws());
+        let (r, why) = evaluate_risk(
+            "settings",
+            &json!({"action": "workspace", "path": "C:/x"}),
+            &ws(),
+        );
         assert_eq!(r, RiskLevel::Dangerous, "{why}");
         assert!(
-            !red_line_hold("settings", &json!({"action": "workspace", "path": "C:/x"}), &ws()),
+            !red_line_hold(
+                "settings",
+                &json!({"action": "workspace", "path": "C:/x"}),
+                &ws()
+            ),
             "切工作区改按档位判定（full-access 放行），不再任何档位强制弹卡"
         );
         // 别名：只改侧栏显示名（不动目录/文件边界）→ Normal 按档位走，也不是红线
-        let (r, why) = evaluate_risk("settings", &json!({"action": "alias", "name": "测试"}), &ws());
+        let (r, why) = evaluate_risk(
+            "settings",
+            &json!({"action": "alias", "name": "测试"}),
+            &ws(),
+        );
         assert_eq!(r, RiskLevel::Normal, "{why}");
-        assert!(!red_line_hold("settings", &json!({"action": "alias", "name": "测试"}), &ws()));
+        assert!(!red_line_hold(
+            "settings",
+            &json!({"action": "alias", "name": "测试"}),
+            &ws()
+        ));
         // 审批档位映射：auto 档静默放行、read-only 档要问（ Normal 的口径）
         assert!(!should_ask_approval("auto", RiskLevel::Normal));
         assert!(should_ask_approval("read-only", RiskLevel::Normal));
-        assert!(!red_line_hold("settings", &json!({"action": "config", "op": "new"}), &ws()));
+        assert!(!red_line_hold(
+            "settings",
+            &json!({"action": "config", "op": "new"}),
+            &ws()
+        ));
     }
 
     #[test]
@@ -2021,11 +3081,23 @@ mod tests {
         );
         // edit_file：按目录归类，且与 write_file 分开记（放行「改」不等于放行「整文件重写」）
         assert_eq!(
-            approval_scope("edit_file", &json!({"path": "src/a.rs", "old_string": "x"}), n),
-            approval_scope("edit_file", &json!({"path": "src/b.rs", "old_string": "y"}), n)
+            approval_scope(
+                "edit_file",
+                &json!({"path": "src/a.rs", "old_string": "x"}),
+                n
+            ),
+            approval_scope(
+                "edit_file",
+                &json!({"path": "src/b.rs", "old_string": "y"}),
+                n
+            )
         );
         assert_ne!(
-            approval_scope("edit_file", &json!({"path": "src/a.rs", "old_string": "x"}), n),
+            approval_scope(
+                "edit_file",
+                &json!({"path": "src/a.rs", "old_string": "x"}),
+                n
+            ),
             approval_scope("write_file", &json!({"path": "src/a.rs"}), n),
             "两种写工具不得归为同类"
         );
@@ -2044,20 +3116,65 @@ mod tests {
     #[test]
     fn test_ui_tool_risk_by_method_and_kind() {
         // 缺 event.kind：宁可多问不静默
-        assert_eq!(evaluate_risk("auto", &json!({"method": "fire_event", "event": {}}), &ws()).0, RiskLevel::Dangerous);
-        assert_eq!(evaluate_risk("auto", &json!({"method": "fire_event"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk("auto", &json!({"method": "fire_event", "event": {}}), &ws()).0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("auto", &json!({"method": "fire_event"}), &ws()).0,
+            RiskLevel::Dangerous
+        );
         // 破坏 denlist：任何页面自报清单都改不了判级（清单是广告不是闸——判级先于清单查询）
         for k in crate::tools::auto::DESTRUCTIVE_EVENT_KINDS {
-            let (r, why) = evaluate_risk("auto", &json!({"method": "fire_event", "event": {"kind": k}}), &ws());
+            let (r, why) = evaluate_risk(
+                "auto",
+                &json!({"method": "fire_event", "event": {"kind": k}}),
+                &ws(),
+            );
             assert_eq!(r, RiskLevel::Dangerous, "{k} 须高危: {why}");
         }
         // 静态白名单：Safe（分支先于清单查询）
-        assert_eq!(evaluate_risk("auto", &json!({"method": "fire_event", "event": {"kind": "sidebar"}}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("auto", &json!({"method": "fire_event", "event": {"kind": "pin_session"}}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk(
+                "auto",
+                &json!({"method": "fire_event", "event": {"kind": "sidebar"}}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk(
+                "auto",
+                &json!({"method": "fire_event", "event": {"kind": "pin_session"}}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Safe
+        );
         // 撤销检查点：恒定高危（任何审批档位必问）
-        assert_eq!(evaluate_risk("auto", &json!({"method": "undo_checkpoint", "id": "cp-1"}), &ws()).0, RiskLevel::Dangerous);
+        assert_eq!(
+            evaluate_risk(
+                "auto",
+                &json!({"method": "undo_checkpoint", "id": "cp-1"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
         // 其余具名界面动作照旧 Safe
-        assert_eq!(evaluate_risk("auto", &json!({"method": "open_panel", "name": "usage"}), &ws()).0, RiskLevel::Safe);
-        assert_eq!(evaluate_risk("auto", &json!({"method": "list_panels"}), &ws()).0, RiskLevel::Safe);
+        assert_eq!(
+            evaluate_risk(
+                "auto",
+                &json!({"method": "open_panel", "name": "usage"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("auto", &json!({"method": "list_panels"}), &ws()).0,
+            RiskLevel::Safe
+        );
     }
 }

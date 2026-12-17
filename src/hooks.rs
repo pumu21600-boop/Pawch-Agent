@@ -17,10 +17,10 @@
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::config::HooksConfig;
-use crate::observability::{try_event, EventType};
+use crate::observability::{EventType, try_event};
 
 static CONFIG: OnceLock<RwLock<Option<HooksConfig>>> = OnceLock::new();
 
@@ -56,11 +56,17 @@ pub async fn before_tool(session: &str, tool: &str, args: &str) -> Result<(), St
     let outcome = match run_hook_cmd(&cfg.before_tool, &event.to_string(), cfg.timeout_ms).await {
         Ok(Some(stdout)) => parse_decision(&stdout),
         Ok(None) => {
-            try_event(EventType::State, json!({ "kind": "hook.before_tool", "tool": tool, "decision": "timeout_pass", "timeout_ms": cfg.timeout_ms }));
+            try_event(
+                EventType::State,
+                json!({ "kind": "hook.before_tool", "tool": tool, "decision": "timeout_pass", "timeout_ms": cfg.timeout_ms }),
+            );
             Ok(())
         }
         Err(e) => {
-            try_event(EventType::State, json!({ "kind": "hook.before_tool", "tool": tool, "decision": "spawn_error_pass", "error": e }));
+            try_event(
+                EventType::State,
+                json!({ "kind": "hook.before_tool", "tool": tool, "decision": "spawn_error_pass", "error": e }),
+            );
             Ok(())
         }
     };
@@ -79,12 +85,16 @@ pub async fn before_tool(session: &str, tool: &str, args: &str) -> Result<(), St
 
 /// after_tool 通知：fire-and-forget（不阻塞核心循环；内部自带限时）。
 pub fn notify_after_tool(session: &str, tool: &str, ok: bool) {
-    fire_and_forget("after_tool", &cfg().map(|c| c.after_tool).unwrap_or_default(), json!({
-        "hook": "after_tool",
-        "session": session,
-        "tool": tool,
-        "ok": ok,
-    }));
+    fire_and_forget(
+        "after_tool",
+        &cfg().map(|c| c.after_tool).unwrap_or_default(),
+        json!({
+            "hook": "after_tool",
+            "session": session,
+            "tool": tool,
+            "ok": ok,
+        }),
+    );
 }
 
 /// session_end 挂点：任务结束（Done 或 Cancelled 都算）时调用。
@@ -139,9 +149,13 @@ fn fire_and_forget(hook: &str, cmd: &str, event: Value) {
 
 /// 跑一个挂点命令：事件 JSON 从 stdin 进，stdout 收回。
 /// Ok(Some(stdout)) = 正常退出；Ok(None) = 超时（已随 kill_on_drop 击杀）；Err = 拉起失败。
-async fn run_hook_cmd(cmd: &str, event_json: &str, timeout_ms: u64) -> Result<Option<String>, String> {
-    use tokio::io::AsyncWriteExt;
+async fn run_hook_cmd(
+    cmd: &str,
+    event_json: &str,
+    timeout_ms: u64,
+) -> Result<Option<String>, String> {
     use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
 
     // 本项目只对准 Windows：钩子命令一律走 cmd /C（非 Windows 的 sh -c 分支已撤）
     let mut command = {
@@ -155,7 +169,9 @@ async fn run_hook_cmd(cmd: &str, event_json: &str, timeout_ms: u64) -> Result<Op
         .stderr(Stdio::null())
         .kill_on_drop(true); // 超时后 future 被 drop → 子进程被杀，不留孤儿
 
-    let mut child = command.spawn().map_err(|e| format!("拉起钩子命令失败: {e}"))?;
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("拉起钩子命令失败: {e}"))?;
     // 生命周期保险丝（2026-10-08 修）：kill_on_drop 只杀直子进程（cmd.exe），钩子
     // 派生的孙进程（start /b、node 再 spawn）在超时后照样活着占资源/端口——模块头
     // 宣称的「不留孤儿」原先并不成立。挂 Job Object 整树击杀（与 browser/mcp 同一套
@@ -213,7 +229,10 @@ mod tests {
     }
 
     fn base() -> HooksConfig {
-        HooksConfig { timeout_ms: 3000, ..Default::default() }
+        HooksConfig {
+            timeout_ms: 3000,
+            ..Default::default()
+        }
     }
 
     /// 在临时目录写一个 .cmd 脚本，回显固定 JSON（Windows 测试钩子）。
@@ -233,26 +252,45 @@ mod tests {
         assert!(before_tool("s1", "shell", "{}").await.is_ok());
 
         // 2) deny：脚本回吐 deny JSON → Err(理由)
-        let deny = script("deny", "@echo {\"decision\":\"deny\",\"reason\":\"禁跑 cargo\"}\r\n");
-        set(HooksConfig { before_tool: deny, ..base() });
+        let deny = script(
+            "deny",
+            "@echo {\"decision\":\"deny\",\"reason\":\"禁跑 cargo\"}\r\n",
+        );
+        set(HooksConfig {
+            before_tool: deny,
+            ..base()
+        });
         let err = before_tool("s1", "shell", "{}").await.unwrap_err();
         assert_eq!(err, "禁跑 cargo");
 
         // 3) 空输出 / 非 JSON 输出 → 放行
         let empty = script("empty", "@exit 0\r\n");
-        set(HooksConfig { before_tool: empty, ..base() });
+        set(HooksConfig {
+            before_tool: empty,
+            ..base()
+        });
         assert!(before_tool("s1", "shell", "{}").await.is_ok());
         let noisy = script("noisy", "@echo 我不是JSON\r\n");
-        set(HooksConfig { before_tool: noisy, ..base() });
+        set(HooksConfig {
+            before_tool: noisy,
+            ..base()
+        });
         assert!(before_tool("s1", "shell", "{}").await.is_ok());
 
         // 4) 超时 → 放行（kill_on_drop，不留孤儿）
         let slow = script("slow", "@ping -n 5 127.0.0.1 >nul\r\n");
-        set(HooksConfig { before_tool: slow, timeout_ms: 300, ..base() });
+        set(HooksConfig {
+            before_tool: slow,
+            timeout_ms: 300,
+            ..base()
+        });
         assert!(before_tool("s1", "shell", "{}").await.is_ok());
 
         // 5) 拉不起来的命令 → 放行
-        set(HooksConfig { before_tool: "definitely-not-exist-027.cmd".into(), ..base() });
+        set(HooksConfig {
+            before_tool: "definitely-not-exist-027.cmd".into(),
+            ..base()
+        });
         assert!(before_tool("s1", "shell", "{}").await.is_ok());
 
         // 清场：恢复空配置（防其它测试撞上本文件的临时钩子）

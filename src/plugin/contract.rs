@@ -28,7 +28,9 @@ pub fn check_api_version(manifest: &Value) -> Result<u32, String> {
     match manifest.get("apiVersion") {
         None | Some(Value::Null) => Ok(API_VERSION),
         Some(v) => {
-            let n = v.as_u64().ok_or_else(|| "apiVersion 必须是正整数".to_string())?;
+            let n = v
+                .as_u64()
+                .ok_or_else(|| "apiVersion 必须是正整数".to_string())?;
             if n == API_VERSION as u64 {
                 Ok(API_VERSION)
             } else {
@@ -72,7 +74,10 @@ mod tests {
         let err = check_api_version(&json!({"apiVersion": 2})).unwrap_err();
         assert!(err.contains("v2"), "{err}");
         assert!(err.contains("升级"), "{err}");
-        assert!(check_api_version(&json!({"apiVersion": "1"})).is_err(), "必须是数字");
+        assert!(
+            check_api_version(&json!({"apiVersion": "1"})).is_err(),
+            "必须是数字"
+        );
     }
 
     #[test]
@@ -83,13 +88,28 @@ mod tests {
         // 自称 user 永远允许（更严，不更宽）
         assert_eq!(origin_of(&json!({"source": "user"}), "app"), ORIGIN_USER);
         // 豁免级来源只在位置配得上时被接受
-        assert_eq!(origin_of(&json!({"source": "built_in"}), "app"), ORIGIN_BUILT_IN);
-        assert_eq!(origin_of(&json!({"source": "model_generated"}), "draft"), ORIGIN_MODEL);
+        assert_eq!(
+            origin_of(&json!({"source": "built_in"}), "app"),
+            ORIGIN_BUILT_IN
+        );
+        assert_eq!(
+            origin_of(&json!({"source": "model_generated"}), "draft"),
+            ORIGIN_MODEL
+        );
         // 非法值 / 越位声明 → 位置默认（workspace 一律 user）
         assert_eq!(origin_of(&json!({"source": "mcp"}), "app"), ORIGIN_BUILT_IN);
-        assert_eq!(origin_of(&json!({"source": "built_in"}), "workspace"), ORIGIN_USER);
-        assert_eq!(origin_of(&json!({"source": "model_generated"}), "workspace"), ORIGIN_USER);
-        assert_eq!(origin_of(&json!({"source": "model_generated"}), "plugins"), ORIGIN_USER);
+        assert_eq!(
+            origin_of(&json!({"source": "built_in"}), "workspace"),
+            ORIGIN_USER
+        );
+        assert_eq!(
+            origin_of(&json!({"source": "model_generated"}), "workspace"),
+            ORIGIN_USER
+        );
+        assert_eq!(
+            origin_of(&json!({"source": "model_generated"}), "plugins"),
+            ORIGIN_USER
+        );
     }
 
     #[test]
@@ -98,7 +118,11 @@ mod tests {
         for src in ["built_in", "model_generated"] {
             let mf = json!({"apiVersion": 1, "source": src});
             for loc in ["workspace", "plugins"] {
-                assert_eq!(origin_of(&mf, loc), ORIGIN_USER, "{src} @ {loc} 不能自称豁免");
+                assert_eq!(
+                    origin_of(&mf, loc),
+                    ORIGIN_USER,
+                    "{src} @ {loc} 不能自称豁免"
+                );
             }
         }
     }

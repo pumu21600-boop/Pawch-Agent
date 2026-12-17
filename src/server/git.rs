@@ -17,16 +17,28 @@ fn tool_written_paths(
         if since_ms > 0 && ts > 0 && ts < since_ms {
             continue;
         }
-        let Some(calls) = m.get("tool_calls").and_then(Value::as_array) else { continue };
+        let Some(calls) = m.get("tool_calls").and_then(Value::as_array) else {
+            continue;
+        };
         for c in calls {
             let f = c.get("function");
-            let name = f.and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or("");
+            let name = f
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             if name != "write_file" && name != "edit_file" {
                 continue;
             }
-            let raw = f.and_then(|f| f.get("arguments")).and_then(Value::as_str).unwrap_or("");
-            let Ok(args) = serde_json::from_str::<Value>(raw) else { continue };
-            let Some(p) = args.get("path").and_then(Value::as_str) else { continue };
+            let raw = f
+                .and_then(|f| f.get("arguments"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let Ok(args) = serde_json::from_str::<Value>(raw) else {
+                continue;
+            };
+            let Some(p) = args.get("path").and_then(Value::as_str) else {
+                continue;
+            };
             if let Some(rel) = normalize_tool_path(p, ws) {
                 out.insert(rel);
             }
@@ -94,25 +106,41 @@ pub(super) async fn list_changes(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let err = |e: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
     let origin = crate::recovery::RepoOrigin::from_query(params.get("origin").map(|s| s.as_str()));
-    let since: u64 = params.get("since").and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-    let (ws, wt_base) = resolve_git_ws(&state, params.get("session_id").or_else(|| params.get("session")));
+    let since: u64 = params
+        .get("since")
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let (ws, wt_base) = resolve_git_ws(
+        &state,
+        params.get("session_id").or_else(|| params.get("session")),
+    );
     // 累计档：已跟踪文件对上游分叉点（Worktree 对 base_branch），未提交文件对各自首见快照（每行带自己的 base）
     if params.get("origin").map(|s| s.trim()) == Some("cumulative") {
         let ws2 = ws.clone();
         match tokio::task::spawn_blocking(move || {
-            let (_, mut files) = crate::recovery::cumulative_files_with_base(&ws2, wt_base.as_deref())?;
+            let (_, mut files) =
+                crate::recovery::cumulative_files_with_base(&ws2, wt_base.as_deref())?;
             crate::recovery::fill_untracked_adds(&ws2, &mut files, 2000);
             Ok::<_, anyhow::Error>(files)
         })
         .await
         {
-            Ok(Ok(files)) => return Ok(Json(json!({ "ok": true, "files": files, "warning": null }))),
+            Ok(Ok(files)) => {
+                return Ok(Json(json!({ "ok": true, "files": files, "warning": null })));
+            }
             Ok(Err(e)) => return Err(err(e.to_string())),
             Err(e) => return Err(err(e.to_string())),
         }
     }
-    let mut baseline = params.get("baseline").map(|s| s.trim()).unwrap_or("").to_string();
-    let end = params.get("end").map(|s| s.trim().to_string()).unwrap_or_default();
+    let mut baseline = params
+        .get("baseline")
+        .map(|s| s.trim())
+        .unwrap_or("")
+        .to_string();
+    let end = params
+        .get("end")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     // 可选过滤：只返回仍未提交的改动（git 面板现在提交/未提交都列，不再传它；
     // 保留给需要「待提交清单」的调用方）
     let pending = params.get("pending").map(|s| s.trim()) == Some("1");
@@ -172,15 +200,20 @@ pub(super) async fn list_changes(
         }
         // 陈旧子树警告：基线里的顶层目录已不在工作区（用户把目录挪走的典型症状），
         // 不拦清单，只在响应里带一句人话，让产物/git 面板有机会说明白
-        let mut warning = crate::recovery::stale_subtree_warning(&ws, eff_origin, &baseline, &files);
+        let mut warning =
+            crate::recovery::stale_subtree_warning(&ws, eff_origin, &baseline, &files);
         if noupstream_fallback {
-            warning = Some("当前分支没有设置上游分支，已按最后一次提交对比（含未跟踪文件行数）".to_string());
+            warning = Some(
+                "当前分支没有设置上游分支，已按最后一次提交对比（含未跟踪文件行数）".to_string(),
+            );
         }
         Ok::<_, anyhow::Error>((files, warning))
     })
     .await
     {
-        Ok(Ok((files, warning))) => Ok(Json(json!({ "ok": true, "files": files, "warning": warning }))),
+        Ok(Ok((files, warning))) => Ok(Json(
+            json!({ "ok": true, "files": files, "warning": warning }),
+        )),
         Ok(Err(e)) => Err(err(e.to_string())),
         Err(e) => Err(err(e.to_string())),
     }
@@ -213,7 +246,10 @@ pub(super) async fn list_artifacts(
     if need_backfill {
         let ws_calc = ws.clone();
         let sid = session.to_string();
-        let calc = tokio::task::spawn_blocking(move || crate::recovery::session_changed_paths(&ws_calc, &sid)).await;
+        let calc = tokio::task::spawn_blocking(move || {
+            crate::recovery::session_changed_paths(&ws_calc, &sid)
+        })
+        .await;
         if let Ok(Ok(Some(paths))) = calc {
             let _ = crate::artifacts::record_backfill(session, &ws, paths);
             ledger = crate::artifacts::read(session);
@@ -245,8 +281,10 @@ pub(super) async fn list_artifacts(
     //（2026-11-21：1.1 万工具链文件把 87 个源码挤出账本）。只要文件现在还在工作区
     // 里就补回来——产物面板看的是会话最终的产出，不是账本某一时刻的切片。
     if let Some(sf) = state.session.get(session) {
-        let mut seen: std::collections::HashSet<String> =
-            files.iter().filter_map(|v| v.get("path").and_then(Value::as_str).map(str::to_string)).collect();
+        let mut seen: std::collections::HashSet<String> = files
+            .iter()
+            .filter_map(|v| v.get("path").and_then(Value::as_str).map(str::to_string))
+            .collect();
         for p in tool_written_paths(&sf.messages, &ws, 0) {
             if seen.contains(&p) || crate::artifacts::is_noise_path(&p) || !ws.join(&p).is_file() {
                 continue;
@@ -277,7 +315,10 @@ pub(super) async fn tool_diff(
     match tokio::task::spawn_blocking(move || crate::tools::fs::load_tool_diff(&id)).await {
         Ok(Ok(diff)) => Ok(Json(json!({ "ok": true, "diff": diff }))),
         Ok(Err(e)) => Err((StatusCode::NOT_FOUND, Json(json!({ "error": e })))),
-        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )),
     }
 }
 
@@ -289,9 +330,19 @@ pub(super) async fn review_diff(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let err = |e: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
     let origin = crate::recovery::RepoOrigin::from_query(params.get("origin").map(|s| s.as_str()));
-    let mut baseline = params.get("baseline").map(|s| s.trim()).unwrap_or("").to_string();
-    let end = params.get("end").map(|s| s.trim().to_string()).unwrap_or_default();
-    let (ws, _) = resolve_git_ws(&state, params.get("session_id").or_else(|| params.get("session")));
+    let mut baseline = params
+        .get("baseline")
+        .map(|s| s.trim())
+        .unwrap_or("")
+        .to_string();
+    let end = params
+        .get("end")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let (ws, _) = resolve_git_ws(
+        &state,
+        params.get("session_id").or_else(|| params.get("session")),
+    );
     let mut noupstream_fallback = false;
     if origin == crate::recovery::RepoOrigin::Branch {
         // 与清单同口径：基线=上游分支...HEAD（服务端自算）；无上游退化=按最后一次提交对比
@@ -309,7 +360,10 @@ pub(super) async fn review_diff(
             return Err(err("缺少 baseline".into()));
         }
     }
-    let path = params.get("path").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let path = params
+        .get("path")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     match tokio::task::spawn_blocking(move || {
         let eff_origin = if noupstream_fallback {
             crate::recovery::RepoOrigin::Workspace
@@ -337,8 +391,17 @@ pub(super) async fn git_status(State(state): State<AppState>) -> (StatusCode, Js
     let _ = &state;
     let ws = crate::tools::workspace_root().to_path_buf();
     match tokio::task::spawn_blocking(move || crate::recovery::status(&ws)).await {
-        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s).unwrap_or_else(|_| json!({ "is_repo": false, "git_missing": true })))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(s) => (
+            StatusCode::OK,
+            Json(
+                serde_json::to_value(s)
+                    .unwrap_or_else(|_| json!({ "is_repo": false, "git_missing": true })),
+            ),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -348,19 +411,35 @@ pub(super) async fn git_overview(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
-    let baseline = params.get("baseline").map(|s| s.trim().to_string()).unwrap_or_default();
-    let end = params.get("end").map(|s| s.trim().to_string()).unwrap_or_default();
-    let (ws, wt_base) = resolve_git_ws(&state, params.get("session_id").or_else(|| params.get("session")));
+    let baseline = params
+        .get("baseline")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let end = params
+        .get("end")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let (ws, wt_base) = resolve_git_ws(
+        &state,
+        params.get("session_id").or_else(|| params.get("session")),
+    );
     match tokio::task::spawn_blocking(move || {
         crate::recovery::overview_with_base(&ws, &baseline, &end, wt_base.as_deref())
     })
-    .await {
+    .await
+    {
         Ok(Ok(ov)) => (
             StatusCode::OK,
             Json(serde_json::to_value(ov).unwrap_or_else(|e| json!({ "error": e.to_string() }))),
         ),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -415,7 +494,10 @@ pub(super) async fn session_worktree_merge(
 ) -> (StatusCode, Json<Value>) {
     let sid = req.session_id.trim().to_string();
     let Some(wt) = state.session.get(&sid).and_then(|f| f.worktree) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "该会话未启用 Worktree" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "该会话未启用 Worktree" })),
+        );
     };
     match tokio::task::spawn_blocking(move || crate::worktree::merge_worktree(&wt)).await {
         Ok(Ok(msg)) => {
@@ -423,7 +505,10 @@ pub(super) async fn session_worktree_merge(
             (StatusCode::OK, Json(json!({ "ok": true, "message": msg })))
         }
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -434,16 +519,24 @@ pub(super) async fn session_worktree_discard(
 ) -> (StatusCode, Json<Value>) {
     let sid = req.session_id.trim().to_string();
     let Some(wt) = state.session.get(&sid).and_then(|f| f.worktree) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "该会话未启用 Worktree" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "该会话未启用 Worktree" })),
+        );
     };
     let delete_branch = !req.keep_branch;
-    match tokio::task::spawn_blocking(move || crate::worktree::remove_worktree(&wt, delete_branch)).await {
+    match tokio::task::spawn_blocking(move || crate::worktree::remove_worktree(&wt, delete_branch))
+        .await
+    {
         Ok(Ok(())) => {
             let _ = state.session.set_worktree(&sid, None);
             (StatusCode::OK, Json(json!({ "ok": true })))
         }
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -476,8 +569,14 @@ pub(super) async fn git_commit(
             (StatusCode::OK, Json(json!({ "ok": true, "id": id })))
         }
         // git 自己的报错（如「没有可提交的改动」）直接给用户看，比翻译成中文更有用
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -489,30 +588,55 @@ pub(super) async fn create_checkpoint(
     State(state): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
-    let session = q.get("session").map(|s| s.trim().to_string()).unwrap_or_default();
+    let session = q
+        .get("session")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     let (ws, _) = resolve_git_ws(&state, q.get("session_id").or_else(|| q.get("session")));
     let ws_for_list = ws.clone();
-    match tokio::task::spawn_blocking(move || crate::recovery::checkpoint(&ws, "手动重拍基线", &session)).await {
-        Ok(Ok(Some(cp))) => (StatusCode::OK, Json(json!({
-            "ok": true,
-            "checkpoint": { "id": cp.id, "ts": cp.ts, "session": cp.session }
-        }))),
+    match tokio::task::spawn_blocking(move || {
+        crate::recovery::checkpoint(&ws, "手动重拍基线", &session)
+    })
+    .await
+    {
+        Ok(Ok(Some(cp))) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "checkpoint": { "id": cp.id, "ts": cp.ts, "session": cp.session }
+            })),
+        ),
         // 无变更（checkpoint 的 None 语义：工作区相对影子仓库 HEAD 没有差异）不算失败——
         // 最近一个已有检查点本身就代表当前状态，直接拿它当新基线；一个检查点都没有
         // 或非 git 工作区，才真的是「拍不了基线」，给人话。
-        Ok(Ok(None)) => match tokio::task::spawn_blocking(move || crate::recovery::list(&ws_for_list, 1)).await {
-            Ok(Ok(list)) if !list.is_empty() => {
-                let cp = &list[0];
-                (StatusCode::OK, Json(json!({
-                    "ok": true,
-                    "note": "工作区自上个检查点后没有新改动，直接以它为起点。",
-                    "checkpoint": { "id": cp.id, "ts": cp.ts, "session": cp.session }
-                })))
+        Ok(Ok(None)) => {
+            match tokio::task::spawn_blocking(move || crate::recovery::list(&ws_for_list, 1)).await
+            {
+                Ok(Ok(list)) if !list.is_empty() => {
+                    let cp = &list[0];
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ok": true,
+                            "note": "工作区自上个检查点后没有新改动，直接以它为起点。",
+                            "checkpoint": { "id": cp.id, "ts": cp.ts, "session": cp.session }
+                        })),
+                    )
+                }
+                _ => (
+                    StatusCode::OK,
+                    Json(json!({ "ok": false, "note": "工作区没有可跟踪的 git 文件，拍不了基线" })),
+                ),
             }
-            _ => (StatusCode::OK, Json(json!({ "ok": false, "note": "工作区没有可跟踪的 git 文件，拍不了基线" }))),
-        },
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        }
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -525,12 +649,22 @@ pub(super) async fn list_checkpoints(
     State(state): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
-    let want = q.get("session").map(|s| s.trim().to_string()).unwrap_or_default();
-    let start = q.get("start").map(|s| s.trim().to_string()).unwrap_or_default();
+    let want = q
+        .get("session")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let start = q
+        .get("start")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     let (ws, _) = resolve_git_ws(&state, q.get("session_id").or_else(|| q.get("session")));
     match tokio::task::spawn_blocking(move || crate::recovery::list(&ws, 500)).await {
         Ok(Ok(list)) => {
-            let mine_all: Vec<_> = list.iter().filter(|c| !want.is_empty() && c.session == want).cloned().collect();
+            let mine_all: Vec<_> = list
+                .iter()
+                .filter(|c| !want.is_empty() && c.session == want)
+                .cloned()
+                .collect();
             let first = mine_all.last().cloned();
             // 最新一条「任务起点」= 当前/最近一轮任务的真实基线。危险工具执行前的
             // 中途快照（reason=shell/edit…）会挤在 mine 前面，不能拿它当任务起点
@@ -576,12 +710,24 @@ pub(super) async fn list_checkpoints(
         // 是空态——空清单 + 人话备注，别 500 糊前端一脸
         Ok(Err(e)) => {
             let msg = e.to_string();
-            if msg.contains("does not have any commits yet") || msg.contains("not a git repository") {
-                return (StatusCode::OK, Json(json!({ "checkpoints": [], "mine": [], "note": "工作区 git 仓库还没有提交，暂无检查点" })));
+            if msg.contains("does not have any commits yet") || msg.contains("not a git repository")
+            {
+                return (
+                    StatusCode::OK,
+                    Json(
+                        json!({ "checkpoints": [], "mine": [], "note": "工作区 git 仓库还没有提交，暂无检查点" }),
+                    ),
+                );
             }
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": msg })))
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": msg })),
+            )
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -593,7 +739,10 @@ pub(super) async fn restore_checkpoint(
     let Some(id) = req.get("id").and_then(Value::as_str) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 id" })));
     };
-    let only = req.get("path").and_then(Value::as_str).map(|s| s.to_string());
+    let only = req
+        .get("path")
+        .and_then(Value::as_str)
+        .map(|s| s.to_string());
     let sid = req
         .get("session_id")
         .or_else(|| req.get("session"))
@@ -614,8 +763,14 @@ pub(super) async fn restore_checkpoint(
             );
             (StatusCode::OK, Json(json!({ "ok": true })))
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -641,9 +796,15 @@ mod tests {
         let all = tool_written_paths(&msgs, &ws, 0);
         assert!(all.contains("android/Main.java"));
         assert!(all.contains("src/a.rs"));
-        assert!(!all.iter().any(|p| p.contains("x.txt")), "工作区外绝对路径不收: {all:?}");
+        assert!(
+            !all.iter().any(|p| p.contains("x.txt")),
+            "工作区外绝对路径不收: {all:?}"
+        );
         let after = tool_written_paths(&msgs, &ws, 1500);
-        assert!(!after.contains("android/Main.java"), "任务起点之前的工具调用不收: {after:?}");
+        assert!(
+            !after.contains("android/Main.java"),
+            "任务起点之前的工具调用不收: {after:?}"
+        );
         assert!(after.contains("src/a.rs"));
     }
 

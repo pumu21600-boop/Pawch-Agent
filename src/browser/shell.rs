@@ -24,11 +24,11 @@
 //! - 通道断连只意味着"指挥不动壳了"：`available()` 转假，浏览器会话回落到无头模式，
 //!   不影响其他任何功能。
 
+use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
-use serde_json::{Value, json};
 
 /// 壳 WebView2 环境的默认 CDP 端口（被占时壳动态协商并经 hello 上报 + 落盘 shell.cdp.port）。
 pub const SHELL_CDP_PORT: u16 = 9223;
@@ -125,7 +125,9 @@ pub fn start_listener() {
             crate::observability::debug(&format!("[shell] 控制通道监听 127.0.0.1:{actual_port}"));
         }
         loop {
-            let Ok((sock, _)) = listener.accept().await else { continue };
+            let Ok((sock, _)) = listener.accept().await else {
+                continue;
+            };
             let (tx, mut rx) = mpsc::unbounded_channel::<String>();
             let ctl_tx = tx.clone();
             {
@@ -170,14 +172,22 @@ pub fn start_listener() {
                                         {
                                             ACTIVE_CDP_PORT.store(cdp as u16, Ordering::Relaxed);
                                         }
-                                        crate::observability::debug(&format!("[shell] 壳 hello: {}", line.trim()));
+                                        crate::observability::debug(&format!(
+                                            "[shell] 壳 hello: {}",
+                                            line.trim()
+                                        ));
                                     }
                                     // 壳窗口可见性变化（被完全遮挡/最小化 ↔ 露出来了）：
                                     // 立即冻结/恢复页面动画（不等 5s 巡检），语义见 WINDOW_VISIBLE。
                                     Some("focus") => {
-                                        let visible = v.get("focused").and_then(Value::as_bool).unwrap_or(true);
+                                        let visible = v
+                                            .get("focused")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(true);
                                         set_window_visible(visible);
-                                        crate::observability::debug(&format!("[shell] 窗口可见 visible={visible}"));
+                                        crate::observability::debug(&format!(
+                                            "[shell] 窗口可见 visible={visible}"
+                                        ));
                                         let session = {
                                             let g = super::SESSION.lock().await;
                                             g.clone()
@@ -230,7 +240,13 @@ pub fn open_path(path: &std::path::Path) -> bool {
 /// 建 child webview。label 由服务端生成（tab 身份的一部分）；rect = (x, y, w, h)。
 /// bg = 画布底色 [r,g,b]（跟应用主题）：不设的话 WebView2 画布跟系统深浅色走，
 /// 系统深色时 about:blank 等空白页在浅色主题下就是一块黑（2026-11-07 实锤）。
-pub fn create(label: &str, url: &str, rect: (f64, f64, f64, f64), visible: bool, bg: Option<[u8; 3]>) {
+pub fn create(
+    label: &str,
+    url: &str,
+    rect: (f64, f64, f64, f64),
+    visible: bool,
+    bg: Option<[u8; 3]>,
+) {
     let (x, y, w, h) = rect;
     let mut op = json!({
         "op": "create", "label": label, "url": url,
@@ -245,14 +261,22 @@ pub fn create(label: &str, url: &str, rect: (f64, f64, f64, f64), visible: bool,
 /// 应用主题（"light"/"dark"，来自前端上报的 theme_actual；没报过按默认深色）。
 pub fn app_theme_actual() -> &'static str {
     let theme = crate::server::ui_events::last_state()
-        .and_then(|s| s.get("theme_actual").and_then(Value::as_str).map(str::to_string))
+        .and_then(|s| {
+            s.get("theme_actual")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| "dark".into());
     if theme == "light" { "light" } else { "dark" }
 }
 
 /// 应用主题对应的 webview 画布色（浅色 = 面板底色 g1（#fffefc）；深色 = g1（#1c1a18））。
 pub fn themed_webview_bg() -> Option<[u8; 3]> {
-    Some(if app_theme_actual() == "light" { [255, 254, 252] } else { [28, 26, 24] })
+    Some(if app_theme_actual() == "light" {
+        [255, 254, 252]
+    } else {
+        [28, 26, 24]
+    })
 }
 
 /// 清空壳里全部 child webview（服务端会话重建时调用——壳不重启时上一个会话的

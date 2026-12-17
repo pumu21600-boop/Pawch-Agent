@@ -57,9 +57,14 @@ impl MediaAttachment {
     /// 文档类的人话类型名（用于通知文案）
     pub fn document_kind_cn(&self) -> &'static str {
         let n = self.name.to_lowercase();
-        if n.ends_with(".docx") || n.ends_with(".doc") || n.ends_with(".odt") || n.ends_with(".rtf") {
+        if n.ends_with(".docx") || n.ends_with(".doc") || n.ends_with(".odt") || n.ends_with(".rtf")
+        {
             "Word 文档"
-        } else if n.ends_with(".xlsx") || n.ends_with(".xls") || n.ends_with(".ods") || n.ends_with(".csv") {
+        } else if n.ends_with(".xlsx")
+            || n.ends_with(".xls")
+            || n.ends_with(".ods")
+            || n.ends_with(".csv")
+        {
             "Excel 表格"
         } else if n.ends_with(".pptx") || n.ends_with(".ppt") || n.ends_with(".odp") {
             "PowerPoint 演示"
@@ -75,7 +80,11 @@ impl MediaAttachment {
         let n = self.name.to_lowercase();
         if n.ends_with(".docx") || n.ends_with(".odt") {
             "docx"
-        } else if n.ends_with(".xlsx") || n.ends_with(".xls") || n.ends_with(".ods") || n.ends_with(".csv") {
+        } else if n.ends_with(".xlsx")
+            || n.ends_with(".xls")
+            || n.ends_with(".ods")
+            || n.ends_with(".csv")
+        {
             "xlsx"
         } else if n.ends_with(".pptx") || n.ends_with(".ppt") || n.ends_with(".odp") {
             "pptx"
@@ -154,8 +163,10 @@ impl MediaAttachment {
                 let att_dir = ws.join(".attachments");
                 match convert_legacy_file(bin, &att_dir, rel_name, ext).await {
                     Ok(converted_rel) => self.converted_notice(rel_name, &converted_rel),
-                    Err(e) => self
-                        .legacy_unavailable_notice(rel_name, &format!("LibreOffice 转换失败（{e}）")),
+                    Err(e) => self.legacy_unavailable_notice(
+                        rel_name,
+                        &format!("LibreOffice 转换失败（{e}）"),
+                    ),
                 }
             }
             None => self.legacy_unavailable_notice(rel_name, "本机没有找到可用的 LibreOffice"),
@@ -197,13 +208,21 @@ impl MediaAttachment {
                 "[📄 文档附件已收到：「{}」（{kind}），已保存至工作区：.attachments/{rel_name}\n这是 ODF 格式：{reason}，无法自动转成可加工格式。用户可以先点预览看内容：[{}](/api/workspace/raw?path=.attachments/{rel_name})；要加工（修改/生成新文件）时如实说明：请用 LibreOffice/WPS 另存为 {} 后再发一次。不要二进制硬读，不要另造解析脚本，不要假装完成。]",
                 self.name,
                 self.name,
-                if n.ends_with(".odt") { ".docx" } else { ".pptx" }
+                if n.ends_with(".odt") {
+                    ".docx"
+                } else {
+                    ".pptx"
+                }
             )
         } else {
             format!(
                 "[📄 文档附件已收到：「{}」（{kind}），已保存至工作区：.attachments/{rel_name}\n这是 Office 97-2003 老格式（二进制）：{reason}，无法自动转成可加工格式，现在处理不了。\n请如实告诉用户：用 Word/WPS 另存为 {} 后再发一次；不要二进制硬读，不要另造解析脚本，不要假装完成。]",
                 self.name,
-                if n.ends_with(".ppt") { ".pptx" } else { ".docx" }
+                if n.ends_with(".ppt") {
+                    ".pptx"
+                } else {
+                    ".docx"
+                }
             )
         }
     }
@@ -221,7 +240,9 @@ impl MediaAttachment {
         let route = if skill.is_empty() {
             "这是纯文本可读的文档，直接用 read_file 读取即可".to_string()
         } else {
-            format!("先 read_skill(\"{skill}\") 读取对应技能，再按技能指引的命令处理（禁止裸解 zip、禁止另造脚本、本机没有 Python）")
+            format!(
+                "先 read_skill(\"{skill}\") 读取对应技能，再按技能指引的命令处理（禁止裸解 zip、禁止另造脚本、本机没有 Python）"
+            )
         };
         let stem = deliver_stem.unwrap_or_else(|| {
             Path::new(&self.name)
@@ -298,23 +319,37 @@ impl MediaAttachment {
             return self.mime.clone();
         }
         let n = self.name.to_lowercase();
-        if n.ends_with(".mp3") { "audio/mp3".into() }
-        else if n.ends_with(".wav") { "audio/wav".into() }
-        else if n.ends_with(".m4a") { "audio/m4a".into() }
-        else if n.ends_with(".ogg") { "audio/ogg".into() }
-        else if n.ends_with(".mp4") { "video/mp4".into() }
-        else if n.ends_with(".webm") { "video/webm".into() }
-        else if n.ends_with(".mov") { "video/quicktime".into() }
-        else if n.ends_with(".png") { "image/png".into() }
-        else if n.ends_with(".jpg") || n.ends_with(".jpeg") { "image/jpeg".into() }
-        else if n.ends_with(".webp") { "image/webp".into() }
-        else if n.ends_with(".gif") { "image/gif".into() }
-        else if n.ends_with(".bmp") { "image/bmp".into() }
-        else if n.ends_with(".svg") { "image/svg+xml".into() }
-        else { "application/octet-stream".into() }
+        if n.ends_with(".mp3") {
+            "audio/mp3".into()
+        } else if n.ends_with(".wav") {
+            "audio/wav".into()
+        } else if n.ends_with(".m4a") {
+            "audio/m4a".into()
+        } else if n.ends_with(".ogg") {
+            "audio/ogg".into()
+        } else if n.ends_with(".mp4") {
+            "video/mp4".into()
+        } else if n.ends_with(".webm") {
+            "video/webm".into()
+        } else if n.ends_with(".mov") {
+            "video/quicktime".into()
+        } else if n.ends_with(".png") {
+            "image/png".into()
+        } else if n.ends_with(".jpg") || n.ends_with(".jpeg") {
+            "image/jpeg".into()
+        } else if n.ends_with(".webp") {
+            "image/webp".into()
+        } else if n.ends_with(".gif") {
+            "image/gif".into()
+        } else if n.ends_with(".bmp") {
+            "image/bmp".into()
+        } else if n.ends_with(".svg") {
+            "image/svg+xml".into()
+        } else {
+            "application/octet-stream".into()
+        }
     }
 }
-
 
 /// 找 LibreOffice（soffice）：环境变量 PAWCH_AGENT_SOFFICE_PATH（旧名 AGENT_SOFFICE_PATH
 /// 兼容一个版本）/ 第三方约定的 SOFFICE_PATH → PATH 各目录 → Windows 常见安装路径。
@@ -387,10 +422,13 @@ async fn convert_legacy_file(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!("agent-doc-convert-{}-{nanos}", std::process::id()));
+    let tmp =
+        std::env::temp_dir().join(format!("agent-doc-convert-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("创建临时目录失败：{e}"))?;
     let profile = tmp.join("lo-profile");
-    let profile_url = format!("file:///{}", profile.display()).replace('\\', "/").replace(' ', "%20");
+    let profile_url = format!("file:///{}", profile.display())
+        .replace('\\', "/")
+        .replace(' ', "%20");
 
     let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(120),
@@ -472,10 +510,15 @@ mod tests {
         ] {
             let a = att(n, "");
             assert!(a.is_document(), "{n} 应判为文档");
-            assert!(!a.is_image(), "{n} 不应再落进图片兜底（视觉模型解析不了二进制文档）");
+            assert!(
+                !a.is_image(),
+                "{n} 不应再落进图片兜底（视觉模型解析不了二进制文档）"
+            );
             assert!(!a.is_audio() && !a.is_video(), "{n} 不是音视频");
         }
-        for n in ["a.png", "a.jpg", "a.mp4", "a.mp3", "a.txt", "a.md", "a.json", "a.rs"] {
+        for n in [
+            "a.png", "a.jpg", "a.mp4", "a.mp3", "a.txt", "a.md", "a.json", "a.rs",
+        ] {
             let a = att(n, "application/octet-stream");
             assert!(!a.is_document(), "{n} 不应判为文档");
         }
@@ -484,7 +527,13 @@ mod tests {
         assert!(!att("emu-p0.out.log", "application/octet-stream").is_image());
         assert!(!att("keystore.jks", "").is_image());
         // vnd.* mime 直接判文档
-        assert!(att("noext", "application/vnd.openxmlformats-officedocument.wordprocessingml.document").is_document());
+        assert!(
+            att(
+                "noext",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+            .is_document()
+        );
     }
 
     #[test]
@@ -506,11 +555,20 @@ mod tests {
     fn document_notice_contains_route_path_and_delivery_policy() {
         let a = att("季度报告.docx", "");
         let notice = a.document_notice("季度报告.docx");
-        assert!(notice.contains(".attachments/季度报告.docx"), "notice 要给出工作区路径");
-        assert!(notice.contains("read_skill(\"docx\")"), "notice 要指到对应技能");
+        assert!(
+            notice.contains(".attachments/季度报告.docx"),
+            "notice 要给出工作区路径"
+        );
+        assert!(
+            notice.contains("read_skill(\"docx\")"),
+            "notice 要指到对应技能"
+        );
         assert!(notice.contains("季度报告_updated.docx"), "默认副本交付策略");
         assert!(notice.contains("原地改/覆盖原文件"), "原地覆盖需用户明说");
-        assert!(notice.contains("/api/workspace/raw?path=.attachments/"), "预览链接");
+        assert!(
+            notice.contains("/api/workspace/raw?path=.attachments/"),
+            "预览链接"
+        );
         // rtf 无技能：引导直接 read_file
         let r = att("说明.rtf", "");
         assert!(r.document_notice("说明.rtf").contains("read_file"));
@@ -540,7 +598,10 @@ mod tests {
             .await;
         assert!(notice.contains("老格式（二进制）"), "{notice}");
         assert!(notice.contains("另存为 .docx"), "{notice}");
-        assert!(!notice.contains("read_skill(\"docx\")"), "无转换器时不该指技能路: {notice}");
+        assert!(
+            !notice.contains("read_skill(\"docx\")"),
+            "无转换器时不该指技能路: {notice}"
+        );
 
         // .xls 引擎能读（SheetJS 实测通过）、改不了
         let xls = att("库存.xls", "");
@@ -556,12 +617,19 @@ mod tests {
         let notice = odt
             .document_intake_notice_with(Path::new("."), "说明.odt", None)
             .await;
-        assert!(notice.contains("/api/workspace/raw?path=.attachments/说明.odt"), "{notice}");
+        assert!(
+            notice.contains("/api/workspace/raw?path=.attachments/说明.odt"),
+            "{notice}"
+        );
         assert!(notice.contains("另存为 .docx"), "{notice}");
 
         // 有转换器但跑不起来（坏路径）：如实带失败原因，不假装成功
         let notice = doc
-            .document_intake_notice_with(Path::new("."), "合同.doc", Some(Path::new("C:/no/such/soffice.exe")))
+            .document_intake_notice_with(
+                Path::new("."),
+                "合同.doc",
+                Some(Path::new("C:/no/such/soffice.exe")),
+            )
             .await;
         assert!(notice.contains("转换失败"), "{notice}");
     }
@@ -582,9 +650,18 @@ mod tests {
     fn converted_notice_points_to_copy_and_keeps_delivery_stem() {
         let doc = att("季度报告.doc", "");
         let notice = doc.converted_notice("季度报告.doc", "季度报告_converted.docx");
-        assert!(notice.contains(".attachments/季度报告_converted.docx"), "{notice}");
-        assert!(notice.contains("原件 .attachments/季度报告.doc 未改动"), "{notice}");
-        assert!(notice.contains("默认交付 季度报告_updated.docx"), "交付名按原词干: {notice}");
+        assert!(
+            notice.contains(".attachments/季度报告_converted.docx"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("原件 .attachments/季度报告.doc 未改动"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("默认交付 季度报告_updated.docx"),
+            "交付名按原词干: {notice}"
+        );
         assert!(notice.contains("read_skill(\"docx\")"), "{notice}");
     }
 
@@ -594,10 +671,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let a = converted_target(&dir, "合同", "docx");
-        assert_eq!(a.file_name().unwrap().to_str().unwrap(), "合同_converted.docx");
+        assert_eq!(
+            a.file_name().unwrap().to_str().unwrap(),
+            "合同_converted.docx"
+        );
         std::fs::write(&a, b"x").unwrap();
         let b = converted_target(&dir, "合同", "docx");
-        assert_eq!(b.file_name().unwrap().to_str().unwrap(), "合同_converted_2.docx");
+        assert_eq!(
+            b.file_name().unwrap().to_str().unwrap(),
+            "合同_converted_2.docx"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -609,7 +692,11 @@ mod tests {
             ("data:application/octet-stream;base64,==", 0),
             ("data:application/octet-stream;base64,AAAA", 3),
         ] {
-            let a = MediaAttachment { name: "x".into(), mime: String::new(), data: data.into() };
+            let a = MediaAttachment {
+                name: "x".into(),
+                mime: String::new(),
+                data: data.into(),
+            };
             assert_eq!(a.decoded_len(), want, "{data}");
         }
     }

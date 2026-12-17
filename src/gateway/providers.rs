@@ -62,7 +62,9 @@ mod tests {
     fn load_test() -> Vec<ProviderPreset> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("providers.json");
         let text = std::fs::read_to_string(path).unwrap();
-        serde_json::from_str::<ProvidersFile>(&text).unwrap().providers
+        serde_json::from_str::<ProvidersFile>(&text)
+            .unwrap()
+            .providers
     }
 
     #[test]
@@ -72,13 +74,24 @@ mod tests {
         // 「OpenAI 兼容」与「Anthropic 兼容」合并为「自定义供应商」，协议交给「API 格式」三选）。
         // 被移除的旧预设 id（anthropic 等）的契约知识保留在 compat 端点探测里，老渠道照常工作。
         // 协议不再由预设决定：配置里另有显式 protocol 字段（openai/anthropic/responses）。
-        assert_eq!(ps.len(), 4, "预设收敛后应是四个，实际 {}", ps.len());
-        for id in ["openai_compat", "deepseek", "stepfun", "zhipu"] {
+        assert_eq!(ps.len(), 5, "预设应是五个，实际 {}", ps.len());
+        for id in [
+            "openai_compat",
+            "deepseek",
+            "stepfun",
+            "zhipu",
+            "google_gemini",
+        ] {
             assert!(ps.iter().any(|p| p.id == id), "缺预设 {id}");
         }
         // 自定义（原 OpenAI 兼容）key 可空（覆盖本地推理服务等无 key 场景），其余必填
-        assert!(ps.iter().find(|p| p.id == "openai_compat").unwrap().key_optional);
-        for required in ["deepseek", "stepfun", "zhipu"] {
+        assert!(
+            ps.iter()
+                .find(|p| p.id == "openai_compat")
+                .unwrap()
+                .key_optional
+        );
+        for required in ["deepseek", "stepfun", "zhipu", "google_gemini"] {
             assert!(
                 !ps.iter().find(|p| p.id == required).unwrap().key_optional,
                 "{required} 应 key 必填"

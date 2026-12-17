@@ -4,8 +4,11 @@
   // 不代发（用户自己审、自己回车）。提示词模板来自 /api/plugin-maker/prompt（运行时可改）。
   import { onMount, createEventDispatcher } from 'svelte';
   import Select from '../Select.svelte';
+  import { apiGet } from './api';
+  import hostApiDts from './plugins/hostApi.d.ts?raw';
 
   export let onCreate = async () => ({ ok: false, error: '未接入' });
+  export let uiOps = [];
 
   const dispatch = createEventDispatcher();
   let requirements = '';
@@ -29,12 +32,7 @@
   function baseName(p) {
     return String(p || '').split(/[\\/]/).filter(Boolean).pop() || String(p || '');
   }
-  async function api(url) {
-    const r = await fetch(url, { cache: 'no-store' });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-    return j;
-  }
+  const api = (url) => apiGet(url, { cache: 'no-store' });
 
   onMount(async () => {
     try {
@@ -69,11 +67,18 @@
   });
 
   function buildPrompt(req, ws) {
-    return template
+    const base = template
       .replaceAll('{{REQUIREMENTS}}', req)
       .replaceAll('{{WORKSPACE}}', ws)
       .replaceAll('{{PLUGINS_DIR}}', pluginsDir)
       .replaceAll('{{WAT_TPL}}', wat);
+    const opsJson = Array.isArray(uiOps) && uiOps.length
+      ? `\n\n### 可用宿主 UI_OPS 清单\n\`\`\`json\n${JSON.stringify(uiOps, null, 2)}\n\`\`\``
+      : '';
+    const dtsBlock = hostApiDts
+      ? `\n\n### 宿主插件 SDK 类型契约 (hostApi.d.ts)\n\`\`\`ts\n${hostApiDts.trim()}\n\`\`\``
+      : '';
+    return `${base}${dtsBlock}${opsJson}`;
   }
 
   async function submit() {

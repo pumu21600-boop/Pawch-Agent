@@ -411,6 +411,35 @@ test('mergeAssistantRun：引导(steered)对合并透明，标记插在发生位
   assert.equal(split[1].interrupted, true);
 });
 
+test('mergeAssistantRun：轮中 compact_marker 并入过程块内，轮末 compact_marker 留在外部', () => {
+  const mk = (id, ts, text, toolIndex = 0) => ({
+    id,
+    role: 'assistant',
+    ts,
+    content: text,
+    tools: [{ name: 'shell', args: '{}' }],
+    parts: [{ type: 'tool', toolIndex, name: 'shell', args: '{}', status: 'ok' }, { type: 'content', text }],
+    workMs: 0,
+  });
+  const cm = { id: 'cm1', role: 'system', kind: 'compact_marker', content: '————压缩后上下文 45k————', ts: 150 };
+  // 轮中压缩：夹在两条 assistant 中间，不拆气泡，转成 { type: 'compact' } 放进 parts
+  const [merged] = mergeAssistantRun([mk('a1', 100, '前半。'), cm, mk('a2', 200, '后半。', 1)]);
+  assert.equal(merged.id, 'a1');
+  assert.deepEqual(
+    merged.parts.map((p) => p.type),
+    ['tool', 'content', 'compact', 'tool', 'content']
+  );
+  assert.equal(merged.parts[2].text, '————压缩后上下文 45k————');
+  assert.equal(merged.parts[2].state, 'done');
+  // 轮末压缩（后面跟新 user 或到结尾）：留在外部作为轮间分隔线
+  const tail = mergeAssistantRun([mk('b1', 100, '完。'), cm]);
+  assert.equal(tail.length, 2);
+  assert.equal(tail[1].kind, 'compact_marker');
+  const betweenTurns = mergeAssistantRun([mk('c1', 100, '完。'), cm, { role: 'user', content: '下一轮' }, mk('c2', 300, '新答。')]);
+  assert.equal(betweenTurns.length, 4);
+  assert.equal(betweenTurns[1].kind, 'compact_marker');
+});
+
 test('steer 分块：完成态跟随过程折叠（徽标+行内原位），流式保持位置隔断', () => {
   const parts = [
     { type: 'tool', toolIndex: 0, name: 'write_file' },

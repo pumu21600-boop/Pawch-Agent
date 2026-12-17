@@ -20,12 +20,19 @@ fn main() {
 /// 构建机不需要另装 protoc。
 fn compile_android_proto() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
-    let proto_dir = std::path::PathBuf::from(manifest).join("src").join("android").join("proto");
+    let proto_dir = std::path::PathBuf::from(manifest)
+        .join("src")
+        .join("android")
+        .join("proto");
     let proto = proto_dir.join("emulator_controller.proto");
     println!("cargo:rerun-if-changed={}", proto.display());
     println!(
         "cargo:rerun-if-changed={}",
-        proto_dir.join("google").join("protobuf").join("empty.proto").display()
+        proto_dir
+            .join("google")
+            .join("protobuf")
+            .join("empty.proto")
+            .display()
     );
     if let Ok(protoc) = protoc_bin_vendored::protoc_bin_path() {
         // SAFETY: build.rs 单线程执行，只在本进程内给 prost-build 指定 protoc 路径。
@@ -44,9 +51,16 @@ fn embed_icon() {
     use std::path::PathBuf;
     use std::process::Command;
 
-    let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") else { return };
-    let Ok(out_dir) = std::env::var("OUT_DIR") else { return };
-    let ico = PathBuf::from(&manifest).join("desktop").join("icons").join("icon.ico");
+    let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") else {
+        return;
+    };
+    let Ok(out_dir) = std::env::var("OUT_DIR") else {
+        return;
+    };
+    let ico = PathBuf::from(&manifest)
+        .join("desktop")
+        .join("icons")
+        .join("icon.ico");
     if !ico.exists() {
         return;
     }
@@ -77,9 +91,12 @@ fn embed_icon() {
 /// 退而求其次用 PATH 上的 rc。
 #[cfg(windows)]
 fn find_rc() -> Option<std::path::PathBuf> {
-    let kits = std::env::var("ProgramFiles(x86)")
-        .ok()
-        .map(|p| std::path::PathBuf::from(p).join("Windows Kits").join("10").join("bin"));
+    let kits = std::env::var("ProgramFiles(x86)").ok().map(|p| {
+        std::path::PathBuf::from(p)
+            .join("Windows Kits")
+            .join("10")
+            .join("bin")
+    });
     if let Some(dir) = kits
         && let Ok(entries) = std::fs::read_dir(&dir)
     {

@@ -15,7 +15,11 @@
 use serde_json::{Value, json};
 
 /// 侧栏面板白名单（与前端 RP_EXT_PANELS 同源；两边改动要同步）。
-const PANELS: &[(&str, &str)] = &[("trace", "时间线"), ("board", "项目文件"), ("usage", "用量价格")];
+const PANELS: &[(&str, &str)] = &[
+    ("trace", "时间线"),
+    ("board", "项目文件"),
+    ("usage", "用量价格"),
+];
 
 /// 通用事件通道（「别一个一个加」）：新界面能力以后只加前端一条
 /// 分支 + 这里一行 kind，模型即可触达，不再为每个动作改 Rust 工具签名。
@@ -337,7 +341,6 @@ fn ui_state_bool(field: &str) -> Option<bool> {
     st.get(field).and_then(|b| b.as_bool())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,30 +380,56 @@ mod tests {
         // 清单解析：只收对象条目；能按 kind 取到 risk 档，未登记返回 None
         let man = crate::server::ui_events::ops_manifest().expect("注入后应读到清单");
         assert_eq!(man.len(), 4, "非对象条目应被滤掉: {man:?}");
-        assert_eq!(crate::server::ui_events::ops_risk("galaxy_toggle").as_deref(), Some("safe"));
-        assert_eq!(crate::server::ui_events::ops_risk("roles_sheet").as_deref(), Some("normal"));
+        assert_eq!(
+            crate::server::ui_events::ops_risk("galaxy_toggle").as_deref(),
+            Some("safe")
+        );
+        assert_eq!(
+            crate::server::ui_events::ops_risk("roles_sheet").as_deref(),
+            Some("normal")
+        );
         assert_eq!(crate::server::ui_events::ops_risk("no_such_kind"), None);
 
         // ④ 清单登记 safe/normal：放行（新界面能力 = 前端注册表加一行即用，不改后端）
         assert!(event_kind_allowed("galaxy_toggle").is_ok());
         assert!(event_kind_allowed("roles_sheet").is_ok());
         // ⑤ 清单把破坏类标 safe/normal 也拒——denlist 是闸，清单只是广告
-        assert!(event_kind_allowed("delete_session").unwrap_err().contains("具名方法"));
-        assert!(event_kind_allowed("undo_checkpoint").unwrap_err().contains("具名方法"));
+        assert!(
+            event_kind_allowed("delete_session")
+                .unwrap_err()
+                .contains("具名方法")
+        );
+        assert!(
+            event_kind_allowed("undo_checkpoint")
+                .unwrap_err()
+                .contains("具名方法")
+        );
         // 清单里没有、白名单也没有：拒，且报错列出清单登记的可投 kind
         let e = event_kind_allowed("no_such_kind").unwrap_err();
         assert!(e.contains("没登记"), "{e}");
-        assert!(e.contains("galaxy_toggle") && e.contains("roles_sheet"), "报错应列出清单登记的可用 kind: {e}");
+        assert!(
+            e.contains("galaxy_toggle") && e.contains("roles_sheet"),
+            "报错应列出清单登记的可用 kind: {e}"
+        );
 
         // rules 侧同源映射（事实源在 rules.rs::evaluate_risk，与准入同一批常量/同一份清单）：
         let ws = std::path::Path::new("C:/test/ws");
         let risk = |kind: &str| {
-            crate::core::rules::evaluate_risk("auto", &json!({"method": "fire_event", "event": {"kind": kind}}), ws).0
+            crate::core::rules::evaluate_risk(
+                "auto",
+                &json!({"method": "fire_event", "event": {"kind": kind}}),
+                ws,
+            )
+            .0
         };
         use crate::core::rules::RiskLevel::*;
-        assert_eq!(risk("galaxy_toggle"), Safe,   "清单 safe → Safe");
-        assert_eq!(risk("roles_sheet"),   Normal, "清单 normal → Normal");
-        assert_eq!(risk("delete_session"), Dangerous, "清单标 safe 也改不了 denlist 判级");
+        assert_eq!(risk("galaxy_toggle"), Safe, "清单 safe → Safe");
+        assert_eq!(risk("roles_sheet"), Normal, "清单 normal → Normal");
+        assert_eq!(
+            risk("delete_session"),
+            Dangerous,
+            "清单标 safe 也改不了 denlist 判级"
+        );
         assert_eq!(risk("undo_checkpoint"), Dangerous);
         assert_eq!(risk("no_such_kind"), Dangerous, "未登记 → 高危兜底");
         // 白名单 kind 判 Safe 不受清单注入影响（分支先于清单查询）

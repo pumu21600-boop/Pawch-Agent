@@ -20,7 +20,12 @@ const FILES_SKIP_DIRS: [&str; 9] = [
 /// 有界平铺遍历（@ 选择器/文件清单共用）：深度 12 层封顶防 junction 成环，
 /// 符号链接不跟随（2026-10-08 修，口径见 list_workspace_files 注释）。
 /// 每个文件经 `fmt` 生成清单字符串（主目录出相对路径，额外根出绝对路径）。
-fn walk_files_bounded(root: &std::path::Path, files: &mut Vec<String>, max: usize, fmt: &dyn Fn(&str, &std::path::Path) -> String) {
+fn walk_files_bounded(
+    root: &std::path::Path,
+    files: &mut Vec<String>,
+    max: usize,
+    fmt: &dyn Fn(&str, &std::path::Path) -> String,
+) {
     let mut stack: Vec<(std::path::PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, rel)) = stack.pop() {
         if files.len() >= max {
@@ -69,7 +74,9 @@ pub(super) async fn list_workspace_files() -> Json<Value> {
         if files.len() >= MAX_FILES {
             break;
         }
-        walk_files_bounded(&root, &mut files, MAX_FILES, &|_rel, abs| abs.display().to_string());
+        walk_files_bounded(&root, &mut files, MAX_FILES, &|_rel, abs| {
+            abs.display().to_string()
+        });
     }
     files.sort();
     let truncated = files.len() >= MAX_FILES;
@@ -98,13 +105,7 @@ pub(super) async fn read_workspace_file(
         cancel: None,
         ask: None,
     };
-    match crate::tools::execute(
-        &exec,
-        "read_file",
-        &json!({ "path": path }).to_string(),
-    )
-    .await
-    {
+    match crate::tools::execute(&exec, "read_file", &json!({ "path": path }).to_string()).await {
         Ok(content) => Ok(Json(json!({ "ok": true, "content": content }))),
         Err(e) => Err(err(e)),
     }
@@ -130,7 +131,11 @@ pub(super) async fn list_workspace_dir(
         "logs",
         "__pycache__",
     ];
-    let rel = params.get("path").map(|s| s.trim()).unwrap_or("").to_string();
+    let rel = params
+        .get("path")
+        .map(|s| s.trim())
+        .unwrap_or("")
+        .to_string();
     let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let dir = crate::tools::resolve_workspace_path(&rel)?;
         if !dir.is_dir() {
@@ -180,7 +185,10 @@ pub(super) async fn list_workspace_dir(
     match res {
         Ok(Ok(v)) => Ok(Json(v)),
         Ok(Err(e)) => Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e })))),
-        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )),
     }
 }
 
@@ -197,9 +205,16 @@ pub(super) async fn read_workspace_raw(
     use axum::response::IntoResponse;
     const MAX_BYTES: u64 = 8 * 1024 * 1024;
     const RANGE_CHUNK: u64 = 8 * 1024 * 1024;
-    let path = params.get("path").map(|s| s.trim()).unwrap_or("").to_string();
+    let path = params
+        .get("path")
+        .map(|s| s.trim())
+        .unwrap_or("")
+        .to_string();
     if path.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 path" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 path" })),
+        ));
     }
     let range_header = req_headers
         .get(axum::http::header::RANGE)
@@ -212,7 +227,11 @@ pub(super) async fn read_workspace_raw(
             return Err(format!("不是文件: {path}"));
         }
         let total = meta.len();
-        let ext = full.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = full
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let ct = match ext.as_str() {
             "png" => "image/png",
             "jpg" | "jpeg" => "image/jpeg",
@@ -248,7 +267,14 @@ pub(super) async fn read_workspace_raw(
                 // 开放式区间按窗切：媒体栈拿到 206 会按需续要，不整文件进内存
                 let end = end.min(start.saturating_add(RANGE_CHUNK - 1));
                 let data = read_file_slice(&full, start, end)?;
-                Ok(RawReply::Slice { ct, csp, start, end, total, data })
+                Ok(RawReply::Slice {
+                    ct,
+                    csp,
+                    start,
+                    end,
+                    total,
+                    data,
+                })
             }
             ByteRange::Unsatisfiable => Ok(RawReply::RangeUnsatisfiable(total)),
             ByteRange::Absent => {
@@ -256,7 +282,11 @@ pub(super) async fn read_workspace_raw(
                     return Err(format!("文件过大（{} 字节，上限 8MB）", total));
                 }
                 let bytes = std::fs::read(&full).map_err(|e| format!("读取失败: {e}"))?;
-                Ok(RawReply::Full { ct, csp, data: bytes })
+                Ok(RawReply::Full {
+                    ct,
+                    csp,
+                    data: bytes,
+                })
             }
         }
     })
@@ -265,28 +295,53 @@ pub(super) async fn read_workspace_raw(
         Ok(Ok(reply)) => {
             use axum::http::{HeaderMap, HeaderValue};
             let mut headers = HeaderMap::new();
-            headers.insert(axum::http::header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            headers.insert(
+                axum::http::header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            );
             // 禁 MIME 嗅探：无扩展名/错扩展名的文件不能被浏览器当成 text/html 渲染
             headers.insert(
                 axum::http::header::X_CONTENT_TYPE_OPTIONS,
                 HeaderValue::from_static("nosniff"),
             );
-            headers.insert(axum::http::header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            headers.insert(
+                axum::http::header::ACCEPT_RANGES,
+                HeaderValue::from_static("bytes"),
+            );
             let status;
             match reply {
                 RawReply::Full { ct, csp, data } => {
                     status = StatusCode::OK;
-                    headers.insert(axum::http::header::CONTENT_TYPE, HeaderValue::from_static(ct));
+                    headers.insert(
+                        axum::http::header::CONTENT_TYPE,
+                        HeaderValue::from_static(ct),
+                    );
                     if let Some(c) = csp {
-                        headers.insert(axum::http::header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(c));
+                        headers.insert(
+                            axum::http::header::CONTENT_SECURITY_POLICY,
+                            HeaderValue::from_static(c),
+                        );
                     }
                     Ok((status, headers, data).into_response())
                 }
-                RawReply::Slice { ct, csp, start, end, total, data } => {
+                RawReply::Slice {
+                    ct,
+                    csp,
+                    start,
+                    end,
+                    total,
+                    data,
+                } => {
                     status = StatusCode::PARTIAL_CONTENT;
-                    headers.insert(axum::http::header::CONTENT_TYPE, HeaderValue::from_static(ct));
+                    headers.insert(
+                        axum::http::header::CONTENT_TYPE,
+                        HeaderValue::from_static(ct),
+                    );
                     if let Some(c) = csp {
-                        headers.insert(axum::http::header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(c));
+                        headers.insert(
+                            axum::http::header::CONTENT_SECURITY_POLICY,
+                            HeaderValue::from_static(c),
+                        );
                     }
                     headers.insert(
                         axum::http::header::CONTENT_RANGE,
@@ -306,14 +361,28 @@ pub(super) async fn read_workspace_raw(
             }
         }
         Ok(Err(e)) => Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e })))),
-        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )),
     }
 }
 
 /// raw 端点的三种回复形态：整文件 200 / 区间 206 / 越界 416。
 enum RawReply {
-    Full { ct: &'static str, csp: Option<&'static str>, data: Vec<u8> },
-    Slice { ct: &'static str, csp: Option<&'static str>, start: u64, end: u64, total: u64, data: Vec<u8> },
+    Full {
+        ct: &'static str,
+        csp: Option<&'static str>,
+        data: Vec<u8>,
+    },
+    Slice {
+        ct: &'static str,
+        csp: Option<&'static str>,
+        start: u64,
+        end: u64,
+        total: u64,
+        data: Vec<u8>,
+    },
     RangeUnsatisfiable(u64),
 }
 
@@ -328,14 +397,22 @@ enum ByteRange {
 /// 多段 Range 取第一段；解析不出来一律 Absent（当无 Range 整发，守 8MB 上限）。
 fn resolve_byte_range(v: Option<&str>, total: u64) -> ByteRange {
     let Some(v) = v else { return ByteRange::Absent };
-    let Some(spec) = v.trim().strip_prefix("bytes=").map(|s| s.split(',').next().unwrap_or("").trim()) else {
+    let Some(spec) = v
+        .trim()
+        .strip_prefix("bytes=")
+        .map(|s| s.split(',').next().unwrap_or("").trim())
+    else {
         return ByteRange::Absent;
     };
-    let Some((a, b)) = spec.split_once('-') else { return ByteRange::Absent };
+    let Some((a, b)) = spec.split_once('-') else {
+        return ByteRange::Absent;
+    };
     let (a, b) = (a.trim(), b.trim());
     if a.is_empty() {
         // 后缀式：最后 N 字节；N ≥ total = 整个文件（RFC 9110）
-        let Ok(n) = b.parse::<u64>() else { return ByteRange::Absent };
+        let Ok(n) = b.parse::<u64>() else {
+            return ByteRange::Absent;
+        };
         if n == 0 {
             return ByteRange::Absent;
         }
@@ -347,7 +424,9 @@ fn resolve_byte_range(v: Option<&str>, total: u64) -> ByteRange {
             None => ByteRange::Valid(0, total - 1),
         }
     } else {
-        let Ok(start) = a.parse::<u64>() else { return ByteRange::Absent };
+        let Ok(start) = a.parse::<u64>() else {
+            return ByteRange::Absent;
+        };
         if start >= total {
             return ByteRange::Unsatisfiable;
         }
@@ -378,9 +457,11 @@ fn read_file_slice(full: &std::path::Path, start: u64, end: u64) -> Result<Vec<u
         .ok_or_else(|| format!("非法字节区间: {start}-{end}"))?;
     let len = usize::try_from(len).map_err(|_| format!("区间过大: {start}-{end}"))?;
     let mut f = std::fs::File::open(full).map_err(|e| format!("读取失败: {e}"))?;
-    f.seek(SeekFrom::Start(start)).map_err(|e| format!("读取失败: {e}"))?;
+    f.seek(SeekFrom::Start(start))
+        .map_err(|e| format!("读取失败: {e}"))?;
     let mut buf = vec![0u8; len];
-    f.read_exact(&mut buf).map_err(|e| format!("读取失败: {e}"))?;
+    f.read_exact(&mut buf)
+        .map_err(|e| format!("读取失败: {e}"))?;
     Ok(buf)
 }
 
@@ -388,13 +469,24 @@ fn read_file_slice(full: &std::path::Path, start: u64, end: u64) -> Result<Vec<u
 pub(super) async fn read_workspace_doc_slides(
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let path = params.get("path").map(|s| s.trim()).unwrap_or("").to_string();
+    let path = params
+        .get("path")
+        .map(|s| s.trim())
+        .unwrap_or("")
+        .to_string();
     if path.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 path" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 path" })),
+        ));
     }
     let res = tokio::task::spawn_blocking(move || -> Result<String, String> {
         let full = crate::tools::resolve_workspace_path(&path).map_err(|e| e.to_string())?;
-        let ext = full.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = full
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if ext != "pptx" {
             return Err(format!("只支持 pptx（这是 .{ext}）"));
         }
@@ -407,7 +499,10 @@ pub(super) async fn read_workspace_doc_slides(
             Ok(Json(json!({ "ok": true, "slides": v })))
         }
         Ok(Err(e)) => Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e })))),
-        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )),
     }
 }
 
@@ -425,9 +520,16 @@ pub(super) async fn read_workspace_doc(
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     const MAX_BYTES: u64 = 50 * 1024 * 1024;
-    let path = params.get("path").map(|s| s.trim()).unwrap_or("").to_string();
+    let path = params
+        .get("path")
+        .map(|s| s.trim())
+        .unwrap_or("")
+        .to_string();
     if path.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 path" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 path" })),
+        ));
     }
     let res = tokio::task::spawn_blocking(move || -> Result<String, String> {
         let full = crate::tools::resolve_workspace_path(&path).map_err(|e| e.to_string())?;
@@ -444,7 +546,10 @@ pub(super) async fn read_workspace_doc(
     match res {
         Ok(Ok(text)) => Ok(Json(json!({ "ok": true, "text": text }))),
         Ok(Err(e)) => Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e })))),
-        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })))),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )),
     }
 }
 
@@ -529,11 +634,7 @@ pub(crate) fn canon_workspace(p: std::path::PathBuf) -> std::path::PathBuf {
 
 /// 路径等价比较（Windows 大小写不敏感、斜杠方向与结尾分隔符归一）。
 pub(super) fn same_workspace(a: &str, b: &str) -> bool {
-    let norm = |s: &str| {
-        s.replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_lowercase()
-    };
+    let norm = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
     norm(a) == norm(b)
 }
 
@@ -557,8 +658,15 @@ pub(crate) fn apply_workspace(state: &AppState, canon: &std::path::Path) -> Resu
     // 持久化 + 最近列表（去重、新→旧、最多 8）
     let cur = canon.display().to_string();
     // 2026-10-08 修：settings 写互斥（读-改-写整条链路持锁，防并发写者互覆盖）
-    let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
-    let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner()).clone();
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = state
+        .settings
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     s.workspace = Some(cur.clone());
     s.recent_workspaces.retain(|w| *w != cur);
     s.recent_workspaces.insert(0, cur.clone());
@@ -589,18 +697,35 @@ pub(super) async fn set_workspace(
 ) -> (StatusCode, Json<Value>) {
     let path = req.path.trim();
     if path.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "路径为空" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "路径为空" })),
+        );
     }
     let p = std::path::PathBuf::from(path);
     if !p.is_dir() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("目录不存在: {path}") })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("目录不存在: {path}") })),
+        );
     }
     let canon = canon_workspace(p);
     if let Err(e) = apply_workspace(&state, &canon) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e })));
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        );
     }
-    let recent = state.settings.read().unwrap_or_else(|e| e.into_inner()).recent_workspaces.clone();
-    (StatusCode::OK, Json(json!({ "ok": true, "current": canon.display().to_string(), "recent": recent })))
+    let recent = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .recent_workspaces
+        .clone();
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "current": canon.display().to_string(), "recent": recent })),
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -629,8 +754,15 @@ pub(super) async fn workspace_folders(
     let cur = crate::tools::workspace_root();
     let key = cur.display().to_string();
     // settings 写互斥（读-改-写持锁，口径同 apply_workspace）
-    let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
-    let mut s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let mut folders: Vec<String> = s.workspace_folders.get(&key).cloned().unwrap_or_default();
     match req.op.as_str() {
         "add" => {
@@ -674,28 +806,51 @@ pub(super) async fn workspace_folders(
     }
     s.workspace_folders.insert(key, folders.clone());
     if let Err(e) = s.save() {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        );
     }
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
     crate::tools::sync_workspace_extra_from_settings(&s);
-    crate::server::ui_events::emit(json!({ "kind": "settings_changed", "keys": ["workspace_folders"] }));
+    crate::server::ui_events::emit(
+        json!({ "kind": "settings_changed", "keys": ["workspace_folders"] }),
+    );
     observability::event(
         EventType::State,
         json!({ "kind": "workspace.folders_changed", "op": req.op, "path": path }),
     );
-    (StatusCode::OK, Json(json!({ "ok": true, "folders": folders })))
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "folders": folders })),
+    )
 }
 
 /// POST /api/workspace/file —— UI 扩展写工作区文件（组件总线写操作；宿主侧已按 manifest
 /// 权限 + 用户确认把关）。边界与工具的 write_file 一致：工作区内、512KB、原子写。
 pub(super) async fn write_workspace_file(Json(req): Json<Value>) -> (StatusCode, Json<Value>) {
-    let path = req.get("path").and_then(Value::as_str).unwrap_or("").trim().to_string();
-    let content = req.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+    let path = req
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let content = req
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     if path.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 path" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 path" })),
+        );
     }
     if content.len() > 512 * 1024 {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "内容过大（上限 512KB）" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "内容过大（上限 512KB）" })),
+        );
     }
     match crate::tools::write_workspace_relative(&path, &content) {
         Ok(bytes) => {
@@ -703,7 +858,10 @@ pub(super) async fn write_workspace_file(Json(req): Json<Value>) -> (StatusCode,
                 EventType::State,
                 json!({ "kind": "ext.workspace_write", "path": path, "bytes": bytes }),
             );
-            (StatusCode::OK, Json(json!({ "ok": true, "path": path, "bytes": bytes })))
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "path": path, "bytes": bytes })),
+            )
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
     }
@@ -722,10 +880,14 @@ pub(super) async fn write_workspace_file(Json(req): Json<Value>) -> (StatusCode,
 pub(super) struct OwnerWindow(windows_sys::Win32::Foundation::HWND);
 
 impl raw_window_handle::HasWindowHandle for OwnerWindow {
-    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
         let hwnd = std::num::NonZeroIsize::new(self.0)
             .ok_or(raw_window_handle::HandleError::Unavailable)?;
-        let raw = raw_window_handle::RawWindowHandle::Win32(raw_window_handle::Win32WindowHandle::new(hwnd));
+        let raw = raw_window_handle::RawWindowHandle::Win32(
+            raw_window_handle::Win32WindowHandle::new(hwnd),
+        );
         // SAFETY: 句柄是刚取到的合法前台窗口；Win32 句柄不归 Rust 所有权管，
         // 只在下一次系统调用里用，不在这里释放。
         Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) })
@@ -733,8 +895,12 @@ impl raw_window_handle::HasWindowHandle for OwnerWindow {
 }
 
 impl raw_window_handle::HasDisplayHandle for OwnerWindow {
-    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
-        let raw = raw_window_handle::RawDisplayHandle::Windows(raw_window_handle::WindowsDisplayHandle::new());
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        let raw = raw_window_handle::RawDisplayHandle::Windows(
+            raw_window_handle::WindowsDisplayHandle::new(),
+        );
         // SAFETY: WindowsDisplayHandle 是空标记（GDI 显示），不持有资源。
         Ok(unsafe { raw_window_handle::DisplayHandle::borrow_raw(raw) })
     }
@@ -775,8 +941,14 @@ pub(super) async fn pick_workspace() -> (StatusCode, Json<Value>) {
             let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
             (StatusCode::OK, Json(json!({ "ok": true, "path": s })))
         }
-        Ok(None) => (StatusCode::OK, Json(json!({ "ok": true, "canceled": true }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(None) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "canceled": true })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -790,14 +962,27 @@ pub(super) async fn remove_workspace(
 ) -> (StatusCode, Json<Value>) {
     let path = req.path.trim();
     if path.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "路径为空" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "路径为空" })),
+        );
     }
     // 2026-10-08 修：settings 写互斥（读-改-写整条链路持锁，防并发写者互覆盖）
-    let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
-    let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner()).clone();
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = state
+        .settings
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     s.recent_workspaces.retain(|w| w != path);
     if let Err(e) = s.save() {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        );
     }
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
     // 存储一门/契约（027）：settings 变更即同步停用名单到工具插件（拒新调用）
@@ -821,7 +1006,9 @@ pub(super) async fn remove_workspace(
     );
     (
         StatusCode::OK,
-        Json(json!({ "ok": true, "recent": s.recent_workspaces, "sessions_removed": removed, "sessions_failed": failed })),
+        Json(
+            json!({ "ok": true, "recent": s.recent_workspaces, "sessions_removed": removed, "sessions_failed": failed }),
+        ),
     )
 }
 
@@ -830,7 +1017,9 @@ pub(super) async fn remove_workspace(
 /// 大小写、尾分隔符对不上就会「改了却不显示」。空名 = 清除别名（回落目录名）。
 /// 返回规范化后的键（调用方要拿去落日志/回报）。
 pub(crate) fn alias_into(s: &mut Settings, path: &str, name: &str) -> String {
-    let key = canon_workspace(std::path::PathBuf::from(path.trim())).display().to_string();
+    let key = canon_workspace(std::path::PathBuf::from(path.trim()))
+        .display()
+        .to_string();
     let name = name.trim();
     if name.is_empty() {
         s.workspace_aliases.remove(&key);
@@ -843,8 +1032,15 @@ pub(crate) fn alias_into(s: &mut Settings, path: &str, name: &str) -> String {
 /// 设置/清除工作区别名（侧边栏「重命名项目」与 agent 的 settings 工具 action=alias 共用）。
 pub(crate) fn set_workspace_alias(state: &AppState, path: &str, name: &str) -> Result<(), String> {
     // 2026-10-08 修：settings 写互斥（读-改-写整条链路持锁，防并发写者互覆盖）
-    let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
-    let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner()).clone();
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = state
+        .settings
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let key = alias_into(&mut s, path, name);
     let name = name.trim().to_string();
     s.save().map_err(|e| e.to_string())?;
@@ -854,7 +1050,9 @@ pub(crate) fn set_workspace_alias(state: &AppState, path: &str, name: &str) -> R
     crate::mcp::sync_configs(&s.mcp_servers); // MCP 配置变更即同步管理器（幂等）
     // 开着的界面即时跟上：侧栏项目名读 settings.workspace_aliases，不推这条事件，
     // agent/命令行改完落盘成功、界面还叫旧名，用户只能重启才看见（2026-10-05 真机实测）。
-    crate::server::ui_events::emit(json!({ "kind": "settings_changed", "keys": ["workspace_aliases"] }));
+    crate::server::ui_events::emit(
+        json!({ "kind": "settings_changed", "keys": ["workspace_aliases"] }),
+    );
     observability::event(
         EventType::State,
         json!({ "kind": "workspace.aliased", "path": key, "name": name }),
@@ -869,10 +1067,16 @@ pub(super) async fn alias_workspace(
 ) -> (StatusCode, Json<Value>) {
     let path = req.path.trim();
     if path.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "路径为空" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "路径为空" })),
+        );
     }
     if let Err(e) = set_workspace_alias(&state, path, &req.name) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e })));
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        );
     }
     (StatusCode::OK, Json(json!({ "ok": true })))
 }
@@ -914,11 +1118,19 @@ mod tests {
         let k3 = alias_into(&mut s, &format!("{base}\\"), "测试");
         let k4 = alias_into(&mut s, &base.to_uppercase(), "测试");
 
-        assert_eq!(s.workspace_aliases.len(), 1, "四种写法只能落一条键: {:?}", s.workspace_aliases);
+        assert_eq!(
+            s.workspace_aliases.len(),
+            1,
+            "四种写法只能落一条键: {:?}",
+            s.workspace_aliases
+        );
         assert_eq!(k1, k2);
         assert_eq!(k1, k3);
         assert_eq!(k1, k4);
-        assert_eq!(s.workspace_aliases.get(&k1).map(String::as_str), Some("测试"));
+        assert_eq!(
+            s.workspace_aliases.get(&k1).map(String::as_str),
+            Some("测试")
+        );
     }
 
     /// 空名 = 清除别名（回落显示文件夹名）；别的项目的别名不许被顺手抹掉。
@@ -932,7 +1144,10 @@ mod tests {
 
         alias_into(&mut s, &a.0.display().to_string(), "");
 
-        assert!(!s.workspace_aliases.contains_key(&ka), "空名应清掉该项目的别名");
+        assert!(
+            !s.workspace_aliases.contains_key(&ka),
+            "空名应清掉该项目的别名"
+        );
         assert_eq!(s.workspace_aliases.len(), 1, "只清目标那一条");
         // 按 alias_into 返回的规范化键查，不拿原始路径比（CI 的 runner 路径
         // canonicalize 前后不一致，原始字符串当键会查空）
@@ -943,11 +1158,17 @@ mod tests {
     /// 侧栏最近列表里那条照样能改名（用户重命名时不会先校验目录存在）。
     #[test]
     fn missing_dir_still_gets_an_alias() {
-        let gone = std::env::temp_dir().join("agent_alias_test_does_not_exist_42").display().to_string();
+        let gone = std::env::temp_dir()
+            .join("agent_alias_test_does_not_exist_42")
+            .display()
+            .to_string();
         let mut s = Settings::default();
         let key = alias_into(&mut s, &gone, "搬走的项目");
         assert_eq!(key, gone);
-        assert_eq!(s.workspace_aliases.get(&gone).map(String::as_str), Some("搬走的项目"));
+        assert_eq!(
+            s.workspace_aliases.get(&gone).map(String::as_str),
+            Some("搬走的项目")
+        );
     }
 
     /// 2026-10-08 修：SVG 直出必须带禁脚本的 CSP + nosniff——否则点开 markdown 里的
@@ -963,31 +1184,46 @@ mod tests {
         .ok();
         let mut params = std::collections::HashMap::new();
         params.insert("path".to_string(), ".p8-test-raw/x.svg".to_string());
-        let resp = read_workspace_raw(Query(params), axum::http::HeaderMap::new()).await.unwrap();
+        let resp = read_workspace_raw(Query(params), axum::http::HeaderMap::new())
+            .await
+            .unwrap();
         let h = resp.headers();
         let csp = h
             .get(axum::http::header::CONTENT_SECURITY_POLICY)
             .and_then(|v| v.to_str().ok());
-        assert!(csp.is_some_and(|c| c.contains("default-src 'none'")), "SVG 必须带禁脚本 CSP: {csp:?}");
+        assert!(
+            csp.is_some_and(|c| c.contains("default-src 'none'")),
+            "SVG 必须带禁脚本 CSP: {csp:?}"
+        );
         assert_eq!(
-            h.get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            h.get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
             Some("image/svg+xml")
         );
         assert_eq!(
-            h.get(axum::http::header::X_CONTENT_TYPE_OPTIONS).and_then(|v| v.to_str().ok()),
+            h.get(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
             Some("nosniff")
         );
         // 非 SVG：nosniff 照带（禁 MIME 嗅探），但不加 CSP（不影响 PDF/音视频内嵌渲染）
         std::fs::write(dir.join("y.png"), [0x89, 0x50, 0x4e, 0x47]).ok();
         let mut p2 = std::collections::HashMap::new();
         p2.insert("path".to_string(), ".p8-test-raw/y.png".to_string());
-        let resp2 = read_workspace_raw(Query(p2), axum::http::HeaderMap::new()).await.unwrap();
+        let resp2 = read_workspace_raw(Query(p2), axum::http::HeaderMap::new())
+            .await
+            .unwrap();
         assert!(
-            resp2.headers().get(axum::http::header::CONTENT_SECURITY_POLICY).is_none(),
+            resp2
+                .headers()
+                .get(axum::http::header::CONTENT_SECURITY_POLICY)
+                .is_none(),
             "非 SVG 不加 CSP"
         );
         assert_eq!(
-            resp2.headers().get(axum::http::header::X_CONTENT_TYPE_OPTIONS).and_then(|v| v.to_str().ok()),
+            resp2
+                .headers()
+                .get(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
             Some("nosniff")
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -1015,18 +1251,30 @@ mod tests {
         // 开放式区间：206 + Content-Range + Accept-Ranges + 正确切片
         let resp = call(Some("bytes=100-")).await;
         assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
-        let cr = resp.headers().get(header::CONTENT_RANGE).unwrap().to_str().unwrap().to_string();
+        let cr = resp
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         assert!(cr.starts_with("bytes 100-"), "Content-Range: {cr}");
         assert!(resp.headers().get(header::ACCEPT_RANGES).is_some());
-        let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         assert_eq!(body_bytes, body[100..]);
 
         // 闭区间 + 后缀式
         let r = call(Some("bytes=10-19")).await;
-        let b = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        let b = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
         assert_eq!(b, body[10..20]);
         let r = call(Some("bytes=-5")).await;
-        let b = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        let b = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
         assert_eq!(b, body[body.len() - 5..]);
 
         // 越界 416 + 无 Range 守 8MB 上限语义不变（小文件 200）
@@ -1045,9 +1293,18 @@ mod tests {
             resolve_byte_range(Some("bytes=10-5"), 100),
             ByteRange::Unsatisfiable
         ));
-        assert!(matches!(resolve_byte_range(Some("bytes=0-0"), 100), ByteRange::Valid(0, 0)));
-        assert!(matches!(resolve_byte_range(Some("bytes=0-9"), 100), ByteRange::Valid(0, 9)));
-        assert!(matches!(resolve_byte_range(Some("bytes=-10"), 100), ByteRange::Valid(90, 99)));
+        assert!(matches!(
+            resolve_byte_range(Some("bytes=0-0"), 100),
+            ByteRange::Valid(0, 0)
+        ));
+        assert!(matches!(
+            resolve_byte_range(Some("bytes=0-9"), 100),
+            ByteRange::Valid(0, 9)
+        ));
+        assert!(matches!(
+            resolve_byte_range(Some("bytes=-10"), 100),
+            ByteRange::Valid(90, 99)
+        ));
         assert!(matches!(
             resolve_byte_range(Some("bytes=200-300"), 100),
             ByteRange::Unsatisfiable

@@ -4,8 +4,8 @@
 //! 一根手指都不碰。核心循环只认这个 trait——派发、并发度、取消级联、成本归属的
 //! 全部实现都在服务层，核心零感知。
 
-use std::pin::Pin;
 use std::future::Future;
+use std::pin::Pin;
 
 /// 子代理派发入口（由服务层实现并挂进 `LoopChannels::subagents`）。
 /// `parent_session` = 派发方会话 id（成本归属 / 取消级联 / 并发度都按它算）；

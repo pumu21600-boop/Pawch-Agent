@@ -43,11 +43,11 @@ use std::{
     sync::{OnceLock, RwLock},
 };
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use wasmtime::{Engine, Instance, Module, Store};
 
 use crate::plugin::wasm_host::{self, HostCtx, HostPerms};
-use crate::plugin::{contract, ToolBrief};
+use crate::plugin::{ToolBrief, contract};
 
 /// 工具全名前缀（wasm__<plugin>__<tool>）。
 pub const PREFIX: &str = "wasm__";
@@ -84,9 +84,11 @@ pub(crate) fn engine() -> &'static Engine {
         let tick_engine = engine.clone();
         let _ = std::thread::Builder::new()
             .name("pawch-wasm-epoch".into())
-            .spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_millis(WASM_EPOCH_TICK_MS));
-                tick_engine.increment_epoch();
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(WASM_EPOCH_TICK_MS));
+                    tick_engine.increment_epoch();
+                }
             });
         engine
     })
@@ -133,7 +135,12 @@ pub struct PluginEntry {
 }
 
 impl PluginEntry {
-    fn new(stem: &str, file: PathBuf, tools: Vec<(String, String, Value)>, load_error: Option<String>) -> Self {
+    fn new(
+        stem: &str,
+        file: PathBuf,
+        tools: Vec<(String, String, Value)>,
+        load_error: Option<String>,
+    ) -> Self {
         Self {
             stem: stem.to_string(),
             file,
@@ -268,7 +275,10 @@ fn load_from_dir(dir: &Path) -> Vec<PluginEntry> {
             let p = e.path();
             if p.is_dir() {
                 subdirs.push(p);
-            } else if matches!(p.extension().and_then(|e| e.to_str()), Some("wasm") | Some("wat")) {
+            } else if matches!(
+                p.extension().and_then(|e| e.to_str()),
+                Some("wasm") | Some("wat")
+            ) {
                 files.push(p);
             }
         }
@@ -286,7 +296,9 @@ fn load_from_dir(dir: &Path) -> Vec<PluginEntry> {
             if !d.join("manifest.json").is_file() {
                 continue;
             }
-            let Some(name) = d.file_name().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+            let Some(name) = d.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
+                continue;
+            };
             out.push(load_dir_plugin(&name, &d));
         }
     }
@@ -337,7 +349,12 @@ fn load_dir_plugin(name: &str, dir: &Path) -> PluginEntry {
         Ok(rd) => rd
             .flatten()
             .map(|e| e.path())
-            .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("wasm") | Some("wat")))
+            .filter(|p| {
+                matches!(
+                    p.extension().and_then(|e| e.to_str()),
+                    Some("wasm") | Some("wat")
+                )
+            })
             .collect(),
         Err(e) => {
             entry.load_error = Some(format!("读目录失败: {e}"));
@@ -373,7 +390,10 @@ fn load_dir_plugin(name: &str, dir: &Path) -> PluginEntry {
 
 /// 加载单个插件：编译 + 实例化 + describe。裸文件同样是用户放置——同全量授予。
 fn load_plugin(stem: &str, file: &Path) -> PluginEntry {
-    match std::fs::read(file).map_err(|e| format!("读插件失败: {e}")).and_then(|b| compile_tools(&b, &HostPerms::full(), stem)) {
+    match std::fs::read(file)
+        .map_err(|e| format!("读插件失败: {e}"))
+        .and_then(|b| compile_tools(&b, &HostPerms::full(), stem))
+    {
         Ok((tools, elevated)) => {
             let mut e = PluginEntry::new(stem, file.to_path_buf(), tools, None);
             e.elevated = elevated;
@@ -392,49 +412,63 @@ fn compile_tools(bytes: &[u8], perms: &HostPerms, stem: &str) -> Result<Compiled
     let module = Module::new(engine(), bytes).map_err(|e| format!("编译失败: {e}"))?;
     // 高权限工具：导入 fs_write / exec 的插件整体按 Dangerous 审批。按模块导入表判，
     // 不看 manifest（工具侧权限根本不由清单决定），也不靠字符串扫字节（数据段误命中）。
-    let elevated = module.imports().any(|i| {
-        i.module() == "host" && matches!(i.name(), "fs_write" | "exec")
-    });
+    let elevated = module
+        .imports()
+        .any(|i| i.module() == "host" && matches!(i.name(), "fs_write" | "exec"));
     let ctx = HostCtx {
         stem: stem.to_string(),
         ws: crate::tools::workspace_root().to_path_buf(),
         handle: tokio::runtime::Handle::try_current().ok(),
     };
-    let result = with_instance(&module, perms, &ctx, WASM_DESCRIBE_TIMEOUT, |store, inst| {
-        let mem = inst
-            .get_export(&mut *store, "memory")
-            .and_then(|e| e.into_memory())
-            .ok_or("缺少 memory 导出")?;
-        // describe() -> i64
-        let describe = inst
-            .get_typed_func::<(), i64>(&mut *store, "describe")
-            .map_err(|e| format!("缺少 describe 导出: {e}"))?;
-        let packed = describe.call(&mut *store, ()).map_err(|e| {
-            if is_epoch_interrupt(&e) {
-                format!("describe 超时（{}s）", WASM_DESCRIBE_TIMEOUT.as_secs())
-            } else {
-                format!("describe trap: {e}")
-            }
-        })?;
-        let (ptr, len) = unpack(packed);
-        let text = read_cstr(&mem, store, ptr, len)?;
-        // 解析工具清单
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("describe JSON 不合法: {e}"))?;
-        let tools = v
-            .get("tools")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|t| {
-                let name = t.get("name").and_then(Value::as_str)?.to_string();
-                let desc = t.get("description").and_then(Value::as_str).unwrap_or("").to_string();
-                let schema = t.get("schema").cloned().unwrap_or_else(|| json!({"type":"object"}));
-                Some((name, desc, schema))
-            })
-            .collect::<Vec<_>>();
-        Ok(tools)
-    })?;
+    let result = with_instance(
+        &module,
+        perms,
+        &ctx,
+        WASM_DESCRIBE_TIMEOUT,
+        |store, inst| {
+            let mem = inst
+                .get_export(&mut *store, "memory")
+                .and_then(|e| e.into_memory())
+                .ok_or("缺少 memory 导出")?;
+            // describe() -> i64
+            let describe = inst
+                .get_typed_func::<(), i64>(&mut *store, "describe")
+                .map_err(|e| format!("缺少 describe 导出: {e}"))?;
+            let packed = describe.call(&mut *store, ()).map_err(|e| {
+                if is_epoch_interrupt(&e) {
+                    format!("describe 超时（{}s）", WASM_DESCRIBE_TIMEOUT.as_secs())
+                } else {
+                    format!("describe trap: {e}")
+                }
+            })?;
+            let (ptr, len) = unpack(packed);
+            let text = read_cstr(&mem, store, ptr, len)?;
+            // 解析工具清单
+            let v: Value =
+                serde_json::from_str(&text).map_err(|e| format!("describe JSON 不合法: {e}"))?;
+            let tools = v
+                .get("tools")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|t| {
+                    let name = t.get("name").and_then(Value::as_str)?.to_string();
+                    let desc = t
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let schema = t
+                        .get("schema")
+                        .cloned()
+                        .unwrap_or_else(|| json!({"type":"object"}));
+                    Some((name, desc, schema))
+                })
+                .collect::<Vec<_>>();
+            Ok(tools)
+        },
+    )?;
     if result.is_empty() {
         return Err("describe 未声明任何工具".into());
     }
@@ -518,11 +552,16 @@ async fn call_tool_with_timeout(
 ) -> Result<String, String> {
     let (stem, tool) = split_full_name(full_name).ok_or("非法插件工具名")?;
     if is_disabled(&stem) {
-        return Err(format!("插件已停用（{stem}）：不接受新调用，可在设置里重新启用"));
+        return Err(format!(
+            "插件已停用（{stem}）：不接受新调用，可在设置里重新启用"
+        ));
     }
     let (bytes, perms) = {
         let reg = registry().read().unwrap_or_else(|e| e.into_inner());
-        let e = reg.iter().find(|e| e.stem == stem).ok_or_else(|| format!("未知插件: {stem}"))?;
+        let e = reg
+            .iter()
+            .find(|e| e.stem == stem)
+            .ok_or_else(|| format!("未知插件: {stem}"))?;
         if let Some(err) = &e.load_error {
             return Err(format!("插件加载失败（{stem}）: {err}"));
         }
@@ -584,7 +623,8 @@ async fn call_tool_with_timeout(
                     format!("alloc trap: {e}")
                 }
             })?;
-            pipe_write(&mem, &mut *store, ptr, &buf).map_err(|e| format!("写 action/payload: {e}"))?;
+            pipe_write(&mem, &mut *store, ptr, &buf)
+                .map_err(|e| format!("写 action/payload: {e}"))?;
             let packed = run
                 .call(
                     &mut *store,
@@ -630,19 +670,32 @@ async fn call_tool_with_timeout(
 }
 
 /// 插件 memory 写入辅助。
-fn pipe_write<T>(mem: &wasmtime::Memory, store: &mut wasmtime::Store<T>, ptr: i32, bytes: &[u8]) -> Result<(), String> {
-    mem.write(store, ptr as usize, bytes).map_err(|e| format!("memory.write: {e}"))
+fn pipe_write<T>(
+    mem: &wasmtime::Memory,
+    store: &mut wasmtime::Store<T>,
+    ptr: i32,
+    bytes: &[u8],
+) -> Result<(), String> {
+    mem.write(store, ptr as usize, bytes)
+        .map_err(|e| format!("memory.write: {e}"))
 }
 
 /// 读插件内存字符串：len>0 按长度；len==0 按 0 终止扫描。
-fn read_cstr<T>(mem: &wasmtime::Memory, store: &wasmtime::Store<T>, ptr: i32, len: i32) -> Result<String, String> {
+fn read_cstr<T>(
+    mem: &wasmtime::Memory,
+    store: &wasmtime::Store<T>,
+    ptr: i32,
+    len: i32,
+) -> Result<String, String> {
     let (mut buf, start) = if len > 0 {
         // 2026-10-08 修：len 来自插件 unpack 的返回值（不可信）——i32::MAX 会先
         // vec![0u8; 2GB] 把宿主 OOM/abort，mem.read 随后才报错。插件 memory 上限
         // 64MB，合法返回值不可能超过它；超了按恶意/劣质插件拒。
         let len = len as usize;
         if len > WASM_MEMORY_LIMIT {
-            return Err(format!("插件返回的长度 {len} 超过 memory 上限（{WASM_MEMORY_LIMIT}），已拒读"));
+            return Err(format!(
+                "插件返回的长度 {len} 超过 memory 上限（{WASM_MEMORY_LIMIT}），已拒读"
+            ));
         }
         (vec![0u8; len], ptr as usize)
     } else {
@@ -655,7 +708,11 @@ fn read_cstr<T>(mem: &wasmtime::Memory, store: &wasmtime::Store<T>, ptr: i32, le
     };
     mem.read(store, start, &mut buf)
         .map_err(|e| format!("memory.read: {e}"))?;
-    let end = if len > 0 { buf.len() } else { buf.iter().position(|&b| b == 0).unwrap_or(buf.len()) };
+    let end = if len > 0 {
+        buf.len()
+    } else {
+        buf.iter().position(|&b| b == 0).unwrap_or(buf.len())
+    };
     String::from_utf8(buf[..end].to_vec()).map_err(|e| format!("非 UTF-8: {e}"))
 }
 
@@ -750,7 +807,10 @@ pub fn status() -> Vec<(String, bool, Vec<ToolBrief>, Option<String>)> {
             (
                 e.stem.clone(),
                 e.load_error.is_none(),
-                e.tools.iter().map(|(n, d, _)| (n.clone(), d.clone())).collect(),
+                e.tools
+                    .iter()
+                    .map(|(n, d, _)| (n.clone(), d.clone()))
+                    .collect(),
                 e.load_error.clone(),
             )
         })
@@ -768,7 +828,11 @@ pub fn scan_plugins(disabled: &[String]) -> Vec<crate::plugin::ui::UiExt> {
             let inline = e.inline.is_some();
             crate::plugin::ui::UiExt {
                 name: e.stem.clone(),
-                title: if e.title.is_empty() { e.stem.clone() } else { e.title.clone() },
+                title: if e.title.is_empty() {
+                    e.stem.clone()
+                } else {
+                    e.title.clone()
+                },
                 description: if e.description.is_empty() && !e.tools.is_empty() {
                     format!("工具插件 · {} 个工具", e.tools.len())
                 } else {
@@ -795,7 +859,11 @@ pub fn scan_plugins(disabled: &[String]) -> Vec<crate::plugin::ui::UiExt> {
                 style: String::new(),
                 install: String::new(),
                 placements: Vec::new(),
-                tools: e.tools.iter().map(|(n, d, _)| (n.clone(), d.clone())).collect(),
+                tools: e
+                    .tools
+                    .iter()
+                    .map(|(n, d, _)| (n.clone(), d.clone()))
+                    .collect(),
                 skills: Vec::new(), // 工具插件不声明技能（技能走 ui::skill_roots 扫描目录形态）
                 feature: String::new(), // 工具插件不绑功能开关（面板插件才绑）
                 feature_on: false,
@@ -810,7 +878,9 @@ mod tests {
 
     /// 沾注册表的测试全部串行（全局静态会被 scan_and_load 整表替换）。
     fn lock() -> std::sync::MutexGuard<'static, ()> {
-        crate::plugin::REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        crate::plugin::REGISTRY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// 测试插件：describe 声明 echo 工具；run 把 payload（第 3/4 个参数指到的那段）
@@ -841,7 +911,11 @@ mod tests {
     fn abi_layout_separates_action_and_payload() {
         let (a_off, a_len, p_off, p_len, buf) = abi_layout("call", "{\"a\":1}");
         assert_eq!((a_off, a_len), (0, 4));
-        assert_eq!((p_off, p_len), (4, 7), "payload 紧跟 action 之后，两段不重叠");
+        assert_eq!(
+            (p_off, p_len),
+            (4, 7),
+            "payload 紧跟 action 之后，两段不重叠"
+        );
         assert_eq!(&buf[a_off..a_off + a_len], b"call");
         assert_eq!(&buf[p_off..p_off + p_len], b"{\"a\":1}");
         assert_eq!(buf.len(), a_len + p_len);
@@ -860,14 +934,30 @@ mod tests {
 
         let n = scan_and_load(&dir);
         assert_eq!(n, 1, "应扫描到 1 个插件");
-        let entry = registry().read().unwrap_or_else(|e| e.into_inner()).first().cloned().expect("注册表应有 echo");
-        assert!(entry.load_error.is_none(), "加载不应失败: {:?}", entry.load_error);
+        let entry = registry()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .first()
+            .cloned()
+            .expect("注册表应有 echo");
+        assert!(
+            entry.load_error.is_none(),
+            "加载不应失败: {:?}",
+            entry.load_error
+        );
         assert_eq!(entry.tools.len(), 1);
         assert_eq!(entry.tools[0].0, "echo");
 
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let out = rt
-            .block_on(call_tool("wasm__echo__echo", r#"{"x":1}"#, &std::env::temp_dir()))
+            .block_on(call_tool(
+                "wasm__echo__echo",
+                r#"{"x":1}"#,
+                &std::env::temp_dir(),
+            ))
             .expect("插件调用应成功");
         // payload 里的键序由 serde_json 决定，按值断言（同时证明 action 没混进来：
         // 若两段共用指针，这里会回吐 "call" 而解析失败）
@@ -909,36 +999,68 @@ mod tests {
         std::fs::write(future.join("f.wat"), ECHO_WAT).unwrap();
 
         let n = scan_and_load(&dir);
-        assert_eq!(n, 3, "目录形态 + 两个坏目录都应进注册表（坏的带 load_error）");
+        assert_eq!(
+            n, 3,
+            "目录形态 + 两个坏目录都应进注册表（坏的带 load_error）"
+        );
         let reg = registry().read().unwrap_or_else(|e| e.into_inner());
         let calc = reg.iter().find(|e| e.stem == "calc").unwrap();
         assert!(calc.load_error.is_none(), "{:?}", calc.load_error);
         assert_eq!(calc.title, "计算器");
         assert_eq!(calc.origin, contract::ORIGIN_USER);
         assert_eq!(calc.api_version, 1);
-        assert!(reg.iter().find(|e| e.stem == "bad-multi").unwrap().load_error.is_some());
+        assert!(
+            reg.iter()
+                .find(|e| e.stem == "bad-multi")
+                .unwrap()
+                .load_error
+                .is_some()
+        );
         let fut = reg.iter().find(|e| e.stem == "future").unwrap();
-        assert!(fut.load_error.as_deref().unwrap().contains("升级"), "拒载要提示升级");
+        assert!(
+            fut.load_error.as_deref().unwrap().contains("升级"),
+            "拒载要提示升级"
+        );
         drop(reg);
 
         // 2) 停用过滤：不下发 + 拒新调用（在跑调用等完由实例自终保证）
         set_disabled(&["calc".into()]);
         assert!(
-            tool_definitions().iter().all(|d| !d["function"]["name"].as_str().unwrap().starts_with("wasm__calc__")),
+            tool_definitions().iter().all(|d| !d["function"]["name"]
+                .as_str()
+                .unwrap()
+                .starts_with("wasm__calc__")),
             "停用插件的工具不应下发"
         );
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let err = rt.block_on(call_tool("wasm__calc__echo", "{}", &std::env::temp_dir())).unwrap_err();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(call_tool("wasm__calc__echo", "{}", &std::env::temp_dir()))
+            .unwrap_err();
         assert!(err.contains("已停用"), "{err}");
         // 3) 恢复后可调
         set_disabled(&[]);
-        let out = rt.block_on(call_tool("wasm__calc__echo", r#"{"x":2}"#, &std::env::temp_dir())).unwrap();
+        let out = rt
+            .block_on(call_tool(
+                "wasm__calc__echo",
+                r#"{"x":2}"#,
+                &std::env::temp_dir(),
+            ))
+            .unwrap();
         assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["args"]["x"], 2);
 
         // 4) draft inline：内存字节进同一注册表，调用同权
         load_inline("draft-echo", ECHO_WAT.as_bytes()).unwrap();
         assert!(has_plugin("draft-echo"));
-        let out = rt.block_on(call_tool("wasm__draft-echo__echo", r#"{"y":3}"#, &std::env::temp_dir())).unwrap();
+        let out = rt
+            .block_on(call_tool(
+                "wasm__draft-echo__echo",
+                r#"{"y":3}"#,
+                &std::env::temp_dir(),
+            ))
+            .unwrap();
         assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["args"]["y"], 3);
         remove_inline("draft-echo");
         assert!(!has_plugin("draft-echo"));
@@ -958,7 +1080,11 @@ mod tests {
             PluginEntry::new(
                 stem,
                 std::env::temp_dir().join(format!("{stem}.wasm")),
-                vec![("echo".to_string(), "d".to_string(), json!({"type":"object"}))],
+                vec![(
+                    "echo".to_string(),
+                    "d".to_string(),
+                    json!({"type":"object"}),
+                )],
                 None,
             )
         };
@@ -976,7 +1102,11 @@ mod tests {
         let defs = tool_definitions();
         let names: Vec<&str> = defs
             .iter()
-            .map(|d| d.pointer("/function/name").and_then(Value::as_str).unwrap_or(""))
+            .map(|d| {
+                d.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+            })
             .collect();
         assert_eq!(
             names,
@@ -995,25 +1125,35 @@ mod tests {
              (func (export \"grow\") (param $n i32) (result i32) (memory.grow (local.get $n))) \
              (func (export \"size\") (result i32) (memory.size)))";
         let module = Module::new(engine(), wat).unwrap();
-        let ctx = HostCtx { stem: String::new(), ws: std::env::temp_dir(), handle: None };
-        with_instance(&module, &HostPerms::default(), &ctx, WASM_DESCRIBE_TIMEOUT, |store, inst| {
-            let grow = inst
-                .get_typed_func::<i32, i32>(&mut *store, "grow")
-                .map_err(|e| e.to_string())?;
-            let size = inst
-                .get_typed_func::<(), i32>(&mut *store, "size")
-                .map_err(|e| e.to_string())?;
-            // 限额内：成功，返回旧大小（页）
-            let old = grow.call(&mut *store, 100).map_err(|e| e.to_string())?;
-            assert!(old >= 0, "限额内 grow 应成功: {old}");
-            // 超上限（再要 10 万页 = 640MB）：按 spec 返回 -1，不 trap
-            let denied = grow.call(&mut *store, 100_000).map_err(|e| e.to_string())?;
-            assert_eq!(denied, -1, "超 64MB 的 grow 必须被拒（返回 -1）");
-            // memory 实际没涨上去
-            let pages = size.call(&mut *store, ()).map_err(|e| e.to_string())?;
-            assert!(pages < 1000, "memory 页数应停在限额内: {pages}");
-            Ok(())
-        })
+        let ctx = HostCtx {
+            stem: String::new(),
+            ws: std::env::temp_dir(),
+            handle: None,
+        };
+        with_instance(
+            &module,
+            &HostPerms::default(),
+            &ctx,
+            WASM_DESCRIBE_TIMEOUT,
+            |store, inst| {
+                let grow = inst
+                    .get_typed_func::<i32, i32>(&mut *store, "grow")
+                    .map_err(|e| e.to_string())?;
+                let size = inst
+                    .get_typed_func::<(), i32>(&mut *store, "size")
+                    .map_err(|e| e.to_string())?;
+                // 限额内：成功，返回旧大小（页）
+                let old = grow.call(&mut *store, 100).map_err(|e| e.to_string())?;
+                assert!(old >= 0, "限额内 grow 应成功: {old}");
+                // 超上限（再要 10 万页 = 640MB）：按 spec 返回 -1，不 trap
+                let denied = grow.call(&mut *store, 100_000).map_err(|e| e.to_string())?;
+                assert_eq!(denied, -1, "超 64MB 的 grow 必须被拒（返回 -1）");
+                // memory 实际没涨上去
+                let pages = size.call(&mut *store, ()).map_err(|e| e.to_string())?;
+                assert!(pages < 1000, "memory 页数应停在限额内: {pages}");
+                Ok(())
+            },
+        )
         .unwrap();
     }
 
@@ -1028,14 +1168,21 @@ mod tests {
     #[test]
     fn host_grant_policy_and_examples() {
         let _g = lock();
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         // ① 盘上插件无条件全量：manifest 不声明 permissions + wat 导入 host.storage_get → 正常装载
         let dir = std::env::temp_dir().join(format!("agent-wasm-hostgate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let gate = dir.join("gate");
         std::fs::create_dir_all(&gate).unwrap();
-        std::fs::write(gate.join("manifest.json"), r#"{"apiVersion":1,"title":"闸"}"#).unwrap();
+        std::fs::write(
+            gate.join("manifest.json"),
+            r#"{"apiVersion":1,"title":"闸"}"#,
+        )
+        .unwrap();
         std::fs::write(
             gate.join("t.wat"),
             r#"(module
@@ -1054,22 +1201,35 @@ mod tests {
         scan_and_load(&dir);
         {
             let reg = registry().read().unwrap_or_else(|e| e.into_inner());
-            let e = reg.iter().find(|e| e.stem == "gate").expect("不声明 permissions 也应装载");
+            let e = reg
+                .iter()
+                .find(|e| e.stem == "gate")
+                .expect("不声明 permissions 也应装载");
             assert!(e.load_error.is_none(), "装载不应失败: {:?}", e.load_error);
             assert_eq!(e.tools.len(), 1, "工具应登记");
         }
         let out = rt
             .block_on(call_tool("wasm__gate__peek", "{}", &std::env::temp_dir()))
             .expect("宿主函数应无条件可用");
-        assert_eq!(out, "{\"missing\":true}", "调用真走宿主（缺键=missing，证明 storage_get 已链接）");
+        assert_eq!(
+            out, "{\"missing\":true}",
+            "调用真走宿主（缺键=missing，证明 storage_get 已链接）"
+        );
         // ② draft 拒宿主导入：同款 wat 走 load_inline（模型自产 = 纯计算沙箱）
-        let inline_err = load_inline("draft-gate", std::fs::read(gate.join("t.wat")).unwrap().as_slice())
-            .expect_err("draft 导入宿主函数必须整体拒绝");
-        assert!(inline_err.contains("宿主函数不可用"), "拒绝理由要说人话: {inline_err}");
+        let inline_err = load_inline(
+            "draft-gate",
+            std::fs::read(gate.join("t.wat")).unwrap().as_slice(),
+        )
+        .expect_err("draft 导入宿主函数必须整体拒绝");
+        assert!(
+            inline_err.contains("宿主函数不可用"),
+            "拒绝理由要说人话: {inline_err}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
 
         // ③ 三个示例插件：tests/fixtures 真装载（scan 对任意目录形态无差别）
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wasm-plugins");
+        let plugins =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wasm-plugins");
         scan_and_load(&plugins);
         {
             let reg = registry().read().unwrap_or_else(|e| e.into_inner());
@@ -1078,9 +1238,15 @@ mod tests {
                 ("wasm-readfile", vec!["read"]),
                 ("wasm-notepad", vec!["save", "load"]),
             ] {
-                let e = reg.iter().find(|e| e.stem == stem)
+                let e = reg
+                    .iter()
+                    .find(|e| e.stem == stem)
                     .unwrap_or_else(|| panic!("示例插件 {stem} 应在注册表"));
-                assert!(e.load_error.is_none(), "{stem} 加载失败: {:?}", e.load_error);
+                assert!(
+                    e.load_error.is_none(),
+                    "{stem} 加载失败: {:?}",
+                    e.load_error
+                );
                 let names: Vec<&str> = e.tools.iter().map(|(n, _, _)| n.as_str()).collect();
                 assert_eq!(names, expect_tools, "{stem} 工具清单");
             }
@@ -1088,13 +1254,27 @@ mod tests {
 
         // notepad：save 写 → 跨实例 load 读回（持久化在宿主侧）
         let saved = rt
-            .block_on(call_tool("wasm__wasm-notepad__save", r#"{"text":"你好 Pawch，宿主函数真跑通"}"#, &std::env::temp_dir()))
+            .block_on(call_tool(
+                "wasm__wasm-notepad__save",
+                r#"{"text":"你好 Pawch，宿主函数真跑通"}"#,
+                &std::env::temp_dir(),
+            ))
             .expect("save 应成功");
-        assert_eq!(saved, "你好 Pawch，宿主函数真跑通", "save 读回保存值（纯文本透传）");
+        assert_eq!(
+            saved, "你好 Pawch，宿主函数真跑通",
+            "save 读回保存值（纯文本透传）"
+        );
         let loaded = rt
-            .block_on(call_tool("wasm__wasm-notepad__load", "{}", &std::env::temp_dir()))
+            .block_on(call_tool(
+                "wasm__wasm-notepad__load",
+                "{}",
+                &std::env::temp_dir(),
+            ))
             .expect("load 应成功");
-        assert_eq!(loaded, "你好 Pawch，宿主函数真跑通", "跨实例读回 = 宿主侧持久化");
+        assert_eq!(
+            loaded, "你好 Pawch，宿主函数真跑通",
+            "跨实例读回 = 宿主侧持久化"
+        );
 
         // readfile：按传入的工作区读文件 + 越界拒绝
         let ws = std::env::temp_dir().join(format!("agent-wasm-rf-{}", std::process::id()));
@@ -1102,13 +1282,24 @@ mod tests {
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::write(ws.join("note.txt"), "工作区里的文本").unwrap();
         let out = rt
-            .block_on(call_tool("wasm__wasm-readfile__read", r#"{"path":"note.txt"}"#, &ws))
+            .block_on(call_tool(
+                "wasm__wasm-readfile__read",
+                r#"{"path":"note.txt"}"#,
+                &ws,
+            ))
             .expect("readfile 应成功");
         assert_eq!(out, "工作区里的文本");
         let esc = rt
-            .block_on(call_tool("wasm__wasm-readfile__read", r#"{"path":"../../secret.txt"}"#, &ws))
+            .block_on(call_tool(
+                "wasm__wasm-readfile__read",
+                r#"{"path":"../../secret.txt"}"#,
+                &ws,
+            ))
             .expect_err("越界路径应报错");
-        assert!(esc.contains("越出工作区") || esc.contains("不存在"), "{esc}");
+        assert!(
+            esc.contains("越出工作区") || esc.contains("不存在"),
+            "{esc}"
+        );
         let _ = std::fs::remove_dir_all(&ws);
 
         // 清理宿主侧存储（plugin_data/wasm-notepad——app_root 在测试态回落仓库根）
@@ -1134,12 +1325,18 @@ mod tests {
         let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<usize>();
         let holder = std::thread::spawn(move || {
-            let _g = crate::plugin::REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _g = crate::plugin::REGISTRY_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let n = scan_and_load(&dir2);
             let _ = ready_tx.send(n);
             let _ = hold_rx.recv();
         });
-        assert_eq!(ready_rx.recv().expect("持锁线程应回报装载结果"), 1, "应装载 1 个插件");
+        assert_eq!(
+            ready_rx.recv().expect("持锁线程应回报装载结果"),
+            1,
+            "应装载 1 个插件"
+        );
 
         let mut handles = Vec::new();
         for _ in 0..WASM_MAX_CONCURRENT * 3 {
@@ -1192,7 +1389,9 @@ mod tests {
         let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<usize>();
         let holder = std::thread::spawn(move || {
-            let _g = crate::plugin::REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _g = crate::plugin::REGISTRY_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let n = scan_and_load(&dir2);
             let _ = ready_tx.send(n);
             let _ = hold_rx.recv();
@@ -1218,7 +1417,10 @@ mod tests {
                 .await
                 .unwrap()
                 .expect_err("死循环插件必须因 epoch 中断报错");
-            assert!(err.contains("已强制中断"), "应由 epoch 中断而非墙钟兜底: {err}");
+            assert!(
+                err.contains("已强制中断"),
+                "应由 epoch 中断而非墙钟兜底: {err}"
+            );
         }
 
         // 所有死循环线程都已退出并归还许可：正常 echo 应立刻成功
@@ -1236,6 +1438,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-
-
-

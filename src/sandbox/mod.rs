@@ -10,11 +10,11 @@
 mod appcontainer;
 pub mod backend;
 mod job;
-mod proc;
 pub mod probes;
+mod proc;
 mod token;
 
-pub use proc::{register_path_dir, SandboxChild};
+pub use proc::{SandboxChild, register_path_dir};
 
 /// 沙箱整树 CPU 硬上限的固定值（单核百分比）：「设置一个合适
 /// 的数值然后不留」——可调滑块（sandbox_cpu_percent 设置键）已撤，这个值直接生效。

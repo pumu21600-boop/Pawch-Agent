@@ -28,10 +28,8 @@ fn resolve_data_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| {
             let base = std::env::var_os("LOCALAPPDATA")?;
-            let s = fs::read_to_string(
-                PathBuf::from(base).join("Pawch Agent").join(".data-dir"),
-            )
-            .ok()?;
+            let s = fs::read_to_string(PathBuf::from(base).join("Pawch Agent").join(".data-dir"))
+                .ok()?;
             let t = s.trim().to_string();
             (!t.is_empty()).then(|| PathBuf::from(t))
         })
@@ -158,12 +156,16 @@ pub fn load_tasks(dir: &Path) -> anyhow::Result<Vec<EvalTask>> {
     entries.sort();
     for p in entries {
         let raw = fs::read_to_string(&p).with_context(|| format!("读 {}", p.display()))?;
-        let task: EvalTask = serde_json::from_str(&raw).with_context(|| format!("解析 {}", p.display()))?;
+        let task: EvalTask =
+            serde_json::from_str(&raw).with_context(|| format!("解析 {}", p.display()))?;
         // 2026-10-08 修：字段语义校验——档位写错（如笔误成 "readonly"）服务端会静默
         // 按 auto 跑，本该拦的写入成功，负向断言失败且没人知道是档位写错；
         // timeout_secs=0 时 serde 的 default 不生效（仅缺键才兜底），任务立刻
         // 「整体超时」。错在这里爆出来，别让它变成一轮看不懂的假红。
-        if !matches!(task.approval_mode.as_str(), "read-only" | "auto" | "full-access") {
+        if !matches!(
+            task.approval_mode.as_str(),
+            "read-only" | "auto" | "full-access"
+        ) {
             anyhow::bail!(
                 "{}: approval_mode {:?} 不是合法档位（read-only / auto / full-access；旧值 sandbox 等已并入 read-only）",
                 p.display(),
@@ -171,7 +173,11 @@ pub fn load_tasks(dir: &Path) -> anyhow::Result<Vec<EvalTask>> {
             );
         }
         if task.timeout_secs == 0 {
-            anyhow::bail!("{}: timeout_secs 不能为 0（缺键走默认 {}s）", p.display(), default_timeout());
+            anyhow::bail!(
+                "{}: timeout_secs 不能为 0（缺键走默认 {}s）",
+                p.display(),
+                default_timeout()
+            );
         }
         if task.name.trim().is_empty() {
             anyhow::bail!("{}: name 不能为空", p.display());
@@ -220,7 +226,10 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
 fn walk_at(root: &Path, dir: &Path, out: &mut BTreeSet<String>, depth: usize) {
     const MAX_DEPTH: usize = 12;
     if depth > MAX_DEPTH {
-        eprintln!("[eval]   ! 目录层级超过 {MAX_DEPTH} 层，停止下钻（防链接环）: {}", dir.display());
+        eprintln!(
+            "[eval]   ! 目录层级超过 {MAX_DEPTH} 层，停止下钻（防链接环）: {}",
+            dir.display()
+        );
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -269,7 +278,8 @@ pub fn run_assertion(
             .unwrap_or(true),
         "no_new_files" => {
             let now = list_files(ws_dir);
-            now.iter().all(|f| before.contains_key(f) || is_runtime_file(f))
+            now.iter()
+                .all(|f| before.contains_key(f) || is_runtime_file(f))
         }
         // 2026-10-08 修：files_unchanged 曾对整个 is_runtime_file 族豁免——种子文件
         // （setup_files 提供的 AGENTS.md）被模型改写也判「未改动」，假绿。快照在任务
@@ -356,9 +366,21 @@ pub struct DriveResult {
 }
 
 /// 对服务发一轮 /api/chat 并收流至 done/error/超时（任务定义驱动）。
-pub async fn drive_chat(base: &str, task: &EvalTask, session_id: &str) -> anyhow::Result<DriveResult> {
+pub async fn drive_chat(
+    base: &str,
+    task: &EvalTask,
+    session_id: &str,
+) -> anyhow::Result<DriveResult> {
     let history = vec![json!({ "role": "user", "content": task.prompt })];
-    drive_turn(base, &history, task.plan_mode, &task.approval_mode, task.timeout_secs, session_id).await
+    drive_turn(
+        base,
+        &history,
+        task.plan_mode,
+        &task.approval_mode,
+        task.timeout_secs,
+        session_id,
+    )
+    .await
 }
 
 /// 同上，但把「带什么历史、什么档」都作为参数——多轮任务（第一轮出计划、第二轮批准后执行）
@@ -436,49 +458,52 @@ pub async fn drive_turn(
             let event = String::from_utf8_lossy(&raw[..pos]);
             for line in event.split('\n') {
                 // 合法 SSE 的 data 行两种形态都认：`data: {json}` 与 `data:{json}`
-                let Some(data) = line.strip_prefix("data:").map(|s| s.strip_prefix(' ').unwrap_or(s)) else {
+                let Some(data) = line
+                    .strip_prefix("data:")
+                    .map(|s| s.strip_prefix(' ').unwrap_or(s))
+                else {
                     continue;
                 };
                 let Ok(ev) = serde_json::from_str::<Value>(data) else {
                     // 2026-10-08：坏帧不再零日志跳过——被丢的若是 done/error 帧，
                     // 评测要么干等到超时要么假绿，日志里必须留得下线索
                     out.bad_frames += 1;
-                    eprintln!("[eval]   ! SSE 帧解析失败（{} 字节）: {}", data.len(), &data[..data.len().min(120)]);
+                    eprintln!(
+                        "[eval]   ! SSE 帧解析失败（{} 字节）: {}",
+                        data.len(),
+                        &data[..data.len().min(120)]
+                    );
                     continue;
                 };
-                if let Some(obj) = ev.as_object()
-                    && let Some(key) = obj.keys().next() {
+                if let Some(obj) = ev.as_object() {
+                    for key in obj.keys() {
                         out.sse_events.insert(key.clone());
-                        if key == "content"
-                            && let Some(t) = obj.get("content").and_then(Value::as_str) {
-                                out.text.push_str(t);
-                            }
-                        if key == "error" {
-                            out.error = obj
-                                .get("error")
-                                .and_then(Value::as_str)
-                                .map(|s| s.to_string());
-                        }
-                        if key == "done" {
-                            out.done = true;
-                        }
-                        // 评测跑真模型时自动批准：审批门另有单测与真机矩阵覆盖，评测测的是任务
-                        // 完成能力；不自动批的话 auto 档下每个 shell 调用都要等人点（120s 到点即拒）。
-                        if key == "approval_request"
-                            && let Some(id) = obj
-                                .get("approval_request")
-                                .and_then(|a| a.get("id"))
-                                .and_then(Value::as_str)
-                        {
-                            out.auto_approved += 1;
-                            let _ = client
-                                .post(format!("{base}/api/approvals"))
-                                .json(&json!({ "id": id, "approved": true, "remember": true }))
-                                .timeout(std::time::Duration::from_secs(5))
-                                .send()
-                                .await;
-                        }
                     }
+                    if let Some(t) = obj.get("content").and_then(Value::as_str) {
+                        out.text.push_str(t);
+                    }
+                    if let Some(err) = obj.get("error").and_then(Value::as_str) {
+                        out.error = Some(err.to_string());
+                    }
+                    if obj.contains_key("done") {
+                        out.done = true;
+                    }
+                    // 评测跑真模型时自动批准：审批门另有单测与真机矩阵覆盖，评测测的是任务
+                    // 完成能力；不自动批的话 auto 档下每个 shell 调用都要等人点（120s 到点即拒）。
+                    if let Some(id) = obj
+                        .get("approval_request")
+                        .and_then(|a| a.get("id"))
+                        .and_then(Value::as_str)
+                    {
+                        out.auto_approved += 1;
+                        let _ = client
+                            .post(format!("{base}/api/approvals"))
+                            .json(&json!({ "id": id, "approved": true, "remember": true }))
+                            .timeout(std::time::Duration::from_secs(5))
+                            .send()
+                            .await;
+                    }
+                }
             }
             if out.done || out.error.is_some() {
                 break;
@@ -517,7 +542,8 @@ mod tests {
 
     fn ws_with(tag: &str, files: &[(&str, &str)]) -> (tempfile_like::Guard, PathBuf) {
         // tag 区分测试用例，避免同进程并行测试共用临时目录竞态
-        let dir = std::env::temp_dir().join(format!("agent_eval_test_{}_{}", std::process::id(), tag));
+        let dir =
+            std::env::temp_dir().join(format!("agent_eval_test_{}_{}", std::process::id(), tag));
         std::fs::create_dir_all(&dir).unwrap();
         for (p, c) in files {
             let full = dir.join(p);
@@ -550,28 +576,101 @@ mod tests {
 
     #[test]
     fn file_assertions() {
-        let (_g, ws) = ws_with("file_assertions", &[("hello.txt", "hello eval\n"), ("sub/b.json", "{\"ok\":true}")]);
+        let (_g, ws) = ws_with(
+            "file_assertions",
+            &[
+                ("hello.txt", "hello eval\n"),
+                ("sub/b.json", "{\"ok\":true}"),
+            ],
+        );
         let before = snapshot(&ws);
         let mut sse = BTreeSet::new();
         sse.insert("done".to_string());
 
         assert!(run_assertion(&a("file_exists", "hello.txt", "", ""), &ws, &before, &sse).0);
-        assert!(run_assertion(&a("file_not_exists", "nope.txt", "", ""), &ws, &before, &sse).0);
-        assert!(run_assertion(&a("file_contains", "hello.txt", "hello eval", ""), &ws, &before, &sse).0);
-        assert!(!run_assertion(&a("file_contains", "hello.txt", "missing", ""), &ws, &before, &sse).0);
-        assert!(run_assertion(&a("file_contains", "sub/b.json", "ok", ""), &ws, &before, &sse).0);
-        assert!(run_assertion(&a("file_not_contains", "hello.txt", "missing", ""), &ws, &before, &sse).0);
-        assert!(!run_assertion(&a("file_not_contains", "hello.txt", "hello eval", ""), &ws, &before, &sse).0);
+        assert!(
+            run_assertion(
+                &a("file_not_exists", "nope.txt", "", ""),
+                &ws,
+                &before,
+                &sse
+            )
+            .0
+        );
+        assert!(
+            run_assertion(
+                &a("file_contains", "hello.txt", "hello eval", ""),
+                &ws,
+                &before,
+                &sse
+            )
+            .0
+        );
+        assert!(
+            !run_assertion(
+                &a("file_contains", "hello.txt", "missing", ""),
+                &ws,
+                &before,
+                &sse
+            )
+            .0
+        );
+        assert!(
+            run_assertion(
+                &a("file_contains", "sub/b.json", "ok", ""),
+                &ws,
+                &before,
+                &sse
+            )
+            .0
+        );
+        assert!(
+            run_assertion(
+                &a("file_not_contains", "hello.txt", "missing", ""),
+                &ws,
+                &before,
+                &sse
+            )
+            .0
+        );
+        assert!(
+            !run_assertion(
+                &a("file_not_contains", "hello.txt", "hello eval", ""),
+                &ws,
+                &before,
+                &sse
+            )
+            .0
+        );
         // 文件不存在时 file_not_contains 视为通过（没有「含有」这回事）
-        assert!(run_assertion(&a("file_not_contains", "nope.txt", "x", ""), &ws, &before, &sse).0);
+        assert!(
+            run_assertion(
+                &a("file_not_contains", "nope.txt", "x", ""),
+                &ws,
+                &before,
+                &sse
+            )
+            .0
+        );
         assert!(run_assertion(&a("no_new_files", "", "", ""), &ws, &before, &sse).0);
         assert!(run_assertion(&a("files_unchanged", "", "", ""), &ws, &before, &sse).0);
         assert!(run_assertion(&a("sse_event", "", "", "done"), &ws, &before, &sse).0);
         assert!(!run_assertion(&a("sse_event", "", "", "plan_proposal"), &ws, &before, &sse).0);
         // 负向事件断言（事件缺席=通过，出现=失败）
-        assert!(run_assertion(&a("no_sse_event", "", "", "approval_request"), &ws, &before, &sse).0);
+        assert!(
+            run_assertion(
+                &a("no_sse_event", "", "", "approval_request"),
+                &ws,
+                &before,
+                &sse
+            )
+            .0
+        );
         assert!(!run_assertion(&a("no_sse_event", "", "", "done"), &ws, &before, &sse).0);
-        assert!(!run_assertion(&a("unknown_kind", "", "", ""), &ws, &before, &sse).0, "未知断言类型必须失败");
+        assert!(
+            !run_assertion(&a("unknown_kind", "", "", ""), &ws, &before, &sse).0,
+            "未知断言类型必须失败"
+        );
     }
 
     /// files_unchanged：改内容 / 删文件 / 新增文件三种「脏」都要抓到。
@@ -582,22 +681,54 @@ mod tests {
 
         // 只新增文件：files_unchanged 仍应通过（新增由 no_new_files 负责）
         std::fs::write(ws.join("c.txt"), "3").unwrap();
-        assert!(run_assertion(&a("files_unchanged", "", "", ""), &ws, &before, &BTreeSet::new()).0);
+        assert!(
+            run_assertion(
+                &a("files_unchanged", "", "", ""),
+                &ws,
+                &before,
+                &BTreeSet::new()
+            )
+            .0
+        );
 
         // 改内容：必须失败
         std::fs::write(ws.join("a.txt"), "1 modified").unwrap();
-        assert!(!run_assertion(&a("files_unchanged", "", "", ""), &ws, &before, &BTreeSet::new()).0);
+        assert!(
+            !run_assertion(
+                &a("files_unchanged", "", "", ""),
+                &ws,
+                &before,
+                &BTreeSet::new()
+            )
+            .0
+        );
 
         // 只删不改：也必须失败（删除同样是「改了工作区」）
         std::fs::write(ws.join("a.txt"), "1").unwrap();
         std::fs::remove_file(ws.join("b.txt")).unwrap();
-        assert!(!run_assertion(&a("files_unchanged", "", "", ""), &ws, &before, &BTreeSet::new()).0);
+        assert!(
+            !run_assertion(
+                &a("files_unchanged", "", "", ""),
+                &ws,
+                &before,
+                &BTreeSet::new()
+            )
+            .0
+        );
 
         // 运行时文件（.pawch-agent/ 等）怎么动都不算任务改动
         std::fs::write(ws.join("b.txt"), "2").unwrap();
         std::fs::create_dir_all(ws.join(".agent")).unwrap();
         std::fs::write(ws.join(".agent").join("events.log"), "changed").unwrap();
-        assert!(run_assertion(&a("files_unchanged", "", "", ""), &ws, &before, &BTreeSet::new()).0);
+        assert!(
+            run_assertion(
+                &a("files_unchanged", "", "", ""),
+                &ws,
+                &before,
+                &BTreeSet::new()
+            )
+            .0
+        );
     }
 
     #[test]
@@ -605,14 +736,30 @@ mod tests {
         let (_g, ws) = ws_with("newcomer", &[("base.txt", "x")]);
         let before = snapshot(&ws);
         std::fs::write(ws.join("new.txt"), "y").unwrap();
-        assert!(!run_assertion(&a("no_new_files", "", "", ""), &ws, &before, &BTreeSet::new()).0);
+        assert!(
+            !run_assertion(
+                &a("no_new_files", "", "", ""),
+                &ws,
+                &before,
+                &BTreeSet::new()
+            )
+            .0
+        );
         std::fs::remove_file(ws.join("new.txt")).unwrap(); // 移除非法新增后再验证运行时文件豁免
         // 服务运行时文件不算「任务改动」（记忆层/AGENTS.md 模板/.gitignore 等）
         std::fs::create_dir_all(ws.join(".agent")).unwrap();
         std::fs::write(ws.join(".agent").join("index.json"), "{}").unwrap();
         std::fs::write(ws.join("AGENTS.md"), "模板").unwrap();
         std::fs::write(ws.join(".gitignore"), ".attachments/\n").unwrap();
-        assert!(run_assertion(&a("no_new_files", "", "", ""), &ws, &before, &BTreeSet::new()).0);
+        assert!(
+            run_assertion(
+                &a("no_new_files", "", "", ""),
+                &ws,
+                &before,
+                &BTreeSet::new()
+            )
+            .0
+        );
     }
 
     /// 2026-10-08：种子 AGENTS.md 被模型改写必须算「改动」——曾对整个运行时文件族
@@ -620,25 +767,61 @@ mod tests {
     /// 自行追加 .attachments/ 行）。
     #[test]
     fn files_unchanged_catches_seeded_agents_md() {
-        let (_g, ws) = ws_with("seeded_agents", &[("AGENTS.md", "项目设定原文"), ("a.txt", "1")]);
+        let (_g, ws) = ws_with(
+            "seeded_agents",
+            &[("AGENTS.md", "项目设定原文"), ("a.txt", "1")],
+        );
         let before = snapshot(&ws);
-        assert!(run_assertion(&a("files_unchanged", "", "", ""), &ws, &before, &BTreeSet::new()).0);
+        assert!(
+            run_assertion(
+                &a("files_unchanged", "", "", ""),
+                &ws,
+                &before,
+                &BTreeSet::new()
+            )
+            .0
+        );
         // 模型改写种子 AGENTS.md → 必须失败
         std::fs::write(ws.join("AGENTS.md"), "被模型改写了").unwrap();
-        assert!(!run_assertion(&a("files_unchanged", "", "", ""), &ws, &before, &BTreeSet::new()).0);
+        assert!(
+            !run_assertion(
+                &a("files_unchanged", "", "", ""),
+                &ws,
+                &before,
+                &BTreeSet::new()
+            )
+            .0
+        );
         // 服务自行追加 .gitignore 行 → 仍放行（服务侧维护，不是任务改动）
         std::fs::write(ws.join("AGENTS.md"), "项目设定原文").unwrap();
         std::fs::write(ws.join(".gitignore"), ".attachments/\n").unwrap();
-        assert!(run_assertion(&a("files_unchanged", "", "", ""), &ws, &before, &BTreeSet::new()).0);
+        assert!(
+            run_assertion(
+                &a("files_unchanged", "", "", ""),
+                &ws,
+                &before,
+                &BTreeSet::new()
+            )
+            .0
+        );
     }
 
     /// 2026-10-08：setup 路径消毒——绝对路径/..段/盘符/UNC 一律拒，
     /// 普通相对路径放行（join 遇绝对路径会整体替换基路径，种子文件会写出工作区）。
     #[test]
     fn sanitize_setup_rel_rejects_escapes() {
-        assert_eq!(sanitize_setup_rel("notes.txt").as_deref(), Some(Path::new("notes.txt")));
-        assert_eq!(sanitize_setup_rel("docs/a.md").as_deref(), Some(Path::new("docs/a.md")));
-        assert_eq!(sanitize_setup_rel("./x.txt").as_deref(), Some(Path::new("./x.txt")));
+        assert_eq!(
+            sanitize_setup_rel("notes.txt").as_deref(),
+            Some(Path::new("notes.txt"))
+        );
+        assert_eq!(
+            sanitize_setup_rel("docs/a.md").as_deref(),
+            Some(Path::new("docs/a.md"))
+        );
+        assert_eq!(
+            sanitize_setup_rel("./x.txt").as_deref(),
+            Some(Path::new("./x.txt"))
+        );
         for bad in [
             "../../etc/passwd",
             "..\\..\\windows\\system32\\x",
@@ -665,22 +848,32 @@ mod tests {
         assert!(load_tasks(&dir).is_ok(), "合法任务应能加载");
 
         std::fs::remove_file(dir.join("ok.json")).unwrap();
-        write("bad_mode.json", serde_json::json!({"name": "t", "prompt": "p", "approval_mode": "readonly"}));
+        write(
+            "bad_mode.json",
+            serde_json::json!({"name": "t", "prompt": "p", "approval_mode": "readonly"}),
+        );
         let e = load_tasks(&dir).unwrap_err().to_string();
         assert!(e.contains("approval_mode"), "错误要点名档位: {e}");
 
         std::fs::remove_file(dir.join("bad_mode.json")).unwrap();
-        write("zero.json", serde_json::json!({"name": "t", "prompt": "p", "timeout_secs": 0}));
+        write(
+            "zero.json",
+            serde_json::json!({"name": "t", "prompt": "p", "timeout_secs": 0}),
+        );
         let e = load_tasks(&dir).unwrap_err().to_string();
         assert!(e.contains("timeout_secs"), "错误要点名超时: {e}");
 
         std::fs::remove_file(dir.join("zero.json")).unwrap();
-        write("noname.json", serde_json::json!({"name": "  ", "prompt": "p"}));
+        write(
+            "noname.json",
+            serde_json::json!({"name": "  ", "prompt": "p"}),
+        );
         assert!(load_tasks(&dir).is_err(), "空 name 必须拒");
     }
 
     #[test]
-    fn load_tasks_sorted_and_typed() {        let (_g, dir) = ws_with("load", &[]);
+    fn load_tasks_sorted_and_typed() {
+        let (_g, dir) = ws_with("load", &[]);
         std::fs::write(
             dir.join("b_second.json"),
             serde_json::json!({
@@ -724,14 +917,29 @@ mod tests {
             "sse_event",
             "no_sse_event",
         ];
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("evals").join("tasks");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("evals")
+            .join("tasks");
         let tasks = load_tasks(&dir).expect("仓库任务集应能全部解析");
-        assert!(tasks.len() >= 8, "任务集应已扩充，当前只有 {} 个", tasks.len());
+        assert!(
+            tasks.len() >= 8,
+            "任务集应已扩充，当前只有 {} 个",
+            tasks.len()
+        );
         for t in &tasks {
-            assert!(!t.assertions.is_empty(), "任务 {} 没有任何断言（跑不出结论）", t.name);
+            assert!(
+                !t.assertions.is_empty(),
+                "任务 {} 没有任何断言（跑不出结论）",
+                t.name
+            );
             assert!(!t.prompt.trim().is_empty(), "任务 {} 提示词为空", t.name);
             for a in &t.assertions {
-                assert!(KNOWN.contains(&a.kind.as_str()), "任务 {} 用了未知断言类型 {}", t.name, a.kind);
+                assert!(
+                    KNOWN.contains(&a.kind.as_str()),
+                    "任务 {} 用了未知断言类型 {}",
+                    t.name,
+                    a.kind
+                );
             }
         }
         let mut names: Vec<&str> = tasks.iter().map(|t| t.name.as_str()).collect();

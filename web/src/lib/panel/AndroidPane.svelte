@@ -2,6 +2,7 @@
   // 安卓模拟器面板（2026-12-05 从 plugins/android 的 iframe 页迁成宿主 Svelte 组件）。
   // 引擎/帧源仍在宿主与原生模拟器进程；面板直接调 /api/android/*（不再走桥）。
   import { onMount } from 'svelte';
+  import { requestJson } from '../api';
 
   export let active = true;
 
@@ -21,12 +22,7 @@
     msgText = text || '';
     msgErr = !!err;
   }
-  async function api(url, opts) {
-    const r = await fetch(url, { cache: 'no-store', ...(opts || {}) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-    return j;
-  }
+  const api = (url, opts) => requestJson(url, { cache: 'no-store', ...(opts || {}) });
   function post(ep, payload) {
     return api('/api/android/' + ep, {
       method: 'POST',

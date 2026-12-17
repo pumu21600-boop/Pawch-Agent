@@ -322,11 +322,7 @@ struct StopArgs {
 impl StopArgs {
     fn selector(&self) -> &str {
         let d = self.dispatch.trim();
-        if !d.is_empty() {
-            d
-        } else {
-            self.label.trim()
-        }
+        if !d.is_empty() { d } else { self.label.trim() }
     }
 
     fn matches(&self, dispatch: &str, label: &str) -> bool {
@@ -382,7 +378,10 @@ fn running_for(parent: &str) -> usize {
 }
 
 fn running_total() -> usize {
-    running_slot().lock().unwrap_or_else(|e| e.into_inner()).len()
+    running_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len()
 }
 
 fn depth_of(session: &str) -> u32 {
@@ -439,7 +438,10 @@ pub fn cancel_children(parent: &str) -> usize {
             .collect()
     };
     for (dispatch_id, child) in extra {
-        stop_slot().lock().unwrap_or_else(|e| e.into_inner()).insert(dispatch_id.clone());
+        stop_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dispatch_id.clone());
         mark_dispatch_cancelled(&dispatch_id, parent, &child);
         n += 1;
     }
@@ -581,7 +583,9 @@ impl SubagentDispatcher {
         } else {
             format!("匹配「{}」的", args.selector())
         };
-        format!("没有{what}正在排队/执行的子代理可停：可能已经跑完（跑完的结果不能撤销），或不是本任务派出的。")
+        format!(
+            "没有{what}正在排队/执行的子代理可停：可能已经跑完（跑完的结果不能撤销），或不是本任务派出的。"
+        )
     }
 
     async fn dispatch(&self, parent: &str, args_json: &str) -> String {
@@ -602,7 +606,11 @@ impl SubagentDispatcher {
             return "派发失败：子代理不能再派子代理（v1 不支持嵌套）。请把任务合并成一个子代理，或自己直接做。".to_string();
         }
         let (eff_max_concurrent, eff_per_parent, default_timeout_secs) = {
-            let s = self.state.settings.read().unwrap_or_else(|e| e.into_inner());
+            let s = self
+                .state
+                .settings
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
             let (mc, pp) = match s.subagent_max_concurrent {
                 Some(n) => (n, n),
                 None => (self.limits.max_concurrent, self.limits.per_parent.max(1)),
@@ -611,14 +619,19 @@ impl SubagentDispatcher {
             (mc, pp, to)
         };
         if eff_max_concurrent == 0 {
-            return "派发失败：子代理派发已禁用（可在「设置 → 通用 → 子代理」调整派发数量上限）。".to_string();
+            return "派发失败：子代理派发已禁用（可在「设置 → 通用 → 子代理」调整派发数量上限）。"
+                .to_string();
         }
         // 派发模型模式：显式 model 参数永远优先；parent=跟随父对话，custom=专用配置
         // （旧设置里可能残留的 ask 档已下线，按 parent 走）。
         // 2026-11-10：功能桥接总开关关闭 = 默认退化回 parent；残留的 custom 值
         // 不再生效（否则子代理会无视父轮请求级模型覆盖，与「关=回主渠道」不符）。
         let dispatch_mode = {
-            let s = self.state.settings.read().unwrap_or_else(|e| e.into_inner());
+            let s = self
+                .state
+                .settings
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
             if !s.features.roles {
                 "parent".to_string()
             } else {
@@ -748,7 +761,12 @@ impl SubagentDispatcher {
             // 请求级覆盖：只换模型，渠道仍走激活配置（与 /api/chat 请求级覆盖同义）
             model = args.model.trim().to_string();
         } else if dispatch_mode == "custom" {
-            let s = self.state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+            let s = self
+                .state
+                .settings
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             // features.roles=false（「功能桥接」关）= 跳过 B3 链，子代理直接走主渠道
             let role_name = if s.features.roles {
                 s.roles
@@ -813,7 +831,11 @@ impl SubagentDispatcher {
         // 派发指令 = 子代理的唯一上文（看不到父会话历史——草案第 2 节）
         let message = format!(
             "【子代理任务{}】{task}\n\n（你是被主任务派发的子代理：独立完成上面的任务，用中文给出最终结论。你看不到主任务的对话历史，任务描述要自带全部必要信息。审批档位跟随主任务；无人值守，命中审批的操作会被拒绝——优先用不需要审批的方式完成，确实需要被拒时在结论里说明「需要某项操作」让主任务自己动手。）",
-            if args.label.trim().is_empty() { String::new() } else { format!("：{label}") }
+            if args.label.trim().is_empty() {
+                String::new()
+            } else {
+                format!("：{label}")
+            }
         );
 
         // 审批档位：一律跟随主对话当前档。不再接受模型在派发
@@ -913,7 +935,11 @@ impl SubagentDispatcher {
                 r.status,
                 r.duration_ms as f64 / 1000.0,
                 r.prompt_tokens,
-                if r.answer.trim().is_empty() { "（子代理没有产出文字）" } else { r.answer.trim() }
+                if r.answer.trim().is_empty() {
+                    "（子代理没有产出文字）"
+                } else {
+                    r.answer.trim()
+                }
             ),
             Err((_c, m)) => format!("[子代理失败] {m}"),
         }
@@ -949,7 +975,8 @@ pub(super) async fn list_tasks(
         _ => None,
     };
     let limit = q.limit.unwrap_or(100);
-    let tasks = crate::db::tasks::list_tasks_at(&state.log_dir, sid, kind, limit).unwrap_or_default();
+    let tasks =
+        crate::db::tasks::list_tasks_at(&state.log_dir, sid, kind, limit).unwrap_or_default();
     Json(json!({ "tasks": tasks }))
 }
 
@@ -968,9 +995,12 @@ pub(super) async fn task_events(
     if id.is_empty() {
         return Json(json!({ "task": null, "events": [], "unconfirmed_tools": [] }));
     }
-    let task = crate::db::tasks::get_task_at(&state.log_dir, id).ok().flatten();
+    let task = crate::db::tasks::get_task_at(&state.log_dir, id)
+        .ok()
+        .flatten();
     let events = crate::db::tasks::list_events_at(&state.log_dir, id).unwrap_or_default();
-    let unconfirmed = crate::db::tasks::unconfirmed_tool_calls_at(&state.log_dir, id).unwrap_or_default();
+    let unconfirmed =
+        crate::db::tasks::unconfirmed_tool_calls_at(&state.log_dir, id).unwrap_or_default();
     Json(json!({
         "task": task,
         "events": events,
@@ -1026,11 +1056,26 @@ mod tests {
 
     /// 清场（本文件静态跨用例共享）。
     fn clear_all() {
-        running_slot().lock().unwrap_or_else(|e| e.into_inner()).clear();
-        history_slot().lock().unwrap_or_else(|e| e.into_inner()).clear();
-        tokens_slot().lock().unwrap_or_else(|e| e.into_inner()).clear();
-        depth_slot().lock().unwrap_or_else(|e| e.into_inner()).clear();
-        stop_slot().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        running_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        history_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        tokens_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        depth_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        stop_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
     /// 并发度核算：全局上限 + 单父任务上限都是硬闸；0 = 不许派发。
     #[test]
@@ -1045,9 +1090,33 @@ mod tests {
             assert!(!f.is_set());
         }
         let mut running = running_slot().lock().unwrap_or_else(|e| e.into_inner());
-        running.insert("d1".into(), Dispatch { parent: "p1".into(), child: "c1".into(), label: "L1".into(), registry: reg.clone() });
-        running.insert("d2".into(), Dispatch { parent: "p1".into(), child: "c2".into(), label: "L2".into(), registry: reg.clone() });
-        running.insert("d3".into(), Dispatch { parent: "p2".into(), child: "c3".into(), label: "L3".into(), registry: reg.clone() });
+        running.insert(
+            "d1".into(),
+            Dispatch {
+                parent: "p1".into(),
+                child: "c1".into(),
+                label: "L1".into(),
+                registry: reg.clone(),
+            },
+        );
+        running.insert(
+            "d2".into(),
+            Dispatch {
+                parent: "p1".into(),
+                child: "c2".into(),
+                label: "L2".into(),
+                registry: reg.clone(),
+            },
+        );
+        running.insert(
+            "d3".into(),
+            Dispatch {
+                parent: "p2".into(),
+                child: "c3".into(),
+                label: "L3".into(),
+                registry: reg.clone(),
+            },
+        );
         drop(running);
         assert_eq!(running_total(), 3);
         assert_eq!(running_for("p1"), 2);
@@ -1098,7 +1167,10 @@ mod tests {
         assert_eq!(a.task, "调研");
         assert!(a.model.is_empty());
         assert_eq!(a.timeout_secs, 0);
-        assert!(serde_json::from_str::<SubagentArgs>(r#"{"label":"x"}"#).is_err(), "缺 task 必须报错");
+        assert!(
+            serde_json::from_str::<SubagentArgs>(r#"{"label":"x"}"#).is_err(),
+            "缺 task 必须报错"
+        );
     }
 
     /// 历史生命周期：queued → running → 终态，同一段记录就地更新（不堆多条）。
@@ -1166,8 +1238,16 @@ mod tests {
         }
         let all = recent_dispatches();
         assert_eq!(all.len(), HISTORY_CAP, "超容必须截到容量");
-        assert_eq!(all[0].dispatch, format!("d{}", HISTORY_CAP + 4), "队首是最新");
-        assert_eq!(all[HISTORY_CAP - 1].dispatch, "d5", "队尾是第 6 新（前 5 条被丢）");
+        assert_eq!(
+            all[0].dispatch,
+            format!("d{}", HISTORY_CAP + 4),
+            "队首是最新"
+        );
+        assert_eq!(
+            all[HISTORY_CAP - 1].dispatch,
+            "d5",
+            "队尾是第 6 新（前 5 条被丢）"
+        );
         clear_all();
     }
 
@@ -1180,10 +1260,18 @@ mod tests {
         clear_all();
         let reg = Arc::new(crate::core::cancel::CancelRegistry::new());
         let _f = reg.try_begin("child-1").expect("占位");
-        running_slot().lock().unwrap_or_else(|e| e.into_inner()).insert(
-            "disp-1".into(),
-            Dispatch { parent: "p1".into(), child: "child-1".into(), label: "L".into(), registry: reg.clone() },
-        );
+        running_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                "disp-1".into(),
+                Dispatch {
+                    parent: "p1".into(),
+                    child: "child-1".into(),
+                    label: "L".into(),
+                    registry: reg.clone(),
+                },
+            );
         history_push(SubagentRecord {
             dispatch: "disp-1".into(),
             parent: "p1".into(),
@@ -1201,7 +1289,10 @@ mod tests {
         let mut rx = crate::server::ui_events::test_subscribe();
         assert!(cancel_dispatch("disp-1"), "活跃派发应取消成功");
         assert!(reg.is_set("child-1"), "子会话取消标志必须置位");
-        let rec = recent_dispatches().into_iter().find(|r| r.dispatch == "disp-1").expect("历史在");
+        let rec = recent_dispatches()
+            .into_iter()
+            .find(|r| r.dispatch == "disp-1")
+            .expect("历史在");
         assert_eq!(rec.status, "cancelled");
         assert!(rec.finished_at.is_some(), "取消也要落终态时刻");
         let ev = rx.try_recv().expect("UI 事件应推得到");
@@ -1220,15 +1311,32 @@ mod tests {
         let all = StopArgs::default();
         assert!(all.matches("d1", "任意标签"), "不填选择器 = 停本任务全部");
 
-        let by_label = StopArgs { label: "调研".into(), ..Default::default() };
+        let by_label = StopArgs {
+            label: "调研".into(),
+            ..Default::default()
+        };
         assert!(by_label.matches("d1", "深度调研"), "label 支持包含匹配");
         assert!(!by_label.matches("d2", "写代码"));
 
-        let by_id = StopArgs { dispatch: "d1".into(), label: "调研".into(), ..Default::default() };
-        assert!(by_id.matches("d1", "写代码"), "dispatch 精确命中优先于 label");
-        assert!(!by_id.matches("d2", "深度调研"), "给了 dispatch 就不再按 label 兜");
+        let by_id = StopArgs {
+            dispatch: "d1".into(),
+            label: "调研".into(),
+            ..Default::default()
+        };
+        assert!(
+            by_id.matches("d1", "写代码"),
+            "dispatch 精确命中优先于 label"
+        );
+        assert!(
+            !by_id.matches("d2", "深度调研"),
+            "给了 dispatch 就不再按 label 兜"
+        );
 
-        let all_true = StopArgs { all: true, label: "调研".into(), ..Default::default() };
+        let all_true = StopArgs {
+            all: true,
+            label: "调研".into(),
+            ..Default::default()
+        };
         assert!(all_true.matches("d2", "写代码"), "all=true 覆盖 label");
     }
 
@@ -1252,7 +1360,10 @@ mod tests {
         });
         assert!(cancel_dispatch("queued-1"), "排队中的派发应受理取消");
         assert!(
-            stop_slot().lock().unwrap_or_else(|e| e.into_inner()).contains("queued-1"),
+            stop_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains("queued-1"),
             "排队中的派发要留下 stop 标记，循环下一拍退出"
         );
         assert!(!cancel_dispatch("done-404"), "不存在的 dispatch 仍是 false");
@@ -1266,15 +1377,18 @@ mod tests {
         clear_all();
         let reg = Arc::new(crate::core::cancel::CancelRegistry::new());
         let _flag = reg.try_begin("c-run").unwrap();
-        running_slot().lock().unwrap_or_else(|e| e.into_inner()).insert(
-            "d-run".into(),
-            Dispatch {
-                parent: "p-cas".into(),
-                child: "c-run".into(),
-                label: "write-f".into(),
-                registry: reg.clone(),
-            },
-        );
+        running_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                "d-run".into(),
+                Dispatch {
+                    parent: "p-cas".into(),
+                    child: "c-run".into(),
+                    label: "write-f".into(),
+                    registry: reg.clone(),
+                },
+            );
         history_push(SubagentRecord {
             dispatch: "d-run".into(),
             parent: "p-cas".into(),
@@ -1297,7 +1411,10 @@ mod tests {
             .find(|r| r.dispatch == "d-run")
             .cloned()
             .unwrap();
-        assert_eq!(rec.status, "cancelled", "级联取消后历史状态必须立刻变成 cancelled");
+        assert_eq!(
+            rec.status, "cancelled",
+            "级联取消后历史状态必须立刻变成 cancelled"
+        );
         clear_all();
     }
 }

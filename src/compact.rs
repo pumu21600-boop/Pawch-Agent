@@ -11,7 +11,7 @@
 //!    模型要精确细节可以自己回去读；
 //! 3. 会话文件存完整历史，压缩只影响请求侧（历史不再被压缩后的列表覆写）。
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// 摘要正文的设计上限（tokens）：9 段结构给足余量，超长由模型截断。
 /// 实际请求的 max_tokens 在此之上再加思考余量（见 server/compact.rs）——
@@ -23,7 +23,7 @@ pub const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 pub const MAX_FAIL_STREAK: u32 = 3;
 
 /// 一条压缩记录：请求视图 = 摘要消息 + tail_start_id 起的历史。
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 pub struct CompactRecord {
     pub summary: String,
     /// 被摘要覆盖的最后一条消息 id（边界前）
@@ -32,7 +32,9 @@ pub struct CompactRecord {
     pub tail_start_id: String,
     /// 触发时该轮最后一条消息 id（标记行插在它后面）
     pub after_id: String,
+    #[ts(type = "number")]
     pub pre_tokens: u64,
+    #[ts(type = "number")]
     pub post_tokens: u64,
     pub transcript_path: String,
     pub created_at: String,
@@ -48,7 +50,11 @@ pub struct CompactView {
 
 impl CompactView {
     pub fn from_record(r: &CompactRecord) -> Self {
-        Self { summary: r.summary.clone(), transcript_path: r.transcript_path.clone(), tail_start_id: r.tail_start_id.clone() }
+        Self {
+            summary: r.summary.clone(),
+            transcript_path: r.transcript_path.clone(),
+            tail_start_id: r.tail_start_id.clone(),
+        }
     }
 }
 
@@ -73,7 +79,8 @@ fn idx_by_id(msgs: &[Value], id: &str) -> Option<usize> {
     if id.is_empty() {
         return None;
     }
-    msgs.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(id))
+    msgs.iter()
+        .position(|m| m.get("id").and_then(Value::as_str) == Some(id))
 }
 
 /// 给核心循环：把全量消息按压缩记录切成请求视图。
@@ -99,7 +106,9 @@ pub fn build_request(msgs: &[Value], view: Option<&CompactView>) -> Vec<Value> {
 /// 返回 (split_idx, summarized_last_id, tail_start_id, after_id)。
 pub fn split_for_summary(view: &[Value]) -> Option<(usize, String, String, String)> {
     let real = |m: &Value| {
-        !m.get("display_only").and_then(Value::as_bool).unwrap_or(false)
+        !m.get("display_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
             && m.get("kind").and_then(Value::as_str) != Some("compact_marker")
     };
     let split = view
@@ -111,7 +120,12 @@ pub fn split_for_summary(view: &[Value]) -> Option<(usize, String, String, Strin
     let summarized_last = view[..split].iter().rev().find(|m| real(m))?;
     let tail_start = view[split..].iter().find(|m| real(m))?;
     let after = view.iter().rev().find(|m| real(m))?;
-    let id = |m: &Value| m.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let id = |m: &Value| {
+        m.get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
     let (s_id, t_id, a_id) = (id(summarized_last), id(tail_start), id(after));
     if s_id.is_empty() || t_id.is_empty() || a_id.is_empty() {
         return None; // 锚点缺 id（老会话还没被新 save 升级）→ 不压，等下次
@@ -171,11 +185,17 @@ pub fn clean_for_summary(msgs: &[Value]) -> Vec<Value> {
     let cleaned: Vec<Value> = msgs
         .iter()
         .filter(|m| {
-            !m.get("display_only").and_then(Value::as_bool).unwrap_or(false)
+            !m.get("display_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
                 && m.get("kind").and_then(Value::as_str) != Some("compact_marker")
         })
         .map(|m| {
-            let role = m.get("role").and_then(Value::as_str).unwrap_or("user").to_string();
+            let role = m
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user")
+                .to_string();
             let mut out = json!({ "role": role, "content": text_content(m) });
             if role == "assistant"
                 && let Some(calls) = m.get("tool_calls").and_then(Value::as_array)
@@ -184,7 +204,10 @@ pub fn clean_for_summary(msgs: &[Value]) -> Vec<Value> {
                     .iter()
                     .filter_map(|c| {
                         let name = c.pointer("/function/name")?.as_str()?.to_string();
-                        let args = c.pointer("/function/arguments").cloned().unwrap_or(json!("{}"));
+                        let args = c
+                            .pointer("/function/arguments")
+                            .cloned()
+                            .unwrap_or(json!("{}"));
                         Some(json!({
                             "id": c.get("id").cloned().unwrap_or(json!("")),
                             "type": "function",
@@ -196,7 +219,9 @@ pub fn clean_for_summary(msgs: &[Value]) -> Vec<Value> {
                     out["tool_calls"] = Value::Array(calls);
                 }
             }
-            if role == "tool" && let Some(id) = m.get("tool_call_id") {
+            if role == "tool"
+                && let Some(id) = m.get("tool_call_id")
+            {
                 out["tool_call_id"] = id.clone();
             }
             out
@@ -208,8 +233,10 @@ pub fn clean_for_summary(msgs: &[Value]) -> Vec<Value> {
     // tool 消息不并（tool_call_id 配对不能断），带 tool_calls 的 assistant 不并。
     let mut merged: Vec<Value> = Vec::with_capacity(cleaned.len());
     for m in cleaned {
-        let can_merge = matches!(m.get("role").and_then(Value::as_str), Some("user") | Some("assistant"))
-            && m.get("tool_calls").is_none()
+        let can_merge = matches!(
+            m.get("role").and_then(Value::as_str),
+            Some("user") | Some("assistant")
+        ) && m.get("tool_calls").is_none()
             && m.get("tool_call_id").is_none();
         if can_merge
             && let Some(last) = merged.last_mut()
@@ -217,7 +244,12 @@ pub fn clean_for_summary(msgs: &[Value]) -> Vec<Value> {
             && last.get("tool_calls").is_none()
             && last.get("tool_call_id").is_none()
         {
-            let text = |v: &Value| v.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+            let text = |v: &Value| {
+                v.get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
             let joined = format!("{}\n\n{}", text(last), text(&m));
             last["content"] = json!(joined);
             continue;
@@ -255,14 +287,26 @@ pub fn render_transcript(view: &[Value], split: usize) -> String {
         let role = m.get("role").and_then(Value::as_str).unwrap_or("?");
         match role {
             "user" => {
-                out.push_str(&format!("## 用户\n\n{}\n\n", text_content(m).as_str().unwrap_or("")));
+                out.push_str(&format!(
+                    "## 用户\n\n{}\n\n",
+                    text_content(m).as_str().unwrap_or("")
+                ));
             }
             "assistant" => {
-                out.push_str(&format!("## 助手\n\n{}\n\n", text_content(m).as_str().unwrap_or("")));
+                out.push_str(&format!(
+                    "## 助手\n\n{}\n\n",
+                    text_content(m).as_str().unwrap_or("")
+                ));
                 if let Some(calls) = m.get("tool_calls").and_then(Value::as_array) {
                     for c in calls {
-                        let name = c.pointer("/function/name").and_then(Value::as_str).unwrap_or("?");
-                        let args = c.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("{}");
+                        let name = c
+                            .pointer("/function/name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let args = c
+                            .pointer("/function/arguments")
+                            .and_then(Value::as_str)
+                            .unwrap_or("{}");
                         out.push_str(&format!("- 调用工具 `{name}`，参数：`{args}`\n"));
                     }
                     out.push('\n');
@@ -270,7 +314,10 @@ pub fn render_transcript(view: &[Value], split: usize) -> String {
             }
             "tool" => {
                 let id = m.get("tool_call_id").and_then(Value::as_str).unwrap_or("");
-                out.push_str(&format!("### 工具结果（{id}）\n\n```\n{}\n```\n\n", text_content(m).as_str().unwrap_or("")));
+                out.push_str(&format!(
+                    "### 工具结果（{id}）\n\n```\n{}\n```\n\n",
+                    text_content(m).as_str().unwrap_or("")
+                ));
             }
             _ => {}
         }
@@ -294,10 +341,321 @@ pub fn marker_message(text: &str) -> Value {
 
 /// 完成态标记行文案：用户定的格式「————压缩后上下文xxxxk————」。
 pub fn done_marker_text(post_tokens: u64) -> String {
-    format!("————压缩后上下文 {}k————", post_tokens.saturating_add(999) / 1000)
+    format!(
+        "————压缩后上下文 {}k————",
+        post_tokens.saturating_add(999) / 1000
+    )
 }
 
 pub const RUNNING_MARKER_TEXT: &str = "————正在压缩上下文————";
+
+/// 轮中切分：优先按「最后一条真实 user 消息」切；若当前单轮多步工具调用自身撑爆
+/// （只有 1 条 user 消息、`split_for_summary` 返回 None），退化为按「最后一条 assistant 消息」
+/// 切分，把 user 原文与早期工具步骤一并纳入摘要，保留最近一次工具调用与结果作为尾段。
+pub fn split_mid_turn_for_summary(view: &[Value]) -> Option<(usize, String, String, String)> {
+    if let Some((split, s_id, t_id, a_id)) = split_for_summary(view)
+        && summarized_has_assistant(view, split)
+    {
+        return Some((split, s_id, t_id, a_id));
+    }
+    let real = |m: &Value| {
+        !m.get("display_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && m.get("kind").and_then(Value::as_str) != Some("compact_marker")
+    };
+    let split = view
+        .iter()
+        .rposition(|m| real(m) && m.get("role").and_then(Value::as_str) == Some("assistant"))?;
+    if split == 0 || !summarized_has_assistant(view, split) {
+        return None;
+    }
+    let summarized_last = view[..split].iter().rev().find(|m| real(m))?;
+    let tail_start = view[split..].iter().find(|m| real(m))?;
+    let after = view.iter().rev().find(|m| real(m))?;
+    let id = |m: &Value| {
+        m.get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let (s_id, t_id, a_id) = (id(summarized_last), id(tail_start), id(after));
+    if s_id.is_empty() || t_id.is_empty() || a_id.is_empty() {
+        return None;
+    }
+    Some((split, s_id, t_id, a_id))
+}
+
+/// 完整记录文档：会话头 + 被压段原文级细节。
+pub fn render_transcript_document(sid: &str, summarized: &[Value], pre_tokens: u64) -> String {
+    let ts = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
+    let pre_k = pre_tokens.saturating_add(999) / 1000;
+    format!(
+        "# 压缩完整记录 — 会话 {sid}\n\n压缩时间：{ts}  \n压缩前上下文：约 {pre_k}k tokens  \n> 本文件是「————压缩后上下文————」标记之前的对话全文记录；摘要只保留要点，精确细节（完整代码、报错原文）以这里为准。\n\n---\n\n",
+    ) + &render_transcript(summarized, summarized.len())
+}
+
+/// 临时摘要请求副本遇到 400 超窗时，从最老那轮对话开始按合法轮次边界原子丢弃：
+/// - 若 `req[1..]` 仍有其他 `user` 消息（多轮），丢掉 `req[0]` 及紧随的 `tool`/`assistant` 直到下一条 `user`；
+/// - 若 `req[1..]` 没有 `user`（单轮多步工具调用），保留 `req[0]`（用户原话），从 `req[1]` 起丢掉最老一组 `assistant` + 紧随的 `tool(s)`。
+///
+/// 若仅剩 `<= 1` 条无法再缩减，返回 false。
+fn drop_oldest_for_summary_retry(req: &mut Vec<Value>) -> bool {
+    if req.len() <= 1 {
+        return false;
+    }
+    let has_later_user = req[1..]
+        .iter()
+        .any(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+    if has_later_user {
+        req.remove(0);
+        while let Some(first) = req.first() {
+            match first.get("role").and_then(Value::as_str) {
+                Some("tool") | Some("assistant") => {
+                    req.remove(0);
+                }
+                _ => break,
+            }
+        }
+        !req.is_empty()
+    } else {
+        if req
+            .get(1)
+            .and_then(|m| m.get("role"))
+            .and_then(Value::as_str)
+            == Some("assistant")
+        {
+            req.remove(1);
+        }
+        while req
+            .get(1)
+            .and_then(|m| m.get("role"))
+            .and_then(Value::as_str)
+            == Some("tool")
+        {
+            req.remove(1);
+        }
+        true
+    }
+}
+
+/// 调用摘要模型生成摘要；若摘要请求本身命中 400 上下文超窗且临时副本条数 > 1，
+/// 从最老的消息开始逐条丢弃并重试，直到成功或只剩 1 条仍超窗报错。
+pub async fn ask_summary_with_overflow_drop(
+    gateway: &crate::gateway::Gateway,
+    session_id: &str,
+    primary: &crate::gateway::Channel,
+    summary_role: Option<&crate::gateway::Channel>,
+    summarized: &[Value],
+    max_tokens: u64,
+) -> anyhow::Result<String> {
+    let mut req = clean_for_summary(summarized);
+    let ctx = crate::gateway::UsageCtx::aux(session_id, "compact");
+    let target = summary_role.unwrap_or(primary);
+    let ch = crate::gateway::Channel {
+        params: crate::gateway::ChatParams {
+            max_tokens: Some(max_tokens),
+            thinking: None,
+            cache_retention: crate::gateway::compat::CacheRetention::None,
+            ..target.params.clone()
+        },
+        ..target.clone()
+    };
+
+    loop {
+        let mut send_msgs = req.clone();
+        send_msgs.push(json!({ "role": "user", "content": COMPACT_PROMPT }));
+        let out = tokio::time::timeout(
+            COMPACT_TIMEOUT,
+            gateway.complete(
+                &ctx,
+                &ch.base_url,
+                &ch.model,
+                &ch.api_key,
+                &json!(send_msgs),
+                &ch.params,
+            ),
+        )
+        .await;
+        match out {
+            Ok(Ok(text)) => return Ok(text.trim().to_string()),
+            Ok(Err(e)) => {
+                if crate::core::agent::is_context_overflow_error(&e.to_string()) {
+                    if drop_oldest_for_summary_retry(&mut req) {
+                        crate::observability::event(
+                            crate::observability::EventType::State,
+                            json!({
+                                "kind": "compact.summary_overflow_drop",
+                                "session": session_id,
+                                "remaining_msgs": req.len(),
+                            }),
+                        );
+                        continue;
+                    }
+                    anyhow::bail!("摘要请求仍超出模型上下文上限（仅剩 1 条消息）: {e}");
+                }
+                return Err(e);
+            }
+            Err(_) => anyhow::bail!("超时（120s）"),
+        }
+    }
+}
+
+/// 摘要请求带空回重试 1 次（思考长度抖动兜底）。
+pub async fn ask_summary_resilient(
+    gateway: &crate::gateway::Gateway,
+    session_id: &str,
+    job_id: &str,
+    primary: &crate::gateway::Channel,
+    summary_role: Option<&crate::gateway::Channel>,
+    summarized: &[Value],
+) -> anyhow::Result<String> {
+    let budget = SUMMARY_MAX_TOKENS + SUMMARY_MAX_TOKENS.max(8192);
+    match ask_summary_with_overflow_drop(
+        gateway,
+        session_id,
+        primary,
+        summary_role,
+        summarized,
+        budget,
+    )
+    .await?
+    {
+        t if !t.is_empty() => Ok(t),
+        _ => {
+            crate::observability::event(
+                crate::observability::EventType::State,
+                json!({ "kind": "compact.empty_retry", "session": session_id, "job": job_id, "budget": budget }),
+            );
+            let t = ask_summary_with_overflow_drop(
+                gateway,
+                session_id,
+                primary,
+                summary_role,
+                summarized,
+                budget,
+            )
+            .await?;
+            if t.is_empty() {
+                anyhow::bail!("摘要为空");
+            }
+            Ok(t)
+        }
+    }
+}
+
+pub struct CompactionOutput {
+    pub record: CompactRecord,
+    pub marker: Value,
+    pub marker_text: String,
+    pub post_tokens: u64,
+    pub breakdown: crate::context::Breakdown,
+}
+
+pub struct CompactionInput<'a> {
+    pub gateway: &'a crate::gateway::Gateway,
+    pub session_id: &'a str,
+    pub job_id: &'a str,
+    pub primary: &'a crate::gateway::Channel,
+    pub summary_role: Option<&'a crate::gateway::Channel>,
+    pub summarized: Vec<Value>,
+    pub tail: Vec<Value>,
+    pub summarized_last_id: String,
+    pub tail_start_id: String,
+    pub after_id: String,
+    pub pre_tokens: u64,
+    pub tools_schema_tokens: u64,
+    pub system_tokens: u64,
+    pub max_tool_result_chars: usize,
+    pub count_reasoning: crate::context::ReasoningCount,
+    pub transcript_dir: Option<std::path::PathBuf>,
+}
+
+/// 轮中同步压缩与收尾后台压缩共用的核心执行器：生成摘要 → 写完整记录 → 计算压缩后 Breakdown。
+pub async fn execute_compaction(input: CompactionInput<'_>) -> anyhow::Result<CompactionOutput> {
+    let summary = ask_summary_resilient(
+        input.gateway,
+        input.session_id,
+        input.job_id,
+        input.primary,
+        input.summary_role,
+        &input.summarized,
+    )
+    .await?;
+
+    let transcript_path = if let Some(dir) = input.transcript_dir {
+        let sid = input.session_id.to_string();
+        let pre_tokens = input.pre_tokens;
+        let summarized = input.summarized;
+        tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+            std::fs::create_dir_all(&dir)?;
+            let n = std::fs::read_dir(&dir)
+                .map(|rd| {
+                    let prefix = format!("{sid}-");
+                    rd.flatten()
+                        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                        .count()
+                        + 1
+                })
+                .unwrap_or(1);
+            let path = dir.join(format!("{sid}-{n:03}.md"));
+            std::fs::write(
+                &path,
+                render_transcript_document(&sid, &summarized, pre_tokens),
+            )?;
+            Ok(path.display().to_string())
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("记录文件写任务失败: {e}"))?
+        .map_err(|e| anyhow::anyhow!("记录文件写失败: {e}"))?
+    } else {
+        String::new()
+    };
+
+    let view = CompactView {
+        summary: summary.clone(),
+        transcript_path: transcript_path.clone(),
+        tail_start_id: input.tail_start_id.clone(),
+    };
+    let ring_view = {
+        let mut v = vec![summary_message(&view)];
+        v.extend(input.tail.iter().cloned());
+        let (deduped, _) = crate::context::dedupe_tool_results(&v);
+        let (truncated, _) =
+            crate::context::truncate_oversized_results(&deduped, input.max_tool_result_chars);
+        truncated
+    };
+    let ring = post_breakdown(
+        &ring_view,
+        input.system_tokens,
+        input.tools_schema_tokens,
+        input.count_reasoning,
+    );
+    let post_tokens = ring.total();
+    let record = CompactRecord {
+        summary,
+        summarized_last_id: input.summarized_last_id,
+        tail_start_id: input.tail_start_id,
+        after_id: input.after_id,
+        pre_tokens: input.pre_tokens,
+        post_tokens,
+        transcript_path,
+        created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    };
+    let marker = marker_message(&done_marker_text(post_tokens));
+    let marker_text = marker
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok(CompactionOutput {
+        record,
+        marker,
+        marker_text,
+        post_tokens,
+        breakdown: ring,
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -315,12 +673,21 @@ mod tests {
             msg("a1", "assistant", "第一答"),
             msg("u2", "user", "第二句"),
         ];
-        let view = CompactView { summary: "摘要".into(), transcript_path: "t.md".into(), tail_start_id: "u2".into() };
+        let view = CompactView {
+            summary: "摘要".into(),
+            transcript_path: "t.md".into(),
+            tail_start_id: "u2".into(),
+        };
         let req = build_request(&msgs, Some(&view));
         assert_eq!(req.len(), 3);
         assert_eq!(req[0]["role"], json!("system"));
         assert_eq!(req[1]["role"], json!("user"));
-        assert!(req[1]["content"].as_str().unwrap().contains("【上下文已压缩】"));
+        assert!(
+            req[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("【上下文已压缩】")
+        );
         assert!(req[1]["content"].as_str().unwrap().contains("摘要"));
         assert!(req[1]["content"].as_str().unwrap().contains("t.md"));
         assert_eq!(req[2]["id"], json!("u2"), "尾段从 tail_start 起");
@@ -328,9 +695,20 @@ mod tests {
 
     #[test]
     fn build_request_void_when_tail_missing() {
-        let msgs = vec![json!({"role":"system","content":"sys"}), msg("u1", "user", "x")];
-        let view = CompactView { summary: "s".into(), transcript_path: "t".into(), tail_start_id: "gone".into() };
-        assert_eq!(build_request(&msgs, Some(&view)), msgs, "锚点不在 = 记录作废");
+        let msgs = vec![
+            json!({"role":"system","content":"sys"}),
+            msg("u1", "user", "x"),
+        ];
+        let view = CompactView {
+            summary: "s".into(),
+            transcript_path: "t".into(),
+            tail_start_id: "gone".into(),
+        };
+        assert_eq!(
+            build_request(&msgs, Some(&view)),
+            msgs,
+            "锚点不在 = 记录作废"
+        );
     }
 
     #[test]
@@ -353,7 +731,11 @@ mod tests {
     #[test]
     fn split_needs_ids_and_prior_history() {
         // 全部消息都没有 id：宁可不压
-        let view = vec![json!({"role":"user","content":"a"}), json!({"role":"assistant","content":"b"}), json!({"role":"user","content":"c"})];
+        let view = vec![
+            json!({"role":"user","content":"a"}),
+            json!({"role":"assistant","content":"b"}),
+            json!({"role":"user","content":"c"}),
+        ];
         assert!(split_for_summary(&view).is_none());
         // 只有一条用户消息：没东西可压
         let one = vec![msg("u1", "user", "q"), msg("a1", "assistant", "ans")];
@@ -363,7 +745,11 @@ mod tests {
     #[test]
     fn post_breakdown_uses_ring_yardstick_for_every_channel() {
         let view = vec![
-            summary_message(&CompactView { summary: "摘要".into(), transcript_path: "t.md".into(), tail_start_id: "u2".into() }),
+            summary_message(&CompactView {
+                summary: "摘要".into(),
+                transcript_path: "t.md".into(),
+                tail_start_id: "u2".into(),
+            }),
             json!({"role":"assistant","content":"答","reasoning_content":"想".repeat(500)}),
             json!({"role":"user","content":"继续"}),
         ];
@@ -373,7 +759,10 @@ mod tests {
             replay >= strip + 500,
             "重发思考的渠道（DeepSeek/zai/白名单）必须把 thinking 算进标记行：replay={replay} strip={strip}"
         );
-        assert!(strip >= 14_000, "系统提示 + 工具定义必须计入：strip={strip}");
+        assert!(
+            strip >= 14_000,
+            "系统提示 + 工具定义必须计入：strip={strip}"
+        );
     }
 
     #[test]
@@ -390,7 +779,10 @@ mod tests {
         assert_eq!(out[0]["content"], json!("看图"));
         assert!(out[1].get("reasoning_content").is_none());
         assert!(out[1].get("stats").is_none());
-        assert_eq!(out[1]["tool_calls"][0]["function"]["name"], json!("read_file"));
+        assert_eq!(
+            out[1]["tool_calls"][0]["function"]["name"],
+            json!("read_file")
+        );
         assert_eq!(out[2]["content"], json!("结果"), "工具结果只留 text");
         assert!(out[2].get("ts").is_none());
     }
@@ -412,9 +804,106 @@ mod tests {
     #[test]
     fn threshold_clamps_percent() {
         assert_eq!(threshold_tokens(1_000_000, 85), 850_000);
-        assert_eq!(threshold_tokens(1_000_000, 200), 1_000_000, "超范围钳到 100");
-        assert_eq!(threshold_tokens(1_000_000, 10), 100_000, "10% 不再被抬到 40");
+        assert_eq!(
+            threshold_tokens(1_000_000, 200),
+            1_000_000,
+            "超范围钳到 100"
+        );
+        assert_eq!(
+            threshold_tokens(1_000_000, 10),
+            100_000,
+            "10% 不再被抬到 40"
+        );
         assert_eq!(threshold_tokens(1_000_000, 0), 0, "0% 是合法阈值");
         assert_eq!(threshold_tokens(0, 85), 0, "窗口未知 = 不压");
+    }
+
+    #[test]
+    fn split_mid_turn_handles_single_user_turn_with_multiple_tool_steps() {
+        let view = vec![
+            msg("u1", "user", "执行多步任务"),
+            msg("a1", "assistant", "第一步"),
+            msg("t1", "tool", "结果1"),
+            msg("a2", "assistant", "第二步"),
+            msg("t2", "tool", "结果2"),
+        ];
+        let (split, s_id, t_id, a_id) =
+            split_mid_turn_for_summary(&view).expect("单轮多步工具调用也应可切分");
+        assert_eq!(split, 3);
+        assert_eq!(s_id, "t1");
+        assert_eq!(t_id, "a2");
+        assert_eq!(a_id, "t2");
+    }
+
+    #[test]
+    fn drop_oldest_for_summary_retry_stops_at_single_turn() {
+        let mut req = vec![msg("1", "user", "a"), msg("2", "assistant", "b")];
+        assert!(drop_oldest_for_summary_retry(&mut req));
+        assert_eq!(req.len(), 1);
+        assert_eq!(req[0]["id"], json!("1"));
+        assert!(!drop_oldest_for_summary_retry(&mut req));
+        assert_eq!(req.len(), 1);
+    }
+
+    #[test]
+    fn drop_oldest_for_summary_retry_handles_single_turn_multi_step() {
+        let mut req = vec![
+            msg("u1", "user", "用户原话"),
+            json!({
+                "id": "a1",
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{ "id": "tc1", "type": "function", "function": { "name": "read_file", "arguments": "{}" } }]
+            }),
+            json!({ "id": "t1", "role": "tool", "tool_call_id": "tc1", "content": "r1" }),
+            json!({
+                "id": "a2",
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{ "id": "tc2", "type": "function", "function": { "name": "edit_file", "arguments": "{}" } }]
+            }),
+            json!({ "id": "t2", "role": "tool", "tool_call_id": "tc2", "content": "r2" }),
+        ];
+        assert!(drop_oldest_for_summary_retry(&mut req));
+        assert_eq!(req.len(), 3);
+        assert_eq!(req[0]["id"], json!("u1"));
+        assert_eq!(req[1]["id"], json!("a2"));
+        assert_eq!(req[2]["id"], json!("t2"));
+
+        assert!(drop_oldest_for_summary_retry(&mut req));
+        assert_eq!(req.len(), 1);
+        assert_eq!(req[0]["id"], json!("u1"));
+
+        assert!(!drop_oldest_for_summary_retry(&mut req));
+    }
+
+    #[test]
+    fn drop_oldest_for_summary_retry_preserves_turn_boundary() {
+        let mut req = vec![
+            msg("u1", "user", "帮我读文件"),
+            json!({
+                "id": "a1",
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{ "id": "tc1", "type": "function", "function": { "name": "read_file", "arguments": "{}" } }]
+            }),
+            json!({
+                "id": "t1",
+                "role": "tool",
+                "tool_call_id": "tc1",
+                "content": "ok"
+            }),
+            msg("u2", "user", "第二轮问题"),
+            msg("a2", "assistant", "第二轮回答"),
+        ];
+        assert!(drop_oldest_for_summary_retry(&mut req));
+        assert_eq!(req.len(), 2);
+        assert_eq!(req[0]["role"], json!("user"));
+        assert_eq!(req[0]["id"], json!("u2"));
+        assert_eq!(req[1]["id"], json!("a2"));
+        assert!(drop_oldest_for_summary_retry(&mut req));
+        assert_eq!(req.len(), 1);
+        assert_eq!(req[0]["id"], json!("u2"));
+        assert!(!drop_oldest_for_summary_retry(&mut req));
     }
 }

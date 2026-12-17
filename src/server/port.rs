@@ -102,9 +102,8 @@ pub fn probe_pawch_health(host: &str, port: u16) -> bool {
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-    let req = format!(
-        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
+    let req =
+        format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }
@@ -130,7 +129,10 @@ pub(crate) fn is_pawch_health_response(raw: &str) -> bool {
         return true;
     }
     // 兼容旧版未加 X-Pawch-Agent 头的 Pawch 服务：body 恰好为 "ok"
-    if let Some((_, body)) = raw.split_once("\r\n\r\n").or_else(|| raw.split_once("\n\n")) {
+    if let Some((_, body)) = raw
+        .split_once("\r\n\r\n")
+        .or_else(|| raw.split_once("\n\n"))
+    {
         return body.trim() == "ok";
     }
     false
@@ -166,9 +168,8 @@ mod tests {
         let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let busy_port = occupied.local_addr().unwrap().port();
 
-        let (listener, actual, fell_back) = bind_preferred_or_any("127.0.0.1", busy_port)
-            .await
-            .unwrap();
+        let (listener, actual, fell_back) =
+            bind_preferred_or_any("127.0.0.1", busy_port).await.unwrap();
         assert!(fell_back, "occupied port should trigger dynamic fallback");
         assert_ne!(actual, busy_port);
         assert_ne!(actual, 0);

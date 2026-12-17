@@ -1,5 +1,6 @@
 <script>
   import Select from '../Select.svelte';
+  import { apiGet, apiPost } from './api';
 
   export let tab = '';
 
@@ -32,7 +33,7 @@
   async function loadMemory() {
     try {
       // 带时间戳绕开浏览器缓存：显示的一定是盘上当下的内容
-      const r = await fetch(`/api/memory?t=${Date.now()}`).then((r) => r.json());
+      const r = await apiGet(`/api/memory?t=${Date.now()}`);
       memData = r;
       if (!memDirty) memText = memTextOf(r, memTab);
     } catch (e) {
@@ -54,11 +55,7 @@
     memSaving = true;
     memMsg = '';
     try {
-      const r = await fetch('/api/memory/agents', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope: memTab, content: memText }),
-      }).then((r) => r.json());
+      const r = await apiPost('/api/memory/agents', { scope: memTab, content: memText });
       if (r.ok) {
         memDirty = false; // 先清脏标记再回读，框里保留的就是文件真实内容
         await loadMemory();

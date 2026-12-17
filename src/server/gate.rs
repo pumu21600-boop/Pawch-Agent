@@ -12,13 +12,16 @@ pub(super) struct ChatGate {
     pub(super) session_modes: Arc<std::sync::RwLock<std::collections::HashMap<String, String>>>,
     pub(super) allow_unsandboxed: bool,
     pub(super) unsandboxed_approval: bool,
-    pub(super) pending: Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    pub(super) pending: Arc<
+        std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+    >,
     /// A3：本次请求所属会话（会话内同类允许的作用域）
     pub(super) session_id: String,
     /// A3：挂起审批的元信息（id → scope/session），ask 时写入、decide 时取用
     pub(super) meta: Arc<std::sync::Mutex<std::collections::HashMap<String, (String, String)>>>,
     /// A3：会话内已授权的审批范围（与 AppState.approved_scopes 同一份）
-    pub(super) approved: Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>>,
+    pub(super) approved:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>>,
     /// B1：本次请求的 Plan 档（请求级 plan_mode 带入）
     pub(super) plan_mode: bool,
     pub(super) tx: mpsc::UnboundedSender<Result<Event, Infallible>>,
@@ -73,7 +76,11 @@ impl agent::ApprovalGate for ChatGate {
         if risk == crate::core::rules::RiskLevel::Safe {
             None
         } else {
-            Some(format!("Plan 模式只放行只读操作（{}）：{}", risk.label(), reason))
+            Some(format!(
+                "Plan 模式只放行只读操作（{}）：{}",
+                risk.label(),
+                reason
+            ))
         }
     }
 
@@ -84,12 +91,7 @@ impl agent::ApprovalGate for ChatGate {
         self.needs_approval_for_in(&crate::tools::workspace_root(), tool, args_json)
     }
 
-    fn needs_approval_for_in(
-        &self,
-        ws: &std::path::Path,
-        tool: &str,
-        args_json: &str,
-    ) -> bool {
+    fn needs_approval_for_in(&self, ws: &std::path::Path, tool: &str, args_json: &str) -> bool {
         let mode = self.effective_mode();
         let val: Value = serde_json::from_str(args_json).unwrap_or_else(|_| json!({}));
         // 红线（2026-10-03 并三档轮改版）：只「撤销检查点」一项任何档位必问（回滚
@@ -136,10 +138,17 @@ impl agent::ApprovalGate for ChatGate {
         &self.session_id
     }
 
-    fn ask(&self, tool: &str, args: &str) -> Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
+    fn ask(
+        &self,
+        tool: &str,
+        args: &str,
+    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (otx, orx) = tokio::sync::oneshot::channel::<bool>();
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), otx);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), otx);
         let ws = crate::tools::workspace_root();
         let val: Value = serde_json::from_str(args).unwrap_or_else(|_| json!({}));
         let (risk, reason) = crate::core::rules::evaluate_risk(tool, &val, &ws);
@@ -189,7 +198,10 @@ impl agent::ApprovalGate for ChatGate {
                 // 立即返回，不再干等满 120s；服务端任务由既有取消机制兜底
                 _ = tx.closed() => false,
             };
-            pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
             // 2026-10-08 修：meta 原来只有 decide_approval（用户真的做决定）才清——
             // 超时、取消、引导让位、客户端断开四条退出路径都只清 pending，每次都在
             // approval_meta 留一条永久条目。这里无论走哪条退出路径都清。
@@ -200,7 +212,9 @@ impl agent::ApprovalGate for ChatGate {
                 EventType::State,
                 json!({ "kind": "approval.decided", "id": id, "approved": decision }),
             );
-            let _ = tx.send(Ok(json_event(json!({ "approval_decided": { "id": id, "approved": decision } }))));
+            let _ = tx.send(Ok(json_event(
+                json!({ "approval_decided": { "id": id, "approved": decision } }),
+            )));
             decision
         })
     }
@@ -230,7 +244,10 @@ pub(super) async fn answer_ask(Json(req): Json<Value>) -> (StatusCode, Json<Valu
     if crate::tools::ask::decide(id, req.clone()) {
         (StatusCode::OK, Json(json!({ "ok": true })))
     } else {
-        (StatusCode::NOT_FOUND, Json(json!({ "error": "提问不存在或已结束" })))
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "提问不存在或已结束" })),
+        )
     }
 }
 
@@ -240,13 +257,26 @@ pub(super) async fn set_approval_mode(
     Json(req): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     let Some(mode) = req.get("mode").and_then(Value::as_str) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 mode" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 mode" })),
+        );
     };
     if !matches!(
         mode,
-        "read-only" | "sandbox" | "auto" | "full-access" | "suggest" | "auto-edit" | "full-auto" | "local"
+        "read-only"
+            | "sandbox"
+            | "auto"
+            | "full-access"
+            | "suggest"
+            | "auto-edit"
+            | "full-auto"
+            | "local"
     ) {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "未知档位" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "未知档位" })),
+        );
     }
     // 旧档名迁移（2026-10-03 并三档：sandbox 档取消——审批矩阵与 read-only 相同，
     // 旧值（localStorage/会话记忆里的）一律迁移 read-only，写文件从直接驳回变弹卡问）
@@ -263,7 +293,12 @@ pub(super) async fn set_approval_mode(
     }
     let mode = mode.to_string();
     // M1：带 session 就只改这条会话的档（并发多会话各切各的）；不带 session 改全局默认档
-    let session = req.get("session").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let session = req
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if session.is_empty() {
         if let Ok(mut m) = state.approval_mode.write() {
             *m = mode.to_string();
@@ -275,7 +310,10 @@ pub(super) async fn set_approval_mode(
         EventType::State,
         json!({ "kind": "approval.mode", "mode": mode, "session": session }),
     );
-    (StatusCode::OK, Json(json!({ "ok": true, "mode": mode, "session": session })))
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "mode": mode, "session": session })),
+    )
 }
 
 /// POST /api/approvals —— 用户对审批请求的决定。
@@ -286,15 +324,30 @@ pub(super) async fn decide_approval(
     let Some(id) = req.get("id").and_then(Value::as_str) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 id" })));
     };
-    let approved = req.get("approved").and_then(Value::as_bool).unwrap_or(false);
+    let approved = req
+        .get("approved")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     // A3：remember=true 表示「本会话内同类操作不再询问」
-    let remember = req.get("remember").and_then(Value::as_bool).unwrap_or(false);
-    let meta = state.approval_meta.lock().ok().and_then(|mut m| m.remove(id));
-    let sender = state.approvals.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    let remember = req
+        .get("remember")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let meta = state
+        .approval_meta
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(id));
+    let sender = state
+        .approvals
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
     match sender {
         Some(tx) => {
             // 会话内同类允许（高危档也记忆，范围按 approval_scope 的粒度）
-            if approved && remember
+            if approved
+                && remember
                 && let Some((scope, session)) = meta
                 && let Ok(mut m) = state.approved_scopes.lock()
             {
@@ -340,7 +393,10 @@ mod tests {
         assert_eq!(b.effective_mode(), "auto");
 
         // 只给 A 会话切「完全访问」
-        modes.write().unwrap_or_else(|e| e.into_inner()).insert("sess-a".into(), "full-access".into());
+        modes
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("sess-a".into(), "full-access".into());
         assert_eq!(a.effective_mode(), "full-access");
         assert_eq!(b.effective_mode(), "auto", "别的会话不得被带着换档");
 
@@ -379,7 +435,10 @@ mod tests {
         // 旧 sandbox 档位值仍在会话记忆里时：行为归 read-only（文件锁工作区、执行恒沙箱、
         // 写文件从「直接驳回」变「弹卡问」——并入 read-only 的询问语义）
         let s = gate("sess-s", "sandbox");
-        assert!(!s.file_tools_unconfined(), "旧 sandbox 值文件工具锁死工作区");
+        assert!(
+            !s.file_tools_unconfined(),
+            "旧 sandbox 值文件工具锁死工作区"
+        );
         assert!(s.sandbox_enabled(), "旧 sandbox 值执行恒在沙箱内");
         assert!(
             s.needs_approval_for("write_file", r#"{"path":"a.txt","content":"x"}"#),
@@ -442,23 +501,37 @@ mod tests {
             f.needs_approval_for("auto", r#"{"method":"undo_checkpoint","id":"cp-1"}"#),
             "撤销检查点 = 回滚工作区文件不可逆，任何档位必问"
         );
-        assert!(!f.needs_approval_for("settings", r#"{"action":"set","patch":{"base_url":"https://x/v1"}}"#));
+        assert!(!f.needs_approval_for(
+            "settings",
+            r#"{"action":"set","patch":{"base_url":"https://x/v1"}}"#
+        ));
         assert!(!f.needs_approval_for("write_file", r#"{"path":"config.toml","content":"x"}"#));
         assert!(!f.needs_approval_for("session", r#"{"method":"delete","id":"s1"}"#));
-        assert!(!f.needs_approval_for("settings", r#"{"action":"set","patch":{"thinking":"high"}}"#));
+        assert!(!f.needs_approval_for(
+            "settings",
+            r#"{"action":"set","patch":{"thinking":"high"}}"#
+        ));
         assert!(!f.needs_approval_for("settings", r#"{"action":"get"}"#));
         assert!(!f.needs_approval_for("write_file", r#"{"path":"src/main.rs","content":"x"}"#));
         // auto 档：破坏操作照旧问（Dangerous 档位映射），撤销检查点进红线分支也问；
         // 渠道键 2026-10-04 放开为 Normal → auto 静默（档位即用户意愿）
         let a = gate("sess-a", "auto");
-        assert!(!a.needs_approval_for("settings", r#"{"action":"set","patch":{"model":"glm-5.3-flash"}}"#));
+        assert!(!a.needs_approval_for(
+            "settings",
+            r#"{"action":"set","patch":{"model":"glm-5.3-flash"}}"#
+        ));
         assert!(a.needs_approval_for("session", r#"{"method":"delete","id":"s1"}"#));
         assert!(a.needs_approval_for("auto", r#"{"method":"undo_checkpoint","id":"cp-1"}"#));
-        assert!(!a.needs_approval_for("settings", r#"{"action":"set","patch":{"thinking":"high"}}"#));
+        assert!(!a.needs_approval_for(
+            "settings",
+            r#"{"action":"set","patch":{"thinking":"high"}}"#
+        ));
         // read-only 档：只读静默，其余逐次问
         let r = gate("sess-r", "read-only");
-        assert!(r.needs_approval_for("settings", r#"{"action":"set","patch":{"thinking":"high"}}"#));
+        assert!(r.needs_approval_for(
+            "settings",
+            r#"{"action":"set","patch":{"thinking":"high"}}"#
+        ));
         assert!(r.needs_approval_for("auto", r#"{"method":"undo_checkpoint","id":"cp-1"}"#));
     }
-
 }

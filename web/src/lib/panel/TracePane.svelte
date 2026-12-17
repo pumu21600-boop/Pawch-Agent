@@ -2,6 +2,7 @@
   // 时间线面板（2026-12-15 M4 定稿）：统一采用玻璃质感调用树（/api/tasks/tree），
   // 支持多条任务同时展开，主任务 → 工具 Span / 子代理子树一目了然。
   import { onMount } from 'svelte';
+  import { apiGet } from '../api';
 
   export let sessionId = '';
   export let reloadToken = 0;
@@ -62,7 +63,7 @@
         return;
       }
       const q = new URLSearchParams({ limit: '15', session: sessionId });
-      const res = await fetch('/api/tasks/tree?' + q, { cache: 'no-store' }).then((x) => x.json());
+      const res = await apiGet('/api/tasks/tree?' + q, { cache: 'no-store' });
       if (my !== loadSeq) return;
       if (res.error) {
         error = res.error;

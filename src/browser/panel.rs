@@ -75,7 +75,8 @@ pub async fn panel_state() -> Value {
                 dialog = json!({ "kind": d.kind, "message": d.message, "defaultPrompt": d.default_prompt });
             } else if let Ok(Ok(ready)) = tokio::time::timeout(
                 std::time::Duration::from_millis(1200),
-                tab.cdp.evaluate_in_isolated_world(ISOLATED_WORLD, "document.readyState"),
+                tab.cdp
+                    .evaluate_in_isolated_world(ISOLATED_WORLD, "document.readyState"),
             )
             .await
                 && let Some(st) = ready.as_str()
@@ -188,13 +189,21 @@ pub async fn panel_screenshot(id: &str) -> Result<Vec<u8>, String> {
             )
             .await
             .ok()
-            .and_then(|v| v.get("result").and_then(|r| r.get("value")).and_then(Value::as_str).map(str::to_string));
+            .and_then(|v| {
+                v.get("result")
+                    .and_then(|r| r.get("value"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
         match st.as_deref() {
             Some("loading") => tokio::time::sleep(Duration::from_millis(200)).await,
             _ => break,
         }
     }
-    let res = tab.cdp.call("Page.captureScreenshot", json!({ "format": "png" })).await?;
+    let res = tab
+        .cdp
+        .call("Page.captureScreenshot", json!({ "format": "png" }))
+        .await?;
     let data = res
         .get("data")
         .and_then(Value::as_str)
@@ -213,7 +222,9 @@ pub async fn panel_frame(id: &str, native: bool) -> Result<(Vec<u8>, &'static st
     let session = current_session().await?;
     // 帧轮询不算用户操作：只有真实交互（点击/输入/导航/滚动…）才刷新活跃时间，
     // 否则面板每帧 polling 会把空闲时间一直压回 0，空闲回收永远不会触发。
-    session.last_frame_poll_ms.store(now_ms(), Ordering::Relaxed);
+    session
+        .last_frame_poll_ms
+        .store(now_ms(), Ordering::Relaxed);
     session.set_visible(id);
     if native {
         session.set_shell_tab(id);
@@ -235,7 +246,14 @@ pub async fn panel_frame(id: &str, native: bool) -> Result<(Vec<u8>, &'static st
 /// **只有它的 x/y 是壳窗口坐标**。浏览器直开 5173 的第二个客户端也走这个接口（截图要跟
 /// 它自己的面板尺寸），但它的 x/y 是那个浏览器窗口的坐标：拿来挪壳里的 webview，页面就
 /// 整体漂到别的位置上去（真机实测「界面卡位」：壳里网页浮在错误位置、盖住聊天列右侧）。
-pub async fn panel_viewport(id: &str, x: i64, y: i64, w: i64, h: i64, native: bool) -> Result<Value, String> {
+pub async fn panel_viewport(
+    id: &str,
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+    native: bool,
+) -> Result<Value, String> {
     let session = current_session().await?;
     session.touch();
     session.set_visible(id);
@@ -271,7 +289,11 @@ pub async fn panel_viewport(id: &str, x: i64, y: i64, w: i64, h: i64, native: bo
         }
         *session.last_rect.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y, w, h));
         shell::rect(label, x as f64, y as f64, w as f64, h as f64);
-        let tabs = session.tabs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let tabs = session
+            .tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let shell_tab = session.shell_tab();
         sync_shell_visibility(&session, &tabs, &shell_tab).await;
     }
@@ -284,7 +306,10 @@ pub async fn panel_viewport(id: &str, x: i64, y: i64, w: i64, h: i64, native: bo
 pub(crate) fn open_url_in_system(url: &str) -> Result<Value, String> {
     let parsed = reqwest::Url::parse(url).map_err(|e| format!("地址不合法: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(format!("只允许在系统浏览器打开 http(s) 地址（当前 {}）", parsed.scheme()));
+        return Err(format!(
+            "只允许在系统浏览器打开 http(s) 地址（当前 {}）",
+            parsed.scheme()
+        ));
     }
     Command::new("explorer")
         .arg(parsed.as_str())
@@ -358,7 +383,9 @@ pub async fn panel_type(id: &str, text: &str) -> Result<Value, String> {
     let tab = touch_tab(&session, id)?;
     ensure_live(&tab).await?;
     if !text.is_empty() {
-        tab.cdp.call("Input.insertText", json!({ "text": text })).await?;
+        tab.cdp
+            .call("Input.insertText", json!({ "text": text }))
+            .await?;
     }
     Ok(json!({ "ok": true }))
 }
@@ -480,7 +507,8 @@ pub async fn panel_close_all_tabs() -> Result<Value, String> {
 /// 「⋯」菜单开关的**服务端唯一真相源**。壳模式菜单是壳里的浮层 webview，它的关闭
 /// （点菜单项/backdrop/Esc）由浮层页面自己发请求，前端主界面未必知道——所以状态记在
 /// 服务端：前端的「⋯」点击一律发 toggle，由这里翻转，两边不会失同步。
-pub(crate) static MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static MENU_OPEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// 「⋯」菜单开合（补丁四）。shell 模式下开菜单 = 让壳建一个**透明置顶的菜单
 /// webview** 铺在面板矩形上（`shell::menu`）：它压在下层内容 webview 之上，菜单因此浮在
@@ -536,7 +564,11 @@ pub async fn panel_shell_suppress(on: bool) -> Result<Value, String> {
         return Ok(json!({ "ok": true, "suppressed": on, "idle": true }));
     };
     session.set_shell_suppress(on);
-    let tabs = session.tabs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let tabs = session
+        .tabs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let shell_tab = session.shell_tab();
     sync_shell_visibility(&session, &tabs, &shell_tab).await;
     Ok(json!({ "ok": true, "suppressed": on }))
@@ -579,7 +611,11 @@ pub async fn panel_activate(id: &str, native: bool) -> Result<Value, String> {
 }
 
 /// 面板处理 JS 弹窗（页面被 alert/confirm 卡住时，用户直接在这里确定/取消）。
-pub async fn panel_dialog(id: &str, accept: bool, prompt_text: Option<String>) -> Result<Value, String> {
+pub async fn panel_dialog(
+    id: &str,
+    accept: bool,
+    prompt_text: Option<String>,
+) -> Result<Value, String> {
     let session = current_session().await?;
     session.touch();
     let tab = touch_tab(&session, id)?;
@@ -594,4 +630,3 @@ pub async fn panel_dialog(id: &str, accept: bool, prompt_text: Option<String>) -
     *tab.dialog.lock().await = None;
     Ok(json!({ "ok": true }))
 }
-

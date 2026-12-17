@@ -1,6 +1,7 @@
 <script>
   import { tick } from 'svelte';
   import Select from '../Select.svelte';
+  import { ApiError, apiGet, apiPost } from './api';
 
   export let tab = '';
   // 模型配置分区的状态本体在 App 侧（模型快选菜单/上下文圆环/发送路径都读同一份），
@@ -28,6 +29,84 @@
   export let modelParams = {};
   export let fetchModels = () => {};
   export let capabilities = { tools: true, vision: false, video: false, audio: false };
+
+  let keyPool = [];
+  let lastPoolSig = '';
+  let addKeyOpen = false;
+  let addKeyText = '';
+  let addKeyInput;
+  let addKeyErr = '';
+  let dragKeyIdx = null;
+
+  async function loadKeyPool() {
+    try {
+      const r = await apiGet('/api/models/key-pool', { cache: 'no-store' });
+      keyPool = Array.isArray(r.keys) ? r.keys : [];
+    } catch {
+      keyPool = [];
+    }
+  }
+
+  async function openAddKey() {
+    addKeyOpen = true;
+    addKeyText = '';
+    addKeyErr = '';
+    await tick();
+    addKeyInput && addKeyInput.focus();
+  }
+
+  function closeAddKey() {
+    addKeyOpen = false;
+    addKeyText = '';
+    addKeyErr = '';
+  }
+
+  async function submitAddKey(rawVal) {
+    const val = String(rawVal ?? addKeyText).trim();
+    if (!val) {
+      addKeyErr = '请输入 API Key';
+      return;
+    }
+    addKeyErr = '';
+    try {
+      const d = await apiPost('/api/models/key-pool/manage', { action: 'add', key: val });
+      if (Array.isArray(d.keys)) keyPool = d.keys;
+      if (typeof d.key_hint === 'string') typingHint = d.key_hint;
+      apiKey = '';
+      closeAddKey();
+    } catch (e) {
+      addKeyErr = e.message || String(e);
+    }
+  }
+
+  async function removePoolKey(idx) {
+    try {
+      const d = await apiPost('/api/models/key-pool/manage', { action: 'remove', index: idx });
+      if (Array.isArray(d.keys)) {
+        keyPool = d.keys;
+        if (typeof d.key_hint === 'string') typingHint = d.key_hint;
+      }
+    } catch {}
+  }
+
+  async function movePoolKey(from, to) {
+    if (from === to || from < 0 || to < 0 || from >= keyPool.length || to >= keyPool.length) return;
+    try {
+      const d = await apiPost('/api/models/key-pool/manage', { action: 'move', from, to });
+      if (Array.isArray(d.keys)) {
+        keyPool = d.keys;
+        if (typeof d.key_hint === 'string') typingHint = d.key_hint;
+      }
+    } catch {}
+  }
+
+  $: {
+    const sig = `${tab}|${activeConfigId}|${typingHint}`;
+    if (tab === 'model' && sig !== lastPoolSig) {
+      lastPoolSig = sig;
+      loadKeyPool();
+    }
+  }
   export let autoSave = () => {};
   export let confirm = async () => true;
 
@@ -38,6 +117,7 @@
   let addInput = null;
   let rowTest = {}; // 模型 id → { state: 'testing'|'ok'|'fail', text }
   let rowTestTimers = {}; // 结果 2 秒后自动收掉（避免测试记录常驻）
+  let rowCtxErr = {}; // 模型 id → 上下文长度校验错误
 
   const CAPS = [
     ['tools', '工具调用'],
@@ -85,6 +165,29 @@
   }
   function setNum(m, key, raw) {
     const s = String(raw == null ? '' : raw).trim();
+    if (key === 'context_length') {
+      if (s === '') {
+        if (rowCtxErr[m]) {
+          const nextErr = { ...rowCtxErr };
+          delete nextErr[m];
+          rowCtxErr = nextErr;
+        }
+        patchModel(m, { context_length: null });
+        return;
+      }
+      const n = Math.floor(Number(s));
+      if (!Number.isFinite(n) || n <= 0) {
+        rowCtxErr = { ...rowCtxErr, [m]: '上下文长度必须为大于 0 的整数' };
+        return;
+      }
+      if (rowCtxErr[m]) {
+        const nextErr = { ...rowCtxErr };
+        delete nextErr[m];
+        rowCtxErr = nextErr;
+      }
+      patchModel(m, { context_length: n });
+      return;
+    }
     const n = Number(s);
     patchModel(m, { [key]: s === '' || !Number.isFinite(n) ? null : n });
   }
@@ -130,20 +233,17 @@
       ? 'Anthropic Messages'
       : p === 'openai-responses'
         ? 'Responses'
-        : 'Chat Completions';
+        : p === 'google-gemini'
+          ? 'Google Gemini'
+          : 'Chat Completions';
   async function testModelConn(m) {
     clearTimeout(rowTestTimers[m]);
     rowTest = { ...rowTest, [m]: { state: 'testing', text: '测试中…' } };
     try {
-      const r = await fetch('/api/models/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ base_url: baseUrl, api_key: apiKey, model: m }),
-      });
-      const d = await r.json();
-      if (!r.ok || !d.ok) {
+      const d = await apiPost('/api/models/test', { base_url: baseUrl, api_key: apiKey, model: m });
+      if (!d.ok) {
         const where_ = d.url ? `（${protoLabel(d.protocol)} → ${d.url}）` : '';
-        throw new Error((d.error || 'HTTP ' + r.status) + where_);
+        throw new Error((d.error || '连接失败') + where_);
       }
       rowTest = {
         ...rowTest,
@@ -153,7 +253,10 @@
         },
       };
     } catch (e) {
-      rowTest = { ...rowTest, [m]: { state: 'fail', text: '连接失败：' + (e.message || e) } };
+      const d = e instanceof ApiError && e.body && typeof e.body === 'object' ? e.body : null;
+      const where_ = d && d.url ? `（${protoLabel(d.protocol)} → ${d.url}）` : '';
+      const msg = d && d.error ? d.error + where_ : (e.message || String(e));
+      rowTest = { ...rowTest, [m]: { state: 'fail', text: '连接失败：' + msg } };
     }
     // 结果只留 2 秒（用户 2026-11-10：连通提示两秒后消失）
     rowTestTimers[m] = setTimeout(() => {
@@ -256,6 +359,7 @@
         { value: 'openai', label: 'Chat Completions（/chat/completions）' },
         { value: 'anthropic', label: 'Anthropic Messages（/v1/messages）' },
         { value: 'responses', label: 'Responses（/responses）' },
+        { value: 'gemini', label: 'Google Gemini（:streamGenerateContent）' },
       ]}
       on:change={(e) => {
         protocol = e.detail;
@@ -285,23 +389,131 @@
   </div>
 
   <div class="field">
-    <label>API Key</label>
-    <div class="sub-row">
-      <input
-        bind:value={apiKey}
-        type="password"
-        class="api-key"
-        style="flex: 1;"
-        autocomplete="new-password"
-        spellcheck="false"
-        placeholder={typingHint ? '••••••••••••••••••••' : ''}
-        on:blur={() => apiKey.trim() && autoSave({})}
-        on:keydown={(e) => e.key === 'Enter' && apiKey.trim() && autoSave({})}
-      />
-      {#if typingHint}
-        <button class="btn del-key" on:click={clearKey} title="清除此配置保存的 API Key">清除 Key</button>
-      {/if}
+    <div class="models-head">
+      <label>API Key{#if keyPool.length > 1}<span class="kp-meta">（{keyPool.length} 把 Key · 粘性保缓存）</span>{/if}</label>
+      <div class="models-actions">
+        <button class="chip add primary" on:click={openAddKey} title="添加一把新的 API Key 到当前配置池">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          添加 Key
+        </button>
+      </div>
     </div>
+
+    {#if addKeyOpen}
+      <div class="sub-row kp-add-box">
+        <input
+          type="password"
+          class="api-key"
+          style="flex: 1;"
+          bind:this={addKeyInput}
+          bind:value={addKeyText}
+          autocomplete="new-password"
+          spellcheck="false"
+          placeholder="粘贴或输入新的 API Key…"
+          on:keydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              submitAddKey();
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              closeAddKey();
+            }
+          }}
+        />
+        <button class="btn primary" on:click={() => submitAddKey()}>保存</button>
+        <button class="btn ghost" on:click={closeAddKey}>取消</button>
+      </div>
+      {#if addKeyErr}<div class="add-err">{addKeyErr}</div>{/if}
+    {/if}
+
+    {#if keyPool.length === 0 && !addKeyOpen}
+      <div class="sub-row kp-empty-row">
+        <input
+          bind:value={apiKey}
+          type="password"
+          class="api-key"
+          style="flex: 1;"
+          autocomplete="new-password"
+          spellcheck="false"
+          placeholder="粘贴 API Key，填好后点右侧保存"
+          on:keydown={(e) => {
+            if (e.key === 'Enter' && apiKey.trim()) {
+              e.preventDefault();
+              submitAddKey(apiKey);
+            }
+          }}
+        />
+        <button class="btn primary" disabled={!apiKey.trim()} on:click={() => submitAddKey(apiKey)}>保存</button>
+      </div>
+    {:else if keyPool.length > 0}
+      <div class="list-box key-pool-list">
+        {#each keyPool as k (k.index)}
+          <div
+            class="kp-row"
+            class:dragging={dragKeyIdx === k.index}
+            draggable={keyPool.length > 1}
+            on:dragstart={(e) => {
+              dragKeyIdx = k.index;
+              if (e.dataTransfer) {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', String(k.index));
+              }
+            }}
+            on:dragover|preventDefault={(e) => {
+              if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+            }}
+            on:drop|preventDefault={() => {
+              const from = dragKeyIdx;
+              dragKeyIdx = null;
+              if (from !== null && from !== k.index) movePoolKey(from, k.index);
+            }}
+            on:dragend={() => { dragKeyIdx = null; }}
+          >
+            <span class="kp-idx">#{k.index + 1}</span>
+            <span class="kp-hint">{k.hint}</span>
+            {#if k.state === 'cooling'}
+              <span class="kp-badge cooling">冷却中 {k.cooldown_remaining_secs}s</span>
+            {:else if k.index > 0}
+              <span class="kp-badge">备选</span>
+            {/if}
+            {#if keyPool.length > 1}
+              <div class="kp-moves">
+                <button
+                  type="button"
+                  class="kp-move"
+                  title="上移"
+                  aria-label="上移"
+                  disabled={k.index === 0}
+                  on:click={() => movePoolKey(k.index, k.index - 1)}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>
+                </button>
+                <button
+                  type="button"
+                  class="kp-move"
+                  title="下移"
+                  aria-label="下移"
+                  disabled={k.index === keyPool.length - 1}
+                  on:click={() => movePoolKey(k.index, k.index + 1)}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+                </button>
+              </div>
+            {/if}
+            <button
+              type="button"
+              class="kp-del"
+              title="移除这把 Key"
+              aria-label="移除 Key"
+              on:click={() => removePoolKey(k.index)}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </div>
 
   <div class="field">
@@ -425,15 +637,21 @@
               />
             </div>
             {#each NUM_FIELDS as [key, label]}
-              <div class="mp-row">
+              <div class="mp-row" class:req-err={key === 'context_length' && !!rowCtxErr[m]}>
                 <div class="mp-label">{label}</div>
-                <input
-                  class="num-input"
-                  type="number"
-                  min="0"
-                  value={hasOverride(m, key) ? eff(m, key) : ''}
-                  on:change={(e) => setNum(m, key, e.currentTarget.value)}
-                />
+                <div class="mp-val">
+                  <input
+                    class="num-input"
+                    type="number"
+                    min={key === 'context_length' ? '1' : '0'}
+                    placeholder={key === 'context_length' ? '未设置（作主对话模型时建议填写）' : ''}
+                    value={hasOverride(m, key) ? eff(m, key) : ''}
+                    on:change={(e) => setNum(m, key, e.currentTarget.value)}
+                  />
+                  {#if key === 'context_length' && rowCtxErr[m]}
+                    <div class="mp-err">{rowCtxErr[m]}</div>
+                  {/if}
+                </div>
               </div>
             {/each}
             <div class="mp-row caps">
@@ -732,6 +950,25 @@
     flex: 1;
     min-width: 0;
   }
+  .mp-val {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .mp-val .num-input {
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .mp-row.req-err .num-input {
+    border-color: var(--tint-red-fg);
+  }
+  .mp-err {
+    font-size: 11.5px;
+    color: var(--tint-red-fg);
+    line-height: 1.4;
+  }
   .caps-row {
     display: flex;
     gap: 12px 22px;
@@ -784,5 +1021,134 @@
     padding: 6px 10px;
     font-size: 13px;
     line-height: 1.3;
+  }
+  .kp-meta {
+    font-size: 11.5px;
+    color: var(--g5);
+    font-weight: 400;
+    margin-left: 6px;
+  }
+  .kp-add-box {
+    margin-top: 8px;
+    gap: 8px;
+    align-items: center;
+  }
+  .kp-empty-row {
+    gap: 8px;
+    margin-top: 6px;
+    align-items: center;
+  }
+  .key-pool-list {
+    margin-top: 8px;
+    background: transparent;
+  }
+  .kp-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    font-size: 12px;
+    color: var(--g7);
+  }
+  .kp-row[draggable='true'] {
+    cursor: grab;
+  }
+  .kp-row.dragging {
+    opacity: 0.5;
+  }
+  .kp-row + .kp-row::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    height: 1px;
+    background: var(--divider-fade);
+  }
+  .kp-idx {
+    color: var(--g5);
+    font-variant-numeric: tabular-nums;
+    min-width: 24px;
+  }
+  .kp-hint {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: var(--g8);
+    flex: 1;
+  }
+  .kp-badge {
+    font-size: 11px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--g3);
+    background: transparent;
+    color: var(--g6);
+    cursor: default;
+    line-height: 1.4;
+  }
+  .kp-badge.cooling {
+    border-color: color-mix(in srgb, var(--tint-red-fg) 45%, transparent);
+    color: var(--tint-red-fg);
+  }
+  .kp-moves {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .kp-move {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--g5);
+    cursor: pointer;
+  }
+  .kp-move:hover:not(:disabled) {
+    color: var(--g8);
+  }
+  .kp-move:disabled {
+    opacity: 0.25;
+    cursor: default;
+  }
+  .kp-move svg {
+    width: 12px;
+    height: 12px;
+  }
+  .kp-probe {
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .kp-probe.ok {
+    color: var(--tint-blue-fg);
+  }
+  .kp-probe.err {
+    color: var(--tint-red-fg);
+  }
+  .kp-del {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--tint-red-fg);
+    opacity: 0.85;
+    cursor: pointer;
+  }
+  .kp-del:hover {
+    color: var(--tint-red-fg);
+    opacity: 1;
+  }
+  .kp-del svg {
+    width: 12px;
+    height: 12px;
   }
 </style>

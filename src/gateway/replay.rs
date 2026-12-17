@@ -10,7 +10,12 @@ use serde_json::Value;
 use super::compat::{Compat, Protocol, ThinkingFormat};
 
 /// assistant 消息上可能出现的思考回放字段（上游 COMPLETIONS_REASONING_REPLAY_FIELDS）。
-pub const REPLAY_FIELDS: [&str; 4] = ["reasoning_details", "reasoning_content", "reasoning", "reasoning_text"];
+pub const REPLAY_FIELDS: [&str; 4] = [
+    "reasoning_details",
+    "reasoning_content",
+    "reasoning",
+    "reasoning_text",
+];
 
 /// DeepSeek 式 reasoning_content 回放契约的白名单模型（上游 REASONING_CONTENT_REPLAY_MODEL_IDS）。
 const REPLAY_MODEL_IDS: [&str; 15] = [
@@ -40,7 +45,11 @@ fn replay_model_id_candidates(model_id: &str) -> Vec<String> {
         return vec![];
     }
     let mut candidates: Vec<String> = Vec::new();
-    let final_part = normalized.rsplit('/').next().unwrap_or(&normalized).to_string();
+    let final_part = normalized
+        .rsplit('/')
+        .next()
+        .unwrap_or(&normalized)
+        .to_string();
     candidates.push(final_part.clone());
     let mut colon: Vec<String> = final_part
         .split(':')
@@ -70,10 +79,15 @@ pub(crate) fn should_preserve_replay(model_id: &str, compat: &Compat) -> bool {
     // thinking 块（我们只有文本），Responses 的 input 只发正文/工具。估算、压缩守卫、
     // 回滚重算都跟着这个判定走——不能按 provider 的 thinking_format 算，否则圆环会把
     // 根本没发出去的思考计入（2026-11-11 用户实测：真实 2.5w，回滚后显示 3.8w）。
-    if matches!(compat.protocol, Protocol::AnthropicMessages | Protocol::OpenAiResponses) {
+    if matches!(
+        compat.protocol,
+        Protocol::AnthropicMessages | Protocol::OpenAiResponses
+    ) {
         return false;
     }
-    if compat.requires_reasoning_content_replay || compat.thinking_format == ThinkingFormat::Deepseek {
+    if compat.requires_reasoning_content_replay
+        || compat.thinking_format == ThinkingFormat::Deepseek
+    {
         return true;
     }
     replay_model_id_candidates(model_id)
@@ -100,8 +114,13 @@ pub fn source_tag(protocol: Protocol, base_url: &str, model: &str) -> String {
         Protocol::AnthropicMessages => "anthropic",
         Protocol::OpenAiResponses => "responses",
         Protocol::OpenAiCompletions => "openai",
+        Protocol::GoogleGemini => "gemini",
     };
-    format!("{proto}|{}|{}", base_url.trim().trim_end_matches('/'), model.trim())
+    format!(
+        "{proto}|{}|{}",
+        base_url.trim().trim_end_matches('/'),
+        model.trim()
+    )
 }
 
 /// 这条消息的思考能否在当前端点回放：模型必须一致；消息带来源指纹时必须与当前一致；
@@ -158,7 +177,10 @@ pub fn apply_outgoing_transforms(messages: &mut Value, model_id: &str, compat: &
     // 条目）——思考文本必须留到适配器手里，不能按 OpenAI 形状的契约剥离；没有回放
     // 元数据的消息适配器会忽略。OpenAI Chat 形状才沿用渠道契约的去留。
     let preserve = should_preserve_replay(model_id, compat)
-        || matches!(compat.protocol, Protocol::AnthropicMessages | Protocol::OpenAiResponses);
+        || matches!(
+            compat.protocol,
+            Protocol::AnthropicMessages | Protocol::OpenAiResponses
+        );
 
     for msg in arr.iter_mut() {
         let is_assistant = msg.get("role").and_then(Value::as_str) == Some("assistant");
@@ -166,25 +188,35 @@ pub fn apply_outgoing_transforms(messages: &mut Value, model_id: &str, compat: &
             if preserve {
                 // reasoning_details(string) → reasoning 合并，其余非法形态删除（上游 sanitize 同款）
                 if let Some(obj) = msg.as_object_mut()
-                    && let Some(details) = obj.get("reasoning_details") {
-                        match details {
-                            Value::String(s) => {
-                                if !s.is_empty()
-                                    && (!obj.get("reasoning").map(Value::is_string).unwrap_or(false))
-                                {
-                                    obj.insert("reasoning".into(), Value::String(s.clone()));
-                                }
-                                obj.remove("reasoning_details");
+                    && let Some(details) = obj.get("reasoning_details")
+                {
+                    match details {
+                        Value::String(s) => {
+                            if !s.is_empty()
+                                && (!obj.get("reasoning").map(Value::is_string).unwrap_or(false))
+                            {
+                                obj.insert("reasoning".into(), Value::String(s.clone()));
                             }
-                            Value::Array(_) => {} // 合法形态：保留
-                            _ => {
-                                obj.remove("reasoning_details");
-                            }
+                            obj.remove("reasoning_details");
+                        }
+                        Value::Array(_) => {} // 合法形态：保留
+                        _ => {
+                            obj.remove("reasoning_details");
                         }
                     }
+                }
             } else if let Some(obj) = msg.as_object_mut() {
                 for field in REPLAY_FIELDS {
                     obj.remove(field);
+                }
+            }
+            if compat.protocol != Protocol::GoogleGemini
+                && let Some(tcs) = msg.get_mut("tool_calls").and_then(Value::as_array_mut)
+            {
+                for tc in tcs {
+                    if let Some(tc_obj) = tc.as_object_mut() {
+                        tc_obj.remove("thought_signature");
+                    }
                 }
             }
         }
@@ -201,9 +233,10 @@ pub fn apply_outgoing_transforms(messages: &mut Value, model_id: &str, compat: &
     if compat.thinking_format == ThinkingFormat::Openai && developer_role_for_model(model_id) {
         for msg in arr.iter_mut() {
             if msg.get("role").and_then(Value::as_str) == Some("system")
-                && let Some(obj) = msg.as_object_mut() {
-                    obj.insert("role".into(), Value::String("developer".into()));
-                }
+                && let Some(obj) = msg.as_object_mut()
+            {
+                obj.insert("role".into(), Value::String("developer".into()));
+            }
         }
     }
 
@@ -237,7 +270,10 @@ pub fn apply_outgoing_transforms(messages: &mut Value, model_id: &str, compat: &
 fn developer_role_for_model(model_id: &str) -> bool {
     let id = model_id.trim().to_lowercase();
     let norm = id.rsplit('/').next().unwrap_or(&id).to_string();
-    norm.starts_with("gpt-5") || norm.starts_with("o1") || norm.starts_with("o3") || norm.starts_with("o4")
+    norm.starts_with("gpt-5")
+        || norm.starts_with("o1")
+        || norm.starts_with("o3")
+        || norm.starts_with("o4")
 }
 
 fn compat_requires_system(_compat: &Compat) -> bool {
@@ -291,7 +327,10 @@ mod tests {
         ]);
         apply_outgoing_transforms(&mut msgs, "mystery-model", &openai_compat());
         let a = msgs.as_array().unwrap();
-        assert!(a[1].get("reasoning_content").is_none(), "非契约端点应剥离 reasoning_content");
+        assert!(
+            a[1].get("reasoning_content").is_none(),
+            "非契约端点应剥离 reasoning_content"
+        );
         assert_eq!(a[1]["content"], json!("hello"));
     }
 
@@ -338,17 +377,35 @@ mod tests {
         ]);
         apply_outgoing_transforms(&mut msgs, "mystery-model", &openai_compat());
         let a = msgs.as_array().unwrap();
-        assert_eq!(a[0]["content"], json!("好的，我来查看\n"), "闭合泄漏整块剥掉");
+        assert_eq!(
+            a[0]["content"],
+            json!("好的，我来查看\n"),
+            "闭合泄漏整块剥掉"
+        );
         assert_eq!(a[1]["content"], json!("开头正常"), "未闭合的半截丢到文末");
-        assert_eq!(a[2]["content"], json!("帮我看看 <tool_call> 这个标签怎么用"), "只剥 assistant 正文，user 消息不动");
-        assert_eq!(a[3]["content"], json!("<tool_call>在 tool 结果里保留</tool_call>"), "只剥 assistant 正文，tool 结果不动");
+        assert_eq!(
+            a[2]["content"],
+            json!("帮我看看 <tool_call> 这个标签怎么用"),
+            "只剥 assistant 正文，user 消息不动"
+        );
+        assert_eq!(
+            a[3]["content"],
+            json!("<tool_call>在 tool 结果里保留</tool_call>"),
+            "只剥 assistant 正文，tool 结果不动"
+        );
     }
 
     #[test]
     fn replay_decision_matches_whitelist() {
         // 估算/裁剪的思考口径跟着这个判定走：白名单/契约渠道计入，其余不计入
-        assert!(should_preserve_replay("deepseek-v4-flash", &openai_compat()), "白名单模型回放");
-        assert!(!should_preserve_replay("step-5-preview", &openai_compat()), "非白名单剥离");
+        assert!(
+            should_preserve_replay("deepseek-v4-flash", &openai_compat()),
+            "白名单模型回放"
+        );
+        assert!(
+            !should_preserve_replay("step-5-preview", &openai_compat()),
+            "非白名单剥离"
+        );
         assert!(!should_preserve_replay("qwen3.8-flash", &openai_compat()));
     }
 
@@ -363,10 +420,19 @@ mod tests {
         c.requires_reasoning_content_replay = true;
         assert_eq!(reasoning_count(&c, "deepseek-flash"), ReasoningCount::All);
         c.protocol = Protocol::AnthropicMessages;
-        assert_eq!(reasoning_count(&c, "deepseek-flash"), ReasoningCount::Replayable);
-        assert!(!should_preserve_replay("deepseek-flash", &c), "OpenAI 形状净化不另走回放");
+        assert_eq!(
+            reasoning_count(&c, "deepseek-flash"),
+            ReasoningCount::Replayable
+        );
+        assert!(
+            !should_preserve_replay("deepseek-flash", &c),
+            "OpenAI 形状净化不另走回放"
+        );
         c.protocol = Protocol::OpenAiResponses;
-        assert_eq!(reasoning_count(&c, "deepseek-flash"), ReasoningCount::Replayable);
+        assert_eq!(
+            reasoning_count(&c, "deepseek-flash"),
+            ReasoningCount::Replayable
+        );
     }
 
     #[test]
@@ -379,7 +445,12 @@ mod tests {
             {"role":"system","content":"[错误] 渠道超时","display_only":true}
         ]);
         apply_outgoing_transforms(&mut msgs, "mystery-model", &openai_compat());
-        let roles: Vec<&str> = msgs.as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+        let roles: Vec<&str> = msgs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
         assert_eq!(roles, vec!["system", "user"], "display_only 消息应被剥离");
     }
 
@@ -428,7 +499,51 @@ mod tests {
             {"role":"assistant","content":"","tool_calls":[{"id":"c1"}]}
         ]);
         apply_outgoing_transforms(&mut msgs, "qwen-plus", &compat);
-        let roles: Vec<&str> = msgs.as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
-        assert_eq!(roles, vec!["system", "user", "assistant"], "空消息剔除且带 tool_calls 的保留");
+        let roles: Vec<&str> = msgs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            vec!["system", "user", "assistant"],
+            "空消息剔除且带 tool_calls 的保留"
+        );
+    }
+
+    #[test]
+    fn strips_tool_call_thought_signature_for_non_gemini_protocols() {
+        let raw = json!([
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "gemini_tc_abc_0",
+                    "type": "function",
+                    "thought_signature": "sig-123",
+                    "function": { "name": "read_file", "arguments": "{}" }
+                }]
+            }
+        ]);
+
+        let mut for_openai = raw.clone();
+        apply_outgoing_transforms(&mut for_openai, "gpt-4o", &openai_compat());
+        assert!(
+            for_openai[0]["tool_calls"][0]
+                .get("thought_signature")
+                .is_none(),
+            "非 Gemini 渠道必须剥离 thought_signature"
+        );
+
+        let mut for_gemini = raw;
+        let mut gemini_compat = openai_compat();
+        gemini_compat.protocol = Protocol::GoogleGemini;
+        apply_outgoing_transforms(&mut for_gemini, "gemini-2.5-flash", &gemini_compat);
+        assert_eq!(
+            for_gemini[0]["tool_calls"][0]["thought_signature"],
+            json!("sig-123"),
+            "Gemini 渠道必须保留 thought_signature"
+        );
     }
 }

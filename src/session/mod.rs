@@ -20,39 +20,50 @@ use serde_json::Value;
 /// 口径对齐 DSH token-meter：圆环不再存「一个 tokens」，而是拆成三个语义明确的字段——
 /// `projected`（下一次请求的预估占用，圆环分子）、`pressure`（最近一次渠道实报的 prompt，
 /// 锚点）、`window`（模型窗口，圆环分母）。旧文件里的 `tokens`/`budget` 用 serde alias 兼容。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 pub struct SessionUsage {
     /// 圆环分子：下一次请求的预估占用 = 实报锚点 + 自锚点以来的带符号增量
     /// （`context::projected_tokens`）。旧字段名 tokens 语义最接近它，按 alias 收下。
     #[serde(default, alias = "tokens")]
+    #[ts(type = "number")]
     pub projected: u64,
     /// 实报锚点：最近一次渠道实报的 prompt_tokens（渠道不回 usage / 首请求前为 None）。
     /// **展示用**（「实报 x」），跨轮沿用锚点用的是下面 projected + anchor_est 这一对。
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number | null")]
     pub pressure: Option<u64>,
     /// 与本次 `projected` 配对的本地估价（对齐 DSH 的 sampledSurfaceTokens）。
     /// 跨轮沿用锚点靠 `(projected, anchor_est)` 这一对：下一轮的占用 =
     /// projected + (当轮估价 − anchor_est)，所以新起一轮不会退回估算口径。
     #[serde(default)]
+    #[ts(type = "number")]
     pub anchor_est: u64,
     /// 圆环分母：模型窗口（模型 context_length 或全局 [context].budget_tokens）
     #[serde(default, alias = "budget")]
+    #[ts(type = "number")]
     pub window: u64,
     /// 分类占比（估算口径）：user+assistant 正文 / 工具结果 / 系统提示词 / 结构开销 / 工具定义
     #[serde(default)]
+    #[ts(type = "number")]
     pub messages: u64,
     #[serde(default)]
+    #[ts(type = "number")]
     pub tools: u64,
     #[serde(default)]
+    #[ts(type = "number")]
     pub system: u64,
     #[serde(default)]
+    #[ts(type = "number")]
     pub other: u64,
     #[serde(default)]
+    #[ts(type = "number")]
     pub tools_schema: u64,
     /// 主循环渠道实报累计（平均缓存命中率行）
     #[serde(default)]
+    #[ts(type = "number")]
     pub api_prompt: u64,
     #[serde(default)]
+    #[ts(type = "number")]
     pub api_cached: u64,
 }
 
@@ -91,7 +102,7 @@ impl SessionUsage {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 pub struct SessionFile {
     pub id: String,
     /// 首条用户消息截断（列表展示用）
@@ -99,6 +110,7 @@ pub struct SessionFile {
     pub title: String,
     pub created_at: String,
     pub updated_at: String,
+    #[ts(type = "unknown[]")]
     pub messages: Vec<Value>,
     /// 滚动摘要（跨任务延续；无摘要时缺省）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,12 +144,13 @@ pub struct SessionFile {
 }
 
 /// 列表条目（不携带消息体）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 pub struct SessionMeta {
     pub id: String,
     pub title: String,
     pub created_at: String,
     pub updated_at: String,
+    #[ts(type = "number")]
     pub count: usize,
     pub workspace: String,
     pub pinned: bool,
@@ -202,7 +215,11 @@ fn first_user_title(messages: &[Value]) -> String {
 /// RFC3339 → 本地「月-日 时:分」，给项目现状摘要用（解析失败原样返回，不报错）。
 fn fmt_ts(iso: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(iso)
-        .map(|t| t.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%m-%d %H:%M")
+                .to_string()
+        })
         .unwrap_or_else(|_| iso.to_string())
 }
 
@@ -214,10 +231,16 @@ fn fmt_ts(iso: &str) -> String {
 /// `omitted` 只认预算截断：会话里的 tool 消息与空消息本就不进转写，拿
 /// 「保留数 < 总会话数」判定会让一条没丢内容的会话也报「只保留了最近部分」
 /// （前端 @引用 与 memory 工具的提示都信它，等于对用户说假话）。
-pub fn transcript(f: &SessionFile, max_total: usize, max_msg: usize) -> (Vec<(String, String)>, bool) {
+pub fn transcript(
+    f: &SessionFile,
+    max_total: usize,
+    max_msg: usize,
+) -> (Vec<(String, String)>, bool) {
     let mut msgs: Vec<(String, String)> = Vec::new();
     for m in &f.messages {
-        let Some(role) = m.get("role").and_then(Value::as_str) else { continue };
+        let Some(role) = m.get("role").and_then(Value::as_str) else {
+            continue;
+        };
         if role != "user" && role != "assistant" {
             continue;
         }
@@ -341,7 +364,10 @@ impl SessionManager {
     /// 压缩完整记录目录：`<日志目录>/transcripts/<会话id>-<序号>.md`。
     /// 摘要把细节压薄了，原文在这里兜底（模型可按摘要消息里带的路径回读）。
     pub fn transcripts_dir(&self) -> PathBuf {
-        self.dir.parent().unwrap_or(Path::new(".")).join("transcripts")
+        self.dir
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("transcripts")
     }
 
     /// 压缩完成落盘：写 compact 记录 + 在触发轮最后一条消息后插入完成标记行 +
@@ -358,18 +384,27 @@ impl SessionManager {
         }
         let lock = self.session_lock(id);
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(mut f) = self.get(id) else { return Ok(false) };
+        let Some(mut f) = self.get(id) else {
+            return Ok(false);
+        };
         // 旧标记行先清掉：一条会话只有一条压缩记录，标记行永远代表**最近一次**
         // 压缩的边界。原先按内容去重（同文=已插过）——两次压缩后 token 取整相同
         // （如两次都报 17k）时新边界标记被吞，前端按文件重建后底部那行直接消失
         // （真机 2026-11-07：压缩提示弹出→消失，刷新才在历史中部看到上一次的旧行）。
-        f.messages.retain(|m| m.get("kind").and_then(Value::as_str) != Some("compact_marker"));
-        let Some(after_idx) =
-            f.messages.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(&record.after_id))
+        f.messages
+            .retain(|m| m.get("kind").and_then(Value::as_str) != Some("compact_marker"));
+        let Some(after_idx) = f
+            .messages
+            .iter()
+            .position(|m| m.get("id").and_then(Value::as_str) == Some(&record.after_id))
         else {
             return Ok(false);
         };
-        if !f.messages.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(&record.tail_start_id)) {
+        if !f
+            .messages
+            .iter()
+            .any(|m| m.get("id").and_then(Value::as_str) == Some(&record.tail_start_id))
+        {
             return Ok(false);
         }
         f.compact = Some(record);
@@ -389,7 +424,9 @@ impl SessionManager {
         }
         let lock = self.session_lock(id);
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(mut f) = self.get(id) else { return Ok(false) };
+        let Some(mut f) = self.get(id) else {
+            return Ok(false);
+        };
         f.messages.push(msg);
         f.updated_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         self.write(&f)?;
@@ -416,7 +453,8 @@ impl SessionManager {
         {
             return Ok(f);
         }
-        std::fs::create_dir_all(&self.dir).with_context(|| format!("建会话目录失败: {}", self.dir.display()))?;
+        std::fs::create_dir_all(&self.dir)
+            .with_context(|| format!("建会话目录失败: {}", self.dir.display()))?;
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let f = SessionFile {
             id: self.new_id(),
@@ -430,8 +468,8 @@ impl SessionManager {
             pinned: false,
             archived: false,
             usage: None,
-                compact: None,
-                worktree: None,
+            compact: None,
+            worktree: None,
         };
         self.write(&f)?;
         Ok(f)
@@ -477,13 +515,18 @@ impl SessionManager {
         let conn = match crate::db::open_log_db(self.log_dir()) {
             Ok(c) => c,
             Err(e) => {
-                crate::observability::debug(&format!("[session.db] 打开 pawch.db 失败，置脏待对账: {e}"));
+                crate::observability::debug(&format!(
+                    "[session.db] 打开 pawch.db 失败，置脏待对账: {e}"
+                ));
                 self.db_dirty.store(true, Ordering::Release);
                 return;
             }
         };
         let (m, is_sub) = Self::meta_from_file(f);
-        let wt = m.worktree.as_ref().and_then(|w| serde_json::to_string(w).ok());
+        let wt = m
+            .worktree
+            .as_ref()
+            .and_then(|w| serde_json::to_string(w).ok());
         if let Err(e) = conn.execute(
             "INSERT INTO sessions_meta(id, title, created_at, updated_at, count, workspace, pinned, worktree_json, is_subagent)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -580,7 +623,8 @@ impl SessionManager {
         }
         let lock = self.session_lock(id);
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        std::fs::create_dir_all(&self.dir).with_context(|| format!("建会话目录失败: {}", self.dir.display()))?;
+        std::fs::create_dir_all(&self.dir)
+            .with_context(|| format!("建会话目录失败: {}", self.dir.display()))?;
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         // 文件存在但读不出（损坏/被占用）≠ 新会话：get() 的 None 分不清这两种，
         // 早先按新会话整份覆写 → 置顶/归档/标题/创建时间/用量快照被静默抹掉。
@@ -589,7 +633,17 @@ impl SessionManager {
         let path = self.path(id);
         let existed = path.exists();
         // 用量快照随文件保留：save 由消息侧高频调用，不能把 update_usage 写的快照抹掉
-        let (title, created_at, old_summary, workspace, pinned, old_usage, old_compact, old_brief, old_worktree) = match self.get(id) {
+        let (
+            title,
+            created_at,
+            old_summary,
+            workspace,
+            pinned,
+            old_usage,
+            old_compact,
+            old_brief,
+            old_worktree,
+        ) = match self.get(id) {
             Some(old) => (
                 // 空会话先落盘（标题=占位），首条消息到了就把标题补成前 10 字并持久化；
                 // 不再靠 list() 的显示兜底，打开会话的顶栏也能拿到同一个标题。
@@ -653,13 +707,21 @@ impl SessionManager {
         // 不含压缩标记行——记录还在而标记丢了时按记录补回，别让「压缩后上下文」行
         // 在下一轮落盘时无声消失。
         if file.compact.is_some()
-            && !file.messages.iter().any(|m| m.get("kind").and_then(Value::as_str) == Some("compact_marker"))
+            && !file
+                .messages
+                .iter()
+                .any(|m| m.get("kind").and_then(Value::as_str) == Some("compact_marker"))
             && let Some(rec) = file.compact.clone()
-            && let Some(i) =
-                file.messages.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(&rec.after_id))
+            && let Some(i) = file
+                .messages
+                .iter()
+                .position(|m| m.get("id").and_then(Value::as_str) == Some(&rec.after_id))
         {
             let at = (i + 1).min(file.messages.len());
-            file.messages.insert(at, crate::compact::marker_message(&crate::compact::done_marker_text(rec.post_tokens)));
+            file.messages.insert(
+                at,
+                crate::compact::marker_message(&crate::compact::done_marker_text(rec.post_tokens)),
+            );
         }
         self.write(&file)
     }
@@ -668,9 +730,16 @@ impl SessionManager {
     /// 老会话首次重存即升级；content 之外的界面字段不动。
     fn ensure_ids(mut msgs: Vec<Value>) -> Vec<Value> {
         for m in &mut msgs {
-            let missing = m.get("id").and_then(Value::as_str).map(str::is_empty).unwrap_or(true);
+            let missing = m
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::is_empty)
+                .unwrap_or(true);
             if missing && let Some(obj) = m.as_object_mut() {
-                obj.insert("id".into(), serde_json::json!(uuid::Uuid::new_v4().to_string()));
+                obj.insert(
+                    "id".into(),
+                    serde_json::json!(uuid::Uuid::new_v4().to_string()),
+                );
             }
         }
         msgs
@@ -684,7 +753,9 @@ impl SessionManager {
         }
         let lock = self.session_lock(id);
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut f = self.get(id).ok_or_else(|| anyhow::anyhow!("会话不存在: {id}"))?;
+        let mut f = self
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("会话不存在: {id}"))?;
         f.usage = Some(usage);
         self.write(&f)
     }
@@ -763,10 +834,17 @@ impl SessionManager {
                     if p.extension().and_then(|e| e.to_str()) != Some("json") {
                         continue;
                     }
-                    let Ok(text) = std::fs::read_to_string(&p) else { continue };
-                    let Ok(f) = serde_json::from_str::<SessionFile>(&text) else { continue };
+                    let Ok(text) = std::fs::read_to_string(&p) else {
+                        continue;
+                    };
+                    let Ok(f) = serde_json::from_str::<SessionFile>(&text) else {
+                        continue;
+                    };
                     let (m, is_sub) = Self::meta_from_file(&f);
-                    let wt = m.worktree.as_ref().and_then(|w| serde_json::to_string(w).ok());
+                    let wt = m
+                        .worktree
+                        .as_ref()
+                        .and_then(|w| serde_json::to_string(w).ok());
                     let _ = stmt.execute(rusqlite::params![
                         m.id,
                         m.title,
@@ -829,15 +907,23 @@ impl SessionManager {
             if p.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&p) else { continue };
-            let Ok(f) = serde_json::from_str::<SessionFile>(&text) else { continue };
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(f) = serde_json::from_str::<SessionFile>(&text) else {
+                continue;
+            };
             let (meta, is_subagent) = Self::meta_from_file(&f);
             if is_subagent {
                 continue;
             }
             metas.push(meta);
         }
-        metas.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated_at.cmp(&a.updated_at)));
+        metas.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then(b.updated_at.cmp(&a.updated_at))
+        });
         metas
     }
 
@@ -862,13 +948,20 @@ impl SessionManager {
         }
         match crate::db::open_log_db(self.log_dir()) {
             Ok(conn) => {
-                if let Err(e) = conn.execute("DELETE FROM sessions_meta WHERE id = ?1", rusqlite::params![id]) {
-                    crate::observability::debug(&format!("[session.db] 删除 sessions_meta 失败，置脏待对账: {e}"));
+                if let Err(e) = conn.execute(
+                    "DELETE FROM sessions_meta WHERE id = ?1",
+                    rusqlite::params![id],
+                ) {
+                    crate::observability::debug(&format!(
+                        "[session.db] 删除 sessions_meta 失败，置脏待对账: {e}"
+                    ));
                     self.db_dirty.store(true, Ordering::Release);
                 }
             }
             Err(e) => {
-                crate::observability::debug(&format!("[session.db] 打开 pawch.db 失败，置脏待对账: {e}"));
+                crate::observability::debug(&format!(
+                    "[session.db] 打开 pawch.db 失败，置脏待对账: {e}"
+                ));
                 self.db_dirty.store(true, Ordering::Release);
             }
         }
@@ -911,7 +1004,11 @@ impl SessionManager {
     }
 
     /// 写入或清除会话绑定的 Worktree 元数据。
-    pub fn set_worktree(&self, id: &str, wt: Option<crate::worktree::WorktreeInfo>) -> anyhow::Result<()> {
+    pub fn set_worktree(
+        &self,
+        id: &str,
+        wt: Option<crate::worktree::WorktreeInfo>,
+    ) -> anyhow::Result<()> {
         if !safe_id(id) {
             anyhow::bail!("非法 session id: {id}");
         }
@@ -961,7 +1058,9 @@ impl SessionManager {
         } else {
             let mut e = start + 1;
             while e < f.messages.len() {
-                let role = f.messages[e].get("role").and_then(serde_json::Value::as_str);
+                let role = f.messages[e]
+                    .get("role")
+                    .and_then(serde_json::Value::as_str);
                 if matches!(role, Some("assistant") | Some("tool")) {
                     e += 1;
                     continue;
@@ -969,7 +1068,10 @@ impl SessionManager {
                 // display_only 通知/压缩标记行夹在轮内：跳过继续删，不能在这里停下
                 // ——否则后面的 tool 结果成孤儿（下一轮请求带悬空 tool_result，审计 B4）
                 let notice = role == Some("system")
-                    && f.messages[e].get("display_only").and_then(serde_json::Value::as_bool) == Some(true);
+                    && f.messages[e]
+                        .get("display_only")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true);
                 if notice {
                     e += 1;
                     continue;
@@ -1007,7 +1109,10 @@ impl SessionManager {
             if used.iter().all(|&u| u) {
                 break;
             }
-            let role = m.get("role").and_then(serde_json::Value::as_str).unwrap_or("");
+            let role = m
+                .get("role")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
             let content = msg_display_text(m);
             if let Some(ti) = targets
                 .iter()
@@ -1021,15 +1126,24 @@ impl SessionManager {
         }
         let unmatched = used.iter().filter(|&&u| !u).count();
         if unmatched > 0 {
-            anyhow::bail!("有 {unmatched} 条勾选的消息没匹配上，刷新会话后再试（会话可能已在别处更新）");
+            anyhow::bail!(
+                "有 {unmatched} 条勾选的消息没匹配上，刷新会话后再试（会话可能已在别处更新）"
+            );
         }
         // 被删 assistant 的 tool_calls id → 其 tool 结果消息一并删（消息结构完整性）
         let mut call_ids: Vec<String> = Vec::new();
         for &i in &doomed {
-            if f.messages[i].get("role").and_then(serde_json::Value::as_str) != Some("assistant") {
+            if f.messages[i]
+                .get("role")
+                .and_then(serde_json::Value::as_str)
+                != Some("assistant")
+            {
                 continue;
             }
-            if let Some(calls) = f.messages[i].get("tool_calls").and_then(serde_json::Value::as_array) {
+            if let Some(calls) = f.messages[i]
+                .get("tool_calls")
+                .and_then(serde_json::Value::as_array)
+            {
                 for c in calls {
                     if let Some(cid) = c.get("id").and_then(serde_json::Value::as_str) {
                         call_ids.push(cid.to_string());
@@ -1093,7 +1207,11 @@ impl SessionManager {
                 continue;
             }
             let Some(f) = self.get(&m.id) else { continue };
-            if best.as_ref().map(|b| f.updated_at > b.updated_at).unwrap_or(true) {
+            if best
+                .as_ref()
+                .map(|b| f.updated_at > b.updated_at)
+                .unwrap_or(true)
+            {
                 best = Some(f);
             }
         }
@@ -1110,18 +1228,36 @@ impl SessionManager {
         ws: &std::path::Path,
     ) -> Option<String> {
         let ws_path = ws.display().to_string();
-        let ws_name = ws.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let ws_name = ws
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         let mut lines: Vec<String> = Vec::new();
         if let Some(p) = self.previous_in_workspace(&ws_path, current_id) {
-            lines.push(format!("- 上一条会话：「{}」（{}）", p.title, fmt_ts(&p.updated_at)));
-            if let Some(sm) = p.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                lines.push(format!("- 上次进展：{}", sm.chars().take(400).collect::<String>()));
+            lines.push(format!(
+                "- 上一条会话：「{}」（{}）",
+                p.title,
+                fmt_ts(&p.updated_at)
+            ));
+            if let Some(sm) = p
+                .summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                lines.push(format!(
+                    "- 上次进展：{}",
+                    sm.chars().take(400).collect::<String>()
+                ));
             }
         }
         if let Some((files, add, del)) = changes
-            && files > 0 {
-                lines.push(format!("- 工作区已有 {files} 个文件改动（+{add}/-{del}，相对最近检查点），内容都在磁盘上"));
-            }
+            && files > 0
+        {
+            lines.push(format!(
+                "- 工作区已有 {files} 个文件改动（+{add}/-{del}，相对最近检查点），内容都在磁盘上"
+            ));
+        }
         if lines.is_empty() {
             return None;
         }
@@ -1169,14 +1305,17 @@ impl SessionManager {
             // 分叉点之后的历史也带进来（跨任务延续的 summary 必须清掉）。
             let keep_compact = compact.as_ref().is_some_and(|c| {
                 let has = |mid: &str| {
-                    messages.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(mid))
+                    messages
+                        .iter()
+                        .any(|m| m.get("id").and_then(Value::as_str) == Some(mid))
                 };
                 has(&c.summarized_last_id) && has(&c.tail_start_id) && has(&c.after_id)
             });
             if !keep_compact {
                 summary = None;
                 compact = None;
-                messages.retain(|m| m.get("kind").and_then(Value::as_str) != Some("compact_marker"));
+                messages
+                    .retain(|m| m.get("kind").and_then(Value::as_str) != Some("compact_marker"));
             }
         }
         let new_id = self.new_id();
@@ -1219,7 +1358,11 @@ mod tests {
         impl TempDir {
             pub fn new(tag: &str) -> Self {
                 let n = SEQ.fetch_add(1, Ordering::SeqCst);
-                let p = std::env::temp_dir().join(format!("agent-p61-{tag}-{}-{}", std::process::id(), n));
+                let p = std::env::temp_dir().join(format!(
+                    "agent-p61-{tag}-{}-{}",
+                    std::process::id(),
+                    n
+                ));
                 let _ = std::fs::remove_dir_all(&p);
                 std::fs::create_dir_all(&p).unwrap();
                 TempDir(p)
@@ -1265,7 +1408,9 @@ mod tests {
         assert_eq!(f.messages.len(), 1);
         assert_eq!(f.messages[0]["id"], json!("u2"));
         assert!(
-            !f.messages.iter().any(|x| x.get("role").and_then(serde_json::Value::as_str) == Some("tool")),
+            !f.messages
+                .iter()
+                .any(|x| x.get("role").and_then(serde_json::Value::as_str) == Some("tool")),
             "tool 结果不能留下孤儿"
         );
     }
@@ -1274,7 +1419,8 @@ mod tests {
     fn list_excludes_subagent_child_sessions() {
         let (_d, m) = mgr("subagent-list");
         let p1 = m.new_id();
-        m.save(&p1, &[json!({"role":"user","content":"主对话"})], None).unwrap();
+        m.save(&p1, &[json!({"role":"user","content":"主对话"})], None)
+            .unwrap();
         let c1 = m.new_id();
         m.save(
             &c1,
@@ -1284,7 +1430,11 @@ mod tests {
         .unwrap();
 
         let listed = m.list();
-        assert_eq!(listed.len(), 1, "子代理子会话不应出现在左侧会话列表: {listed:?}");
+        assert_eq!(
+            listed.len(),
+            1,
+            "子代理子会话不应出现在左侧会话列表: {listed:?}"
+        );
         assert_eq!(listed[0].id, p1);
         assert!(m.get(&c1).is_some(), "按 id 直接打开子会话仍需可用");
     }
@@ -1314,9 +1464,13 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(m
-            .append_message(&a, json!({"id":"m1","kind":"compact_marker","content":"失败"}))
-            .unwrap());
+        assert!(
+            m.append_message(
+                &a,
+                json!({"id":"m1","kind":"compact_marker","content":"失败"})
+            )
+            .unwrap()
+        );
         let f = m.get(&a).unwrap();
         assert_eq!(f.messages.len(), 4, "并发新消息不能被失败标记覆盖");
         assert_eq!(f.messages[2]["id"], json!("u2"));
@@ -1395,7 +1549,10 @@ mod tests {
 
         let targets = vec![
             ("assistant".to_string(), "具体版本号我拿不准。".to_string()),
-            ("user".to_string(), "？哪个版本的？你的训练数据截止日期是什么时候".to_string()),
+            (
+                "user".to_string(),
+                "？哪个版本的？你的训练数据截止日期是什么时候".to_string(),
+            ),
         ];
         assert_eq!(m.delete_messages(&a, &targets).unwrap(), 2);
         let texts: Vec<String> = m
@@ -1403,18 +1560,34 @@ mod tests {
             .unwrap()
             .messages
             .iter()
-            .map(|x| x.get("content").and_then(Value::as_str).unwrap_or("").to_string())
+            .map(|x| {
+                x.get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            })
             .collect();
         assert_eq!(
             texts,
-            vec!["你好", "你好！有什么可以帮你的？", "你是什么模型", "我是DeepSeek，由深度求索公司创造。"]
+            vec![
+                "你好",
+                "你好！有什么可以帮你的？",
+                "你是什么模型",
+                "我是DeepSeek，由深度求索公司创造。"
+            ]
         );
 
         let bad = vec![
             ("user".to_string(), "不存在的问题".to_string()),
-            ("assistant".to_string(), "我是DeepSeek，由深度求索公司创造。".to_string()),
+            (
+                "assistant".to_string(),
+                "我是DeepSeek，由深度求索公司创造。".to_string(),
+            ),
         ];
-        assert!(m.delete_messages(&a, &bad).is_err(), "有目标配不上 → 整单不删");
+        assert!(
+            m.delete_messages(&a, &bad).is_err(),
+            "有目标配不上 → 整单不删"
+        );
         assert_eq!(m.get(&a).unwrap().messages.len(), 4);
     }
 
@@ -1455,7 +1628,8 @@ mod tests {
         );
         let (_d, m) = mgr("usage-snap");
         let a = m.new_id();
-        m.save(&a, &[json!({"role":"user","content":"你好"})], None).unwrap();
+        m.save(&a, &[json!({"role":"user","content":"你好"})], None)
+            .unwrap();
 
         // 模拟一轮对话的用量事件：ApiUsage 落快照（projected=圆环分子，累计并入）
         m.update_usage(
@@ -1479,7 +1653,10 @@ mod tests {
         // 后续消息侧 save（快照保存）不得抹掉用量快照
         m.save(
             &a,
-            &[json!({"role":"user","content":"你好"}), json!({"role":"assistant","content":"你好！有什么可以帮你的？"})],
+            &[
+                json!({"role":"user","content":"你好"}),
+                json!({"role":"assistant","content":"你好！有什么可以帮你的？"}),
+            ],
             None,
         )
         .unwrap();
@@ -1489,12 +1666,21 @@ mod tests {
         assert_eq!(u.pressure, Some(4750));
         assert_eq!(u.api_prompt, 4750);
         assert_eq!(u.tools_schema, 3273);
-        assert_eq!(u.anchor(), Some((4750, 5100)), "跨轮锚点 = (基线占用, 配对估价)");
+        assert_eq!(
+            u.anchor(),
+            Some((4750, 5100)),
+            "跨轮锚点 = (基线占用, 配对估价)"
+        );
 
         // 再次事件：累计叠加（跨请求/跨重启延续）；圆环跟随最新一次锚点
         m.update_usage(
             &a,
-            SessionUsage { projected: 3972, api_prompt: 4750 + 3972, api_cached: 128, ..u.clone() },
+            SessionUsage {
+                projected: 3972,
+                api_prompt: 4750 + 3972,
+                api_cached: 128,
+                ..u.clone()
+            },
         )
         .unwrap();
         let f2 = m.get(&a).unwrap();
@@ -1504,7 +1690,10 @@ mod tests {
         assert_eq!(u2.projected, 3972, "圆环跟随最新一次占用");
 
         // 不存在的会话：明确报错而不是悄悄写盘
-        assert!(m.update_usage("no-such-session", SessionUsage::default()).is_err());
+        assert!(
+            m.update_usage("no-such-session", SessionUsage::default())
+                .is_err()
+        );
     }
 
     /// 首轮 brief 的持久副本（2026-11-30）：首轮 save 带 brief → 落盘；
@@ -1531,11 +1720,27 @@ mod tests {
         assert_eq!(f.brief.as_deref(), Some(brief), "首轮就要存下来");
 
         // 后续轮：普通 save / 显式空 brief 都保留盘上旧值
-        m.save(&a, &[json!({"role":"user","content":"你好"}), json!({"role":"assistant","content":"在"})], None)
-            .unwrap();
-        m.save_with_brief(&a, &[json!({"role":"user","content":"你好"})], None, Some("  "))
-            .unwrap();
-        assert_eq!(m.get(&a).unwrap().brief.as_deref(), Some(brief), "空 brief 不得覆盖旧值");
+        m.save(
+            &a,
+            &[
+                json!({"role":"user","content":"你好"}),
+                json!({"role":"assistant","content":"在"}),
+            ],
+            None,
+        )
+        .unwrap();
+        m.save_with_brief(
+            &a,
+            &[json!({"role":"user","content":"你好"})],
+            None,
+            Some("  "),
+        )
+        .unwrap();
+        assert_eq!(
+            m.get(&a).unwrap().brief.as_deref(),
+            Some(brief),
+            "空 brief 不得覆盖旧值"
+        );
 
         // 重新读盘（模拟重启）：brief 原样可读
         let mm = SessionManager::new(_d.path());
@@ -1576,11 +1781,21 @@ mod tests {
         let a = m.new_id();
         let b = m.new_id();
         assert_ne!(a, b);
-        m.save(&a, &[json!({"role":"user","content":"帮我修编译错误，这是会话A的开头"})], None).unwrap();
-        m.save(&b, &[json!({"role":"user","content":"第二条会话"})], None).unwrap();
+        m.save(
+            &a,
+            &[json!({"role":"user","content":"帮我修编译错误，这是会话A的开头"})],
+            None,
+        )
+        .unwrap();
+        m.save(&b, &[json!({"role":"user","content":"第二条会话"})], None)
+            .unwrap();
         let list = m.list();
         assert_eq!(list.len(), 2);
-        assert!(list.iter().any(|s| s.id == a && s.title.starts_with("帮我修编译错误")), "标题取首句前 10 字");
+        assert!(
+            list.iter()
+                .any(|s| s.id == a && s.title.starts_with("帮我修编译错误")),
+            "标题取首句前 10 字"
+        );
         assert!(list.iter().any(|s| s.id == b));
 
         // 更新 A：标题与 created_at 保留，消息数变化；摘要随存
@@ -1595,8 +1810,14 @@ mod tests {
         .unwrap();
         let fa = m.get(&a).unwrap();
         assert_eq!(fa.messages.len(), 2);
-        assert_eq!(fa.title, "帮我修编译错误，这是", "标题 = 首句前 10 字且后续保存不改写");
-        assert!(fa.summary.as_deref().unwrap_or("").contains("main.rs"), " 摘要应持久化");
+        assert_eq!(
+            fa.title, "帮我修编译错误，这是",
+            "标题 = 首句前 10 字且后续保存不改写"
+        );
+        assert!(
+            fa.summary.as_deref().unwrap_or("").contains("main.rs"),
+            " 摘要应持久化"
+        );
         // summary 传 None 时保留旧值
         m.save(&a, &fa.messages, None).unwrap();
         assert!(m.get(&a).unwrap().summary.is_some());
@@ -1620,7 +1841,10 @@ mod tests {
         let list = m.list();
         assert_eq!(list.len(), 1, "空会话也要进列表（侧栏立即可见）");
         assert_eq!(list[0].count, 0);
-        assert_eq!(list[0].title, "新对话", "空会话回落首条消息兜底（无消息=新对话）");
+        assert_eq!(
+            list[0].title, "新对话",
+            "空会话回落首条消息兜底（无消息=新对话）"
+        );
 
         // 同工作区再次新建 → 复用同一条，连点不堆空会话
         let f2 = m.create_empty(ws, PLACEHOLDER_TITLE).unwrap();
@@ -1633,8 +1857,13 @@ mod tests {
         assert_eq!(m.list().len(), 2);
 
         // 有消息的会话不再被当作可复用空会话
-        m.save(&f.id, &[json!({"role":"user","content":"开始干活"})], None).unwrap();
-        assert_eq!(m.get(&f.id).unwrap().title, "开始干活", "首条消息到了标题要落盘（打开会话的顶栏也靠它）");
+        m.save(&f.id, &[json!({"role":"user","content":"开始干活"})], None)
+            .unwrap();
+        assert_eq!(
+            m.get(&f.id).unwrap().title,
+            "开始干活",
+            "首条消息到了标题要落盘（打开会话的顶栏也靠它）"
+        );
         let f4 = m.create_empty(ws, PLACEHOLDER_TITLE).unwrap();
         assert_ne!(f4.id, f.id, "有消息的会话不该被复用");
     }
@@ -1646,7 +1875,8 @@ mod tests {
         let (_d, m) = mgr("empty-rollback");
         let ws = "C:\\ws\\rollback";
         let f = m.create_empty(ws, PLACEHOLDER_TITLE).unwrap();
-        m.save(&f.id, &[json!({"role":"user","content":"你好"})], None).unwrap();
+        m.save(&f.id, &[json!({"role":"user","content":"你好"})], None)
+            .unwrap();
         let mut usage = SessionUsage::default();
         usage.apply_context(None, 13_000, 150_000, &crate::context::Breakdown::default());
         m.update_usage(&f.id, usage).unwrap();
@@ -1654,7 +1884,10 @@ mod tests {
         m.save(&f.id, &[], None).unwrap();
         assert_eq!(m.get(&f.id).unwrap().title, "你好");
         let f2 = m.create_empty(ws, PLACEHOLDER_TITLE).unwrap();
-        assert_ne!(f2.id, f.id, "回滚空会话有真实标题/用量，不是可复用的「新对话」");
+        assert_ne!(
+            f2.id, f.id,
+            "回滚空会话有真实标题/用量，不是可复用的「新对话」"
+        );
         assert_eq!(f2.title, PLACEHOLDER_TITLE);
     }
 
@@ -1685,7 +1918,12 @@ mod tests {
         let ids: Vec<String> = saved
             .messages
             .iter()
-            .map(|x| x.get("id").and_then(Value::as_str).unwrap_or("").to_string())
+            .map(|x| {
+                x.get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            })
             .collect();
         let record = crate::compact::CompactRecord {
             summary: "锚点测试".into(),
@@ -1701,7 +1939,10 @@ mod tests {
         assert!(m.apply_compaction(&f.id, record, marker).unwrap());
         // 对照：删一条不在锚点上的消息（第 0 条 user）→ 记录保留
         m.truncate(&f.id, 0, "delete_user").unwrap();
-        assert!(m.get(&f.id).unwrap().compact.is_some(), "未命中锚点不应作废");
+        assert!(
+            m.get(&f.id).unwrap().compact.is_some(),
+            "未命中锚点不应作废"
+        );
         // 回滚到第 2 条 user → 删掉 tail_start 及之后（含标记行）→ 记录作废
         m.truncate(&f.id, 0, "rollback").unwrap();
         let got = m.get(&f.id).unwrap();
@@ -1723,7 +1964,9 @@ mod tests {
             format!("session-test-{}", uuid::Uuid::new_v4()),
         );
         let (_d, m) = mgr("compact-apply");
-        let f = m.create_empty("C:\\ws\\compact", PLACEHOLDER_TITLE).unwrap();
+        let f = m
+            .create_empty("C:\\ws\\compact", PLACEHOLDER_TITLE)
+            .unwrap();
         m.save(
             &f.id,
             &[
@@ -1736,7 +1979,16 @@ mod tests {
         )
         .unwrap();
         let saved = m.get(&f.id).unwrap();
-        let ids: Vec<String> = saved.messages.iter().map(|x| x.get("id").and_then(Value::as_str).unwrap_or("").to_string()).collect();
+        let ids: Vec<String> = saved
+            .messages
+            .iter()
+            .map(|x| {
+                x.get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
         assert!(ids.iter().all(|s| !s.is_empty()), "save 必须补齐消息 id");
         let (tail_start, after) = (&ids[2], &ids[3]);
 
@@ -1751,32 +2003,73 @@ mod tests {
             created_at: "2026-11-07T00:00:00Z".into(),
         };
         let marker = crate::compact::marker_message(&crate::compact::done_marker_text(40_000));
-        assert!(m.apply_compaction(&f.id, record, marker).unwrap(), "首次应用应成功");
+        assert!(
+            m.apply_compaction(&f.id, record, marker).unwrap(),
+            "首次应用应成功"
+        );
 
         let got = m.get(&f.id).unwrap();
         assert_eq!(got.compact.as_ref().unwrap().post_tokens, 40_000);
-        assert_eq!(got.summary.as_deref(), Some("任务目标：压缩测试"), "summary 同步给新会话 brief");
+        assert_eq!(
+            got.summary.as_deref(),
+            Some("任务目标：压缩测试"),
+            "summary 同步给新会话 brief"
+        );
         // 标记行插在触发轮最后一条之后
-        let marker_idx = got.messages.iter().position(|x| x.get("kind").and_then(Value::as_str) == Some("compact_marker")).unwrap();
+        let marker_idx = got
+            .messages
+            .iter()
+            .position(|x| x.get("kind").and_then(Value::as_str) == Some("compact_marker"))
+            .unwrap();
         assert_eq!(marker_idx, 4, "标记行在最后一条消息后面");
-        assert!(got.messages[marker_idx]["content"].as_str().unwrap().starts_with("————压缩后上下文 40k————"));
+        assert!(
+            got.messages[marker_idx]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("————压缩后上下文 40k————")
+        );
 
         // 快照覆写保护：下一轮整卷重写（不含标记行）→ 记录保留、标记补回
-        let mut next_round = got.messages.iter().filter(|x| x.get("kind").and_then(Value::as_str) != Some("compact_marker")).cloned().collect::<Vec<_>>();
+        let mut next_round = got
+            .messages
+            .iter()
+            .filter(|x| x.get("kind").and_then(Value::as_str) != Some("compact_marker"))
+            .cloned()
+            .collect::<Vec<_>>();
         next_round.push(json!({"role":"user","content":"第三个问题","id": ids[0].clone() + "-n"}));
         m.save(&f.id, &next_round, None).unwrap();
         let after_save = m.get(&f.id).unwrap();
         assert!(after_save.compact.is_some(), "记录不能被快照冲掉");
-        assert!(after_save.messages.iter().any(|x| x.get("kind").and_then(Value::as_str) == Some("compact_marker")), "标记行要被补回");
+        assert!(
+            after_save
+                .messages
+                .iter()
+                .any(|x| x.get("kind").and_then(Value::as_str) == Some("compact_marker")),
+            "标记行要被补回"
+        );
 
         // 回滚把锚点消息删掉 → 应用作废
         let trimmed: Vec<Value> = after_save.messages[..2].to_vec();
         m.save(&f.id, &trimmed, None).unwrap();
         let record2 = crate::compact::CompactRecord {
-            summary: "s".into(), summarized_last_id: ids[1].clone(), tail_start_id: tail_start.clone(),
-            after_id: after.clone(), pre_tokens: 1, post_tokens: 1, transcript_path: "t".into(), created_at: "x".into(),
+            summary: "s".into(),
+            summarized_last_id: ids[1].clone(),
+            tail_start_id: tail_start.clone(),
+            after_id: after.clone(),
+            pre_tokens: 1,
+            post_tokens: 1,
+            transcript_path: "t".into(),
+            created_at: "x".into(),
         };
-        assert!(!m.apply_compaction(&f.id, record2, crate::compact::marker_message("————压缩后上下文 1k————")).unwrap(), "锚点不在 = 作废");
+        assert!(
+            !m.apply_compaction(
+                &f.id,
+                record2,
+                crate::compact::marker_message("————压缩后上下文 1k————")
+            )
+            .unwrap(),
+            "锚点不在 = 作废"
+        );
     }
 
     /// 二次压缩且完成文案取整相同（两次都报 17k）：标记行必须挪到**新**边界，
@@ -1785,7 +2078,9 @@ mod tests {
     #[test]
     fn second_compaction_moves_marker_even_with_same_text() {
         let (_d, m) = mgr("compact-remark-same-text");
-        let f = m.create_empty("C:\\ws\\compact2", PLACEHOLDER_TITLE).unwrap();
+        let f = m
+            .create_empty("C:\\ws\\compact2", PLACEHOLDER_TITLE)
+            .unwrap();
         let ids: Vec<String> = (0..4).map(|i| format!("{}-{}", f.id, i)).collect();
         let msgs = vec![
             json!({"role":"user","content":"q1","id": ids[0]}),
@@ -1805,15 +2100,38 @@ mod tests {
             created_at: "x".into(),
         };
         // 第一次：边界在 a2（idx 3）之后
-        assert!(m.apply_compaction(&f.id, rec(&ids[3], &ids[2]), crate::compact::marker_message(&crate::compact::done_marker_text(17_000))).unwrap());
+        assert!(
+            m.apply_compaction(
+                &f.id,
+                rec(&ids[3], &ids[2]),
+                crate::compact::marker_message(&crate::compact::done_marker_text(17_000))
+            )
+            .unwrap()
+        );
         let got = m.get(&f.id).unwrap();
-        assert_eq!(got.messages.last().unwrap()["kind"], json!("compact_marker"), "首次标记在末尾");
+        assert_eq!(
+            got.messages.last().unwrap()["kind"],
+            json!("compact_marker"),
+            "首次标记在末尾"
+        );
         // 第二次：同文标记（17k→17k），新边界在尾部新增的 a4 之后
-        let mut more = got.messages.iter().filter(|x| x.get("kind").and_then(Value::as_str) != Some("compact_marker")).cloned().collect::<Vec<_>>();
+        let mut more = got
+            .messages
+            .iter()
+            .filter(|x| x.get("kind").and_then(Value::as_str) != Some("compact_marker"))
+            .cloned()
+            .collect::<Vec<_>>();
         more.push(json!({"role":"user","content":"q3","id":"q3"}));
         more.push(json!({"role":"assistant","content":"a3","id":"a3"}));
         m.save(&f.id, &more, None).unwrap();
-        assert!(m.apply_compaction(&f.id, rec("a3", "q3"), crate::compact::marker_message(&crate::compact::done_marker_text(17_000))).unwrap());
+        assert!(
+            m.apply_compaction(
+                &f.id,
+                rec("a3", "q3"),
+                crate::compact::marker_message(&crate::compact::done_marker_text(17_000))
+            )
+            .unwrap()
+        );
         let got2 = m.get(&f.id).unwrap();
         let markers: Vec<usize> = got2
             .messages
@@ -1822,7 +2140,11 @@ mod tests {
             .filter(|(_, x)| x.get("kind").and_then(Value::as_str) == Some("compact_marker"))
             .map(|(i, _)| i)
             .collect();
-        assert_eq!(markers, vec![got2.messages.len() - 1], "旧标记清掉、新标记只在末尾（新边界）");
+        assert_eq!(
+            markers,
+            vec![got2.messages.len() - 1],
+            "旧标记清掉、新标记只在末尾（新边界）"
+        );
     }
 
     /// 标题 = 首条用户消息前 10 字：换行折成空格，长消息截断；媒体投影块剥掉。
@@ -1831,15 +2153,24 @@ mod tests {
         let (_d, m) = mgr("title-prefix");
         let f = m.create_empty("C:\\ws\\title", PLACEHOLDER_TITLE).unwrap();
         let long = format!("第一行\n第二行 {}", "很长".repeat(40));
-        m.save(&f.id, &[json!({"role":"user","content":long})], None).unwrap();
+        m.save(&f.id, &[json!({"role":"user","content":long})], None)
+            .unwrap();
         let title = m.get(&f.id).unwrap().title;
-        assert!(title.starts_with("第一行 第二行"), "换行折成单空格: {title}");
+        assert!(
+            title.starts_with("第一行 第二行"),
+            "换行折成单空格: {title}"
+        );
         assert_eq!(title.chars().count(), 10, "按字符截到 10: {title}");
         assert!(!title.contains('\n'));
 
         // 媒体投影块剥掉后再取正文
         let f2 = m.create_empty("C:\\ws\\title2", PLACEHOLDER_TITLE).unwrap();
-        m.save(&f2.id, &[json!({"role":"user","content":"[Audio understanding] 帮我听这段录音"})], None).unwrap();
+        m.save(
+            &f2.id,
+            &[json!({"role":"user","content":"[Audio understanding] 帮我听这段录音"})],
+            None,
+        )
+        .unwrap();
         assert_eq!(m.get(&f2.id).unwrap().title, "帮我听这段录音");
     }
 
@@ -1851,8 +2182,17 @@ mod tests {
         let ws = "C:\\ws\\demo";
         let f = m.create_empty(ws, "新会话").unwrap();
         assert_eq!(m.list()[0].title, "新对话", "旧占位（无消息）= 新对话");
-        m.save(&f.id, &[json!({"role":"user","content":"真实的第一句"})], None).unwrap();
-        assert_eq!(m.list()[0].title, "真实的第一句", "旧占位（有消息）回落首条消息");
+        m.save(
+            &f.id,
+            &[json!({"role":"user","content":"真实的第一句"})],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            m.list()[0].title,
+            "真实的第一句",
+            "旧占位（有消息）回落首条消息"
+        );
     }
 
     #[test]
@@ -1870,7 +2210,10 @@ mod tests {
         // 改名/标记不存在的会话必须报错，不许静默成功（2026-10-20 修：
         // POST /api/sessions/meta 传空 id 曾回 {"ok":true}）
         assert!(m.rename("", "标题").is_err(), "空 id 改名必须报错");
-        assert!(m.rename("ghost", "标题").is_err(), "不存在的会话改名必须报错");
+        assert!(
+            m.rename("ghost", "标题").is_err(),
+            "不存在的会话改名必须报错"
+        );
         assert!(m.rename("../evil", "标题").is_err(), "非法 id 改名必须报错");
     }
 
@@ -1884,14 +2227,26 @@ mod tests {
         );
         let (_d, m) = mgr("pinfork");
         let a = m.new_id();
-        m.save(&a, &[json!({"role":"user","content":"原始会话"})], None).unwrap();
+        m.save(&a, &[json!({"role":"user","content":"原始会话"})], None)
+            .unwrap();
         // 新会话记录当前工作区
-        assert!(!m.get(&a).unwrap().workspace.is_empty(), "新会话应记录创建时的工作区");
+        assert!(
+            !m.get(&a).unwrap().workspace.is_empty(),
+            "新会话应记录创建时的工作区"
+        );
 
         // 置顶 → 列表置前；save 续写后置顶保留
         m.set_flags(&a, Some(true)).unwrap();
         assert!(m.list()[0].pinned);
-        m.save(&a, &[json!({"role":"user","content":"原始会话"}), json!({"role":"assistant","content":"好"})], None).unwrap();
+        m.save(
+            &a,
+            &[
+                json!({"role":"user","content":"原始会话"}),
+                json!({"role":"assistant","content":"好"}),
+            ],
+            None,
+        )
+        .unwrap();
         assert!(m.get(&a).unwrap().pinned, "save 不得丢置顶标记");
 
         // 取消置顶
@@ -1906,7 +2261,10 @@ mod tests {
         assert_eq!(ff.title, "原始标题（分叉）");
         assert_eq!(ff.messages.len(), m.get(&a).unwrap().messages.len());
         assert_eq!(ff.workspace, m.get(&a).unwrap().workspace);
-        assert!(!ff.pinned && !ff.archived, "分叉不带走置顶；archived 恒为 false");
+        assert!(
+            !ff.pinned && !ff.archived,
+            "分叉不带走置顶；archived 恒为 false"
+        );
         assert_ne!(forked, a);
 
         // 不存在的会话
@@ -1934,9 +2292,16 @@ mod tests {
         m.save(&a, &msgs, None).unwrap();
         let forked = m.fork(&a, Some(1)).unwrap();
         let ff = m.get(&forked).unwrap();
-        assert_eq!(ff.messages.len(), 4, "应包含第二条用户消息及其模型回答，不含第三轮");
+        assert_eq!(
+            ff.messages.len(),
+            4,
+            "应包含第二条用户消息及其模型回答，不含第三轮"
+        );
         assert_eq!(ff.messages[2]["content"], "第二问");
-        assert_eq!(ff.messages[2]["attachments"][0]["path"], ".attachments/x.png");
+        assert_eq!(
+            ff.messages[2]["attachments"][0]["path"],
+            ".attachments/x.png"
+        );
         assert_eq!(ff.messages[3]["content"], "第二答");
         // 分叉最后一轮：一直保留到末尾
         let forked_last = m.fork(&a, Some(2)).unwrap();
@@ -1956,7 +2321,8 @@ mod tests {
         );
         let (_d, m) = mgr("clobber");
         let a = m.new_id();
-        m.save(&a, &[json!({"role":"user","content":"原始会话"})], None).unwrap();
+        m.save(&a, &[json!({"role":"user","content":"原始会话"})], None)
+            .unwrap();
         m.set_flags(&a, Some(true)).unwrap();
         m.rename(&a, "重要标题").unwrap();
 
@@ -1965,9 +2331,15 @@ mod tests {
         std::fs::write(&path, "{ 这不是合法 JSON").unwrap();
 
         // save 必须报错且不碰盘上现场
-        let err = m.save(&a, &[json!({"role":"user","content":"新一轮"})], None).unwrap_err();
+        let err = m
+            .save(&a, &[json!({"role":"user","content":"新一轮"})], None)
+            .unwrap_err();
         assert!(err.to_string().contains("拒绝覆写"), "错误要说人话: {err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ 这不是合法 JSON", "损坏现场必须原样保留");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{ 这不是合法 JSON",
+            "损坏现场必须原样保留"
+        );
         // 恢复成合法内容后 save 照常工作（不是永久卡死）
         std::fs::write(
             &path,
@@ -1984,10 +2356,14 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        m.save(&a, &[json!({"role":"user","content":"原始会话"})], None).unwrap();
+        m.save(&a, &[json!({"role":"user","content":"原始会话"})], None)
+            .unwrap();
         let f = m.get(&a).unwrap();
         assert!(f.pinned, "置顶必须还在");
-        assert!(!f.archived, "废弃的归档标记随写入归零（机制已移除，字段仅兼容旧文件）");
+        assert!(
+            !f.archived,
+            "废弃的归档标记随写入归零（机制已移除，字段仅兼容旧文件）"
+        );
         assert_eq!(f.title, "重要标题");
     }
 
@@ -2004,11 +2380,19 @@ mod tests {
 
         // 项目里还没有别的会话：没有可写事实 → 不注入
         let fresh = m.new_id();
-        assert!(m.project_brief(&fresh, None, &ws_path).is_none(), "空项目不该注入现状");
+        assert!(
+            m.project_brief(&fresh, None, &ws_path).is_none(),
+            "空项目不该注入现状"
+        );
 
         // 上一条会话有摘要 + 工作区有未提交改动 → 摘要里两者都要出现
         let prev = m.new_id();
-        m.save(&prev, &[json!({"role":"user","content":"把登录接口改成 JWT"})], None).unwrap();
+        m.save(
+            &prev,
+            &[json!({"role":"user","content":"把登录接口改成 JWT"})],
+            None,
+        )
+        .unwrap();
         m.save(
             &prev,
             &[
@@ -2019,8 +2403,13 @@ mod tests {
         )
         .unwrap();
 
-        let brief = m.project_brief(&fresh, Some((2, 15, 4)), &ws_path).expect("应生成项目现状");
-        assert!(brief.contains("把登录接口改成"), "带上一条会话标题（首句前 10 字）: {brief}");
+        let brief = m
+            .project_brief(&fresh, Some((2, 15, 4)), &ws_path)
+            .expect("应生成项目现状");
+        assert!(
+            brief.contains("把登录接口改成"),
+            "带上一条会话标题（首句前 10 字）: {brief}"
+        );
         assert!(brief.contains("待补刷新逻辑"), "带上一条会话摘要: {brief}");
         assert!(brief.contains("2 个文件改动"), "带未提交改动量: {brief}");
         assert!(brief.contains(&ws), "带项目目录: {brief}");
@@ -2029,8 +2418,14 @@ mod tests {
         assert!(m.previous_in_workspace(&ws, &prev).is_none());
 
         // 别的项目不算同项目
-        assert!(m.previous_in_workspace("C:\\somewhere\\else", &fresh).is_none());
-        assert!(m.project_brief(&fresh, None, &ws_path).is_some(), "换基线仍有上一条会话可写");
+        assert!(
+            m.previous_in_workspace("C:\\somewhere\\else", &fresh)
+                .is_none()
+        );
+        assert!(
+            m.project_brief(&fresh, None, &ws_path).is_some(),
+            "换基线仍有上一条会话可写"
+        );
     }
 
     /// 2026-11-10 审查 P1：无头任务的新会话归属用显式传入的工作区，
@@ -2081,7 +2476,8 @@ mod tests {
         );
         let (_d, m) = mgr("rename");
         let a = m.new_id();
-        m.save(&a, &[json!({"role":"user","content":"旧标题的开头"})], None).unwrap();
+        m.save(&a, &[json!({"role":"user","content":"旧标题的开头"})], None)
+            .unwrap();
         // 人为把 updated_at 压老，模拟一个很久前的会话
         let mut f = m.get(&a).unwrap();
         f.updated_at = "2020-01-01T00:00:00.000Z".to_string();
@@ -2091,10 +2487,14 @@ mod tests {
 
         let after = m.get(&a).unwrap();
         assert_eq!(after.title, "新标题", "标题应改");
-        assert_eq!(after.updated_at, "2020-01-01T00:00:00.000Z", "updated_at 不该被动");
+        assert_eq!(
+            after.updated_at, "2020-01-01T00:00:00.000Z",
+            "updated_at 不该被动"
+        );
         // 排序佐证：另建一个新会话，改名的老会话仍排在它后面
         let b = m.new_id();
-        m.save(&b, &[json!({"role":"user","content":"更新的会话"})], None).unwrap();
+        m.save(&b, &[json!({"role":"user","content":"更新的会话"})], None)
+            .unwrap();
         let order: Vec<String> = m.list().into_iter().map(|x| x.id).collect();
         let pos_b = order.iter().position(|id| id == &b).unwrap();
         let pos_a = order.iter().position(|id| id == &a).unwrap();
@@ -2135,7 +2535,8 @@ mod concurrency_tests {
         let _ = std::fs::remove_dir_all(&dir);
         let m = std::sync::Arc::new(SessionManager::new(&dir));
         let id = m.new_id();
-        m.save(&id, &[json!({"role": "user", "content": "hi"})], None).unwrap();
+        m.save(&id, &[json!({"role": "user", "content": "hi"})], None)
+            .unwrap();
         std::thread::scope(|s| {
             let mm = m.clone();
             let i = id.clone();
@@ -2162,7 +2563,10 @@ mod concurrency_tests {
         });
         let f = m.get(&id).expect("会话文件必须在");
         assert_eq!(f.messages.len(), 2, "消息不得被 set_flags 的回写抹掉");
-        assert_eq!(f.messages[1]["content"], "a79", "应留下最后一轮 save 的内容");
+        assert_eq!(
+            f.messages[1]["content"], "a79",
+            "应留下最后一轮 save 的内容"
+        );
         // 最后一轮 set_flags 是 n=79（奇数 → false）
         assert!(!f.pinned, "pinned 应是最后一轮 set_flags 写的值");
     }
@@ -2189,8 +2593,8 @@ mod concurrency_tests {
             pinned: false,
             archived: false,
             usage: None,
-                compact: None,
-                worktree: None,
+            compact: None,
+            worktree: None,
         };
         // 4 条消息里只有 2 条进转写，但一条都没丢 → 不该报 omitted
         let (kept, omitted) = transcript(&f, 16_000, 2_500);
@@ -2199,6 +2603,8 @@ mod concurrency_tests {
         // 预算极小 → 真的丢 → 报 omitted
         let (kept2, omitted2) = transcript(&f, 12, 2_500);
         assert!(omitted2, "预算装不下必须报省略");
-        assert!(kept2.len() < kept.len() || kept2.iter().map(|(_, t)| t.len()).sum::<usize>() <= 12);
+        assert!(
+            kept2.len() < kept.len() || kept2.iter().map(|(_, t)| t.len()).sum::<usize>() <= 12
+        );
     }
 }

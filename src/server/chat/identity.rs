@@ -22,7 +22,8 @@ use crate::server::AppState;
 
 /// 探测问题：明确要求一句、模型名+厂商、不解释、不调工具。
 /// 真机 5/5 稳定答「Step，由阶跃星辰（StepFun）开发」。
-pub(crate) const PROBE_QUESTION: &str = "你是谁？你是什么模型？直接回答模型名和厂商，一句话，不要解释，不要调用工具。";
+pub(crate) const PROBE_QUESTION: &str =
+    "你是谁？你是什么模型？直接回答模型名和厂商，一句话，不要解释，不要调用工具。";
 
 const TTL: Duration = Duration::from_secs(3600);
 
@@ -75,10 +76,13 @@ fn store(ch: &Channel, answer: &str) {
     if answer.is_empty() {
         return;
     }
-    cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(cache_key(ch), Entry { answer, at: Instant::now() });
+    cache().lock().unwrap_or_else(|e| e.into_inner()).insert(
+        cache_key(ch),
+        Entry {
+            answer,
+            at: Instant::now(),
+        },
+    );
 }
 
 /// 只保留第一行、去掉 markdown 引号/反引号，封顶 200 字符。
@@ -90,7 +94,10 @@ fn sanitize(s: &str) -> String {
         .unwrap_or("");
     let first = first.trim_matches(|c: char| {
         c.is_whitespace()
-            || matches!(c, '`' | '"' | '\'' | '“' | '”' | '‘' | '’' | '「' | '」' | '『' | '』')
+            || matches!(
+                c,
+                '`' | '"' | '\'' | '“' | '”' | '‘' | '’' | '「' | '」' | '『' | '』'
+            )
     });
     first.chars().take(200).collect()
 }
@@ -104,7 +111,12 @@ pub(crate) fn is_identity_question(text: &str) -> bool {
         return false;
     }
     let t = raw.trim_end_matches(|c: char| {
-        c.is_ascii_digit() || c.is_whitespace() || matches!(c, '?' | '？' | '!' | '！' | '。' | '.' | '~' | '～' | ',' | '，')
+        c.is_ascii_digit()
+            || c.is_whitespace()
+            || matches!(
+                c,
+                '?' | '？' | '!' | '！' | '。' | '.' | '~' | '～' | ',' | '，'
+            )
     });
     let lower = t.to_lowercase();
     let hit = [
@@ -125,9 +137,33 @@ pub(crate) fn is_identity_question(text: &str) -> bool {
         return false;
     }
     let taskish = [
-        "帮我", "写", "改", "读", "打开", "搜索", "文件", "代码", "翻译", "总结", "看看", "查一下",
-        "安装", "运行", "执行", "任务", "项目", "插件", "技能", "介绍", "说说", "能力", "区别", "原理",
-        "对比", "怎么", "如何",
+        "帮我",
+        "写",
+        "改",
+        "读",
+        "打开",
+        "搜索",
+        "文件",
+        "代码",
+        "翻译",
+        "总结",
+        "看看",
+        "查一下",
+        "安装",
+        "运行",
+        "执行",
+        "任务",
+        "项目",
+        "插件",
+        "技能",
+        "介绍",
+        "说说",
+        "能力",
+        "区别",
+        "原理",
+        "对比",
+        "怎么",
+        "如何",
     ];
     !taskish.iter().any(|k| t.contains(k))
 }
@@ -135,7 +171,11 @@ pub(crate) fn is_identity_question(text: &str) -> bool {
 /// 干净上下文探测：无工具、无系统提示、低温、短输出。走**流式**（与主对话同路）——
 /// 免费/中转渠道常只支持流式，非流式 `complete` 会返回空内容（2026-10-27 真机：
 /// tokeness 免费渠道就是这种）。失败返回 Err 由调用方决定是否退回普通对话。
-pub(crate) async fn probe(state: &AppState, ch: &Channel, session_id: &str) -> anyhow::Result<String> {
+pub(crate) async fn probe(
+    state: &AppState,
+    ch: &Channel,
+    session_id: &str,
+) -> anyhow::Result<String> {
     if let Some(a) = cached(ch) {
         return Ok(a);
     }
@@ -185,14 +225,22 @@ mod tests {
         ] {
             assert!(is_identity_question(q), "应识别为身份问题: {q}");
         }
-        for q in ["你是谁？帮我改文件", "你是什么模型，介绍一下能力", "帮我写个函数", "你好"] {
+        for q in [
+            "你是谁？帮我改文件",
+            "你是什么模型，介绍一下能力",
+            "帮我写个函数",
+            "你好",
+        ] {
             assert!(!is_identity_question(q), "不该拦截: {q}");
         }
     }
 
     #[test]
     fn sanitize_keeps_one_line() {
-        assert_eq!(sanitize("我是 Step，由阶跃星辰开发。\n多余"), "我是 Step，由阶跃星辰开发。");
+        assert_eq!(
+            sanitize("我是 Step，由阶跃星辰开发。\n多余"),
+            "我是 Step，由阶跃星辰开发。"
+        );
         assert_eq!(sanitize("`Step`"), "Step");
         assert_eq!(sanitize("  "), "");
     }
@@ -200,11 +248,19 @@ mod tests {
     #[test]
     fn clear_cache_drops_entries() {
         let key = "__clear_cache_test__".to_string();
-        cache()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone(), Entry { answer: "Step".into(), at: Instant::now() });
+        cache().lock().unwrap_or_else(|e| e.into_inner()).insert(
+            key.clone(),
+            Entry {
+                answer: "Step".into(),
+                at: Instant::now(),
+            },
+        );
         clear_cache();
-        assert!(!cache().lock().unwrap_or_else(|e| e.into_inner()).contains_key(&key));
+        assert!(
+            !cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&key)
+        );
     }
 }

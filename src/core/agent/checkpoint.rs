@@ -49,7 +49,12 @@ pub(crate) async fn emit_checkpoint_bar(
                 EventType::State,
                 json!({ "kind": "checkpoint.summary", "baseline": base, "files": files, "additions": adds, "deletions": dels }),
             );
-            on_event(AgentEvent::Checkpoint { id: base, files_changed: files, additions: adds, deletions: dels });
+            on_event(AgentEvent::Checkpoint {
+                id: base,
+                files_changed: files,
+                additions: adds,
+                deletions: dels,
+            });
         }
         Ok(Ok(_)) => {}
         Ok(Err(e)) => observability::event(

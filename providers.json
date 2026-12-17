@@ -24,6 +24,12 @@
       "name": "GLM",
       "default_base_url": "https://open.bigmodel.cn/api/paas/v4",
       "default_model": "GLM-5.3-Flash"
+    },
+    {
+      "id": "google_gemini",
+      "name": "Google Gemini",
+      "default_base_url": "https://generativelanguage.googleapis.com",
+      "default_model": "gemini-2.5-flash"
     }
   ]
 }

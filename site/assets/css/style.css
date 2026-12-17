@@ -576,6 +576,7 @@ footer,
 }
 
 .hero h1 .h1-main {
+  font-size: 0.8em;
   background: linear-gradient(180deg, #f7faff 25%, #c3d5f3 100%);
   -webkit-background-clip: text;
   background-clip: text;

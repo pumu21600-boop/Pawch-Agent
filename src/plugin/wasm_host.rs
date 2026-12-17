@@ -58,7 +58,13 @@ pub struct HostPerms {
 impl HostPerms {
     /// 全量授予（用户放置的插件——插件即能力，权限范围由作者决定）。
     pub fn full() -> Self {
-        Self { storage: true, fs_read: true, fs_write: true, exec: true, http: true }
+        Self {
+            storage: true,
+            fs_read: true,
+            fs_write: true,
+            exec: true,
+            http: true,
+        }
     }
 }
 
@@ -81,19 +87,28 @@ pub fn build_linker(perms: &HostPerms, ctx: &HostCtx) -> wasmtime::Linker<wasmti
     if perms.storage {
         let c = ctx.clone();
         linker
-            .func_wrap("host", "storage_get", move |mut caller: Caller<'_, wasmtime::StoreLimits>, kp: i32, kl: i32| -> i64 {
-                match read_str(&mut caller, kp, kl).map(|k| storage_get(&c.stem, &k)) {
-                    Ok(text) => host_pack(&mut caller, &text),
-                    Err(e) => host_pack(&mut caller, &err_json(&e)),
-                }
-            })
+            .func_wrap(
+                "host",
+                "storage_get",
+                move |mut caller: Caller<'_, wasmtime::StoreLimits>, kp: i32, kl: i32| -> i64 {
+                    match read_str(&mut caller, kp, kl).map(|k| storage_get(&c.stem, &k)) {
+                        Ok(text) => host_pack(&mut caller, &text),
+                        Err(e) => host_pack(&mut caller, &err_json(&e)),
+                    }
+                },
+            )
             .expect("注册 storage_get");
         let c = ctx.clone();
         linker
             .func_wrap(
                 "host",
                 "storage_set",
-                move |mut caller: Caller<'_, wasmtime::StoreLimits>, kp: i32, kl: i32, vp: i32, vl: i32| -> i64 {
+                move |mut caller: Caller<'_, wasmtime::StoreLimits>,
+                      kp: i32,
+                      kl: i32,
+                      vp: i32,
+                      vl: i32|
+                      -> i64 {
                     let text = match read_str(&mut caller, kp, kl)
                         .and_then(|k| read_str(&mut caller, vp, vl).map(|v| (k, v)))
                         .map(|(k, v)| storage_set(&c.stem, &k, &v))
@@ -109,13 +124,17 @@ pub fn build_linker(perms: &HostPerms, ctx: &HostCtx) -> wasmtime::Linker<wasmti
     if perms.fs_read {
         let c = ctx.clone();
         linker
-            .func_wrap("host", "fs_read", move |mut caller: Caller<'_, wasmtime::StoreLimits>, pp: i32, pl: i32| -> i64 {
-                let text = match read_str(&mut caller, pp, pl) {
-                    Ok(rel) => fs_read_ws(&c.ws, &rel),
-                    Err(e) => err_json(&e),
-                };
-                host_pack(&mut caller, &text)
-            })
+            .func_wrap(
+                "host",
+                "fs_read",
+                move |mut caller: Caller<'_, wasmtime::StoreLimits>, pp: i32, pl: i32| -> i64 {
+                    let text = match read_str(&mut caller, pp, pl) {
+                        Ok(rel) => fs_read_ws(&c.ws, &rel),
+                        Err(e) => err_json(&e),
+                    };
+                    host_pack(&mut caller, &text)
+                },
+            )
             .expect("注册 fs_read");
     }
     if perms.fs_write {
@@ -124,7 +143,12 @@ pub fn build_linker(perms: &HostPerms, ctx: &HostCtx) -> wasmtime::Linker<wasmti
             .func_wrap(
                 "host",
                 "fs_write",
-                move |mut caller: Caller<'_, wasmtime::StoreLimits>, pp: i32, pl: i32, cp: i32, cl: i32| -> i64 {
+                move |mut caller: Caller<'_, wasmtime::StoreLimits>,
+                      pp: i32,
+                      pl: i32,
+                      cp: i32,
+                      cl: i32|
+                      -> i64 {
                     let text = match read_str(&mut caller, pp, pl)
                         .and_then(|rel| read_str(&mut caller, cp, cl).map(|content| (rel, content)))
                         .map(|(rel, content)| fs_write_ws(&c.ws, &rel, &content))
@@ -140,37 +164,49 @@ pub fn build_linker(perms: &HostPerms, ctx: &HostCtx) -> wasmtime::Linker<wasmti
     if perms.exec {
         let c = ctx.clone();
         linker
-            .func_wrap("host", "exec", move |mut caller: Caller<'_, wasmtime::StoreLimits>, pp: i32, pl: i32| -> i64 {
-                let text = match read_str(&mut caller, pp, pl) {
-                    Ok(cmd) => exec_shell(&c.handle, &c.ws, &cmd),
-                    Err(e) => err_json(&e),
-                };
-                host_pack(&mut caller, &text)
-            })
+            .func_wrap(
+                "host",
+                "exec",
+                move |mut caller: Caller<'_, wasmtime::StoreLimits>, pp: i32, pl: i32| -> i64 {
+                    let text = match read_str(&mut caller, pp, pl) {
+                        Ok(cmd) => exec_shell(&c.handle, &c.ws, &cmd),
+                        Err(e) => err_json(&e),
+                    };
+                    host_pack(&mut caller, &text)
+                },
+            )
             .expect("注册 exec");
     }
     if perms.http {
         let c = ctx.clone();
         linker
-            .func_wrap("host", "http_get", move |mut caller: Caller<'_, wasmtime::StoreLimits>, up: i32, ul: i32| -> i64 {
-                let text = match read_str(&mut caller, up, ul) {
-                    Ok(url) => http_get(&c.handle, &url),
-                    Err(e) => err_json(&e),
-                };
-                host_pack(&mut caller, &text)
-            })
+            .func_wrap(
+                "host",
+                "http_get",
+                move |mut caller: Caller<'_, wasmtime::StoreLimits>, up: i32, ul: i32| -> i64 {
+                    let text = match read_str(&mut caller, up, ul) {
+                        Ok(url) => http_get(&c.handle, &url),
+                        Err(e) => err_json(&e),
+                    };
+                    host_pack(&mut caller, &text)
+                },
+            )
             .expect("注册 http_get");
         // 任意方法 + headers/body：请求 JSON 进来，响应 "HTTP <status>\n<body>" 出去。
         // SSRF 闸与 http_get 同一道；不自动跟重定向（方法语义会变，逐跳校验留给插件）。
         let c = ctx.clone();
         linker
-            .func_wrap("host", "http_request", move |mut caller: Caller<'_, wasmtime::StoreLimits>, pp: i32, pl: i32| -> i64 {
-                let text = match read_str(&mut caller, pp, pl) {
-                    Ok(req) => http_request(&c.handle, &req),
-                    Err(e) => err_json(&e),
-                };
-                host_pack(&mut caller, &text)
-            })
+            .func_wrap(
+                "host",
+                "http_request",
+                move |mut caller: Caller<'_, wasmtime::StoreLimits>, pp: i32, pl: i32| -> i64 {
+                    let text = match read_str(&mut caller, pp, pl) {
+                        Ok(req) => http_request(&c.handle, &req),
+                        Err(e) => err_json(&e),
+                    };
+                    host_pack(&mut caller, &text)
+                },
+            )
             .expect("注册 http_request");
     }
     linker
@@ -190,7 +226,12 @@ fn storage_get(stem: &str, key: &str) -> String {
 
 /// storage_set：写插件命名空间（值上限/键名白名单由 storage 层强制）。
 fn storage_set(stem: &str, key: &str, val: &str) -> String {
-    match storage::plugin_write_at(&storage::plugin_root(), stem, key, &Value::String(val.to_string())) {
+    match storage::plugin_write_at(
+        &storage::plugin_root(),
+        stem,
+        key,
+        &Value::String(val.to_string()),
+    ) {
         Ok(_) => "{\"ok\":true}".to_string(),
         Err(e) => err_json(&e),
     }
@@ -281,7 +322,10 @@ fn fs_write_ws(ws: &Path, rel: &str, content: &str) -> String {
         Err(e) => return err_json(&format!("工作区解析失败: {e}")),
     };
     let target = ws_canon.join(rel_path);
-    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| ws_canon.clone());
+    let parent = target
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| ws_canon.clone());
     if let Err(e) = std::fs::create_dir_all(&parent) {
         return err_json(&format!("创建目录失败: {e}"));
     }
@@ -343,39 +387,40 @@ fn http_get(handle: &Option<tokio::runtime::Handle>, url: &str) -> String {
         return err_json("宿主没有可用的异步运行时句柄（此路径不该发网络请求）");
     };
     let url = url.to_string();
-    handle.block_on(async {
-        let client = crate::tools::web_client()?;
-        // 闸与发送共用 web_fetch 的逐跳 SSRF 防线（重定向目标也判内网段）
-        let resp = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            crate::tools::send_with_ssrf_guard(&client, &url),
-        )
-        .await
-        .map_err(|_| "请求超时（10s）".to_string())??;
-        let status = resp.status();
-        // 流式读体（带上限，超限即断——不整段拉进内存）。整个读体循环也必须
-        // 在超时内：只有连接阶段有 10s 闸时，慢速吐字节的服务器能无限拖住
-        // （2026-12-01 审计 B9）。
-        let mut resp = resp;
-        let body = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let mut body: Vec<u8> = Vec::new();
-            while body.len() < HOST_HTTP_MAX_BYTES {
-                match resp.chunk().await {
-                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
-                    Ok(None) => break,
-                    Err(e) => return Err(format!("读响应体失败: {e}")),
+    handle
+        .block_on(async {
+            let client = crate::tools::web_client()?;
+            // 闸与发送共用 web_fetch 的逐跳 SSRF 防线（重定向目标也判内网段）
+            let resp = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                crate::tools::send_with_ssrf_guard(&client, &url),
+            )
+            .await
+            .map_err(|_| "请求超时（10s）".to_string())??;
+            let status = resp.status();
+            // 流式读体（带上限，超限即断——不整段拉进内存）。整个读体循环也必须
+            // 在超时内：只有连接阶段有 10s 闸时，慢速吐字节的服务器能无限拖住
+            // （2026-12-01 审计 B9）。
+            let mut resp = resp;
+            let body = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let mut body: Vec<u8> = Vec::new();
+                while body.len() < HOST_HTTP_MAX_BYTES {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                        Ok(None) => break,
+                        Err(e) => return Err(format!("读响应体失败: {e}")),
+                    }
                 }
-            }
-            Ok::<Vec<u8>, String>(body)
+                Ok::<Vec<u8>, String>(body)
+            })
+            .await
+            .map_err(|_| "读响应体超时（10s）".to_string())??;
+            let mut text = String::from_utf8_lossy(&body).to_string();
+            // 不能直接 String::truncate：切在多字节字符中间会 panic（审计 B9）
+            truncate_utf8(&mut text, HOST_HTTP_MAX_BYTES);
+            Ok(format!("HTTP {status}\n{text}"))
         })
-        .await
-        .map_err(|_| "读响应体超时（10s）".to_string())??;
-        let mut text = String::from_utf8_lossy(&body).to_string();
-        // 不能直接 String::truncate：切在多字节字符中间会 panic（审计 B9）
-        truncate_utf8(&mut text, HOST_HTTP_MAX_BYTES);
-        Ok(format!("HTTP {status}\n{text}"))
-    })
-    .unwrap_or_else(|e: String| err_json(&e))
+        .unwrap_or_else(|e: String| err_json(&e))
 }
 
 /// http_request 请求体上限（发给外面的 body）。
@@ -395,7 +440,12 @@ fn http_request(handle: &Option<tokio::runtime::Handle>, req: &str) -> String {
         Ok(v) => v,
         Err(e) => return err_json(&format!("请求 JSON 解析失败: {e}")),
     };
-    let url = v.get("url").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let url = v
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if url.is_empty() {
         return err_json("缺少 url");
     }
@@ -417,7 +467,11 @@ fn http_request(handle: &Option<tokio::runtime::Handle>, req: &str) -> String {
             ));
         }
     };
-    let body = v.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+    let body = v
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     if body.len() > HOST_HTTP_REQ_MAX_BYTES {
         return err_json("请求体超过 64KB 上限");
     }
@@ -427,13 +481,22 @@ fn http_request(handle: &Option<tokio::runtime::Handle>, req: &str) -> String {
             let kl = k.to_ascii_lowercase();
             if matches!(
                 kl.as_str(),
-                "host" | "content-length" | "transfer-encoding" | "connection" | "proxy-connection" | "upgrade"
+                "host"
+                    | "content-length"
+                    | "transfer-encoding"
+                    | "connection"
+                    | "proxy-connection"
+                    | "upgrade"
             ) {
                 continue; // 头走私/连接语义改写一律不认
             }
             let Some(vs) = val.as_str() else { continue };
-            let Ok(name) = reqwest::header::HeaderName::from_bytes(k.as_bytes()) else { continue };
-            let Ok(hv) = reqwest::header::HeaderValue::from_str(vs) else { continue };
+            let Ok(name) = reqwest::header::HeaderName::from_bytes(k.as_bytes()) else {
+                continue;
+            };
+            let Ok(hv) = reqwest::header::HeaderValue::from_str(vs) else {
+                continue;
+            };
             headers.insert(name, hv);
         }
     }
@@ -489,7 +552,11 @@ fn truncate_utf8(s: &mut String, max: usize) {
 // —— 编组辅助 ——
 
 /// 从插件线性内存读 (ptr,len) UTF-8 字符串（长度不可信：先钳到 memory 上限）。
-fn read_str(caller: &mut Caller<'_, wasmtime::StoreLimits>, ptr: i32, len: i32) -> Result<String, String> {
+fn read_str(
+    caller: &mut Caller<'_, wasmtime::StoreLimits>,
+    ptr: i32,
+    len: i32,
+) -> Result<String, String> {
     let mem = caller
         .get_export("memory")
         .and_then(|e| e.into_memory())
@@ -499,7 +566,8 @@ fn read_str(caller: &mut Caller<'_, wasmtime::StoreLimits>, ptr: i32, len: i32) 
         return Err(format!("参数长度 {len} 超过 memory 上限，拒读"));
     }
     let mut buf = vec![0u8; len];
-    mem.read(&mut *caller, ptr as usize, &mut buf).map_err(|e| format!("读插件内存失败: {e}"))?;
+    mem.read(&mut *caller, ptr as usize, &mut buf)
+        .map_err(|e| format!("读插件内存失败: {e}"))?;
     String::from_utf8(buf).map_err(|e| format!("参数不是 UTF-8: {e}"))
 }
 
@@ -512,8 +580,12 @@ fn host_pack(caller: &mut Caller<'_, wasmtime::StoreLimits>, text: &str) -> i64 
         .and_then(|e| e.into_func())
         .and_then(|f| f.typed::<i32, i32>(&mut *caller).ok());
     let Some(alloc) = alloc else { return 0 };
-    let Ok(ptr) = alloc.call(&mut *caller, bytes.len() as i32) else { return 0 };
-    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory()) else { return 0 };
+    let Ok(ptr) = alloc.call(&mut *caller, bytes.len() as i32) else {
+        return 0;
+    };
+    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory()) else {
+        return 0;
+    };
     if mem.write(&mut *caller, ptr as usize, bytes).is_err() {
         return 0;
     }
@@ -562,18 +634,31 @@ mod tests {
         std::fs::write(ws.join("bin.bin"), [0u8, 159, 146, 150]).unwrap();
 
         assert_eq!(fs_read_ws(&ws, "hello.txt"), "你好，工作区");
-        assert_eq!(fs_read_ws(&ws, "sub/../hello.txt"), "你好，工作区", "canonicalize 后未出界=放行");
+        assert_eq!(
+            fs_read_ws(&ws, "sub/../hello.txt"),
+            "你好，工作区",
+            "canonicalize 后未出界=放行"
+        );
         // 工作区外真放一个文件：目标存在时必须死在越界判定（而不是「不存在」）
-        let outside = ws.parent().unwrap().join(format!("agent-host-fs-escape-{}.txt", std::process::id()));
+        let outside = ws
+            .parent()
+            .unwrap()
+            .join(format!("agent-host-fs-escape-{}.txt", std::process::id()));
         std::fs::write(&outside, "外面的秘密").unwrap();
         let esc = fs_read_ws(&ws, "../agent-host-fs-escape-marker.txt");
-        let esc2 = fs_read_ws(&ws, &format!("../{}", outside.file_name().unwrap().to_str().unwrap()));
+        let esc2 = fs_read_ws(
+            &ws,
+            &format!("../{}", outside.file_name().unwrap().to_str().unwrap()),
+        );
         let _ = std::fs::remove_file(&outside);
         assert!(
             esc.contains("不存在") || esc.contains("越出工作区"),
             "工作区外的目标必须被拒: {esc}"
         );
-        assert!(esc2.contains("越出工作区"), "已存在的外部文件穿越必须拒: {esc2}");
+        assert!(
+            esc2.contains("越出工作区"),
+            "已存在的外部文件穿越必须拒: {esc2}"
+        );
         let abs = fs_read_ws(&ws, "C:\\Windows\\win.ini");
         assert!(abs.contains("相对路径"), "绝对路径必须拒: {abs}");
         let bin = fs_read_ws(&ws, "bin.bin");

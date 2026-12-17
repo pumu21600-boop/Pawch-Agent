@@ -134,7 +134,9 @@ impl ScheduleTask {
             // 2026-11-10：日期不存在（如「2 月 30 日」）保存成功但永远不跑，界面只
             // 显示「下次运行：无法计算」——保存时直接拒绝，给人话。
             if spec.next_after(chrono::Local::now()).is_none() {
-                return Err("这个 cron 永远不会有触发时间（不存在的日期组合，如 2 月 30 日）".into());
+                return Err(
+                    "这个 cron 永远不会有触发时间（不存在的日期组合，如 2 月 30 日）".into(),
+                );
             }
         }
         match self.kind.as_str() {
@@ -162,13 +164,18 @@ impl ScheduleTask {
                 self.on_approval
             ));
         }
-        if !matches!(self.approval_mode.as_str(), "" | "read-only" | "auto" | "full-access") {
+        if !matches!(
+            self.approval_mode.as_str(),
+            "" | "read-only" | "auto" | "full-access"
+        ) {
             return Err(format!(
                 "approval_mode 只能是 read-only / auto / full-access（现在是「{}」）",
                 self.approval_mode
             ));
         }
-        if !self.workspace.trim().is_empty() && !std::path::Path::new(self.workspace.trim()).is_dir() {
+        if !self.workspace.trim().is_empty()
+            && !std::path::Path::new(self.workspace.trim()).is_dir()
+        {
             return Err(format!("工作区目录不存在: {}", self.workspace.trim()));
         }
         Ok(())
@@ -176,12 +183,20 @@ impl ScheduleTask {
 
     /// 生效的任务类型（缺省 message）。
     pub fn kind(&self) -> &str {
-        if self.kind == "memory" { "memory" } else { "message" }
+        if self.kind == "memory" {
+            "memory"
+        } else {
+            "message"
+        }
     }
 
     /// 生效的回顾窗口（memory 类型；越界值兜底 3）。
     pub fn memory_days(&self) -> u32 {
-        if self.memory_days == 0 || self.memory_days > 90 { 3 } else { self.memory_days }
+        if self.memory_days == 0 || self.memory_days > 90 {
+            3
+        } else {
+            self.memory_days
+        }
     }
 }
 
@@ -239,7 +254,10 @@ pub fn visible_notices(state: &AppState) -> Vec<ScheduleNotice> {
 }
 
 /// 纯过滤：剔除 key 命中 dismissed 表的通知。
-fn filter_dismissed(notices: Vec<ScheduleNotice>, dismissed: &HashSet<String>) -> Vec<ScheduleNotice> {
+fn filter_dismissed(
+    notices: Vec<ScheduleNotice>,
+    dismissed: &HashSet<String>,
+) -> Vec<ScheduleNotice> {
     notices
         .into_iter()
         .filter(|n| !dismissed.contains(&notice_key(n)))
@@ -262,7 +280,10 @@ pub fn dismiss_notice(state: &AppState, key: &str) -> Result<(), String> {
         // settings_write → settings RwLock）。少了这把锁，本函数与「拷一份→改→存盘→
         // 整份写回」的 put_settings 并发时，两边各按陈旧基线落盘，后写者把先写者的
         // 字段整份覆盖（2026-10-08 已修过同类 lost update，这里是漏网的同一模式）。
-        let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
+        let _w = state
+            .settings_write
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
         s.schedule_dismissed.retain(|k| k != &key);
         s.schedule_dismissed.push(key);
@@ -394,7 +415,11 @@ const UNATTENDED_NOTICE_PREFIX: &str = "无人值守会话：";
 /// 只读/自动 = 命中审批一律拒绝并回喂；完全访问 = 全免审。
 /// 旧的 on_approval 任务字段废弃不再读取（子代理路径显式 deny，不受影响）。
 fn unattended_on_approval(eff_mode: &str) -> &'static str {
-    if eff_mode == "full-access" { "approve" } else { "deny" }
+    if eff_mode == "full-access" {
+        "approve"
+    } else {
+        "deny"
+    }
 }
 
 /// 发起一次唤醒：占守卫 → 无头会话 → 回写状态 + 通知。
@@ -414,7 +439,10 @@ fn fire(state: &AppState, task: ScheduleTask, trigger: &'static str, manual: boo
         struct RunningGuard(String);
         impl Drop for RunningGuard {
             fn drop(&mut self) {
-                running_slot().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+                running_slot()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.0);
             }
         }
         let _running_guard = RunningGuard(task.id.clone());
@@ -424,11 +452,23 @@ fn fire(state: &AppState, task: ScheduleTask, trigger: &'static str, manual: boo
             // 先同步记忆库（有界增量，配了嵌入渠道走语义向量），再检索回顾窗口内的对话
             crate::server::memory::sync_library_for_schedule(&state).await;
             let lib = crate::memory::library::load(&state.log_dir);
-            match build_memory_message(&lib.entries, task.memory_days(), chrono::Local::now().timestamp()) {
+            match build_memory_message(
+                &lib.entries,
+                task.memory_days(),
+                chrono::Local::now().timestamp(),
+            ) {
                 Some(m) => m,
                 None => {
                     let now = chrono::Local::now().timestamp();
-                    write_back(&state, &task.id, !manual, now, "skipped", Some("回顾窗口内没有可回顾的对话"), None);
+                    write_back(
+                        &state,
+                        &task.id,
+                        !manual,
+                        now,
+                        "skipped",
+                        Some("回顾窗口内没有可回顾的对话"),
+                        None,
+                    );
                     push_notice(ScheduleNotice {
                         ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
                         trigger: trigger.to_string(),
@@ -551,7 +591,10 @@ fn write_back(
     // settings 写互斥：本函数的调用方（定时心跳 / 立即运行）与 UI 的 put_settings
     // 并发时，没有这把锁就会各按陈旧基线落盘、后写者整份覆盖先写者
     //（与 dismiss_notice 同一条理由；锁序：settings_write → settings RwLock）。
-    let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
     if let Some(t) = s.schedules.iter_mut().find(|x| x.id == task_id) {
         if auto {
@@ -609,9 +652,7 @@ pub fn build_memory_message(
     let mut picked: Vec<&crate::memory::library::Entry> = entries
         .iter()
         .filter(|e| {
-            !e.archived
-                && e.count >= 2
-                && parse_rfc3339(&e.updated_at).is_some_and(|t| t >= cutoff)
+            !e.archived && e.count >= 2 && parse_rfc3339(&e.updated_at).is_some_and(|t| t >= cutoff)
         })
         .collect();
     // RFC3339（UTC 定长）字典序即时间序，倒序 = 最近更新在前
@@ -625,7 +666,13 @@ pub fn build_memory_message(
         .map(|e| {
             let day: String = e.updated_at.chars().take(10).collect();
             let head: String = e.digest.chars().take(160).collect();
-            format!("- 《{}》（{}，更新于 {}）：{}", e.title, e.project, day, head.trim())
+            format!(
+                "- 《{}》（{}，更新于 {}）：{}",
+                e.title,
+                e.project,
+                day,
+                head.trim()
+            )
         })
         .collect();
     Some(format!(
@@ -635,7 +682,9 @@ pub fn build_memory_message(
 }
 
 fn parse_rfc3339(s: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.timestamp())
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.timestamp())
 }
 
 #[cfg(test)]
@@ -805,7 +854,10 @@ mod tests {
         assert_eq!(notice_key(&n), "2026-10-05 04:04:41t1");
         let dismissed: HashSet<String> = [notice_key(&n)].into_iter().collect();
         let out = filter_dismissed(
-            vec![notice("2026-10-05 04:04:41", "t1"), notice("2026-10-05 03:59:48", "t2")],
+            vec![
+                notice("2026-10-05 04:04:41", "t1"),
+                notice("2026-10-05 03:59:48", "t2"),
+            ],
             &dismissed,
         );
         assert_eq!(out.len(), 1, "被 × 的滤掉");
@@ -825,7 +877,10 @@ mod tests {
         let mut list2: Vec<String> = (0..250).map(|i| format!("k{i}")).collect();
         trim_dismissed(&mut list2, &live2);
         assert_eq!(list2.len(), 200, "硬顶 200");
-        assert!(list2.contains(&"k249".to_string()) && !list2.contains(&"k0".to_string()), "留新丢旧");
+        assert!(
+            list2.contains(&"k249".to_string()) && !list2.contains(&"k0".to_string()),
+            "留新丢旧"
+        );
     }
 
     /// 回顾指令生成——窗口过滤 / 归档与空会话排除 / 倒序取 12 / 空窗 None。
@@ -850,8 +905,12 @@ mod tests {
             vec: Vec::new(),
         };
         // 窗口内（1 天前）/ 窗口外（10 天前）/ 归档 / 空会话各一条
-        let in_win = chrono::DateTime::from_timestamp(now - 86_400, 0).unwrap().to_rfc3339();
-        let out_win = chrono::DateTime::from_timestamp(now - 10 * 86_400, 0).unwrap().to_rfc3339();
+        let in_win = chrono::DateTime::from_timestamp(now - 86_400, 0)
+            .unwrap()
+            .to_rfc3339();
+        let out_win = chrono::DateTime::from_timestamp(now - 10 * 86_400, 0)
+            .unwrap()
+            .to_rfc3339();
         let entries = vec![
             mk("a", &in_win, 4, false),
             mk("b", &out_win, 6, false),

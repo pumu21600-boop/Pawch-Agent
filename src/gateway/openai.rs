@@ -35,11 +35,13 @@ pub const PROMPT_CACHE_KEY_MAX_LENGTH: usize = 64;
 /// assistant(tool_calls) 之后的 tool 消息连续给完，中间不能插 user。
 /// 没有 tool 数组消息时原样返回（零拷贝）。
 fn deliver_tool_images(messages: &Value, vision: bool) -> Value {
-    let Some(arr) = messages.as_array() else { return messages.clone() };
-    if !arr
-        .iter()
-        .any(|m| m.get("role").and_then(Value::as_str) == Some("tool") && m.get("content").is_some_and(Value::is_array))
-    {
+    let Some(arr) = messages.as_array() else {
+        return messages.clone();
+    };
+    if !arr.iter().any(|m| {
+        m.get("role").and_then(Value::as_str) == Some("tool")
+            && m.get("content").is_some_and(Value::is_array)
+    }) {
         return messages.clone();
     }
     let mut out: Vec<Value> = Vec::with_capacity(arr.len() + 2);
@@ -102,7 +104,11 @@ fn deliver_tool_images(messages: &Value, vision: bool) -> Value {
 
 /// 会话 id → prompt_cache_key（对齐 pi-ai clampOpenAIPromptCacheKey）。
 pub fn clamp_prompt_cache_key(session_id: &str) -> String {
-    session_id.trim().chars().take(PROMPT_CACHE_KEY_MAX_LENGTH).collect()
+    session_id
+        .trim()
+        .chars()
+        .take(PROMPT_CACHE_KEY_MAX_LENGTH)
+        .collect()
 }
 
 /// 思考预算扩容：思考开启时上游把 reasoning+正文一起算进同一个 max_tokens
@@ -141,7 +147,9 @@ pub fn effective_max_tokens(params: &ChatParams) -> Option<u64> {
 /// 合法（GPT-5/o 系 replay 会把 system 改写成 developer），与 user 一起当锚点。
 /// 非数组/无锚点原样返回。
 pub(crate) fn drop_leading_non_user(messages: &Value) -> Value {
-    let Some(arr) = messages.as_array() else { return messages.clone() };
+    let Some(arr) = messages.as_array() else {
+        return messages.clone();
+    };
     let Some(fu) = arr.iter().position(|m| {
         matches!(
             m.get("role").and_then(Value::as_str),
@@ -160,14 +168,22 @@ pub(crate) fn drop_leading_non_user(messages: &Value) -> Value {
 /// `reasoning_content` 必须保留：replay 判定要给 DeepSeek/zai 等渠道回传思考
 /// （2026-11-02 审计：白名单把它剥掉，回放逻辑成了死代码）。
 pub(crate) fn sanitize_messages(messages: &Value) -> Value {
-    const KEEP: [&str; 6] = ["role", "content", "name", "tool_calls", "tool_call_id", "reasoning_content"];
-    let Some(arr) = messages.as_array() else { return messages.clone() };
+    const KEEP: [&str; 6] = [
+        "role",
+        "content",
+        "name",
+        "tool_calls",
+        "tool_call_id",
+        "reasoning_content",
+    ];
+    let Some(arr) = messages.as_array() else {
+        return messages.clone();
+    };
     Value::Array(
         arr.iter()
             .map(|m| match m {
                 Value::Object(map) => Value::Object(
-                    KEEP
-                        .iter()
+                    KEEP.iter()
                         .filter_map(|k| map.get(*k).map(|v| (k.to_string(), v.clone())))
                         .collect(),
                 ),
@@ -178,7 +194,8 @@ pub(crate) fn sanitize_messages(messages: &Value) -> Value {
 }
 
 /// 会话级缓存路由（同会话的前缀命中同一份缓存条目，跨会话不互相挤掉）。
-pub fn build_body_with_compat(    model: &str,
+pub fn build_body_with_compat(
+    model: &str,
     messages: &Value,
     stream: bool,
     params: &ChatParams,
@@ -199,6 +216,9 @@ pub fn build_body_with_compat(    model: &str,
     let delivered = deliver_tool_images(messages, params.vision);
     if compat.protocol == Protocol::OpenAiResponses {
         return responses::build_body(model, &delivered, stream, params, tools, compat, session_id);
+    }
+    if compat.protocol == Protocol::GoogleGemini {
+        return super::gemini::build_request(&delivered, tools, params, compat);
     }
     // 消息级字段白名单（2026-10-26）：会话文件里的消息带内部字段（ts 时间戳、
     // steered/interrupted 引导标记、stats 信息卡数据），续跑轮次（last_snapshot）
@@ -224,9 +244,10 @@ pub fn build_body_with_compat(    model: &str,
         body[compat.max_tokens_field] = json!(mt);
     }
     if let Some(t) = params.temperature
-        && compat.supports_temperature {
-            body["temperature"] = json!(t);
-        }
+        && compat.supports_temperature
+    {
+        body["temperature"] = json!(t);
+    }
     if let Some(t) = params.top_p {
         body["top_p"] = json!(t);
     }
@@ -343,7 +364,12 @@ pub(crate) struct StreamAgg {
 
 impl StreamAgg {
     pub(crate) fn new() -> Self {
-        Self { turn: AssistantTurn::default(), calls: Vec::new(), think_split: TagSplit::default(), chunk_count: 0 }
+        Self {
+            turn: AssistantTurn::default(),
+            calls: Vec::new(),
+            think_split: TagSplit::default(),
+            chunk_count: 0,
+        }
     }
 
     /// 处理一个分片：raw/data 原文 + OpenAI 形状 chunk（可变，思考剥离会写回）。
@@ -426,7 +452,9 @@ impl StreamAgg {
             self.turn.reasoning_encrypted = Some(enc.clone());
         }
         if !delta.reasoning_blocks.is_empty() {
-            self.turn.reasoning_blocks.extend(delta.reasoning_blocks.iter().cloned());
+            self.turn
+                .reasoning_blocks
+                .extend(delta.reasoning_blocks.iter().cloned());
         }
         if tc_arr.is_some() || payload.get("finish_reason").is_some() {
             payload["raw"] = json!(data);
@@ -471,7 +499,12 @@ pub(crate) fn accumulate_tool_calls(arr: &[Value], calls: &mut Vec<ToolCall>) {
             }
         };
         while calls.len() <= index {
-            calls.push(ToolCall { id: String::new(), name: String::new(), arguments: String::new() });
+            calls.push(ToolCall {
+                id: String::new(),
+                name: String::new(),
+                arguments: String::new(),
+                thought_signature: None,
+            });
         }
         let call = &mut calls[index];
         // id/name 是**整值**不是增量：有的中转每个分片重复携带同一个 id/name，
@@ -489,6 +522,12 @@ pub(crate) fn accumulate_tool_calls(arr: &[Value], calls: &mut Vec<ToolCall>) {
         }
         if let Some(args) = entry.pointer("/function/arguments").and_then(Value::as_str) {
             call.arguments.push_str(args);
+        }
+        if let Some(sig) = entry.get("thought_signature").and_then(Value::as_str)
+            && !sig.is_empty()
+            && call.thought_signature.is_none()
+        {
+            call.thought_signature = Some(sig.to_string());
         }
     }
 }
@@ -511,7 +550,10 @@ pub struct Delta {
 /// 旧逻辑当普通分片吞掉，整条流结束时正文为空、界面只看到转圈结束——必须在这里
 /// 认出来并抛给用户。返回 Some(人话错误) 表示这个分片是错误；普通分片返回 None。
 pub(crate) fn sse_error_message(chunk: &Value) -> Option<String> {
-    let finish_error = chunk.pointer("/choices/0/finish_reason").and_then(Value::as_str) == Some("error");
+    let finish_error = chunk
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        == Some("error");
     let err = chunk.get("error").filter(|v| !v.is_null());
     if !finish_error && err.is_none() {
         return None;
@@ -543,9 +585,16 @@ pub fn extract_delta(chunk: &Value) -> Delta {
     let choice = chunk.pointer("/choices/0").cloned().unwrap_or(Value::Null);
     let delta = choice.pointer("/delta").cloned().unwrap_or(Value::Null);
     Delta {
-        content: delta.pointer("/content").and_then(Value::as_str).unwrap_or("").to_string(),
+        content: delta
+            .pointer("/content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
         reasoning: extract_reasoning(&delta),
-        finish: choice.pointer("/finish_reason").and_then(Value::as_str).map(String::from),
+        finish: choice
+            .pointer("/finish_reason")
+            .and_then(Value::as_str)
+            .map(String::from),
         reasoning_signature: delta
             .get("reasoning_signature")
             .and_then(Value::as_str)
@@ -568,18 +617,20 @@ pub fn extract_delta(chunk: &Value) -> Delta {
 pub(crate) fn extract_reasoning(delta: &Value) -> Option<String> {
     for field in ["reasoning_content", "reasoning", "reasoning_text"] {
         if let Some(s) = delta.get(field).and_then(Value::as_str)
-            && !s.is_empty() {
-                return Some(s.to_string());
-            }
+            && !s.is_empty()
+        {
+            return Some(s.to_string());
+        }
     }
     // OpenRouter：delta.reasoning_details 数组里的 reasoning.text 块
     if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array) {
         let mut buf = String::new();
         for d in details {
             if d.get("type").and_then(Value::as_str) == Some("reasoning.text")
-                && let Some(t) = d.get("text").and_then(Value::as_str) {
-                    buf.push_str(t);
-                }
+                && let Some(t) = d.get("text").and_then(Value::as_str)
+            {
+                buf.push_str(t);
+            }
         }
         if !buf.is_empty() {
             return Some(buf);
@@ -596,7 +647,11 @@ mod tests {
         static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         ONCE.get_or_init(|| {
             let dir = std::env::temp_dir().join("agent-test-logs");
-            let _ = crate::observability::init(&dir, "openai.jsonl", format!("openai-{}", uuid::Uuid::new_v4()));
+            let _ = crate::observability::init(
+                &dir,
+                "openai.jsonl",
+                format!("openai-{}", uuid::Uuid::new_v4()),
+            );
         });
     }
 
@@ -633,7 +688,10 @@ mod tests {
         init_logger();
         let mut compat = super::compat::resolve(None, Some("https://x.example.com"), "m", None);
         compat.protocol = Protocol::OpenAiResponses;
-        let params = ChatParams { vision: true, ..Default::default() };
+        let params = ChatParams {
+            vision: true,
+            ..Default::default()
+        };
         let msgs = json!([
             {"role":"assistant","content":"","tool_calls":[{"id":"t1","type":"function","function":{"name":"computer","arguments":"{}"}}]},
             {"role":"tool","tool_call_id":"t1","content":[
@@ -644,9 +702,9 @@ mod tests {
         let body = build_body_with_compat("m", &msgs, false, &params, None, &compat, "");
         let input = body["input"].as_array().unwrap();
         assert!(
-            input.iter().any(|m| m["content"].as_array().is_some_and(|c| c
-                .iter()
-                .any(|p| p["type"] == json!("input_image")))),
+            input.iter().any(|m| m["content"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|p| p["type"] == json!("input_image")))),
             "Responses 请求里应有 input_image: {input:?}"
         );
     }
@@ -663,7 +721,10 @@ mod tests {
         .as_array()
         .cloned()
         .unwrap();
-        msgs = drop_leading_non_user(&json!(msgs)).as_array().cloned().unwrap();
+        msgs = drop_leading_non_user(&json!(msgs))
+            .as_array()
+            .cloned()
+            .unwrap();
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0]["content"], json!("第二问"));
         assert_eq!(msgs[1]["content"], json!("第二答"));
@@ -687,7 +748,11 @@ mod tests {
             {"role":"developer","content":"系统"},
             {"role":"user","content":"问"}
         ]);
-        assert_eq!(drop_leading_non_user(&msgs), msgs, "developer+user 开头一个不该动");
+        assert_eq!(
+            drop_leading_non_user(&msgs),
+            msgs,
+            "developer+user 开头一个不该动"
+        );
     }
 
     #[test]
@@ -707,9 +772,19 @@ mod tests {
         ]);
         let out = sanitize_messages(&msgs);
         let arr = out.as_array().unwrap();
-        assert_eq!(arr[0], json!({"role":"user","content":"问"}), "用户消息只剩协议字段");
-        assert_eq!(arr[1], json!({"role":"assistant","content":null,"tool_calls":[{"id":"c1"}]}));
-        assert_eq!(arr[2], json!({"role":"tool","tool_call_id":"c1","content":"结果"}));
+        assert_eq!(
+            arr[0],
+            json!({"role":"user","content":"问"}),
+            "用户消息只剩协议字段"
+        );
+        assert_eq!(
+            arr[1],
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"c1"}]})
+        );
+        assert_eq!(
+            arr[2],
+            json!({"role":"tool","tool_call_id":"c1","content":"结果"})
+        );
     }
 
     #[test]
@@ -725,12 +800,24 @@ mod tests {
         );
         // 只有 finish_reason=error、没有 error 对象：也要报，不能当空回答
         let bare = json!({"choices":[{"delta":{},"finish_reason":"error","index":0}]});
-        assert!(sse_error_message(&bare).unwrap().contains("finish_reason=error"));
+        assert!(
+            sse_error_message(&bare)
+                .unwrap()
+                .contains("finish_reason=error")
+        );
         // 顶层 error 字符串
         let strerr = json!({"error":"queue overloaded"});
-        assert_eq!(sse_error_message(&strerr).as_deref(), Some("queue overloaded"));
+        assert_eq!(
+            sse_error_message(&strerr).as_deref(),
+            Some("queue overloaded")
+        );
         // 正常分片 / error:null 不算错误
-        assert!(sse_error_message(&json!({"choices":[{"delta":{"content":"好"},"finish_reason":null}]})).is_none());
+        assert!(
+            sse_error_message(
+                &json!({"choices":[{"delta":{"content":"好"},"finish_reason":null}]})
+            )
+            .is_none()
+        );
         assert!(sse_error_message(&json!({"choices":[{"delta":{}}],"error":null})).is_none());
     }
 }
@@ -751,6 +838,9 @@ mod accumulate_tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].id, "call_1");
         assert_eq!(calls[0].name, "read_file");
-        assert_eq!(calls[0].arguments, "{\"path\":\"a\"}", "arguments 仍按增量拼接");
+        assert_eq!(
+            calls[0].arguments, "{\"path\":\"a\"}",
+            "arguments 仍按增量拼接"
+        );
     }
 }

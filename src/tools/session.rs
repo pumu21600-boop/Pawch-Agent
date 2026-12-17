@@ -9,7 +9,12 @@
 use serde_json::{Value, json};
 
 fn need_id(v: &Value) -> Result<String, String> {
-    let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if id.is_empty() {
         return Err("缺少 id（先用 method=list 查会话清单）".into());
     }
@@ -41,12 +46,19 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             super::selfmod_gate()?;
             let id = need_id(&v)?;
             emit(json!({ "kind": "open_session", "id": id }));
-            Ok(format!("已请求界面切换到会话 {id}（侧栏没有这条时会没反应，可先 method=list 核对 id）。你的回复仍落在原会话。"))
+            Ok(format!(
+                "已请求界面切换到会话 {id}（侧栏没有这条时会没反应，可先 method=list 核对 id）。你的回复仍落在原会话。"
+            ))
         }
         "rename" => {
             super::selfmod_gate()?;
             let id = need_id(&v)?;
-            let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            let title = v
+                .get("title")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if title.is_empty() {
                 return Err("缺少 title".into());
             }
@@ -63,13 +75,19 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             super::selfmod_gate()?;
             let id = need_id(&v)?;
             emit(json!({ "kind": "delete_session", "id": id }));
-            Ok(format!("已请求删除会话 {id}（用户已在审批卡上确认过；若删的是当前会话，界面会自动开一条新会话）"))
+            Ok(format!(
+                "已请求删除会话 {id}（用户已在审批卡上确认过；若删的是当前会话，界面会自动开一条新会话）"
+            ))
         }
         "pin" | "archive" => {
             super::selfmod_gate()?;
             let id = need_id(&v)?;
             let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(true);
-            let kind = if method == "pin" { "pin_session" } else { "archive_session" };
+            let kind = if method == "pin" {
+                "pin_session"
+            } else {
+                "archive_session"
+            };
             emit(json!({ "kind": kind, "id": id, "on": on }));
             let action = if method == "pin" {
                 if on { "置顶" } else { "取消置顶" }

@@ -1,5 +1,6 @@
 <script>
   import { createEventDispatcher } from 'svelte';
+  import { apiPost } from './api';
 
   const dispatch = createEventDispatcher();
   export let tab = '';
@@ -88,11 +89,7 @@
     githubScan = null;
     githubSelected = {};
     try {
-      const r = await fetch('/api/skills', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'inspect_github', url }),
-      }).then((res) => res.json());
+      const r = await apiPost('/api/skills', { action: 'inspect_github', url });
       if (r.error) {
         skillMsg = `扫描失败: ${r.error}`;
         return;
@@ -128,11 +125,7 @@
       if ((!githubScan || githubPickedNames.length === 1) && githubName.trim()) {
         payload.name = githubName.trim();
       }
-      const r = await fetch('/api/skills', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).then((res) => res.json());
+      const r = await apiPost('/api/skills', payload);
       if (r.error) {
         skillMsg = `导入失败: ${r.error}`;
         return;
@@ -185,11 +178,7 @@
       if (skillEditor.originalName && skillEditor.originalName !== name) {
         payload.original_name = skillEditor.originalName;
       }
-      const r = await fetch('/api/skills', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).then((r) => r.json());
+      const r = await apiPost('/api/skills', payload);
       if (r.error) {
         skillMsg = `保存失败: ${r.error}`;
         return;
@@ -204,11 +193,7 @@
   async function deleteSkill(name) {
     if (!(await confirm(`删除技能「${name}」？不可恢复。`))) return;
     try {
-      const r = await fetch('/api/skills', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'delete', name }),
-      }).then((r) => r.json());
+      const r = await apiPost('/api/skills', { action: 'delete', name });
       skillMsg = r.error ? `删除失败: ${r.error}` : `已删除 ${name}`;
       dispatch('reload');
     } catch (e) {
@@ -218,11 +203,7 @@
   // 2026-10-02：行内启停（与插件页同款 switch）。停用的技能不进系统提示索引与 composer 菜单
   async function toggleSkill(s) {
     try {
-      const r = await fetch('/api/skills', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'toggle', name: s.name, enabled: !(s.enabled !== false) }),
-      }).then((r) => r.json());
+      const r = await apiPost('/api/skills', { action: 'toggle', name: s.name, enabled: !(s.enabled !== false) });
       skillMsg = r.error ? `操作失败: ${r.error}` : '';
       dispatch('reload');
     } catch (e) {

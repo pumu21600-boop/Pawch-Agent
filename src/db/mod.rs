@@ -83,12 +83,17 @@ fn is_corrupt_sqlite_err(err: &rusqlite::Error) -> bool {
         return true;
     }
     let msg = err.to_string().to_lowercase();
-    msg.contains("malformed") || msg.contains("not a database") || msg.contains("quick_check failed")
+    msg.contains("malformed")
+        || msg.contains("not a database")
+        || msg.contains("quick_check failed")
 }
 
 fn quarantine_corrupt_db(db_file: &Path) {
     // 清理同目录下的旧 .corrupt-* 备份，只保留本次最新一份，避免反复损坏堆满磁盘
-    if let (Some(parent), Some(fname)) = (db_file.parent(), db_file.file_name().and_then(|s| s.to_str())) {
+    if let (Some(parent), Some(fname)) = (
+        db_file.parent(),
+        db_file.file_name().and_then(|s| s.to_str()),
+    ) {
         let prefix = format!("{fname}.corrupt-");
         if let Ok(rd) = std::fs::read_dir(parent) {
             for e in rd.flatten() {
@@ -212,8 +217,10 @@ fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 pub fn get_meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
-    conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
-        .optional()
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+        r.get(0)
+    })
+    .optional()
 }
 
 pub fn set_meta(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
@@ -273,18 +280,36 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // 预先放一个旧的 .corrupt-* 备份，验证自愈时只留最新一份
         std::fs::write(dir.join("pawch.db.corrupt-1000"), b"old corrupt backup").unwrap();
-        std::fs::write(db_path(&dir), b"this is definitely not a valid sqlite database").unwrap();
+        std::fs::write(
+            db_path(&dir),
+            b"this is definitely not a valid sqlite database",
+        )
+        .unwrap();
 
         let conn = open_log_db(&dir).unwrap();
         set_meta(&conn, "recovered", "yes").unwrap();
-        assert_eq!(get_meta(&conn, "recovered").unwrap().as_deref(), Some("yes"));
+        assert_eq!(
+            get_meta(&conn, "recovered").unwrap().as_deref(),
+            Some("yes")
+        );
         let backups: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("pawch.db.corrupt-"))
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("pawch.db.corrupt-")
+            })
             .collect();
-        assert_eq!(backups.len(), 1, "只应保留最新一份 .corrupt-* 备份: {backups:?}");
-        assert_ne!(backups[0].file_name().to_string_lossy(), "pawch.db.corrupt-1000");
+        assert_eq!(
+            backups.len(),
+            1,
+            "只应保留最新一份 .corrupt-* 备份: {backups:?}"
+        );
+        assert_ne!(
+            backups[0].file_name().to_string_lossy(),
+            "pawch.db.corrupt-1000"
+        );
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

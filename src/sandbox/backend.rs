@@ -6,7 +6,11 @@
 //! 本项目只对准 Windows；Linux/macOS 档（bwrap / Seatbelt）评估过、结论不引入，
 //! 决策记录见 docs/ROADMAP.md 对应行。
 
-use super::{proc, probes::{self, ProbeResult}, SandboxChild, SandboxLimits, SandboxOutput, SandboxSpec};
+use super::{
+    SandboxChild, SandboxLimits, SandboxOutput, SandboxSpec,
+    probes::{self, ProbeResult},
+    proc,
+};
 
 /// 一个沙箱档位 = 一种「怎么把进程关进笼子」的实现。
 pub trait SandboxTier: Send + Sync {
@@ -51,7 +55,11 @@ impl SandboxTier for UnsandboxedTier {
         "完整用户权限运行，继承父环境（含密钥）；仅保留超时整树击杀保险丝。需 config 显式 allow_unsandboxed=true。".into()
     }
     fn spawn(&self, spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
-        let mut spec = SandboxSpec { restricted: false, appcontainer: false, ..spec.clone() };
+        let mut spec = SandboxSpec {
+            restricted: false,
+            appcontainer: false,
+            ..spec.clone()
+        };
         spec.allow_network = false;
         proc::spawn(&spec)
     }
@@ -75,7 +83,11 @@ impl SandboxTier for RestrictedTier {
         "Job Objects 管进程树（kill-on-close 团灭、内存/进程数上限）+ 受限 token 剥特权 + 白名单环境（密钥进不来）。不出网的隔离请用 appcontainer 实验档。".into()
     }
     fn spawn(&self, spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
-        let mut spec = SandboxSpec { restricted: true, appcontainer: false, ..spec.clone() };
+        let mut spec = SandboxSpec {
+            restricted: true,
+            appcontainer: false,
+            ..spec.clone()
+        };
         spec.allow_network = false;
         proc::spawn(&spec)
     }
@@ -97,7 +109,11 @@ impl SandboxTier for AppContainerTier {
     fn describe(&self) -> String {
         format!(
             "LowBox token（SECURITY_CAPABILITIES 启动属性）+ 工作区目录按 ACE 授权；默认无网络出向（{}）。实验特性。",
-            if self.allow_network { "已授 INTERNET_CLIENT" } else { "无 INTERNET_CLIENT 能力" }
+            if self.allow_network {
+                "已授 INTERNET_CLIENT"
+            } else {
+                "无 INTERNET_CLIENT 能力"
+            }
         )
     }
     fn spawn(&self, spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {

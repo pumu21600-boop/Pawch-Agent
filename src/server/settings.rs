@@ -12,13 +12,13 @@ pub struct ModelsRequest {
 
 /// 设置更新请求。B1 清除语义（固化，前后端任何一方改动必须对照本条）：
 ///
-/// - `0` = 清除长度类（context_length / max_output_tokens）
+/// - `0` = 清除最大输出长度（`max_output_tokens`）；`context_length` 强制为 `> 0` 正整数，不再允许传 `0` 清除
 /// - 负数 = 清除采样类（temperature / top_p）
 /// - 空串 / auto = 清除思考类（thinking / thinking_style）
 /// - clear_key=true = 清 key
 ///
 /// 其余字段：null / 缺省 = 不动。
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Default, ts_rs::TS)]
 pub struct SettingsUpdate {
     /// 配置名称（改当前激活配置的名）
     #[serde(default)]
@@ -42,11 +42,13 @@ pub struct SettingsUpdate {
     pub api_key: Option<String>,
     #[serde(default)]
     pub clear_key: Option<bool>,
-    /// 当前模型上下文长度（tokens；0=清除恢复全局默认）
+    /// 当前模型上下文长度（tokens；必须 > 0）
     #[serde(default)]
+    #[ts(type = "number | null")]
     pub context_length: Option<u64>,
     /// 当前模型最大输出长度（tokens；0=清除）
     #[serde(default)]
+    #[ts(type = "number | null")]
     pub max_output_tokens: Option<u64>,
     /// 采样参数（null/缺省=不动，0 或 -1=清除走渠道默认）
     #[serde(default)]
@@ -65,7 +67,8 @@ pub struct SettingsUpdate {
     pub capabilities: Option<crate::config::settings::ModelCapabilities>,
     /// 每个模型各自的参数覆盖（整表替换，键=模型 id；不含的模型即删除覆盖）
     #[serde(default)]
-    pub model_params: Option<std::collections::BTreeMap<String, crate::config::settings::ModelParams>>,
+    pub model_params:
+        Option<std::collections::BTreeMap<String, crate::config::settings::ModelParams>>,
     /// 角色路由映射（摘要/标题/多模态旁路/降级链）
     #[serde(default)]
     pub roles: Option<crate::config::settings::RolesSettings>,
@@ -83,19 +86,23 @@ pub struct SettingsUpdate {
     pub ask_wait_forever: Option<bool>,
     /// ask 提问超时秒数（10–86400；仅 ask_wait_forever=false 生效）
     #[serde(default)]
+    #[ts(type = "number | null")]
     pub ask_timeout_secs: Option<u64>,
     /// 浏览器空闲回收总开关（缺省关）
     #[serde(default)]
     pub browser_idle_reclaim: Option<bool>,
     /// 浏览器空闲回收分钟数（1–1440；仅开关打开时生效）
     #[serde(default)]
+    #[ts(type = "number | null")]
     pub browser_idle_reclaim_minutes: Option<u64>,
     /// 瞬态报错/限流/5xx 自动重试次数上限（0–20，缺省 5）
     #[serde(default)]
     pub max_retries: Option<u32>,
     #[serde(default)]
+    #[ts(type = "number | null")]
     pub subagent_max_concurrent: Option<usize>,
     #[serde(default)]
+    #[ts(type = "number | null")]
     pub subagent_timeout_secs: Option<u64>,
 }
 
@@ -123,7 +130,11 @@ fn key_hint_of(key: Option<String>) -> String {
     key.as_ref()
         .map(|k| {
             let n = k.chars().count();
-            if n > 4 { k.chars().skip(n - 4).collect::<String>() } else { k.clone() }
+            if n > 4 {
+                k.chars().skip(n - 4).collect::<String>()
+            } else {
+                k.clone()
+            }
         })
         .unwrap_or_default()
 }
@@ -134,9 +145,12 @@ pub(super) async fn get_settings_schema() -> Json<Value> {
     Json(crate::config::settings_schema::manifest_json())
 }
 
-
 pub(super) async fn get_settings(State(state): State<AppState>) -> Json<Value> {
-    let s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let mut v = config_state_json(&s, state.context_cfg.budget_tokens);
     v["env_key"] = json!(std::env::var("DEEPSEEK_API_KEY").is_ok());
     Json(v)
@@ -145,7 +159,10 @@ pub(super) async fn get_settings(State(state): State<AppState>) -> Json<Value> {
 /// 把 SettingsUpdate 应用到当前激活配置（put_settings 的主体逻辑，独立成纯函数便于单测；
 /// pub(crate)：agent 的 settings 工具复用同一套字段语义，见 tools/settings.rs）。
 /// 返回 (url_changed, provider_id, effective_model)。
-pub(crate) fn apply_settings_update(s: &mut Settings, req: &SettingsUpdate) -> Result<(bool, String, String), String> {
+pub(crate) fn apply_settings_update(
+    s: &mut Settings,
+    req: &SettingsUpdate,
+) -> Result<(bool, String, String), String> {
     s.ensure_active_config();
 
     if let Some(v) = &req.name {
@@ -211,20 +228,21 @@ pub(crate) fn apply_settings_update(s: &mut Settings, req: &SettingsUpdate) -> R
     if let Some(c) = s.active_mut() {
         let url_before = crate::config::settings::normalize_base(&c.effective_base_url());
         if let Some(v) = &req.provider_id
-            && !v.trim().is_empty() {
-                let v = v.trim().to_string();
-                if c.provider_id != v {
-                    c.provider_id = v;
-                    // 换供应商预设 = 重新声明端点归属：思考形态覆盖一并让位回端点探测。
-                    // 覆盖优先于探测（effective_thinking_style），不清的话档位菜单会被
-                    // 钉死在旧供应商的档位表上（2026-11-01 真机实测「思考参数被固定成
-                    // 低/高/最大，选其他供应商都是那样」）。同请求显式带 thinking_style
-                    // 时不退让（下面分支会写入新值）。
-                    if req.thinking_style.is_none() {
-                        c.thinking_style = None;
-                    }
+            && !v.trim().is_empty()
+        {
+            let v = v.trim().to_string();
+            if c.provider_id != v {
+                c.provider_id = v;
+                // 换供应商预设 = 重新声明端点归属：思考形态覆盖一并让位回端点探测。
+                // 覆盖优先于探测（effective_thinking_style），不清的话档位菜单会被
+                // 钉死在旧供应商的档位表上（2026-11-01 真机实测「思考参数被固定成
+                // 低/高/最大，选其他供应商都是那样」）。同请求显式带 thinking_style
+                // 时不退让（下面分支会写入新值）。
+                if req.thinking_style.is_none() {
+                    c.thinking_style = None;
                 }
             }
+        }
         if let Some(v) = &req.base_url {
             c.base_url = v.trim().to_string();
         }
@@ -238,7 +256,9 @@ pub(crate) fn apply_settings_update(s: &mut Settings, req: &SettingsUpdate) -> R
                 "" | "auto" => None,
                 "openai" | "anthropic" | "responses" => Some(v),
                 other => {
-                    return Err(format!("protocol={other} 不在词表（openai/anthropic/responses）"));
+                    return Err(format!(
+                        "protocol={other} 不在词表（openai/anthropic/responses）"
+                    ));
                 }
             };
         }
@@ -250,14 +270,20 @@ pub(crate) fn apply_settings_update(s: &mut Settings, req: &SettingsUpdate) -> R
             }
         }
         if let Some(v) = &req.models {
-            let mut list: Vec<String> =
-                v.iter().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect();
+            let mut list: Vec<String> = v
+                .iter()
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .collect();
             list.sort();
             list.dedup();
             c.models = list;
         }
         if let Some(v) = req.context_length {
-            c.context_length = if v == 0 { None } else { Some(v) };
+            if v == 0 {
+                return Err("上下文长度（context_length）必须大于 0".into());
+            }
+            c.context_length = Some(v);
         }
         if let Some(v) = req.max_output_tokens {
             c.max_output_tokens = if v == 0 { None } else { Some(v) };
@@ -280,9 +306,18 @@ pub(crate) fn apply_settings_update(s: &mut Settings, req: &SettingsUpdate) -> R
         }
         if let Some(v) = &req.thinking_style.as_deref() {
             let v = v.trim().to_lowercase();
-            c.thinking_style = if v.is_empty() || v == "auto" { None } else { Some(v.to_string()) };
+            c.thinking_style = if v.is_empty() || v == "auto" {
+                None
+            } else {
+                Some(v.to_string())
+            };
         }
         if let Some(mp) = &req.model_params {
+            for (m, p) in mp {
+                if p.context_length == Some(0) {
+                    return Err(format!("模型 {m} 的上下文长度（context_length）必须大于 0"));
+                }
+            }
             c.model_params = mp.clone();
         }
         if let Some(caps) = &req.capabilities {
@@ -310,8 +345,15 @@ pub(super) async fn put_settings(
     // 2026-10-08 修：读-改-写整条链路持写锁——原先 clone 与换内存之间不持锁，
     // 两个并发写者各拿旧基线，后写者整份覆盖先写者（用户改设置的同时 agent 用
     // settings 工具改设置即中，前者的键在内存与磁盘上一致地丢）。
-    let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
-    let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner()).clone();
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = state
+        .settings
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     // 非法值（如 compact_percent 越界）→ 400 人话错误，不再静默跳过整次更新
     // 非法值（如 compact_percent 越界）→ 400 人话错误，不再静默跳过整次更新
     let (url_changed, pid, eff_model) = match apply_settings_update(&mut s, &req) {
@@ -319,22 +361,37 @@ pub(super) async fn put_settings(
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
     };
 
-
     if url_changed {
         observability::event(
             EventType::State,
             json!({ "kind": "settings.channel_changed", "base_url": s.effective_base_url() }),
         );
     }
+    if req.api_key.is_some() || req.clear_key == Some(true) || url_changed {
+        let base = s.effective_base_url();
+        let raw_keys = s.get_key().unwrap_or_default();
+        let ks = crate::gateway::Gateway::split_api_keys(&raw_keys);
+        crate::gateway::key_pool::global()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_pool(&base, &ks);
+    }
     if req.clear_key == Some(true) {
         if let Err(e) = s.clear_key() {
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            );
         }
     } else if let Some(k) = &req.api_key
         && !k.trim().is_empty()
-            && let Err(e) = s.set_key(k.trim()) {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
-            }
+        && let Err(e) = s.set_key(k.trim())
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        );
+    }
 
     if let Some(roles) = req.roles {
         s.roles = Some(roles);
@@ -345,7 +402,10 @@ pub(super) async fn put_settings(
     }
 
     if let Err(e) = s.save() {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        );
     }
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
     sync_runtime(&s);
@@ -353,7 +413,10 @@ pub(super) async fn put_settings(
         EventType::State,
         json!({ "kind": "settings.updated", "provider_id": pid, "model": eff_model }),
     );
-    (StatusCode::OK, Json(config_state_json(&s, state.context_cfg.budget_tokens)))
+    (
+        StatusCode::OK,
+        Json(config_state_json(&s, state.context_cfg.budget_tokens)),
+    )
 }
 
 /// settings.json 变更后的运行时同步（幂等）：settings 落盘后把停用名单/MCP 配置/
@@ -392,14 +455,18 @@ pub(crate) fn start_external_reload(state: &AppState) {
         let mut last_text: Option<String> = None;
         loop {
             std::thread::sleep(Duration::from_millis(500));
-            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
             let Ok(mtime) = meta.modified() else { continue };
             let sig = (mtime, meta.len());
             if Some(sig) == last_sig {
                 continue;
             }
             last_sig = Some(sig);
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             // 正被写盘（编辑器 truncate-then-write）：空文件一律不接
             if text.trim().is_empty() {
                 continue;
@@ -426,7 +493,8 @@ pub(crate) fn start_external_reload(state: &AppState) {
                 continue; // 文件又变了：本轮快照已过期，下一轮重读
             }
             let cur = settings.read().unwrap_or_else(|e| e.into_inner()).clone();
-            let same = serde_json::to_string(&cur).ok().as_deref() == serde_json::to_string(&fresh).ok().as_deref();
+            let same = serde_json::to_string(&cur).ok().as_deref()
+                == serde_json::to_string(&fresh).ok().as_deref();
             if same {
                 last_text = Some(text);
                 continue; // 自家端点/工具刚写盘的，内容一致
@@ -434,8 +502,13 @@ pub(crate) fn start_external_reload(state: &AppState) {
             *settings.write().unwrap_or_else(|e| e.into_inner()) = fresh.clone();
             last_text = Some(text);
             sync_runtime(&fresh);
-            crate::server::ui_events::emit(json!({ "kind": "settings_changed", "keys": ["external"] }));
-            observability::event(EventType::State, json!({ "kind": "settings.external_reloaded" }));
+            crate::server::ui_events::emit(
+                json!({ "kind": "settings_changed", "keys": ["external"] }),
+            );
+            observability::event(
+                EventType::State,
+                json!({ "kind": "settings.external_reloaded" }),
+            );
         }
     });
 }
@@ -445,20 +518,36 @@ pub(super) async fn list_models(
     State(state): State<AppState>,
     Json(req): Json<ModelsRequest>,
 ) -> (StatusCode, Json<Value>) {
-    let s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let base_url = if req.base_url.trim().is_empty() { s.effective_base_url() } else { req.base_url.trim().to_string() };
+    let s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let base_url = if req.base_url.trim().is_empty() {
+        s.effective_base_url()
+    } else {
+        req.base_url.trim().to_string()
+    };
     // B2 key 回落链（固化）：请求显式 key > 激活配置 DPAPI key > DEEPSEEK_API_KEY 环境变量。
     // key 永不出日志、永不出 JSONL。
     let api_key = if !req.api_key.trim().is_empty() {
         req.api_key.trim().to_string()
     } else {
-        s.get_key().or_else(|| std::env::var("DEEPSEEK_API_KEY").ok()).unwrap_or_default()
+        s.get_key()
+            .or_else(|| std::env::var("DEEPSEEK_API_KEY").ok())
+            .unwrap_or_default()
     };
     if base_url.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "base_url 为空" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "base_url 为空" })),
+        );
     }
     if api_key.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "未设置 API key" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "未设置 API key" })),
+        );
     }
     // 「API 格式」锁定跟随激活配置：锁了 Anthropic Messages 就按 /v1/models + x-api-key 拉
     let active = s.active();
@@ -466,11 +555,18 @@ pub(super) async fn list_models(
         Some(c) => (c.effective_protocol(), c.auto_suffix),
         None => (gateway::Protocol::OpenAiCompletions, true),
     };
-    match state.gateway.list_models_with(&base_url, &api_key, protocol, suffix_auto).await {
+    match state
+        .gateway
+        .list_models_with(&base_url, &api_key, protocol, suffix_auto)
+        .await
+    {
         Ok(models) => (StatusCode::OK, Json(json!({ "models": models }))),
         Err(e) => {
             observability::event(EventType::Error, json!({ "message": e.to_string() }));
-            (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() })))
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": e.to_string() })),
+            )
         }
     }
 }
@@ -484,6 +580,280 @@ pub struct TestModelRequest {
     pub model: String,
 }
 
+/// GET /api/models/key-pool — 返回当前激活配置的多 Key 池实时状态（仅脱敏尾 4 位与冷却/粘性状态）。
+pub(super) async fn get_key_pool(State(state): State<AppState>) -> Json<Value> {
+    let s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let base_url = s.effective_base_url();
+    let raw_key = s.get_key().unwrap_or_default();
+    let keys = crate::gateway::Gateway::split_api_keys(&raw_key);
+    let snapshot = crate::gateway::key_pool::global()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .snapshot(&base_url, &keys);
+    Json(json!({ "count": keys.len(), "keys": snapshot }))
+}
+
+/// POST /api/models/key-pool/probe — 对池内每把 Key 逐一拉模型清单测活并刷新冷却状态。
+pub(super) async fn probe_key_pool(
+    State(state): State<AppState>,
+    Json(req): Json<ModelsRequest>,
+) -> Json<Value> {
+    let s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let base_url = if req.base_url.trim().is_empty() {
+        s.effective_base_url()
+    } else {
+        req.base_url.trim().to_string()
+    };
+    let raw_key = if req.api_key.trim().is_empty() {
+        s.get_key().unwrap_or_default()
+    } else {
+        req.api_key.trim().to_string()
+    };
+    let keys: Vec<String> = crate::gateway::Gateway::split_api_keys(&raw_key)
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let (protocol, suffix_auto) = match s.active() {
+        Some(c) => (c.effective_protocol(), c.auto_suffix),
+        None => (gateway::Protocol::OpenAiCompletions, true),
+    };
+    let mut results = Vec::with_capacity(keys.len());
+    for (idx, k) in keys.iter().enumerate() {
+        let t0 = std::time::Instant::now();
+        let hint = crate::gateway::key_pool::key_tail_hint(k);
+        match state
+            .gateway
+            .list_models_with(&base_url, k, protocol, suffix_auto)
+            .await
+        {
+            Ok(models) => {
+                crate::gateway::key_pool::global()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .mark_success(&base_url, k, idx);
+                results.push(json!({
+                    "index": idx,
+                    "hint": hint,
+                    "ok": true,
+                    "latency_ms": t0.elapsed().as_millis() as u64,
+                    "models_count": models.len(),
+                }));
+            }
+            Err(e) => {
+                let err_str = e.to_string();
+                if let Some(kind) = crate::gateway::key_pool::classify_key_error(&err_str) {
+                    let ra = crate::gateway::key_pool::parse_retry_after_secs(&err_str);
+                    crate::gateway::key_pool::global()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .mark_failure(&base_url, k, idx, keys.len(), kind, ra);
+                }
+                results.push(json!({
+                    "index": idx,
+                    "hint": hint,
+                    "ok": false,
+                    "latency_ms": t0.elapsed().as_millis() as u64,
+                    "error": err_str,
+                }));
+            }
+        }
+    }
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let snapshot = crate::gateway::key_pool::global()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .snapshot(&base_url, &key_refs);
+    Json(json!({ "count": keys.len(), "results": results, "keys": snapshot }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct KeyPoolManageReq {
+    pub action: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub index: Option<usize>,
+    #[serde(default)]
+    pub from: Option<usize>,
+    #[serde(default)]
+    pub to: Option<usize>,
+}
+
+/// POST /api/models/key-pool/manage — 在不把明文 Key 吐回前端的前提下，增删或切换粘性 Key。
+pub(super) async fn manage_key_pool(
+    State(state): State<AppState>,
+    Json(req): Json<KeyPoolManageReq>,
+) -> (StatusCode, Json<Value>) {
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = state
+        .settings
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let base_url = s.effective_base_url();
+    let raw_key = s.get_key().unwrap_or_default();
+    let mut keys: Vec<String> = crate::gateway::Gateway::split_api_keys(&raw_key)
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+    match req.action.as_str() {
+        "add" => {
+            let new_items: Vec<String> = crate::gateway::Gateway::split_api_keys(&req.key)
+                .into_iter()
+                .map(String::from)
+                .collect();
+            if new_items.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "API Key 不能为空" })),
+                );
+            }
+            for item in new_items {
+                if !keys.iter().any(|k| k == &item) {
+                    keys.push(item);
+                }
+            }
+            let joined = keys.join(",");
+            if let Err(e) = s.set_key(&joined) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                );
+            }
+            if let Err(e) = s.save() {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                );
+            }
+        }
+        "remove" => {
+            let Some(idx) = req.index else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "缺少 index" })),
+                );
+            };
+            if idx >= keys.len() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "Key 索引越界" })),
+                );
+            }
+            keys.remove(idx);
+            if keys.is_empty() {
+                if let Err(e) = s.clear_key() {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    );
+                }
+            } else {
+                if let Err(e) = s.set_key(&keys.join(",")) {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    );
+                }
+                if let Err(e) = s.save() {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    );
+                }
+            }
+            let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+            crate::gateway::key_pool::global()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_pool(&base_url, &key_refs);
+        }
+        "set_active" => {
+            let Some(idx) = req.index else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "缺少 index" })),
+                );
+            };
+            if idx >= keys.len() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "Key 索引越界" })),
+                );
+            }
+            crate::gateway::key_pool::global()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_sticky(&base_url, idx);
+        }
+        "move" => {
+            let (Some(from), Some(to)) = (req.from, req.to) else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "缺少 from 或 to" })),
+                );
+            };
+            if from >= keys.len() || to >= keys.len() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "Key 索引越界" })),
+                );
+            }
+            if from != to {
+                let item = keys.remove(from);
+                keys.insert(to, item);
+                if let Err(e) = s.set_key(&keys.join(",")) {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    );
+                }
+                if let Err(e) = s.save() {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    );
+                }
+                let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+                crate::gateway::key_pool::global()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear_pool(&base_url, &key_refs);
+            }
+        }
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("未知操作: {other}") })),
+            );
+        }
+    }
+
+    *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let snapshot = crate::gateway::key_pool::global()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .snapshot(&base_url, &key_refs);
+    let hint = key_hint_of(s.get_key());
+    (
+        StatusCode::OK,
+        Json(json!({ "count": keys.len(), "keys": snapshot, "key_hint": hint })),
+    )
+}
+
 /// 单模型连通性测试：用该模型真发一条极短补全（max_tokens=16、不思考）。
 /// 与「测试连接」（只拉模型清单）不同——这里验的是这个模型能不能出话。
 /// 请求显式给的 base_url/key 优先，否则回落当前激活配置。
@@ -491,7 +861,11 @@ pub(super) async fn test_model(
     State(state): State<AppState>,
     Json(req): Json<TestModelRequest>,
 ) -> (StatusCode, Json<Value>) {
-    let s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let base_url = if req.base_url.trim().is_empty() {
         s.effective_base_url()
     } else {
@@ -506,13 +880,22 @@ pub(super) async fn test_model(
     };
     let model = req.model.trim().to_string();
     if base_url.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "base_url 为空" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "base_url 为空" })),
+        );
     }
     if api_key.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "未设置 API key" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "未设置 API key" })),
+        );
     }
     if model.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "模型 id 为空" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "模型 id 为空" })),
+        );
     }
     let preset = gateway::providers::find(&s.provider_id());
     let mut params = match preset {
@@ -530,7 +913,9 @@ pub(super) async fn test_model(
     // /v1/messages + x-api-key 真发，测试结果如实回报协议与目标 URL——失败不再黑盒
     params.protocol = Some(s.active_or_default().effective_protocol());
     params.suffix_auto = s.active_or_default().auto_suffix;
-    let eff = params.protocol.unwrap_or_else(|| s.active_or_default().effective_protocol());
+    let eff = params
+        .protocol
+        .unwrap_or_else(|| s.active_or_default().effective_protocol());
     let protocol_str = eff.as_str();
     let endpoint = gateway::Gateway::endpoint_url_with(&base_url, eff, params.suffix_auto);
     let ctx = gateway::UsageCtx::aux("", "test");
@@ -538,7 +923,9 @@ pub(super) async fn test_model(
     let started = std::time::Instant::now();
     let r = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        state.gateway.complete(&ctx, &base_url, &model, &api_key, &prompt, &params),
+        state
+            .gateway
+            .complete(&ctx, &base_url, &model, &api_key, &prompt, &params),
     )
     .await;
     match r {
@@ -556,9 +943,15 @@ pub(super) async fn test_model(
             )
         }
         Ok(Err(e)) => {
-            observability::event(EventType::Error, json!({ "kind": "model.test_failed", "model": model, "message": e.to_string() }));
+            observability::event(
+                EventType::Error,
+                json!({ "kind": "model.test_failed", "model": model, "message": e.to_string() }),
+            );
             // 失败也带协议与目标 URL：用户能立刻看出「按错协议打错门」这类配置问题
-            (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string(), "protocol": protocol_str, "url": endpoint })))
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": e.to_string(), "protocol": protocol_str, "url": endpoint })),
+            )
         }
         Err(_) => (
             StatusCode::GATEWAY_TIMEOUT,
@@ -583,22 +976,32 @@ pub(super) async fn manage_configs(
     // 2026-10-08 修：settings 写互斥——本 handler 也是「clone→改→save→换内存」的
     // 读-改-写，漏锁就会与 settings 工具/其它 handler 并发互覆盖（表现为
     // 「刚改的设置又变回去」，重启后确认丢失）。锁序：settings_write → settings RwLock。
-    let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
-    let mut s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let err =
-        |m: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": m })));
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let err = |m: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": m })));
     match req.action.as_str() {
         "new" => {
             s.new_config();
         }
         "delete" => {
-            let Some(id) = req.id else { return err("缺少配置 id") };
+            let Some(id) = req.id else {
+                return err("缺少配置 id");
+            };
             if !s.delete_config(&id) {
                 return err("配置不存在");
             }
         }
         "apply" => {
-            let Some(id) = req.id else { return err("缺少配置 id") };
+            let Some(id) = req.id else {
+                return err("缺少配置 id");
+            };
             if !s.activate(&id) {
                 return err("配置不存在");
             }
@@ -606,7 +1009,10 @@ pub(super) async fn manage_configs(
         other => return err(&format!("未知操作: {other}")),
     }
     if let Err(e) = s.save() {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        );
     }
     let pid = s.provider_id();
     let model = s.effective_model();
@@ -616,7 +1022,10 @@ pub(super) async fn manage_configs(
         EventType::State,
         json!({ "kind": "config.changed", "action": req.action, "provider_id": pid, "model": model }),
     );
-    (StatusCode::OK, Json(config_state_json(&s, state.context_cfg.budget_tokens)))
+    (
+        StatusCode::OK,
+        Json(config_state_json(&s, state.context_cfg.budget_tokens)),
+    )
 }
 
 /// 配置快照（含各配置 key 状态与角色路由），供前端全量刷新。
@@ -743,8 +1152,8 @@ fn effective_thinking_style(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::chat::build_chat_params;
+    use super::*;
 
     /// 测试用配置（custom 中转端点：探测不出规范 → openai 兜底，适合测显式覆盖）。
     fn test_config() -> crate::config::settings::Config {
@@ -784,7 +1193,10 @@ mod tests {
         assert_eq!(config_state_json(&s, 96000)["context_window"], json!(96000));
         // 渠道设了 → 覆盖全局；前端圆环分母读的就是它（2026-11-07 圆环停在旧值）
         s.active_mut().unwrap().context_length = Some(200_000);
-        assert_eq!(config_state_json(&s, 96000)["context_window"], json!(200_000));
+        assert_eq!(
+            config_state_json(&s, 96000)["context_window"],
+            json!(200_000)
+        );
     }
 
     #[test]
@@ -815,14 +1227,20 @@ mod tests {
             model_params: Default::default(),
         };
         let p = build_chat_params(&c, preset, "");
-        assert_eq!(p.thinking_format, Some(gateway::compat::ThinkingFormat::Qwen));
+        assert_eq!(
+            p.thinking_format,
+            Some(gateway::compat::ThinkingFormat::Qwen)
+        );
         // 覆盖后 off 真的会发 enable_thinking:false
         let body = gateway::build_body("m", &json!([]), true, &p, None);
         assert_eq!(body["enable_thinking"], json!(false));
         // 旧设置值自动映射：thinking_object → zai
         c.thinking_style = Some("thinking_object".into());
         let p = build_chat_params(&c, preset, "");
-        assert_eq!(p.thinking_format, Some(gateway::compat::ThinkingFormat::Zai));
+        assert_eq!(
+            p.thinking_format,
+            Some(gateway::compat::ThinkingFormat::Zai)
+        );
         // none：任何思考参数都不发（none 用 openai 形态但不发档位=零思考字段）
         c.thinking_style = Some("none".into());
         let p = build_chat_params(&c, gateway::providers::find("zhipu"), "");
@@ -834,7 +1252,11 @@ mod tests {
         let p = build_chat_params(&c, gateway::providers::find("zhipu"), "");
         let body = gateway::build_body("glm-4.6", &json!([]), true, &p, None);
         assert_eq!(p.thinking_format, None, "auto 不写覆盖，探测说了算");
-        assert_eq!(body["thinking"], json!({"type":"enabled"}), "探测出 zai 形态后 on 生效");
+        assert_eq!(
+            body["thinking"],
+            json!({"type":"enabled"}),
+            "探测出 zai 形态后 on 生效"
+        );
     }
 
     #[test]
@@ -864,16 +1286,28 @@ mod tests {
         };
         // 自定义中转（空地址探测不出）→ openai 形态兜底
         c.provider_id = "custom".into();
-        assert_eq!(effective_thinking_style(&c, gateway::providers::find("custom")), "openai");
+        assert_eq!(
+            effective_thinking_style(&c, gateway::providers::find("custom")),
+            "openai"
+        );
         // 智谱官方域名探测 → zai
         c.provider_id = "zhipu".into();
         c.base_url = "https://open.bigmodel.cn/api/paas/v4".into();
-        assert_eq!(effective_thinking_style(&c, gateway::providers::find("zhipu")), "zai");
+        assert_eq!(
+            effective_thinking_style(&c, gateway::providers::find("zhipu")),
+            "zai"
+        );
         // 覆盖优先，旧词表也映射
         c.thinking_style = Some("enable_thinking_budget".into());
-        assert_eq!(effective_thinking_style(&c, gateway::providers::find("zhipu")), "qwen");
+        assert_eq!(
+            effective_thinking_style(&c, gateway::providers::find("zhipu")),
+            "qwen"
+        );
         c.thinking_style = Some("none".into());
-        assert_eq!(effective_thinking_style(&c, gateway::providers::find("zhipu")), "none");
+        assert_eq!(
+            effective_thinking_style(&c, gateway::providers::find("zhipu")),
+            "none"
+        );
     }
 
     #[test]
@@ -932,7 +1366,11 @@ mod tests {
             &p,
             None,
         );
-        assert_eq!(body["thinking"], json!({"type":"enabled"}), "覆盖 zai 后 on 发 thinking 对象");
+        assert_eq!(
+            body["thinking"],
+            json!({"type":"enabled"}),
+            "覆盖 zai 后 on 发 thinking 对象"
+        );
         p.thinking = Some("off".into());
         let body = gateway::build_body(
             "deepseek-v4-flash",
@@ -941,14 +1379,21 @@ mod tests {
             &p,
             None,
         );
-        assert_eq!(body["thinking"], json!({"type":"disabled"}), "覆盖 zai 后 off 生效");
+        assert_eq!(
+            body["thinking"],
+            json!({"type":"disabled"}),
+            "覆盖 zai 后 off 生效"
+        );
         // auto/空串 = 清除显式覆盖，回到端点探测
         let req = SettingsUpdate {
             thinking_style: Some("auto".into()),
             ..Default::default()
         };
         let _ = apply_settings_update(&mut s, &req);
-        assert!(s.active().unwrap().thinking_style.is_none(), "auto=清除覆盖");
+        assert!(
+            s.active().unwrap().thinking_style.is_none(),
+            "auto=清除覆盖"
+        );
     }
 
     #[test]
@@ -962,7 +1407,10 @@ mod tests {
             ..Default::default()
         };
         let _ = apply_settings_update(&mut s, &req);
-        assert_eq!(s.active().unwrap().thinking_style.as_deref(), Some("deepseek"));
+        assert_eq!(
+            s.active().unwrap().thinking_style.as_deref(),
+            Some("deepseek")
+        );
         // 换供应商预设 → 覆盖让位回端点探测
         let req = SettingsUpdate {
             provider_id: Some("zhipu".into()),
@@ -981,7 +1429,10 @@ mod tests {
             ..Default::default()
         };
         let _ = apply_settings_update(&mut s, &req);
-        assert_eq!(s.active().unwrap().thinking_style.as_deref(), Some("openai"));
+        assert_eq!(
+            s.active().unwrap().thinking_style.as_deref(),
+            Some("openai")
+        );
         // 同值重写不清（没真正换供应商就不动覆盖）
         let req = SettingsUpdate {
             provider_id: Some("stepfun".into()),
@@ -1061,7 +1512,10 @@ mod tests {
             &p,
             None,
         );
-        assert!(body.get("tools").is_none(), "tools=false 时请求体不得携带 tools");
+        assert!(
+            body.get("tools").is_none(),
+            "tools=false 时请求体不得携带 tools"
+        );
         // 对照：默认（不勾掉）→ tools_enabled=true，agent 循环携带 tools
         let p = build_chat_params(&test_config(), gateway::providers::find("custom"), "");
         assert!(p.tools_enabled);
@@ -1102,9 +1556,85 @@ mod tests {
             .filter(|p| p["risk"] == "red_line")
             .map(|p| p["path"].as_str().unwrap().to_string())
             .collect();
-        assert!(red.is_empty(), "渠道键已放开，settings.json 表内不应再有 red_line: {red:?}");
+        assert!(
+            red.is_empty(),
+            "渠道键已放开，settings.json 表内不应再有 red_line: {red:?}"
+        );
         // 放开轮新增的 mcp_servers 行在表内且为 normal
-        let mcp = v["paths"].as_array().unwrap().iter().find(|p| p["path"] == "mcp_servers").expect("mcp_servers 应入表");
+        let mcp = v["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["path"] == "mcp_servers")
+            .expect("mcp_servers 应入表");
         assert_eq!(mcp["risk"], "normal", "mcp_servers 应为 normal");
+    }
+
+    #[test]
+    fn context_length_must_be_positive_on_save() {
+        let mut s = test_settings();
+        // 1. context_length == 0 被拒绝
+        let err = apply_settings_update(
+            &mut s,
+            &SettingsUpdate {
+                context_length: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("大于 0"), "{err}");
+
+        // 2. model_params 中 context_length == 0 被拒绝
+        let mut bad_mp = std::collections::BTreeMap::new();
+        bad_mp.insert(
+            "m1".into(),
+            crate::config::settings::ModelParams {
+                context_length: Some(0),
+                ..Default::default()
+            },
+        );
+        let err = apply_settings_update(
+            &mut s,
+            &SettingsUpdate {
+                model_params: Some(bad_mp),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("大于 0"), "{err}");
+
+        // 3. 非对话模型（如语音/视觉）留空不填 context_length 时允许正常保存
+        apply_settings_update(
+            &mut s,
+            &SettingsUpdate {
+                models: Some(vec!["tts-1".into()]),
+                ..Default::default()
+            },
+        )
+        .expect("未填 context_length 的模型应允许保存");
+        assert_eq!(s.active().unwrap().models, vec!["tts-1".to_string()]);
+
+        // 4. 补齐 context_length > 0 后可正常保存
+        let mut good_mp = std::collections::BTreeMap::new();
+        good_mp.insert(
+            "m1".into(),
+            crate::config::settings::ModelParams {
+                context_length: Some(128_000),
+                ..Default::default()
+            },
+        );
+        apply_settings_update(
+            &mut s,
+            &SettingsUpdate {
+                models: Some(vec!["m1".into(), "tts-1".into()]),
+                model_params: Some(good_mp),
+                ..Default::default()
+            },
+        )
+        .expect("有效 context_length 应保存成功");
+        assert_eq!(
+            s.active().unwrap().models,
+            vec!["m1".to_string(), "tts-1".to_string()]
+        );
     }
 }

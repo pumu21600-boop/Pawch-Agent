@@ -34,7 +34,7 @@ use std::{
     time::Duration,
 };
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::config::settings::McpServerCfg;
 use crate::plugin::ToolBrief;
@@ -180,7 +180,12 @@ impl PendingCfg {
                 st.tools.clear();
             }
             PendingCfg::Set(c) => {
-                if st.cfg.as_ref().map(|old| cfg_changed(old, c)).unwrap_or(true) {
+                if st
+                    .cfg
+                    .as_ref()
+                    .map(|old| cfg_changed(old, c))
+                    .unwrap_or(true)
+                {
                     st.reset_proc();
                     st.tools.clear();
                 }
@@ -245,7 +250,11 @@ fn mgr() -> &'static Mutex<HashMap<String, Arc<ManagedServer>>> {
 
 /// 取一个 server 的句柄（全局表锁只持有一瞬，后续慢操作都在 per-server 锁里）。
 fn managed(name: &str) -> Option<Arc<ManagedServer>> {
-    mgr().lock().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
+    mgr()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(name)
+        .cloned()
 }
 
 /// 全部 server 句柄（按名字排序，顺带保住工具定义的稳定顺序）。
@@ -322,7 +331,10 @@ pub fn sync_configs(cfgs: &[McpServerCfg]) {
     let mut m = mgr().lock().unwrap_or_else(|e| e.into_inner());
     for c in cfgs {
         if !m.contains_key(&c.name) {
-            let st = ServerState { cfg: Some(c.clone()), ..Default::default() };
+            let st = ServerState {
+                cfg: Some(c.clone()),
+                ..Default::default()
+            };
             m.insert(c.name.clone(), ManagedServer::new(st));
         }
     }
@@ -343,10 +355,13 @@ fn ensure_online(st: &mut ServerState) -> Result<(), String> {
     }
     // 先收割已退出的子进程（崩溃自愈：标记离线，走下方重连路径）
     if let Some(child) = st.child.as_mut()
-        && matches!(child.try_wait(), Ok(Some(_))) {
-            st.reset_proc();
-        }
-    if st.online && (st.http.is_some() || st.sse.is_some() || (st.stdin.is_some() && st.rx.is_some())) {
+        && matches!(child.try_wait(), Ok(Some(_)))
+    {
+        st.reset_proc();
+    }
+    if st.online
+        && (st.http.is_some() || st.sse.is_some() || (st.stdin.is_some() && st.rx.is_some()))
+    {
         return Ok(());
     }
     st.reset_proc();
@@ -366,8 +381,13 @@ fn ensure_online(st: &mut ServerState) -> Result<(), String> {
         if is_loopback_url(&url) {
             builder = builder.no_proxy();
         }
-        let client = builder.build().map_err(|e| format!("HTTP 客户端创建失败: {e}"))?;
-        st.http = Some(HttpState { client, session_id: None });
+        let client = builder
+            .build()
+            .map_err(|e| format!("HTTP 客户端创建失败: {e}"))?;
+        st.http = Some(HttpState {
+            client,
+            session_id: None,
+        });
     } else {
         spawn_stdio(st, &cfg)?;
     }
@@ -391,8 +411,14 @@ fn ensure_online(st: &mut ServerState) -> Result<(), String> {
         }
     };
     // 能力声明：决定要不要暴露 resources / prompts 相关工具（拿不到就按不支持处理）
-    let caps = init_resp.get("capabilities").cloned().unwrap_or_else(|| json!({}));
-    st.caps = (caps.get("resources").is_some(), caps.get("prompts").is_some());
+    let caps = init_resp
+        .get("capabilities")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    st.caps = (
+        caps.get("resources").is_some(),
+        caps.get("prompts").is_some(),
+    );
     // initialized 通知（无 id，无响应体）
     let _ = rpc_round(
         st,
@@ -419,8 +445,15 @@ fn ensure_online(st: &mut ServerState) -> Result<(), String> {
         .iter()
         .filter_map(|t| {
             let name = t.get("name").and_then(Value::as_str)?.to_string();
-            let desc = t.get("description").and_then(Value::as_str).unwrap_or("").to_string();
-            let schema = t.get("inputSchema").cloned().unwrap_or_else(|| json!({"type":"object"}));
+            let desc = t
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let schema = t
+                .get("inputSchema")
+                .cloned()
+                .unwrap_or_else(|| json!({"type":"object"}));
             Some((name, desc, schema))
         })
         .collect();
@@ -449,8 +482,16 @@ fn parse_resource_list(resp: &Value) -> Vec<(String, String, String)> {
             arr.iter()
                 .filter_map(|r| {
                     let uri = r.get("uri").and_then(Value::as_str)?.to_string();
-                    let name = r.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                    let mime = r.get("mimeType").and_then(Value::as_str).unwrap_or("").to_string();
+                    let name = r
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let mime = r
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
                     Some((uri, name, mime))
                 })
                 .collect()
@@ -466,7 +507,11 @@ fn parse_prompt_list(resp: &Value) -> Vec<(String, String)> {
             arr.iter()
                 .filter_map(|p| {
                     let name = p.get("name").and_then(Value::as_str)?.to_string();
-                    let desc = p.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+                    let desc = p
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
                     Some((name, desc))
                 })
                 .collect()
@@ -481,7 +526,10 @@ fn is_loopback_url(url: &str) -> bool {
     let host = if let Some(h) = host_port.strip_prefix('[') {
         h.split(']').next().unwrap_or("") // IPv6 字面量
     } else {
-        host_port.rsplit_once(':').map(|(h, _)| h).unwrap_or(host_port)
+        host_port
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(host_port)
     };
     let h = host.trim().to_ascii_lowercase();
     h == "localhost" || h == "::1" || h.starts_with("127.")
@@ -568,7 +616,9 @@ fn spawn_stdio(st: &mut ServerState, cfg: &McpServerCfg) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：后台服务不起黑窗
     }
-    let mut child = cmd.spawn().map_err(|e| format!("启动 {} 失败: {e}", cfg.command))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 {} 失败: {e}", cfg.command))?;
     // 生命周期保险丝（审计 09）：npx/node 会派生孙进程，服务被硬杀时 Child::kill
     // 那套优雅路径来不及跑——挂 kill-on-close Job，服务一死整棵树跟着团灭。
     let job = crate::jobguard::ChildJob::new();
@@ -581,7 +631,10 @@ fn spawn_stdio(st: &mut ServerState, cfg: &McpServerCfg) -> Result<(), String> {
     // stderr 尾部收集（环形 50 行，不阻塞主链）：旧实现 Stdio::null() 直接丢弃，
     // npx 拉不起包 / server panic 时用户只看到「initialize 超时」。
     if let Some(stderr) = child.stderr.take() {
-        st.stderr_tail.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        st.stderr_tail
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         let tail = st.stderr_tail.clone();
         let _ = std::thread::Builder::new()
             .name(format!("mcp-stderr-{}", cfg.name))
@@ -646,10 +699,15 @@ fn rpc_round(
     if st.http.is_some() {
         return http_round(st, req, expect_id, timeout_ms);
     }
-    let line = format!("{}\n", serde_json::to_string(req).map_err(|e| e.to_string())?);
+    let line = format!(
+        "{}\n",
+        serde_json::to_string(req).map_err(|e| e.to_string())?
+    );
     // 写与读分两段拿走借用，避免同时持有 stdin/reader 的可变借用
     let stdin = st.stdin.as_mut().ok_or("进程未启动")?;
-    stdin.write_all(line.as_bytes()).map_err(|e| format!("写 stdin: {e}"))?;
+    stdin
+        .write_all(line.as_bytes())
+        .map_err(|e| format!("写 stdin: {e}"))?;
     stdin.flush().map_err(|e| format!("flush stdin: {e}"))?;
     let Some(expect_id) = expect_id else {
         return Ok(Value::Null); // 通知：stdio 侧无需等待
@@ -691,10 +749,10 @@ fn recv_stdio_response(
         let line = match rx.recv_timeout(remaining) {
             Ok(l) => l,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                return Err((true, format!("超时（{timeout_ms}ms）")))
+                return Err((true, format!("超时（{timeout_ms}ms）")));
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Err((true, "server 已退出（EOF）".to_string()))
+                return Err((true, "server 已退出（EOF）".to_string()));
             }
         };
         let v: Value = match serde_json::from_str(line.trim()) {
@@ -723,7 +781,9 @@ fn spawn_sse(st: &mut ServerState, cfg: &McpServerCfg) -> Result<(), String> {
     if is_loopback_url(&url) {
         builder = builder.no_proxy();
     }
-    let client = builder.build().map_err(|e| format!("SSE 客户端创建失败: {e}"))?;
+    let client = builder
+        .build()
+        .map_err(|e| format!("SSE 客户端创建失败: {e}"))?;
     let resp = client
         .get(&url)
         .header("Accept", "text/event-stream")
@@ -749,7 +809,9 @@ fn spawn_sse(st: &mut ServerState, cfg: &McpServerCfg) -> Result<(), String> {
                 event = rest.trim().to_string();
                 continue;
             }
-            let Some(data) = line.strip_prefix("data:") else { continue };
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
             let data = data.trim();
             match event.as_str() {
                 "endpoint" => {
@@ -779,14 +841,20 @@ fn spawn_sse(st: &mut ServerState, cfg: &McpServerCfg) -> Result<(), String> {
     let post_url = ep_rx
         .recv_timeout(Duration::from_secs(15))
         .map_err(|_| "SSE 等 endpoint 事件超时（server 没给 POST 地址）".to_string())?;
-    st.sse = Some(SseState { client, post_url, rx });
+    st.sse = Some(SseState {
+        client,
+        post_url,
+        rx,
+    });
     Ok(())
 }
 
 /// OAuth Bearer 值：配置了 oauth 且有 token 返回 Some；无 token 返回人话 Err。
 /// http / sse 两种 transport 共用。
 fn oauth_bearer(cfg: &McpServerCfg, url: &str) -> Result<Option<String>, String> {
-    let Some(oauth) = &cfg.oauth else { return Ok(None) };
+    let Some(oauth) = &cfg.oauth else {
+        return Ok(None);
+    };
     match crate::mcp::oauth::token_for(&cfg.name) {
         Some(t) => {
             let t = crate::mcp::oauth::refresh_if_needed(&cfg.name, url, oauth, &t)
@@ -825,7 +893,9 @@ fn sse_round(
     if let Some(token) = oauth_bearer(&cfg, &post_url)? {
         rb = rb.header("Authorization", format!("Bearer {token}"));
     }
-    let resp = rb.send().map_err(|e| offline(st, format!("SSE POST 失败（{post_url}）: {e}")))?;
+    let resp = rb
+        .send()
+        .map_err(|e| offline(st, format!("SSE POST 失败（{post_url}）: {e}")))?;
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().unwrap_or_default();
@@ -869,7 +939,12 @@ fn sse_round(
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 return Err(offline(st, format!("SSE 等响应超时（{timeout_ms}ms）")));
             }
-            Err(_) => return Err(offline(st, "SSE 连接已断开（server 关闭了长连接）".to_string())),
+            Err(_) => {
+                return Err(offline(
+                    st,
+                    "SSE 连接已断开（server 关闭了长连接）".to_string(),
+                ));
+            }
         }
     }
 }
@@ -911,7 +986,10 @@ fn http_round(
         .send()
         .map_err(|e| offline(st, format!("HTTP 请求失败（{url}）: {e}")))?;
     // 会话头：initialize 响应里带，之后每次都要回带（规范 2025-03-26）
-    if let Some(sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok())
+    if let Some(sid) = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
         && let Some(h) = st.http.as_mut()
     {
         h.session_id = Some(sid.to_string());
@@ -942,14 +1020,18 @@ fn http_round(
     let Some(expect_id) = expect_id else {
         return Ok(Value::Null); // 通知：2xx/202 即视为已送达
     };
-    let body = resp.text().map_err(|e| offline(st, format!("读响应体失败: {e}")))?;
+    let body = resp
+        .text()
+        .map_err(|e| offline(st, format!("读响应体失败: {e}")))?;
     let frames: Vec<Value> = if ctype.contains("text/event-stream") {
         parse_sse_frames(&body)
     } else if body.trim().is_empty() {
         Vec::new()
     } else {
-        vec![serde_json::from_str(body.trim())
-            .map_err(|e| offline(st, format!("响应不是合法 JSON: {e}")))?]
+        vec![
+            serde_json::from_str(body.trim())
+                .map_err(|e| offline(st, format!("响应不是合法 JSON: {e}")))?,
+        ]
     };
     for v in frames {
         if v.get("id").and_then(Value::as_u64) != Some(expect_id) {
@@ -1032,7 +1114,14 @@ pub fn status() -> Vec<(String, bool, Vec<ToolBrief>)> {
             ms.publish(&st);
         }
         let b = ms.brief();
-        out.push((name, b.online, b.tools.iter().map(|(n, d, _)| (n.clone(), d.clone())).collect()));
+        out.push((
+            name,
+            b.online,
+            b.tools
+                .iter()
+                .map(|(n, d, _)| (n.clone(), d.clone()))
+                .collect(),
+        ));
     }
     out
 }
@@ -1052,7 +1141,12 @@ pub fn risk_for(full_name: &str) -> Option<u8> {
 }
 
 /// 资源/提示词相关的合成工具名（server 自己若已有同名工具，以它为准，不覆盖）。
-const SYNTH_TOOLS: [&str; 4] = ["list_resources", "read_resource", "list_prompts", "get_prompt"];
+const SYNTH_TOOLS: [&str; 4] = [
+    "list_resources",
+    "read_resource",
+    "list_prompts",
+    "get_prompt",
+];
 
 /// 合成工具的 function 定义（reads resources / prompts）。
 fn synth_def(srv: &str, name: &str) -> Value {
@@ -1080,7 +1174,10 @@ fn synth_def(srv: &str, name: &str) -> Value {
             // F11：兜底定义而不是 unreachable!——新增合成工具忘加分支时，
             // panic 会拖垮整个 agent 进程；debug_assert 只在测试构建里喊
             debug_assert!(false, "未知合成工具: {name}");
-            ("MCP 合成工具（未知类型）。", json!({"type":"object","properties":{}}))
+            (
+                "MCP 合成工具（未知类型）。",
+                json!({"type":"object","properties":{}}),
+            )
         }
     };
     json!({
@@ -1136,7 +1233,13 @@ pub fn catalogs() -> std::collections::HashMap<String, (Vec<String>, Vec<String>
             let res: Vec<String> = b
                 .resources
                 .iter()
-                .map(|(uri, n, _)| if n.is_empty() { uri.clone() } else { format!("{n} ({uri})") })
+                .map(|(uri, n, _)| {
+                    if n.is_empty() {
+                        uri.clone()
+                    } else {
+                        format!("{n} ({uri})")
+                    }
+                })
                 .collect();
             let prompts: Vec<String> = b.prompts.iter().map(|(n, _)| n.clone()).collect();
             (name, (res, prompts))
@@ -1178,9 +1281,10 @@ pub async fn call_tool(full_name: &str, args_json: &str) -> Result<String, Strin
             if let Some(arr) = resp.get("content").and_then(Value::as_array) {
                 for c in arr {
                     if c.get("type").and_then(Value::as_str) == Some("text")
-                        && let Some(t) = c.get("text").and_then(Value::as_str) {
-                            texts.push(t.to_string());
-                        }
+                        && let Some(t) = c.get("text").and_then(Value::as_str)
+                    {
+                        texts.push(t.to_string());
+                    }
                 }
             }
             if resp.get("isError").and_then(Value::as_bool) == Some(true) {
@@ -1215,88 +1319,125 @@ async fn call_resource_or_prompt(srv: &str, tool: &str, args: Value) -> Result<S
         let mut st = ms.state.lock().unwrap_or_else(|e| e.into_inner());
         ms.apply_pending(&mut st);
         let out = (|| -> Result<String, String> {
-        ensure_online(&mut st)?;
-        let rpc = |st: &mut ServerState, method: &str, params: Value| -> Result<Value, String> {
-            let id = st.next_id;
-            st.next_id += 1;
-            let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-            rpc_round(st, &req, Some(id), 60_000)
-        };
-        match tool.as_str() {
-            "list_resources" => {
-                if st.resources.is_empty() {
-                    let resp = rpc(&mut st, "resources/list", json!({}))?;
-                    st.resources = parse_resource_list(&resp);
-                }
-                if st.resources.is_empty() {
-                    return Ok("（这个 MCP 服务没有暴露资源）".into());
-                }
-                let list: Vec<String> = st
-                    .resources
-                    .iter()
-                    .map(|(uri, name, mime)| {
-                        if mime.is_empty() { format!("{uri}\t{name}") } else { format!("{uri}\t{name}\t{mime}") }
-                    })
-                    .collect();
-                Ok(format!("共 {} 个资源（uri\\t名称\\t类型）：\n{}", list.len(), list.join("\n")))
-            }
-            "read_resource" => {
-                let uri = args.get("uri").and_then(Value::as_str).ok_or("缺少 uri")?;
-                let resp = rpc(&mut st, "resources/read", json!({ "uri": uri }))?;
-                let mut out = String::new();
-                for c in resp.get("contents").and_then(Value::as_array).cloned().unwrap_or_default() {
-                    if let Some(t) = c.get("text").and_then(Value::as_str) {
-                        out.push_str(t);
-                        out.push('\n');
-                    } else if let Some(b) = c.get("blob").and_then(Value::as_str) {
-                        out.push_str(&format!(
-                            "（二进制资源 {}：{} 字节 base64，未解码展示）\n",
-                            c.get("uri").and_then(Value::as_str).unwrap_or(uri),
-                            b.len()
-                        ));
+            ensure_online(&mut st)?;
+            let rpc =
+                |st: &mut ServerState, method: &str, params: Value| -> Result<Value, String> {
+                    let id = st.next_id;
+                    st.next_id += 1;
+                    let req =
+                        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+                    rpc_round(st, &req, Some(id), 60_000)
+                };
+            match tool.as_str() {
+                "list_resources" => {
+                    if st.resources.is_empty() {
+                        let resp = rpc(&mut st, "resources/list", json!({}))?;
+                        st.resources = parse_resource_list(&resp);
                     }
+                    if st.resources.is_empty() {
+                        return Ok("（这个 MCP 服务没有暴露资源）".into());
+                    }
+                    let list: Vec<String> = st
+                        .resources
+                        .iter()
+                        .map(|(uri, name, mime)| {
+                            if mime.is_empty() {
+                                format!("{uri}\t{name}")
+                            } else {
+                                format!("{uri}\t{name}\t{mime}")
+                            }
+                        })
+                        .collect();
+                    Ok(format!(
+                        "共 {} 个资源（uri\\t名称\\t类型）：\n{}",
+                        list.len(),
+                        list.join("\n")
+                    ))
                 }
-                if out.trim().is_empty() {
-                    return Err(format!("资源 {uri} 内容为空"));
+                "read_resource" => {
+                    let uri = args.get("uri").and_then(Value::as_str).ok_or("缺少 uri")?;
+                    let resp = rpc(&mut st, "resources/read", json!({ "uri": uri }))?;
+                    let mut out = String::new();
+                    for c in resp
+                        .get("contents")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default()
+                    {
+                        if let Some(t) = c.get("text").and_then(Value::as_str) {
+                            out.push_str(t);
+                            out.push('\n');
+                        } else if let Some(b) = c.get("blob").and_then(Value::as_str) {
+                            out.push_str(&format!(
+                                "（二进制资源 {}：{} 字节 base64，未解码展示）\n",
+                                c.get("uri").and_then(Value::as_str).unwrap_or(uri),
+                                b.len()
+                            ));
+                        }
+                    }
+                    if out.trim().is_empty() {
+                        return Err(format!("资源 {uri} 内容为空"));
+                    }
+                    Ok(out)
                 }
-                Ok(out)
-            }
-            "list_prompts" => {
-                if st.prompts.is_empty() {
-                    let resp = rpc(&mut st, "prompts/list", json!({}))?;
-                    st.prompts = parse_prompt_list(&resp);
+                "list_prompts" => {
+                    if st.prompts.is_empty() {
+                        let resp = rpc(&mut st, "prompts/list", json!({}))?;
+                        st.prompts = parse_prompt_list(&resp);
+                    }
+                    if st.prompts.is_empty() {
+                        return Ok("（这个 MCP 服务没有提供提示词模板）".into());
+                    }
+                    let list: Vec<String> = st
+                        .prompts
+                        .iter()
+                        .map(|(name, desc)| {
+                            if desc.is_empty() {
+                                name.clone()
+                            } else {
+                                format!("{name}\t{desc}")
+                            }
+                        })
+                        .collect();
+                    Ok(format!(
+                        "共 {} 个提示词模板：\n{}",
+                        list.len(),
+                        list.join("\n")
+                    ))
                 }
-                if st.prompts.is_empty() {
-                    return Ok("（这个 MCP 服务没有提供提示词模板）".into());
-                }
-                let list: Vec<String> = st
-                    .prompts
-                    .iter()
-                    .map(|(name, desc)| if desc.is_empty() { name.clone() } else { format!("{name}\t{desc}") })
-                    .collect();
-                Ok(format!("共 {} 个提示词模板：\n{}", list.len(), list.join("\n")))
-            }
-            "get_prompt" => {
-                let name = args.get("name").and_then(Value::as_str).ok_or("缺少 name")?;
-                let arguments = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let resp = rpc(&mut st, "prompts/get", json!({ "name": name, "arguments": arguments }))?;
-                let mut out = String::new();
-                for msg in resp.get("messages").and_then(Value::as_array).cloned().unwrap_or_default() {
-                    let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
-                    let text = msg
-                        .get("content")
-                        .and_then(|c| c.get("text"))
+                "get_prompt" => {
+                    let name = args
+                        .get("name")
                         .and_then(Value::as_str)
-                        .unwrap_or("");
-                    out.push_str(&format!("[{role}] {text}\n"));
+                        .ok_or("缺少 name")?;
+                    let arguments = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    let resp = rpc(
+                        &mut st,
+                        "prompts/get",
+                        json!({ "name": name, "arguments": arguments }),
+                    )?;
+                    let mut out = String::new();
+                    for msg in resp
+                        .get("messages")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default()
+                    {
+                        let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+                        let text = msg
+                            .get("content")
+                            .and_then(|c| c.get("text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        out.push_str(&format!("[{role}] {text}\n"));
+                    }
+                    if out.trim().is_empty() {
+                        return Err(format!("提示词 {name} 渲染结果为空"));
+                    }
+                    Ok(out)
                 }
-                if out.trim().is_empty() {
-                    return Err(format!("提示词 {name} 渲染结果为空"));
-                }
-                Ok(out)
+                other => Err(format!("未知合成工具: {other}")),
             }
-            other => Err(format!("未知合成工具: {other}")),
-        }
         })();
         // resources/prompts 缓存可能刚被填充，快照跟上
         ms.publish(&st);
@@ -1310,7 +1451,11 @@ async fn call_resource_or_prompt(srv: &str, tool: &str, args: Value) -> Result<S
 
 /// 校验 server 名（禁止包含分隔符）。
 pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains(SEP) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !name.is_empty()
+        && !name.contains(SEP)
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// MCP server 配置的保存前校验（transport 合法性 + 该 transport 的必需字段）。
@@ -1340,10 +1485,27 @@ pub fn validate_server_cfg(cfg: &crate::config::settings::McpServerCfg) -> Resul
 /// Windows 子进程跑起来必需的最小环境集（PATH 让 npx/node/python 这类命令能找到自己；
 /// 代理变量让挂代理环境下 npx/uvx 首次下载依赖不卡死）。
 const ENV_WHITELIST: [&str; 21] = [
-    "SystemRoot", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
-    "HOME", "APPDATA", "LOCALAPPDATA", "COMPUTERNAME", "USERNAME",
-    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "SystemRoot",
+    "WINDIR",
+    "COMSPEC",
+    "PATH",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOME",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "COMPUTERNAME",
+    "USERNAME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
 ];
 
 /// 白名单式子进程环境：只从主服务环境里挑上面那几项，再叠上用户在 server 配置里显式填的 env
@@ -1374,7 +1536,10 @@ mod tests {
     use super::*;
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     /// MCP 管理器是进程级单例、`sync_configs` 整体替换配置——碰管理器的测试必须串行，
@@ -1416,18 +1581,31 @@ mod tests {
             },
             &BTreeMap::new(),
         );
-        assert_eq!(env.get("HTTPS_PROXY").map(String::as_str), Some("http://127.0.0.1:7897"));
-        assert_eq!(env.get("NO_PROXY").map(String::as_str), Some("127.0.0.1,localhost"));
+        assert_eq!(
+            env.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            env.get("NO_PROXY").map(String::as_str),
+            Some("127.0.0.1,localhost")
+        );
         assert!(!env.contains_key("DEEPSEEK_API_KEY"));
     }
 
     #[test]
     fn server_env_drops_secrets_keeps_whitelist() {
         // 父环境模拟：既有必需的 PATH，也有密钥——密钥绝不能进子进程
-        let parent = map(&[("PATH", "C:\\x"), ("DEEPSEEK_API_KEY", "sk-secret"), ("FOO", "bar")]);
+        let parent = map(&[
+            ("PATH", "C:\\x"),
+            ("DEEPSEEK_API_KEY", "sk-secret"),
+            ("FOO", "bar"),
+        ]);
         let out = build_server_env(|k| parent.get(k).cloned(), &BTreeMap::new());
         assert_eq!(out.get("PATH").map(String::as_str), Some("C:\\x"));
-        assert!(!out.contains_key("DEEPSEEK_API_KEY"), "密钥泄漏进 MCP 子进程: {out:?}");
+        assert!(
+            !out.contains_key("DEEPSEEK_API_KEY"),
+            "密钥泄漏进 MCP 子进程: {out:?}"
+        );
         assert!(!out.contains_key("FOO"));
     }
 
@@ -1449,7 +1627,11 @@ mod tests {
         let body = ": ping\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\ndata: not-json\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\n\
 data: \"result\":{\"n\":7}}";
         let frames = parse_sse_frames(body);
-        assert_eq!(frames.len(), 2, " комментарий/非 JSON 帧应被跳过: {frames:?}");
+        assert_eq!(
+            frames.len(),
+            2,
+            " комментарий/非 JSON 帧应被跳过: {frames:?}"
+        );
         assert_eq!(frames[0]["id"], 1);
         assert_eq!(frames[0]["result"]["ok"], true);
         // 多行 data 按换行拼接后仍是合法 JSON
@@ -1464,14 +1646,19 @@ data: \"result\":{\"n\":7}}";
         assert!(valid_name("fs-tools"));
         assert!(!valid_name("fs__tools"), "禁止包含分隔符");
         assert!(!valid_name(""));
-        assert_eq!(split_full_name("mcp__srv__tool"), Some(("srv".into(), "tool".into())));
+        assert_eq!(
+            split_full_name("mcp__srv__tool"),
+            Some(("srv".into(), "tool".into()))
+        );
         assert_eq!(split_full_name("mcp__srv"), None);
         assert_eq!(split_full_name("wasm__x__y"), None);
     }
 
     /// 极简 HTTP/1.1 mock（只服务测试）：读请求头 + Content-Length 体 → 交给闭包出响应。
     /// 闭包拿到 (path, headers, body)；返回 base url。线程随测试进程结束，不做优雅退出。
-    fn mock_http(f: impl Fn(&str, &[(String, String)], &Value) -> MockResp + Send + 'static) -> String {
+    fn mock_http(
+        f: impl Fn(&str, &[(String, String)], &Value) -> MockResp + Send + 'static,
+    ) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定随机端口");
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
@@ -1552,10 +1739,20 @@ data: \"result\":{\"n\":7}}";
             for f in frames {
                 body.push_str(&format!("event: message\ndata: {f}\n\n"));
             }
-            Self { status: 200, ctype: "text/event-stream", body, extra: Vec::new() }
+            Self {
+                status: 200,
+                ctype: "text/event-stream",
+                body,
+                extra: Vec::new(),
+            }
         }
         fn accepted() -> Self {
-            Self { status: 202, ctype: "application/json", body: String::new(), extra: Vec::new() }
+            Self {
+                status: 202,
+                ctype: "application/json",
+                body: String::new(),
+                extra: Vec::new(),
+            }
         }
     }
 
@@ -1569,14 +1766,20 @@ data: \"result\":{\"n\":7}}";
             std::sync::Arc::new(Mutex::new(Vec::new()));
         let rec = seen.clone();
         let url = mock_http(move |_path, headers, req| {
-            let method = req.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+            let method = req
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let id = req.get("id").cloned().unwrap_or(Value::Null);
             let sid = headers
                 .iter()
                 .find(|(k, _)| k == "mcp-session-id")
                 .map(|(_, v)| v.clone())
                 .unwrap_or_else(|| "-".into());
-            rec.lock().unwrap_or_else(|e| e.into_inner()).push((method.clone(), sid));
+            rec.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((method.clone(), sid));
             match method.as_str() {
                 "initialize" => MockResp {
                     status: 200,
@@ -1619,9 +1822,16 @@ data: \"result\":{\"n\":7}}";
 
         let n = ensure_online_by_name("mockhttp").expect("HTTP 握手应成功");
         assert_eq!(n, 2, "tools/list 应发现 2 个工具");
-        assert_eq!(risk_for("mcp__mockhttp__echo"), Some(1), "已确认 server 默认 Normal 档");
+        assert_eq!(
+            risk_for("mcp__mockhttp__echo"),
+            Some(1),
+            "已确认 server 默认 Normal 档"
+        );
 
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let out = rt
             .block_on(call_tool("mcp__mockhttp__echo", r#"{"v":7}"#))
             .expect("HTTP tools/call 应成功");
@@ -1629,13 +1839,20 @@ data: \"result\":{\"n\":7}}";
 
         // 会话头回带：initialize 之后的每个请求都要带 Mcp-Session-Id: sess-1
         let seen = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let after_init: Vec<&(String, String)> = seen.iter().filter(|(m, _)| m != "initialize").collect();
-        assert!(after_init.len() >= 3, "应有 initialized/tools/list/tools/call 记录: {seen:?}");
+        let after_init: Vec<&(String, String)> =
+            seen.iter().filter(|(m, _)| m != "initialize").collect();
+        assert!(
+            after_init.len() >= 3,
+            "应有 initialized/tools/list/tools/call 记录: {seen:?}"
+        );
         assert!(
             after_init.iter().all(|(_, sid)| sid == "sess-1"),
             "initialize 之后的请求应全部回带会话头: {seen:?}"
         );
-        let init_sid = seen.iter().find(|(m, _)| m == "initialize").map(|(_, s)| s.clone());
+        let init_sid = seen
+            .iter()
+            .find(|(m, _)| m == "initialize")
+            .map(|(_, s)| s.clone());
         assert_eq!(init_sid.as_deref(), Some("-"), "首个请求不该自带会话头");
     }
 
@@ -1716,7 +1933,10 @@ data: \"result\":{\"n\":7}}";
             "mcp__mockres__list_prompts",
             "mcp__mockres__get_prompt",
         ] {
-            assert!(names.contains(&want.to_string()), "缺少合成工具 {want}: {names:?}");
+            assert!(
+                names.contains(&want.to_string()),
+                "缺少合成工具 {want}: {names:?}"
+            );
         }
         let cat = catalogs();
         let (res, prompts) = cat.get("mockres").cloned().expect("应有清单");
@@ -1725,17 +1945,29 @@ data: \"result\":{\"n\":7}}";
         assert_eq!(prompts, vec!["review".to_string()]);
 
         // 3) 合成工具真能取到内容（走 resources/read 与 prompts/get）
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let text = rt
-            .block_on(call_tool("mcp__mockres__read_resource", r#"{"uri":"file:///notes/a.md"}"#))
+            .block_on(call_tool(
+                "mcp__mockres__read_resource",
+                r#"{"uri":"file:///notes/a.md"}"#,
+            ))
             .expect("read_resource 应成功");
         assert_eq!(text.trim(), "笔记正文：状态 OK");
         let listed = rt
             .block_on(call_tool("mcp__mockres__list_resources", "{}"))
             .expect("list_resources 应成功");
-        assert!(listed.contains("file:///notes/b.md") && listed.contains("共 2 个资源"), "{listed}");
+        assert!(
+            listed.contains("file:///notes/b.md") && listed.contains("共 2 个资源"),
+            "{listed}"
+        );
         let prompt = rt
-            .block_on(call_tool("mcp__mockres__get_prompt", r#"{"name":"review"}"#))
+            .block_on(call_tool(
+                "mcp__mockres__get_prompt",
+                r#"{"name":"review"}"#,
+            ))
             .expect("get_prompt 应成功");
         assert!(prompt.contains("[user] 请评审：{{path}}"), "{prompt}");
     }
@@ -1763,7 +1995,8 @@ data: \"result\":{\"n\":7}}";
                         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n",
                     )
                     .unwrap();
-                    s.write_all(b"event: endpoint\ndata: /messages?sessionId=t1\n\n").unwrap();
+                    s.write_all(b"event: endpoint\ndata: /messages?sessionId=t1\n\n")
+                        .unwrap();
                     *writer.lock().unwrap() = Some(s);
                 } else if req.starts_with("POST") {
                     // 从 body 里解析 JSON-RPC 方法名，回对应响应帧（写进 SSE 流）
@@ -1787,9 +2020,11 @@ data: \"result\":{\"n\":7}}";
                         _ => continue, // 通知等无需响应帧
                     };
                     if let Some(sw) = writer.lock().unwrap().as_mut() {
-                        sw.write_all(format!("event: message\ndata: {frame}\n\n").as_bytes()).unwrap();
+                        sw.write_all(format!("event: message\ndata: {frame}\n\n").as_bytes())
+                            .unwrap();
                     }
-                    s.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").unwrap();
+                    s.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+                        .unwrap();
                 }
             }
         });
@@ -1809,7 +2044,9 @@ data: \"result\":{\"n\":7}}";
         assert_eq!(n, 1, "tools/list 应发现 1 个工具");
         let defs = tool_definitions();
         assert!(
-            defs.iter().any(|d| d.pointer("/function/name").and_then(Value::as_str) == Some("mcp__mocksse__echo")),
+            defs.iter()
+                .any(|d| d.pointer("/function/name").and_then(Value::as_str)
+                    == Some("mcp__mocksse__echo")),
             "SSE 工具应进入下发清单"
         );
     }
@@ -1855,7 +2092,9 @@ data: \"result\":{\"n\":7}}";
             .collect();
         assert!(names.contains(&"mcp__mockbare__echo".to_string()));
         assert!(
-            !names.iter().any(|n| n.contains("list_resources") || n.contains("get_prompt")),
+            !names
+                .iter()
+                .any(|n| n.contains("list_resources") || n.contains("get_prompt")),
             "没声明能力不该有合成工具: {names:?}"
         );
     }
@@ -1877,9 +2116,15 @@ data: \"result\":{\"n\":7}}";
         };
         sync_configs(std::slice::from_ref(&cfg));
         let e = ensure_online_by_name("deadhttp").expect_err("连不上必须报错");
-        assert!(e.starts_with("initialize 失败"), "错误串应指明握手失败: {e}");
+        assert!(
+            e.starts_with("initialize 失败"),
+            "错误串应指明握手失败: {e}"
+        );
         let m = mgr().lock().unwrap_or_else(|e| e.into_inner());
-        assert!(!m.get("deadhttp").unwrap().brief().online, "失败后不得留在「在线」态");
+        assert!(
+            !m.get("deadhttp").unwrap().brief().online,
+            "失败后不得留在「在线」态"
+        );
     }
 
     /// 2026-11-10 审查：停用的 server 调用一律拒绝。工具清单/审批层虽已过滤，
@@ -1893,7 +2138,10 @@ data: \"result\":{\"n\":7}}";
             "command": "no-such-cmd-for-test"
         }))
         .expect("cfg");
-        let mut st = ServerState { cfg: Some(cfg), ..Default::default() };
+        let mut st = ServerState {
+            cfg: Some(cfg),
+            ..Default::default()
+        };
         let err = ensure_online(&mut st).unwrap_err();
         assert!(err.contains("已停用"), "停用要给人话拒绝: {err}");
         assert!(!st.online, "停用不许把连接拉起来");
@@ -1905,27 +2153,36 @@ data: \"result\":{\"n\":7}}";
     fn stdio_response_read_has_timeout() {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         // 正常：id 匹配即返回
-        tx.send("{\"id\":7,\"result\":{\"ok\":true}}\n".into()).unwrap();
+        tx.send("{\"id\":7,\"result\":{\"ok\":true}}\n".into())
+            .unwrap();
         let v = recv_stdio_response(&rx, 7, 1000).expect("应取到响应");
         assert_eq!(v["ok"], json!(true));
         // 非 JSON / 串扰 id 跳过
         tx.send("not json\n".into()).unwrap();
         tx.send("{\"id\":8,\"result\":1}\n".into()).unwrap();
         tx.send("{\"id\":7,\"result\":2}\n".into()).unwrap();
-        assert_eq!(recv_stdio_response(&rx, 7, 1000).unwrap(), json!(2), "只认 id 匹配的行");
+        assert_eq!(
+            recv_stdio_response(&rx, 7, 1000).unwrap(),
+            json!(2),
+            "只认 id 匹配的行"
+        );
         // 超时（server 不发）：属传输错误，调用方会杀进程
         let t0 = std::time::Instant::now();
         let e = recv_stdio_response(&rx, 7, 100).unwrap_err();
         assert!(e.0, "超时属传输错误: {e:?}");
         assert!(e.1.contains("超时"), "{e:?}");
-        assert!(t0.elapsed() >= std::time::Duration::from_millis(80), "必须真的等满超时");
+        assert!(
+            t0.elapsed() >= std::time::Duration::from_millis(80),
+            "必须真的等满超时"
+        );
         // EOF（reader 线程退出）：Disconnected
         drop(tx);
         let e = recv_stdio_response(&rx, 7, 1000).unwrap_err();
         assert!(e.0 && e.1.contains("EOF"), "{e:?}");
         // server 明确回 JSON-RPC error：业务错误，不杀连接
         let (tx2, rx2) = std::sync::mpsc::channel::<String>();
-        tx2.send("{\"id\":3,\"error\":{\"message\":\"bad\"}}\n".into()).unwrap();
+        tx2.send("{\"id\":3,\"error\":{\"message\":\"bad\"}}\n".into())
+            .unwrap();
         let e = recv_stdio_response(&rx2, 3, 1000).unwrap_err();
         assert!(!e.0, "业务错误不该杀连接: {e:?}");
     }
@@ -1949,18 +2206,39 @@ data: \"result\":{\"n\":7}}";
                 ..Default::default()
             };
             for srv in ["zeta", "alpha", "mid"] {
-                m.insert(srv.to_string(), ManagedServer::new(srv_state(srv, true, true)));
+                m.insert(
+                    srv.to_string(),
+                    ManagedServer::new(srv_state(srv, true, true)),
+                );
             }
             // 停用/离线的必须仍然被过滤（排序不能把过滤规则绕掉）
-            m.insert("aaa_offline".to_string(), ManagedServer::new(srv_state("off", false, true)));
-            m.insert("bbb_disabled".to_string(), ManagedServer::new(srv_state("dis", true, false)));
+            m.insert(
+                "aaa_offline".to_string(),
+                ManagedServer::new(srv_state("off", false, true)),
+            );
+            m.insert(
+                "bbb_disabled".to_string(),
+                ManagedServer::new(srv_state("dis", true, false)),
+            );
         }
         let defs = tool_definitions();
         let names: Vec<&str> = defs
             .iter()
-            .map(|d| d.pointer("/function/name").and_then(Value::as_str).unwrap_or(""))
+            .map(|d| {
+                d.pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+            })
             .collect();
-        assert_eq!(names, vec!["mcp__alpha__alpha_tool", "mcp__mid__mid_tool", "mcp__zeta__zeta_tool"], "按 server 名字序，离线/停用被过滤");
+        assert_eq!(
+            names,
+            vec![
+                "mcp__alpha__alpha_tool",
+                "mcp__mid__mid_tool",
+                "mcp__zeta__zeta_tool"
+            ],
+            "按 server 名字序，离线/停用被过滤"
+        );
         {
             let mut m = mgr().lock().unwrap_or_else(|e| e.into_inner());
             m.clear();
@@ -1976,7 +2254,11 @@ data: \"result\":{\"n\":7}}";
         let _g = test_lock();
         let cfg: McpServerCfg =
             serde_json::from_value(json!({ "name": "zz-busy", "enabled": true })).expect("cfg");
-        let mut st = ServerState { cfg: Some(cfg.clone()), online: true, ..Default::default() };
+        let mut st = ServerState {
+            cfg: Some(cfg.clone()),
+            online: true,
+            ..Default::default()
+        };
         st.tools = vec![("tool".into(), "d".into(), json!({"type":"object"}))];
         {
             let mut m = mgr().lock().unwrap_or_else(|e| e.into_inner());
@@ -2004,7 +2286,11 @@ data: \"result\":{\"n\":7}}";
         // 下一次调用（ensure_online 入口）先应用 pending：停用生效并下线连接
         let mut st2 = ms.state.lock().unwrap_or_else(|e| e.into_inner());
         ms.apply_pending(&mut st2);
-        assert_eq!(st2.cfg.as_ref().map(|c| c.enabled), Some(false), "停用配置已应用");
+        assert_eq!(
+            st2.cfg.as_ref().map(|c| c.enabled),
+            Some(false),
+            "停用配置已应用"
+        );
         assert!(!st2.online, "配置变化要下线连接");
         drop(st2);
         {
@@ -2016,9 +2302,14 @@ data: \"result\":{\"n\":7}}";
     #[test]
     fn slow_server_does_not_block_risk_or_tool_definitions() {
         let _g = test_lock();
-        let cfg: McpServerCfg = serde_json::from_value(json!({ "name": "slowmcp", "enabled": true }))
-            .expect("最小 JSON 可反序列化");
-        let mut st = ServerState { cfg: Some(cfg), online: true, ..Default::default() };
+        let cfg: McpServerCfg =
+            serde_json::from_value(json!({ "name": "slowmcp", "enabled": true }))
+                .expect("最小 JSON 可反序列化");
+        let mut st = ServerState {
+            cfg: Some(cfg),
+            online: true,
+            ..Default::default()
+        };
         st.tools = vec![("slowtool".into(), "d".into(), json!({"type":"object"}))];
         {
             let mut m = mgr().lock().unwrap_or_else(|e| e.into_inner());
@@ -2029,12 +2320,19 @@ data: \"result\":{\"n\":7}}";
         // 模拟 tools/call 正持锁跑长 rpc
         let held = ms.state.lock().unwrap_or_else(|e| e.into_inner());
         let t = std::time::Instant::now();
-        assert_eq!(risk_for("mcp__slowmcp__slowtool"), Some(1), "风险判定只看快照");
+        assert_eq!(
+            risk_for("mcp__slowmcp__slowtool"),
+            Some(1),
+            "风险判定只看快照"
+        );
         let names: Vec<String> = tool_definitions()
             .iter()
             .filter_map(|d| d["function"]["name"].as_str().map(str::to_string))
             .collect();
-        assert!(names.contains(&"mcp__slowmcp__slowtool".to_string()), "工具清单也只看快照: {names:?}");
+        assert!(
+            names.contains(&"mcp__slowmcp__slowtool".to_string()),
+            "工具清单也只看快照: {names:?}"
+        );
         assert!(
             t.elapsed() < std::time::Duration::from_millis(200),
             "快照读必须毫秒级返回，实际 {:?}",

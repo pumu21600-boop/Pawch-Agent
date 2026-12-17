@@ -78,7 +78,10 @@ pub(super) async fn open_attachment(Json(req): Json<Value>) -> (StatusCode, Json
         if !full.is_file() {
             return err("工作区里找不到这个附件文件".into());
         }
-        return match std::process::Command::new("explorer.exe").arg(&full).spawn() {
+        return match std::process::Command::new("explorer.exe")
+            .arg(&full)
+            .spawn()
+        {
             Ok(_) => (
                 StatusCode::OK,
                 Json(json!({ "ok": true, "path": full.display().to_string() })),
@@ -87,9 +90,11 @@ pub(super) async fn open_attachment(Json(req): Json<Value>) -> (StatusCode, Json
         };
     }
     let b64 = data.split(',').next_back().unwrap_or(data).trim();
-    let bytes = match base64::engine::general_purpose::STANDARD.decode(b64).or_else(|_| {
-        base64::engine::general_purpose::STANDARD_NO_PAD.decode(b64.trim_end_matches('='))
-    }) {
+    let bytes = match base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .or_else(|_| {
+            base64::engine::general_purpose::STANDARD_NO_PAD.decode(b64.trim_end_matches('='))
+        }) {
         Ok(b) => b,
         Err(_) => return err("附件数据不是合法 base64".into()),
     };
@@ -119,7 +124,10 @@ pub(super) async fn open_attachment(Json(req): Json<Value>) -> (StatusCode, Json
     }
     prune_old(&dir);
     // Windows：explorer 对文件路径会转交 ShellExecute，用默认关联程序打开
-    match std::process::Command::new("explorer.exe").arg(&path).spawn() {
+    match std::process::Command::new("explorer.exe")
+        .arg(&path)
+        .spawn()
+    {
         Ok(_) => (
             StatusCode::OK,
             Json(json!({ "ok": true, "path": path.display().to_string() })),

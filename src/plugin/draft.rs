@@ -14,9 +14,9 @@
 use std::collections::BTreeMap;
 use std::sync::{OnceLock, RwLock};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::observability::{try_event, EventType};
+use crate::observability::{EventType, try_event};
 
 /// 单个 draft 插件：规范化后的清单 + 内存文件（相对路径 → 内容，全部文本）。
 #[derive(Debug, Clone)]
@@ -65,7 +65,8 @@ fn is_manifest_key(rel: &str) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("manifest.json"))
 }
 
-fn safe_file_key(rel: &str) -> bool {    if rel.is_empty() || rel.len() > 128 || rel.contains('\\') || rel.contains('\0') {
+fn safe_file_key(rel: &str) -> bool {
+    if rel.is_empty() || rel.len() > 128 || rel.contains('\\') || rel.contains('\0') {
         return false;
     }
     let p = std::path::Path::new(rel);
@@ -78,7 +79,11 @@ fn safe_file_key(rel: &str) -> bool {    if rel.is_empty() || rel.len() > 128 ||
         segs += 1;
     }
     // 空段（`a//b`、`a/`）与总段数为 0 都拒：键要和 files 里完全一致，别留歧义
-    if segs == 0 || !rel.split('/').all(|s| !s.is_empty() && s != "." && s != "..") {
+    if segs == 0
+        || !rel
+            .split('/')
+            .all(|s| !s.is_empty() && s != "." && s != "..")
+    {
         return false;
     }
     // DOS 设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9，任意扩展名）整段拒：
@@ -88,7 +93,11 @@ fn safe_file_key(rel: &str) -> bool {    if rel.is_empty() || rel.len() > 128 ||
 
 /// 提交一个 draft（模型自产插件的唯一入口）。规范化清单并做完整性校验；
 /// 带 tool_file 时现场编译，编译失败整体拒绝。
-pub fn submit(name: &str, manifest: &Value, files: &BTreeMap<String, String>) -> Result<(), String> {
+pub fn submit(
+    name: &str,
+    manifest: &Value,
+    files: &BTreeMap<String, String>,
+) -> Result<(), String> {
     if !safe_name(name) {
         return Err("插件名非法（仅字母数字与 - _ .，且不能是 . 或 ..）".into());
     }
@@ -131,8 +140,16 @@ pub fn submit(name: &str, manifest: &Value, files: &BTreeMap<String, String>) ->
 
     // host UI 完整性：ui.mount / ui.install 指向的文件必须真实存在
     let ui = mf.get("ui").and_then(Value::as_object);
-    let mount = ui.and_then(|o| o.get("mount")).and_then(Value::as_str).unwrap_or("").to_string();
-    let install = ui.and_then(|o| o.get("install")).and_then(Value::as_str).unwrap_or("").to_string();
+    let mount = ui
+        .and_then(|o| o.get("mount"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let install = ui
+        .and_then(|o| o.get("install"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     if !mount.is_empty() && !bin.contains_key(&mount) {
         return Err(format!("ui.mount {mount} 不在 files 里"));
     }
@@ -155,7 +172,13 @@ pub fn submit(name: &str, manifest: &Value, files: &BTreeMap<String, String>) ->
         tool_loaded = true;
     }
 
-    let draft = Draft { name: name.to_string(), manifest: mf, files: bin, tool_file, tool_loaded };
+    let draft = Draft {
+        name: name.to_string(),
+        manifest: mf,
+        files: bin,
+        tool_file,
+        tool_loaded,
+    };
     store()
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -201,7 +224,11 @@ pub fn read_file(name: &str, rel: &str) -> Option<Vec<u8>> {
     } else {
         rel
     };
-    if rel.is_empty() { None } else { d.files.get(&rel).cloned() }
+    if rel.is_empty() {
+        None
+    } else {
+        d.files.get(&rel).cloned()
+    }
 }
 
 /// draft 的默认 UI 文件名（serve_ext 的空 rel 用；优先 mount，其次 install）。
@@ -233,8 +260,11 @@ pub fn promote(name: &str) -> Result<Vec<String>, String> {
         .join(name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("建插件目录失败: {e}"))?;
     let mf_path = dir.join("manifest.json");
-    crate::fsx::write_atomic_str(&mf_path, &serde_json::to_string_pretty(&mf).unwrap_or_default())
-        .map_err(|e| format!("写 manifest 失败: {e}"))?;
+    crate::fsx::write_atomic_str(
+        &mf_path,
+        &serde_json::to_string_pretty(&mf).unwrap_or_default(),
+    )
+    .map_err(|e| format!("写 manifest 失败: {e}"))?;
     written.push(mf_path.display().to_string());
     for (rel, bytes) in &d.files {
         // 双保险：提交时已经校验过一次；转正落盘前再验一次（构造上杜绝 join 逃逸，
@@ -254,7 +284,10 @@ pub fn promote(name: &str) -> Result<Vec<String>, String> {
         crate::plugin::wasm::rescan();
     }
 
-    store().write().unwrap_or_else(|e| e.into_inner()).remove(name);
+    store()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(name);
     try_event(
         EventType::State,
         json!({ "kind": "plugin.draft_promoted", "plugin": name, "paths": written.len() }),
@@ -264,10 +297,17 @@ pub fn promote(name: &str) -> Result<Vec<String>, String> {
 
 /// 丢弃一个 draft（用户不要了 / 换会话清理）。返回是否确有删除。
 pub fn discard(name: &str) -> bool {
-    let removed = store().write().unwrap_or_else(|e| e.into_inner()).remove(name).is_some();
+    let removed = store()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(name)
+        .is_some();
     if removed {
         crate::plugin::wasm::remove_inline(name);
-        try_event(EventType::State, json!({ "kind": "plugin.draft_discarded", "plugin": name }));
+        try_event(
+            EventType::State,
+            json!({ "kind": "plugin.draft_discarded", "plugin": name }),
+        );
     }
     removed
 }
@@ -289,7 +329,10 @@ mod tests {
   (func (export "run") (param i32 i32 i32 i32) (result i64) (call $pack (i32.const 0) (i32.const 0))))"#;
 
     fn files(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -303,11 +346,17 @@ mod tests {
         let f = files(&[("ui.js", "export function mount(){}")]);
         submit("draft-a", &mf, &f).unwrap();
         let d = get("draft-a").unwrap();
-        assert_eq!(d.manifest["source"], "model_generated", "来源强制 model_generated");
+        assert_eq!(
+            d.manifest["source"], "model_generated",
+            "来源强制 model_generated"
+        );
         assert!(d.tool_file.is_none());
         assert!(read_file("draft-a", "").is_some(), "rel 空 = 默认 UI");
         assert!(read_file("draft-a", "ui.js").is_some());
-        assert!(read_file("draft-a", "../evil").is_none(), "非键名一律取不到");
+        assert!(
+            read_file("draft-a", "../evil").is_none(),
+            "非键名一律取不到"
+        );
         discard("draft-a");
     }
 
@@ -341,7 +390,9 @@ mod tests {
         // 与 wasm 测试族同一把注册表锁：promote 后有 has_plugin 断言，并行测试的
         // scan_and_load 会整表换掉注册表（实测曾在断言与清理之间插入，断言挂、
         // 落盘残留 plugins/draft-calc，后续所有跑全撞同名冲突）
-        let _g = crate::plugin::REGISTRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = crate::plugin::REGISTRY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mf = json!({"apiVersion": 1, "title": "草稿计算器", "tool_file": "calc.wat"});
         let f = files(&[("calc.wat", ECHO_WAT)]);
         submit("draft-calc", &mf, &f).unwrap();
@@ -349,9 +400,15 @@ mod tests {
         assert!(crate::plugin::wasm::has_plugin("draft-calc"));
 
         let paths = promote("draft-calc").unwrap();
-        assert!(paths.iter().any(|p| p.contains("plugins")), "工具半边应落 plugins 目录: {paths:?}");
+        assert!(
+            paths.iter().any(|p| p.contains("plugins")),
+            "工具半边应落 plugins 目录: {paths:?}"
+        );
         assert!(get("draft-calc").is_none(), "转正后 draft 移除");
-        assert!(crate::plugin::wasm::has_plugin("draft-calc"), "重扫后仍在注册表");
+        assert!(
+            crate::plugin::wasm::has_plugin("draft-calc"),
+            "重扫后仍在注册表"
+        );
         // 落盘的 manifest 来源应为 user
         let mf_path = paths.iter().find(|p| p.ends_with("manifest.json")).unwrap();
         let text = std::fs::read_to_string(mf_path).unwrap();
@@ -397,7 +454,10 @@ mod tests {
             tool_file: None,
             tool_loaded: false,
         };
-        store().write().unwrap_or_else(|e| e.into_inner()).insert("escape-test".into(), d);
+        store()
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("escape-test".into(), d);
         let target = std::path::Path::new("C:/pawch-escape-test.txt");
         let existed = target.exists();
         let err = promote("escape-test").unwrap_err();

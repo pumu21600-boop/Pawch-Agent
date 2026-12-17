@@ -89,7 +89,9 @@ fn copy_dir_missing(src: &Path, dst: &Path) -> usize {
     if !src.is_dir() {
         return 0;
     }
-    let Ok(rd) = std::fs::read_dir(src) else { return 0 };
+    let Ok(rd) = std::fs::read_dir(src) else {
+        return 0;
+    };
     let mut n = 0usize;
     for e in rd.flatten() {
         let from = e.path();
@@ -142,9 +144,18 @@ mod tests {
         std::fs::write(data.join("settings.json"), "new").unwrap();
 
         let moved = migrate_legacy_data(&install, &data);
-        assert_eq!(std::fs::read_to_string(data.join("settings.json")).unwrap(), "new");
-        assert_eq!(std::fs::read_to_string(data.join("logs").join("sessions").join("a.json")).unwrap(), "s");
-        assert_eq!(std::fs::read_to_string(data.join("profile.md")).unwrap(), "p");
+        assert_eq!(
+            std::fs::read_to_string(data.join("settings.json")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(data.join("logs").join("sessions").join("a.json")).unwrap(),
+            "s"
+        );
+        assert_eq!(
+            std::fs::read_to_string(data.join("profile.md")).unwrap(),
+            "p"
+        );
         assert!(moved.iter().any(|m| m.starts_with("logs/")), "{moved:?}");
         // 幂等：第二次没有新搬的
         assert!(migrate_legacy_data(&install, &data).is_empty());

@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::config::settings::ModelPrice;
-use crate::observability::{try_event, EventType};
+use crate::observability::{EventType, try_event};
 
 pub mod prices;
 
@@ -87,7 +87,13 @@ pub struct UsageRecord {
 
 impl UsageRecord {
     /// 便捷构造（时间戳取现在；token 与状态由调用方填）。
-    pub fn new(ctx_session: &str, purpose: &str, provider: &str, provider_id: &str, model: &str) -> Self {
+    pub fn new(
+        ctx_session: &str,
+        purpose: &str,
+        provider: &str,
+        provider_id: &str,
+        model: &str,
+    ) -> Self {
         Self {
             ts: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             session_id: ctx_session.to_string(),
@@ -144,7 +150,12 @@ impl Ledger {
         let path = dir.join("ledger.jsonl");
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        Ok(Self { file: Mutex::new(file), path, bytes: AtomicU64::new(bytes), writes: AtomicU64::new(0) })
+        Ok(Self {
+            file: Mutex::new(file),
+            path,
+            bytes: AtomicU64::new(bytes),
+            writes: AtomicU64::new(0),
+        })
     }
 
     /// 追加一条（单行 JSON + flush；落盘即完整）。
@@ -161,7 +172,10 @@ impl Ledger {
         if let Ok(meta) = std::fs::metadata(&self.path) {
             let on_disk = meta.len();
             if on_disk != self.bytes.load(Ordering::Relaxed)
-                && let Ok(nf) = OpenOptions::new().create(true).append(true).open(&self.path)
+                && let Ok(nf) = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.path)
             {
                 *f = nf;
                 self.bytes.store(on_disk, Ordering::Relaxed);
@@ -181,7 +195,10 @@ impl Ledger {
     fn rotate(&self, f: &mut File) {
         let backup = PathBuf::from(format!("{}.1", self.path.display()));
         if std::fs::rename(&self.path, &backup).is_ok()
-            && let Ok(nf) = OpenOptions::new().create(true).append(true).open(&self.path)
+            && let Ok(nf) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
         {
             *f = nf;
             self.bytes.store(0, Ordering::Relaxed);
@@ -195,10 +212,16 @@ impl Ledger {
     /// 重开追加句柄（文件被原子替换/轮转后必须调，否则 append 写进旧 inode）。
     fn reopen(&self) {
         if let Ok(mut f) = self.file.lock()
-            && let Ok(nf) = OpenOptions::new().create(true).append(true).open(&self.path)
+            && let Ok(nf) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
         {
             *f = nf;
-            self.bytes.store(std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
+            self.bytes.store(
+                std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0),
+                Ordering::Relaxed,
+            );
         }
     }
 
@@ -209,7 +232,10 @@ impl Ledger {
         let mut out = Vec::new();
         for p in [archive.as_path(), self.path.as_path()] {
             if let Ok(text) = std::fs::read_to_string(p) {
-                out.extend(text.lines().filter_map(|l| serde_json::from_str::<UsageRecord>(l).ok()));
+                out.extend(
+                    text.lines()
+                        .filter_map(|l| serde_json::from_str::<UsageRecord>(l).ok()),
+                );
             }
         }
         out
@@ -256,7 +282,12 @@ pub fn install_prices(prices: &[ModelPrice]) {
 /// 算一条记录的费用（用**当前**价格表；None = 未计价）。
 fn cost_now(rec: &UsageRecord) -> Option<f64> {
     let t = PRICES.read().ok()?;
-    prices::cost(&t, (rec.prompt_tokens, rec.completion_tokens, rec.cached_tokens), &rec.provider, &rec.model)
+    prices::cost(
+        &t,
+        (rec.prompt_tokens, rec.completion_tokens, rec.cached_tokens),
+        &rec.provider,
+        &rec.model,
+    )
 }
 
 /// 记录时算定费用（冻结进台账）。台账不可用时**不再整段丢弃**：
@@ -285,7 +316,9 @@ pub fn record(mut rec: UsageRecord) {
 /// 用当前价格表**重算全部历史记录**的费用（价格页的显式动作：配错价之后补救）。
 /// 原子重写台账（fsx 原子写），返回 (重算条数, 仍未计价条数)；同步刷新累计花费。
 pub fn recompute() -> Result<(usize, usize), String> {
-    let Some(ledger) = LEDGER.get() else { return Err("台账未初始化".into()) };
+    let Some(ledger) = LEDGER.get() else {
+        return Err("台账未初始化".into());
+    };
     // 整段（读全表 → 重写 → reopen → 刷新累计）持写锁：与 record 互斥，
     // 期间的新记录会排队，等新句柄就位后追加到新文件，不会丢。
     let _w = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -536,7 +569,11 @@ fn range_from(range: &str) -> Option<DateTime<Utc>> {
 /// `session` 非空 = 只算该会话（面板的「当前对话」口径；不传 = 全量）。
 /// 子代理的花销记在 `parent_session` 上，也要算进父会话的「本次对话用量」。
 pub fn report(group: &str, range: &str, session: &str) -> Report {
-    let group = if group == GROUP_MODEL { GROUP_MODEL } else { GROUP_PROVIDER };
+    let group = if group == GROUP_MODEL {
+        GROUP_MODEL
+    } else {
+        GROUP_PROVIDER
+    };
     let from = range_from(range);
     let records = LEDGER.get().map(|l| l.read_all()).unwrap_or_default();
     let mut groups: HashMap<String, Acc> = HashMap::new();
@@ -553,7 +590,9 @@ pub fn report(group: &str, range: &str, session: &str) -> Report {
             continue;
         }
         if let Some(f) = from {
-            let Ok(ts) = DateTime::parse_from_rfc3339(&r.ts) else { continue };
+            let Ok(ts) = DateTime::parse_from_rfc3339(&r.ts) else {
+                continue;
+            };
             if ts.with_timezone(&Utc) < f {
                 continue;
             }
@@ -576,7 +615,11 @@ pub fn report(group: &str, range: &str, session: &str) -> Report {
             unpriced_total += 1;
         }
         let key = if group == GROUP_MODEL {
-            if r.model.is_empty() { "（未知模型）".to_string() } else { r.model.clone() }
+            if r.model.is_empty() {
+                "（未知模型）".to_string()
+            } else {
+                r.model.clone()
+            }
         } else if r.provider.is_empty() {
             "（未知渠道）".to_string()
         } else {
@@ -618,7 +661,6 @@ pub fn prices_available() -> bool {
     PRICES.read().map(|t| !t.is_empty()).unwrap_or(false)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,11 +679,22 @@ mod tests {
 
     /// 全通配价格表：prompt 1.0 / completion 2.0 / cached 0.1 美元每 1M tokens。
     fn prices_star() {
-        install_prices(&[ModelPrice { provider: "*".into(), model: "*".into(), prompt: 1.0, cached: 0.1, completion: 2.0 }]);
+        install_prices(&[ModelPrice {
+            provider: "*".into(),
+            model: "*".into(),
+            prompt: 1.0,
+            cached: 0.1,
+            completion: 2.0,
+        }]);
     }
 
     /// (token 三路, status, latency) 打包传，免得八参数触发 clippy。
-    fn rec_at(session: &str, provider: &str, model: &str, m: (u64, u64, u64, &str, u64)) -> UsageRecord {
+    fn rec_at(
+        session: &str,
+        provider: &str,
+        model: &str,
+        m: (u64, u64, u64, &str, u64),
+    ) -> UsageRecord {
         let mut r = UsageRecord::new(session, "main", provider, "", model);
         r.prompt_tokens = m.0;
         r.completion_tokens = m.1;
@@ -651,8 +704,21 @@ mod tests {
         r
     }
 
-    fn rec(provider: &str, model: &str, prompt: u64, completion: u64, cached: u64, status: &str, latency: u64) -> UsageRecord {
-        rec_at("sess-test", provider, model, (prompt, completion, cached, status, latency))
+    fn rec(
+        provider: &str,
+        model: &str,
+        prompt: u64,
+        completion: u64,
+        cached: u64,
+        status: &str,
+        latency: u64,
+    ) -> UsageRecord {
+        rec_at(
+            "sess-test",
+            provider,
+            model,
+            (prompt, completion, cached, status, latency),
+        )
     }
 
     #[test]
@@ -674,10 +740,17 @@ mod tests {
         record(rec("api.b.com", "m2", 500, 100, 0, "cancelled", 50));
         let after = spend_total();
         let delta = after - before;
-        assert!((delta - 0.00434).abs() < 1e-9, "累计应加 0.00434 美元，实际 {delta}");
+        assert!(
+            (delta - 0.00434).abs() < 1e-9,
+            "累计应加 0.00434 美元，实际 {delta}"
+        );
 
         let rep = report(GROUP_PROVIDER, "all", "");
-        let a = rep.rows.iter().find(|r| r.key == "api.a.com").expect("应有 api.a.com 行");
+        let a = rep
+            .rows
+            .iter()
+            .find(|r| r.key == "api.a.com")
+            .expect("应有 api.a.com 行");
         assert_eq!(a.requests, 3);
         assert_eq!(a.errors, 1, "失败数只数 error（cancelled 单列）");
         assert_eq!(a.prompt_tokens, 3000);
@@ -686,7 +759,11 @@ mod tests {
         assert_eq!(a.sessions, 1);
         assert_eq!(a.p50_ms, 200, "三条延迟 [100,200,300] 的 p50");
         assert_eq!(a.p95_ms, 300);
-        let b = rep.rows.iter().find(|r| r.key == "api.b.com").expect("应有 api.b.com 行");
+        let b = rep
+            .rows
+            .iter()
+            .find(|r| r.key == "api.b.com")
+            .expect("应有 api.b.com 行");
         assert_eq!(b.cancelled, 1);
         // 台账是进程级共享的（其它用例也往里写），总计按本次两组求和核对
         let mine: u64 = rep
@@ -696,7 +773,11 @@ mod tests {
             .map(|r| r.requests)
             .sum();
         assert_eq!(mine, 4, "本用例记了 4 条");
-        assert!(rep.totals.requests >= mine, "总计应覆盖全部记录: {} vs {mine}", rep.totals.requests);
+        assert!(
+            rep.totals.requests >= mine,
+            "总计应覆盖全部记录: {} vs {mine}",
+            rep.totals.requests
+        );
         // 行按花费降序：api.a.com（0.00364）应在 api.b.com（0.0007）前
         let ia = rep.rows.iter().position(|r| r.key == "api.a.com").unwrap();
         let ib = rep.rows.iter().position(|r| r.key == "api.b.com").unwrap();
@@ -719,7 +800,10 @@ mod tests {
         std::fs::rename(&replacement, dir.join("ledger.jsonl")).unwrap();
         ledger.append(r#"{"b":2}"#);
         let text = std::fs::read_to_string(dir.join("ledger.jsonl")).unwrap();
-        assert_eq!(text, "external\n{\"b\":2}\n", "替换后应写进当前文件，而不是旧句柄");
+        assert_eq!(
+            text, "external\n{\"b\":2}\n",
+            "替换后应写进当前文件，而不是旧句柄"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -731,7 +815,11 @@ mod tests {
         install_prices(&[]);
         record(rec("api.c.com", "mm-x", 10, 5, 0, "ok", 10));
         let rep = report(GROUP_MODEL, "all", "");
-        let row = rep.rows.iter().find(|r| r.key == "mm-x").expect("应按模型分组出行");
+        let row = rep
+            .rows
+            .iter()
+            .find(|r| r.key == "mm-x")
+            .expect("应按模型分组出行");
         assert_eq!(row.requests, 1);
         assert_eq!(row.unpriced_requests, 1, "价格表没命中 = 未计价");
         assert!(row.cost_usd.abs() < 1e-12, "未计价不计费");
@@ -751,7 +839,10 @@ mod tests {
         let before = spend_total();
         record(rec("api.cap.com", "m", 1_000_000, 0, 0, "ok", 1));
         let spent = spend_total() - before;
-        assert!((spent - 1.0).abs() < 1e-9, "1M prompt 应花 1.0 美元，实际 {spent}");
+        assert!(
+            (spent - 1.0).abs() < 1e-9,
+            "1M prompt 应花 1.0 美元，实际 {spent}"
+        );
         // 上限设在「已花 - 0.5」→ 必超 → 拦
         set_cap(before + spent - 0.5);
         let msg = cap_block().expect("累计已达上限 → 应拦");
@@ -776,7 +867,10 @@ mod tests {
         assert!(spend_total() > before);
         set_cap(0.000001);
         let msg = cap_block().expect("已达上限");
-        assert!(msg.contains("上限 $0.000001（"), "小额要留得出量级、不许显示成 $0.00: {msg}");
+        assert!(
+            msg.contains("上限 $0.000001（"),
+            "小额要留得出量级、不许显示成 $0.00: {msg}"
+        );
         set_cap(0.0);
         // 格式化本身：大额去尾零、小额留精度、整数给两位
         assert_eq!(fmt_usd(12.0), "12.00");
@@ -795,10 +889,16 @@ mod tests {
         old.ts = "2020-01-01T00:00:00.000Z".to_string();
         record(old);
         let rep = report(GROUP_PROVIDER, "today", "");
-        assert!(!rep.rows.iter().any(|r| r.key == "api.old.com"), "今天范围不该包含 2020 年的记录");
+        assert!(
+            !rep.rows.iter().any(|r| r.key == "api.old.com"),
+            "今天范围不该包含 2020 年的记录"
+        );
         assert!(rep.from.is_some(), "today 应带下界");
         let all = report(GROUP_PROVIDER, "all", "");
-        assert!(all.rows.iter().any(|r| r.key == "api.old.com"), "all 范围应包含");
+        assert!(
+            all.rows.iter().any(|r| r.key == "api.old.com"),
+            "all 范围应包含"
+        );
         assert!(all.from.is_none());
     }
 
@@ -826,7 +926,12 @@ mod tests {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         ledger();
         prices_star();
-        record(rec_at("sess-parent", "api.x.com", "m", (1000, 0, 0, "ok", 10)));
+        record(rec_at(
+            "sess-parent",
+            "api.x.com",
+            "m",
+            (1000, 0, 0, "ok", 10),
+        ));
         let mut child = rec_at("sess-child", "api.x.com", "m", (2000, 0, 0, "ok", 20));
         child.parent_session = Some("sess-parent".into());
         child.purpose = "subagent".into();
@@ -835,7 +940,11 @@ mod tests {
         assert_eq!(p.totals.requests, 2, "父会话统计要含子代理那次调用");
         assert_eq!(p.totals.prompt_tokens, 3000);
         assert_eq!(p.totals_main.requests, 2, "子代理算进主统计，不算媒体旁路");
-        assert_eq!(p.totals.requests - p.totals_main.requests, 0, "不能显示成媒体理解转接");
+        assert_eq!(
+            p.totals.requests - p.totals_main.requests,
+            0,
+            "不能显示成媒体理解转接"
+        );
         // 子会话自己看仍然只算自己那一笔
         let c = report(GROUP_MODEL, "all", "sess-child");
         assert_eq!(c.totals.requests, 1);
@@ -848,17 +957,35 @@ mod tests {
         ledger();
         prices_star();
         // 会话口径只算对话：标题/摘要调用不摊进「本次对话用量」（2026-10-01 真机实测）
-        record(rec_at("sess-scope", "api.x.com", "m", (1000, 50, 0, "ok", 10)));
-        let mut title_rec = rec_at("sess-scope", "api.y.com", "title-m", (133, 50, 0, "ok", 300));
+        record(rec_at(
+            "sess-scope",
+            "api.x.com",
+            "m",
+            (1000, 50, 0, "ok", 10),
+        ));
+        let mut title_rec = rec_at(
+            "sess-scope",
+            "api.y.com",
+            "title-m",
+            (133, 50, 0, "ok", 300),
+        );
         title_rec.purpose = "title".into();
         record(title_rec);
-        let mut sum_rec = rec_at("sess-scope", "api.y.com", "sum-m", (2000, 100, 0, "ok", 500));
+        let mut sum_rec = rec_at(
+            "sess-scope",
+            "api.y.com",
+            "sum-m",
+            (2000, 100, 0, "ok", 500),
+        );
         sum_rec.purpose = "summary".into();
         record(sum_rec);
         let card = report(GROUP_MODEL, "all", "sess-scope");
         assert_eq!(card.totals.requests, 1, "标题/摘要不计入会话卡");
         assert_eq!(card.totals.prompt_tokens, 1000);
-        assert!(!card.rows.iter().any(|r| r.key == "title-m"), "按模型行也不应出现辅助渠道");
+        assert!(
+            !card.rows.iter().any(|r| r.key == "title-m"),
+            "按模型行也不应出现辅助渠道"
+        );
         // 全局口径（不传 session）仍含全部用途——成本全景不能漏
         let global = report(GROUP_MODEL, "all", "");
         assert!(global.rows.iter().any(|r| r.key == "title-m"));
@@ -869,19 +996,35 @@ mod tests {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         ledger();
         prices_star();
-        record(rec_at("sess-aux", "api.x.com", "m", (1000, 100, 0, "ok", 10)));
+        record(rec_at(
+            "sess-aux",
+            "api.x.com",
+            "m",
+            (1000, 100, 0, "ok", 10),
+        ));
         let mut media = rec_at("sess-aux", "api.y.com", "media-m", (300, 20, 0, "ok", 400));
         media.purpose = "media".into();
         record(media);
-        let mut compact = rec_at("sess-aux", "api.y.com", "compact-m", (4000, 500, 0, "ok", 600));
+        let mut compact = rec_at(
+            "sess-aux",
+            "api.y.com",
+            "compact-m",
+            (4000, 500, 0, "ok", 600),
+        );
         compact.purpose = "compact".into();
         record(compact);
         let card = report(GROUP_MODEL, "all", "sess-aux");
         // 媒体旁路进总量、不进主统计；压缩两边都不进（但单独汇总给面板显示）
         assert_eq!(card.totals_main.requests, 1);
         assert_eq!(card.totals.requests, 2, "media 计入总量，compact 不计");
-        assert_eq!(card.media_tokens, 320, "媒体理解 token = prompt + completion");
-        assert_eq!(card.compact_tokens, 4500, "压缩 token = prompt + completion");
+        assert_eq!(
+            card.media_tokens, 320,
+            "媒体理解 token = prompt + completion"
+        );
+        assert_eq!(
+            card.compact_tokens, 4500,
+            "压缩 token = prompt + completion"
+        );
         // 另一个会话看不到了
         let other = report(GROUP_MODEL, "all", "sess-other");
         assert_eq!(other.media_tokens, 0);
@@ -899,26 +1042,51 @@ mod tests {
         let frozen = spend_total() - before;
         assert!((frozen - 1.0).abs() < 1e-9, "记账时算定 1.0，实际 {frozen}");
         // 改成 5.0/M 再记一笔 → 新请求按新价，老记录不变
-        install_prices(&[ModelPrice { provider: "*".into(), model: "*".into(), prompt: 5.0, cached: 0.0, completion: 0.0 }]);
+        install_prices(&[ModelPrice {
+            provider: "*".into(),
+            model: "*".into(),
+            prompt: 5.0,
+            cached: 0.0,
+            completion: 0.0,
+        }]);
         let mid = spend_total();
         record(rec("api.freeze.com", "m", 1_000_000, 0, 0, "ok", 1));
         assert!((spend_total() - mid - 5.0).abs() < 1e-9, "新请求按新价 5.0");
         // 报表读冻结值：两笔分别 1.0 与 5.0（不是都用当前价 5.0 回算）
         let rep = report(GROUP_PROVIDER, "all", "");
         let row = rep.rows.iter().find(|r| r.key == "api.freeze.com").unwrap();
-        assert!((row.cost_usd - 6.0).abs() < 1e-9, "冻结值相加 = 6.0，实际 {}", row.cost_usd);
+        assert!(
+            (row.cost_usd - 6.0).abs() < 1e-9,
+            "冻结值相加 = 6.0，实际 {}",
+            row.cost_usd
+        );
         // 显式重算 → 两笔都按当前 5.0/M 改成 5.0（台账是进程级共享的，其它用例的记录也被重算，
         // 所以只断言本组 + 累计变大，不断言全局精确值）
         let before_total = spend_total();
         let (n, unpriced) = recompute().expect("重算应成功");
         assert!(n >= 2 && unpriced == 0, "重算 {n} 条，未计价 {unpriced}");
         let rep2 = report(GROUP_PROVIDER, "all", "");
-        let row2 = rep2.rows.iter().find(|r| r.key == "api.freeze.com").unwrap();
-        assert!((row2.cost_usd - 10.0).abs() < 1e-9, "重算后两笔都按 5.0/M = 10.0，实际 {}", row2.cost_usd);
-        assert!(spend_total() > before_total, "重算后累计应变大: {} vs {before_total}", spend_total());
+        let row2 = rep2
+            .rows
+            .iter()
+            .find(|r| r.key == "api.freeze.com")
+            .unwrap();
+        assert!(
+            (row2.cost_usd - 10.0).abs() < 1e-9,
+            "重算后两笔都按 5.0/M = 10.0，实际 {}",
+            row2.cost_usd
+        );
+        assert!(
+            spend_total() > before_total,
+            "重算后累计应变大: {} vs {before_total}",
+            spend_total()
+        );
         // 重算后台账里每条都带 cost_usd（落盘即完整）
         let text = std::fs::read_to_string(ledger().path.clone()).unwrap();
-        assert!(text.lines().all(|l| l.contains("\"cost_usd\"")), "重算后每条都应有费用字段");
+        assert!(
+            text.lines().all(|l| l.contains("\"cost_usd\"")),
+            "重算后每条都应有费用字段"
+        );
     }
 
     #[test]
@@ -950,7 +1118,12 @@ mod tests {
         for _ in 0..threads {
             handles.push(std::thread::spawn(move || {
                 for _ in 0..per_thread {
-                    record(rec_at("sess-race-spend", "api.race-spend.com", "m", (1_000_000, 0, 0, "ok", 1)));
+                    record(rec_at(
+                        "sess-race-spend",
+                        "api.race-spend.com",
+                        "m",
+                        (1_000_000, 0, 0, "ok", 1),
+                    ));
                 }
             }));
         }
@@ -960,9 +1133,17 @@ mod tests {
         let n = (threads * per_thread) as f64;
         let delta = spend_total() - before;
         // 每笔 0.125，累计浮点误差在 1e-13 量级；丢一笔差 0.125，这里不可能糊过去
-        assert!((delta - n * 0.125).abs() < 1e-9, "并发记账丢增量：应为 {} 实际 {delta}", n * 0.125);
+        assert!(
+            (delta - n * 0.125).abs() < 1e-9,
+            "并发记账丢增量：应为 {} 实际 {delta}",
+            n * 0.125
+        );
         // 台账行数也要一条不少
-        assert_eq!(count_records("sess-race-spend"), (threads * per_thread) as usize, "台账行数应与记账次数一致");
+        assert_eq!(
+            count_records("sess-race-spend"),
+            (threads * per_thread) as usize,
+            "台账行数应与记账次数一致"
+        );
     }
 
     /// 2026-10-30：recompute（读全表 → 原子重写 → reopen）与 record 并发时，
@@ -985,13 +1166,19 @@ mod tests {
             recompute().expect("重算应成功");
         }
         writer.join().expect("记账线程不许 panic");
-        assert_eq!(count_records(session) - baseline, 120, "recompute 与 record 并发不许丢记录");
+        assert_eq!(
+            count_records(session) - baseline,
+            120,
+            "recompute 与 record 并发不许丢记录"
+        );
     }
 
     /// 数台账里某个会话的记录条数（并发用例断言行数用）。
     fn count_records(session: &str) -> usize {
         let path = ledger().path.clone();
-        let Ok(text) = std::fs::read_to_string(&path) else { return 0 };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return 0;
+        };
         text.lines()
             .filter_map(|l| serde_json::from_str::<UsageRecord>(l).ok())
             .filter(|r| r.session_id == session)
@@ -1016,10 +1203,17 @@ mod tests {
         old.ttft_ms = Some(2_000);
         record(old);
         let rep = report(GROUP_PROVIDER, "all", "");
-        let row = rep.rows.iter().find(|r| r.key == "api.speed.com").expect("应有速度行");
+        let row = rep
+            .rows
+            .iter()
+            .find(|r| r.key == "api.speed.com")
+            .expect("应有速度行");
         // (1000+500) / (82+40)s ≈ 12.3 tok/s；若误用 gen_ms 只剩 (1000)/(2s)=500
         let want = 1500.0 / 122.0;
         let got = row.avg_out_tps.expect("有计时就该有速度");
-        assert!((got - want).abs() < 1e-6, "速度应按完整生成窗口算: {got} vs {want}");
+        assert!(
+            (got - want).abs() < 1e-6,
+            "速度应按完整生成窗口算: {got} vs {want}"
+        );
     }
 }

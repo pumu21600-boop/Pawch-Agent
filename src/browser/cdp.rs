@@ -27,8 +27,16 @@ const EVENT_CHANNEL_CAP: usize = 256;
 static WAIT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 enum ToActor {
-    Call { method: String, params: Value, reply: oneshot::Sender<Result<Value, String>> },
-    WaitEvent { token: u64, method: String, reply: oneshot::Sender<Result<Value, String>> },
+    Call {
+        method: String,
+        params: Value,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
+    WaitEvent {
+        token: u64,
+        method: String,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     /// 摘除等待器（调用失败/事件超时后用；保序：注册 → 命令 → 摘除）
     UnwaitEvent { token: u64 },
 }
@@ -145,7 +153,12 @@ impl Cdp {
             }
         });
 
-        Ok(Self { tx, events: ev_tx, worlds: Arc::new(Mutex::new(HashMap::new())), alive })
+        Ok(Self {
+            tx,
+            events: ev_tx,
+            worlds: Arc::new(Mutex::new(HashMap::new())),
+            alive,
+        })
     }
 
     /// 订阅全部 CDP 事件（(方法名, params) 流）。慢消费者会拿到 Lagged 并丢中间帧——
@@ -168,7 +181,11 @@ impl Cdp {
     ) -> Result<Value, String> {
         let (tx, rx) = oneshot::channel();
         self.tx
-            .send(ToActor::Call { method: method.into(), params, reply: tx })
+            .send(ToActor::Call {
+                method: method.into(),
+                params,
+                reply: tx,
+            })
             .map_err(|_| "CDP actor 已退出".to_string())?;
         match tokio::time::timeout(budget, rx).await {
             Err(_) => Err(format!("CDP 调用超时: {method}")),
@@ -193,7 +210,11 @@ impl Cdp {
         let token = WAIT_TOKEN.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel::<Result<Value, String>>();
         self.tx
-            .send(ToActor::WaitEvent { token, method: event.into(), reply: tx })
+            .send(ToActor::WaitEvent {
+                token,
+                method: event.into(),
+                reply: tx,
+            })
             .map_err(|_| "CDP actor 已退出".to_string())?;
         // 2026-10-08 修：命令失败/超时必须摘掉等待器。旧版直接 `?` 返回，陈旧 waiter
         // 留在 actor 里——迟到的事件被它优先匹配、喂进已 drop 的 oneshot（事件被吞），
@@ -215,7 +236,11 @@ impl Cdp {
     /// 在页面的**隔离世界**里执行表达式（移植自 ZCode：worldName 隔离 + contextId 求值）。
     /// contextId 按 world 名缓存；页面导航会销毁执行上下文——导航事件会主动清缓存
     /// （见 spawn_tab_events），这里再兜一层：调用报错也清缓存重试一次。
-    pub async fn evaluate_in_isolated_world(&self, world: &str, expression: &str) -> Result<Value, String> {
+    pub async fn evaluate_in_isolated_world(
+        &self,
+        world: &str,
+        expression: &str,
+    ) -> Result<Value, String> {
         let mut last_err = String::new();
         for attempt in 0..2 {
             let context_id = match self.ensure_world_context(world).await {
@@ -259,7 +284,10 @@ impl Cdp {
                     .and_then(Value::as_str)
                     .or_else(|| exc.get("text").and_then(Value::as_str))
                     .unwrap_or("未知异常");
-                return Err(format!("页面脚本执行异常: {}", desc.chars().take(300).collect::<String>()));
+                return Err(format!(
+                    "页面脚本执行异常: {}",
+                    desc.chars().take(300).collect::<String>()
+                ));
             }
             return res
                 .get("result")
@@ -267,7 +295,11 @@ impl Cdp {
                 .cloned()
                 .ok_or_else(|| "隔离世界求值结果缺 value".to_string());
         }
-        Err(if last_err.is_empty() { "隔离世界求值失败".to_string() } else { last_err })
+        Err(if last_err.is_empty() {
+            "隔离世界求值失败".to_string()
+        } else {
+            last_err
+        })
     }
 
     /// 拿（或重建）隔离世界的 executionContextId。
@@ -314,6 +346,11 @@ impl Cdp {
 
 impl Clone for Cdp {
     fn clone(&self) -> Self {
-        Self { tx: self.tx.clone(), events: self.events.clone(), worlds: self.worlds.clone(), alive: self.alive.clone() }
+        Self {
+            tx: self.tx.clone(),
+            events: self.events.clone(),
+            worlds: self.worlds.clone(),
+            alive: self.alive.clone(),
+        }
     }
 }

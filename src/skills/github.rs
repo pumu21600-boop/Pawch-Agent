@@ -67,15 +67,19 @@ struct CachedGithubScan {
     skills: Vec<DiscoveredGithubSkill>,
 }
 
-static GITHUB_SCAN_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, CachedGithubScan>>> =
-    std::sync::OnceLock::new();
+static GITHUB_SCAN_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, CachedGithubScan>>,
+> = std::sync::OnceLock::new();
 
-fn github_scan_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, CachedGithubScan>> {
+fn github_scan_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, CachedGithubScan>> {
     GITHUB_SCAN_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
 fn sweep_github_scan_cache() {
-    let Ok(mut map) = github_scan_cache().lock() else { return };
+    let Ok(mut map) = github_scan_cache().lock() else {
+        return;
+    };
     let ttl = std::time::Duration::from_secs(600);
     let expired: Vec<String> = map
         .iter()
@@ -160,9 +164,7 @@ fn check_zip_archive_safe(zip_path: &Path) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("无法预检归档清单: {e}"))?;
+    let out = cmd.output().map_err(|e| format!("无法预检归档清单: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("归档预检失败: {}", stderr.trim()));
@@ -401,8 +403,12 @@ fn read_plugin_json_skill_paths(plugin_root: &Path) -> Vec<PathBuf> {
     if is_symlink(&manifest) || !manifest.is_file() {
         return Vec::new();
     }
-    let Ok(text) = fs::read_to_string(&manifest) else { return Vec::new() };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
+    let Ok(text) = fs::read_to_string(&manifest) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
     let mut raw_paths = Vec::new();
     match v.get("skills") {
         Some(serde_json::Value::String(s)) => raw_paths.push(s.as_str()),
@@ -427,8 +433,12 @@ fn read_marketplace_plugin_roots(scan_root: &Path, rel_manifest: &str) -> Vec<Pa
     if is_symlink(&manifest) || !manifest.is_file() {
         return Vec::new();
     }
-    let Ok(text) = fs::read_to_string(&manifest) else { return Vec::new() };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
+    let Ok(text) = fs::read_to_string(&manifest) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
     let Some(plugins) = v.get("plugins").and_then(|x| x.as_array()) else {
         return Vec::new();
     };
@@ -483,23 +493,50 @@ pub(crate) fn discover_skills_in_dir(
     let plugin_paths = read_plugin_json_skill_paths(scan_root);
     if !plugin_paths.is_empty() {
         for p in &plugin_paths {
-            scan_dir_for_skills(scan_root, p, 3, 1, &[".git"], fallback_repo_name, &mut tier1);
+            scan_dir_for_skills(
+                scan_root,
+                p,
+                3,
+                1,
+                &[".git"],
+                fallback_repo_name,
+                &mut tier1,
+            );
         }
         if !tier1.is_empty() {
             tier1_src = ".claude-plugin/plugin.json".into();
         }
     }
     if tier1.is_empty() {
-        for rel_manifest in [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"] {
+        for rel_manifest in [
+            ".claude-plugin/marketplace.json",
+            ".agents/plugins/marketplace.json",
+        ] {
             let roots = read_marketplace_plugin_roots(scan_root, rel_manifest);
             for pr in &roots {
                 let sub_paths = read_plugin_json_skill_paths(pr);
                 if !sub_paths.is_empty() {
                     for sp in &sub_paths {
-                        scan_dir_for_skills(scan_root, sp, 3, 1, &[".git"], fallback_repo_name, &mut tier1);
+                        scan_dir_for_skills(
+                            scan_root,
+                            sp,
+                            3,
+                            1,
+                            &[".git"],
+                            fallback_repo_name,
+                            &mut tier1,
+                        );
                     }
                 } else {
-                    scan_dir_for_skills(scan_root, pr, 3, 1, &[".git"], fallback_repo_name, &mut tier1);
+                    scan_dir_for_skills(
+                        scan_root,
+                        pr,
+                        3,
+                        1,
+                        &[".git"],
+                        fallback_repo_name,
+                        &mut tier1,
+                    );
                 }
             }
             if !tier1.is_empty() {
@@ -516,7 +553,8 @@ pub(crate) fn discover_skills_in_dir(
     let mut tier2 = Vec::new();
     // 根本身（单技能仓）
     if let Some(root_md) = find_skill_md_in_dir(scan_root)
-        && let Some(s) = build_discovered_skill(scan_root, scan_root, &root_md, 2, fallback_repo_name)
+        && let Some(s) =
+            build_discovered_skill(scan_root, scan_root, &root_md, 2, fallback_repo_name)
     {
         tier2.push(s);
     }
@@ -531,7 +569,15 @@ pub(crate) fn discover_skills_in_dir(
     for rel in CONVENTION_DIRS {
         let dir = scan_root.join(rel);
         if !is_symlink(&dir) && dir.is_dir() {
-            scan_dir_for_skills(scan_root, &dir, 3, 2, &[".git"], fallback_repo_name, &mut tier2);
+            scan_dir_for_skills(
+                scan_root,
+                &dir,
+                3,
+                2,
+                &[".git"],
+                fallback_repo_name,
+                &mut tier2,
+            );
         }
     }
     if !tier2.is_empty() {
@@ -565,7 +611,11 @@ pub(crate) fn discover_skills_in_dir(
 
 /// 安全整夹拷贝：将 `src_dir` 完整拷进 `dst_dir`（含 data/、references/、scripts/），
 /// 跳过 `.git` 与所有符号链接，并将顶层小写 `skill.md` 规范化为 `SKILL.md`。
-pub(crate) fn copy_skill_dir_safe(src_dir: &Path, dst_dir: &Path, skill_name: &str) -> Result<usize, String> {
+pub(crate) fn copy_skill_dir_safe(
+    src_dir: &Path,
+    dst_dir: &Path,
+    skill_name: &str,
+) -> Result<usize, String> {
     if is_symlink(src_dir) || !src_dir.is_dir() {
         return Err("源技能目录无效".into());
     }
@@ -573,9 +623,15 @@ pub(crate) fn copy_skill_dir_safe(src_dir: &Path, dst_dir: &Path, skill_name: &s
         return Err("目标技能目录是符号链接，拒绝写入".into());
     }
     // 准备全新 staging 目录，全部拷贝成功后再替换目标，避免半截残留
-    let parent = dst_dir.parent().ok_or_else(|| "无法定位用户技能目录".to_string())?;
+    let parent = dst_dir
+        .parent()
+        .ok_or_else(|| "无法定位用户技能目录".to_string())?;
     fs::create_dir_all(parent).map_err(|e| format!("创建技能根目录失败: {e}"))?;
-    let stage = parent.join(format!(".tmp-import-{}-{}", skill_name, uuid::Uuid::new_v4().simple()));
+    let stage = parent.join(format!(
+        ".tmp-import-{}-{}",
+        skill_name,
+        uuid::Uuid::new_v4().simple()
+    ));
     fs::create_dir_all(&stage).map_err(|e| format!("创建临时目录失败: {e}"))?;
 
     fn copy_rec(src: &Path, dst: &Path, is_root: bool, copied: &mut usize) -> Result<(), String> {
@@ -608,7 +664,8 @@ pub(crate) fn copy_skill_dir_safe(src_dir: &Path, dst_dir: &Path, skill_name: &s
                 } else {
                     fname
                 };
-                fs::copy(&p, dst.join(out_name)).map_err(|e| format!("复制文件 {fname} 失败: {e}"))?;
+                fs::copy(&p, dst.join(out_name))
+                    .map_err(|e| format!("复制文件 {fname} 失败: {e}"))?;
                 *copied += 1;
             }
         }
@@ -624,7 +681,10 @@ pub(crate) fn copy_skill_dir_safe(src_dir: &Path, dst_dir: &Path, skill_name: &s
     let stage_md = stage.join("SKILL.md");
     if let Ok(raw) = fs::read_to_string(&stage_md) {
         let (_, fm_desc, _) = parse_frontmatter(&raw);
-        let desc = fm_desc.unwrap_or_default().trim().replace(['\r', '\n'], " ");
+        let desc = fm_desc
+            .unwrap_or_default()
+            .trim()
+            .replace(['\r', '\n'], " ");
         let body = raw.trim_start();
         let normalized = if body.starts_with("---") {
             let synced = sync_desc(body, &desc);
@@ -651,13 +711,17 @@ pub(crate) fn copy_skill_dir_safe(src_dir: &Path, dst_dir: &Path, skill_name: &s
 /// 清理 `%TEMP%` 里遗留超过 30 分钟的 `pawch-gh-skill-*` 扫描缓存目录（防上次扫描未导入直接退出残留）。
 fn sweep_stale_github_temp() {
     let cutoff = std::time::Duration::from_secs(1800);
-    let Ok(rd) = fs::read_dir(std::env::temp_dir()) else { return };
+    let Ok(rd) = fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
     for entry in rd.flatten() {
         let p = entry.path();
         if !p.is_dir() {
             continue;
         }
-        let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
         if !name.starts_with("pawch-gh-skill-") {
             continue;
         }
@@ -689,7 +753,9 @@ async fn read_bytes_capped(resp: reqwest::Response, limit: usize) -> Result<Vec<
     Ok(buf)
 }
 
-async fn download_and_scan_github(url: &str) -> Result<(PathBuf, String, String, Vec<DiscoveredGithubSkill>), String> {
+async fn download_and_scan_github(
+    url: &str,
+) -> Result<(PathBuf, String, String, Vec<DiscoveredGithubSkill>), String> {
     sweep_stale_github_temp();
     let spec = parse_github_skill_url(url)?;
     let client = reqwest::Client::builder()
@@ -698,7 +764,8 @@ async fn download_and_scan_github(url: &str) -> Result<(PathBuf, String, String,
         .build()
         .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
 
-    let temp_dir = std::env::temp_dir().join(format!("pawch-gh-skill-{}", uuid::Uuid::new_v4().simple()));
+    let temp_dir =
+        std::env::temp_dir().join(format!("pawch-gh-skill-{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
 
     // 情况 A：raw.githubusercontent.com 单文件直拉；GitHub blob/ 链接改走 ZIP 以保留同级 data/scripts 目录
@@ -706,14 +773,10 @@ async fn download_and_scan_github(url: &str) -> Result<(PathBuf, String, String,
     if is_raw_file {
         let branch = spec.branch.as_deref().unwrap_or("main");
         let raw_url = raw_github_url(&spec.owner, &spec.repo, branch, &spec.dir, &spec.file);
-        let resp = client
-            .get(&raw_url)
-            .send()
-            .await
-            .map_err(|e| {
-                let _ = fs::remove_dir_all(&temp_dir);
-                format!("拉取文件失败: {e}")
-            })?;
+        let resp = client.get(&raw_url).send().await.map_err(|e| {
+            let _ = fs::remove_dir_all(&temp_dir);
+            format!("拉取文件失败: {e}")
+        })?;
         if !resp.status().is_success() {
             let code = resp.status().as_u16();
             let _ = fs::remove_dir_all(&temp_dir);
@@ -751,13 +814,28 @@ async fn download_and_scan_github(url: &str) -> Result<(PathBuf, String, String,
     'probe: for (cand_branch, cand_dir) in branch_dir_candidates(&spec) {
         let zip_urls: Vec<String> = match &cand_branch {
             Some(br) => vec![
-                format!("https://codeload.github.com/{}/{}/zip/refs/heads/{}", spec.owner, spec.repo, br),
-                format!("https://github.com/{}/{}/archive/{}.zip", spec.owner, spec.repo, br),
+                format!(
+                    "https://codeload.github.com/{}/{}/zip/refs/heads/{}",
+                    spec.owner, spec.repo, br
+                ),
+                format!(
+                    "https://github.com/{}/{}/archive/{}.zip",
+                    spec.owner, spec.repo, br
+                ),
             ],
             None => vec![
-                format!("https://github.com/{}/{}/archive/HEAD.zip", spec.owner, spec.repo),
-                format!("https://codeload.github.com/{}/{}/zip/refs/heads/main", spec.owner, spec.repo),
-                format!("https://codeload.github.com/{}/{}/zip/refs/heads/master", spec.owner, spec.repo),
+                format!(
+                    "https://github.com/{}/{}/archive/HEAD.zip",
+                    spec.owner, spec.repo
+                ),
+                format!(
+                    "https://codeload.github.com/{}/{}/zip/refs/heads/main",
+                    spec.owner, spec.repo
+                ),
+                format!(
+                    "https://codeload.github.com/{}/{}/zip/refs/heads/master",
+                    spec.owner, spec.repo
+                ),
             ],
         };
         for zu in &zip_urls {
@@ -767,7 +845,9 @@ async fn download_and_scan_github(url: &str) -> Result<(PathBuf, String, String,
                         && cl as usize > MAX_GITHUB_ZIP_BYTES
                     {
                         let _ = fs::remove_dir_all(&temp_dir);
-                        return Err("仓库归档超过 30 MB 上限，请改贴具体子目录或 SKILL.md 链接".into());
+                        return Err(
+                            "仓库归档超过 30 MB 上限，请改贴具体子目录或 SKILL.md 链接".into()
+                        );
                     }
                     match read_bytes_capped(resp, MAX_GITHUB_ZIP_BYTES).await {
                         Ok(b) => {
@@ -776,7 +856,9 @@ async fn download_and_scan_github(url: &str) -> Result<(PathBuf, String, String,
                         }
                         Err(e) if e == "LIMIT_EXCEEDED" => {
                             let _ = fs::remove_dir_all(&temp_dir);
-                            return Err("仓库归档超过 30 MB 上限，请改贴具体子目录或 SKILL.md 链接".into());
+                            return Err(
+                                "仓库归档超过 30 MB 上限，请改贴具体子目录或 SKILL.md 链接".into(),
+                            );
                         }
                         Err(e) => last_err = e,
                     }
@@ -972,7 +1054,8 @@ pub(crate) fn parse_github_skill_url(raw: &str) -> Result<GithubSkillSpec, Strin
     if trimmed.is_empty() {
         return Err("请输入 GitHub 链接".into());
     }
-    let url = reqwest::Url::parse(trimmed).map_err(|_| "链接格式不正确，请粘贴完整的 https://github.com/... 地址".to_string())?;
+    let url = reqwest::Url::parse(trimmed)
+        .map_err(|_| "链接格式不正确，请粘贴完整的 https://github.com/... 地址".to_string())?;
     if url.scheme() != "https" {
         return Err("仅支持 HTTPS GitHub 链接".into());
     }
@@ -1001,7 +1084,13 @@ pub(crate) fn parse_github_skill_url(raw: &str) -> Result<GithubSkillSpec, Strin
             } else {
                 String::new()
             };
-            Ok(GithubSkillSpec { owner, repo, branch, dir, file })
+            Ok(GithubSkillSpec {
+                owner,
+                repo,
+                branch,
+                dir,
+                file,
+            })
         }
         "github.com" => {
             if segs.len() < 2 {
@@ -1027,8 +1116,18 @@ pub(crate) fn parse_github_skill_url(raw: &str) -> Result<GithubSkillSpec, Strin
                         return Err("GitHub tree 链接缺少分支名".into());
                     }
                     let branch = Some(segs[3].to_string());
-                    let dir = if segs.len() > 4 { segs[4..].join("/") } else { String::new() };
-                    Ok(GithubSkillSpec { owner, repo, branch, dir, file: "SKILL.md".into() })
+                    let dir = if segs.len() > 4 {
+                        segs[4..].join("/")
+                    } else {
+                        String::new()
+                    };
+                    Ok(GithubSkillSpec {
+                        owner,
+                        repo,
+                        branch,
+                        dir,
+                        file: "SKILL.md".into(),
+                    })
                 }
                 "blob" => {
                     if segs.len() < 5 {
@@ -1042,9 +1141,18 @@ pub(crate) fn parse_github_skill_url(raw: &str) -> Result<GithubSkillSpec, Strin
                     } else {
                         String::new()
                     };
-                    Ok(GithubSkillSpec { owner, repo, branch, dir, file })
+                    Ok(GithubSkillSpec {
+                        owner,
+                        repo,
+                        branch,
+                        dir,
+                        file,
+                    })
                 }
-                _ => Err("暂不支持该 GitHub 路径类型，请粘贴仓库首页、tree 目录或 SKILL.md 文件链接".into()),
+                _ => Err(
+                    "暂不支持该 GitHub 路径类型，请粘贴仓库首页、tree 目录或 SKILL.md 文件链接"
+                        .into(),
+                ),
             }
         }
         _ => Err("仅支持 github.com 或 raw.githubusercontent.com 链接".into()),
@@ -1056,7 +1164,11 @@ pub(crate) fn sanitize_skill_name(raw: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
     for c in raw.trim().chars() {
-        let keep = c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || (!c.is_ascii() && !c.is_whitespace() && !c.is_control());
+        let keep = c.is_ascii_alphanumeric()
+            || c == '_'
+            || c == '-'
+            || c == '.'
+            || (!c.is_ascii() && !c.is_whitespace() && !c.is_control());
         if keep {
             out.push(c);
             prev_dash = false;

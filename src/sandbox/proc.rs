@@ -14,19 +14,23 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GetLastError, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation},
+    Foundation::{
+        CloseHandle, GENERIC_READ, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+    },
     Security::SECURITY_ATTRIBUTES,
-    Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile},
+    Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
+    },
     System::{
         Pipes::CreatePipe,
         SystemInformation::GetSystemDirectoryW,
         Threading::{
-            CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-            InitializeProcThreadAttributeList, ResumeThread, TerminateProcess,
-            UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-            CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+            CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+            GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-            PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -34,7 +38,7 @@ use windows_sys::Win32::{
 use anyhow::{anyhow, bail};
 use std::sync::{Mutex, OnceLock};
 
-use super::{job::JobGuard, token, SandboxOutput, SandboxSpec};
+use super::{SandboxOutput, SandboxSpec, job::JobGuard, token};
 use crate::observability::{self, EventType};
 
 use serde_json::json;
@@ -151,9 +155,22 @@ pub fn register_path_dir(dir: &Path) {
 
 /// 子进程环境白名单（探针与 /api/sandbox/selftest 共用；PROMPT 是 cmd 启动时自注入的）。
 pub(crate) const SANDBOX_ENV_VARS: &[&str] = &[
-    "APPDATA", "COMPUTERNAME", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA",
-    "NUMBER_OF_PROCESSORS", "PATH", "PATHEXT", "PROCESSOR_ARCHITECTURE", "PROMPT", "SystemRoot",
-    "TEMP", "TMP", "USERPROFILE", "windir",
+    "APPDATA",
+    "COMPUTERNAME",
+    "COMSPEC",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "NUMBER_OF_PROCESSORS",
+    "PATH",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROMPT",
+    "SystemRoot",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "windir",
 ];
 
 /// 单流输出上限：超出部分只丢弃不累积（防一条 `yes` 撑爆内存；上下文截断是上下文工程的事）。
@@ -233,12 +250,24 @@ pub(crate) fn spawn(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
         six.StartupInfo.hStdError = err_w.get();
         six.lpAttributeList = attrs.ptr;
 
-        let app = wide(spec.application.to_str().ok_or_else(|| anyhow!("application 路径非 UTF-8"))?);
+        let app = wide(
+            spec.application
+                .to_str()
+                .ok_or_else(|| anyhow!("application 路径非 UTF-8"))?,
+        );
         // CreateProcess 可能临时改写命令行缓冲，故给 mut
         let mut cmd_line = wide(&spec.command_line);
-        let cwd = wide(spec.working_dir.to_str().ok_or_else(|| anyhow!("working_dir 非 UTF-8"))?);
+        let cwd = wide(
+            spec.working_dir
+                .to_str()
+                .ok_or_else(|| anyhow!("working_dir 非 UTF-8"))?,
+        );
         // 受限模式注入白名单环境；本机直跑传 NULL 继承父进程完整环境
-        let env = if spec.restricted { build_env_block() } else { Vec::new() };
+        let env = if spec.restricted {
+            build_env_block()
+        } else {
+            Vec::new()
+        };
 
         let mut pi: PROCESS_INFORMATION = mem::zeroed();
         if CreateProcessAsUserW(
@@ -248,8 +277,15 @@ pub(crate) fn spawn(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
             ptr::null(),
             ptr::null(),
             1, // bInheritHandles=1 但配合 HANDLE_LIST，只继承上面列出的三个句柄
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-            if spec.restricted { env.as_ptr() as *const c_void } else { ptr::null() },
+            EXTENDED_STARTUPINFO_PRESENT
+                | CREATE_SUSPENDED
+                | CREATE_NO_WINDOW
+                | CREATE_UNICODE_ENVIRONMENT,
+            if spec.restricted {
+                env.as_ptr() as *const c_void
+            } else {
+                ptr::null()
+            },
             cwd.as_ptr(),
             &six.StartupInfo,
             &mut pi,
@@ -257,7 +293,9 @@ pub(crate) fn spawn(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
         {
             // 全部句柄由 HandleGuard 就地回收（审计 08：原实现漏关 out_w/err_w/nul）
             let e = GetLastError();
-            return Err(anyhow!("CreateProcessAsUserW 失败: {e}（检查 exe 是否存在/可执行）"));
+            return Err(anyhow!(
+                "CreateProcessAsUserW 失败: {e}（检查 exe 是否存在/可执行）"
+            ));
         }
         // 父端这几份用完即关：子进程持有自己的继承副本，管道才能正常 EOF
         drop(out_w);
@@ -291,7 +329,14 @@ pub(crate) fn spawn(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
             }),
         );
 
-        Ok(SandboxChild { job, process: proc_h.release(), pid: pi.dwProcessId, readers: Some(readers), closed: false, cancel: spec.cancel.clone() })
+        Ok(SandboxChild {
+            job,
+            process: proc_h.release(),
+            pid: pi.dwProcessId,
+            readers: Some(readers),
+            closed: false,
+            cancel: spec.cancel.clone(),
+        })
     }
 }
 
@@ -315,12 +360,13 @@ fn spawn_appcontainer_impl(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
                 .map_err(|e| anyhow!("AppContainer profile 失败: {e}"))?;
         // 2) 工作区目录 ACE（AppContainer 默认对任意目录无权限；失败仅告警不阻断）
         if let Some(sid_str) = appcontainer::sid_to_string(sid_guard.sid)
-            && let Err(e) = appcontainer::grant_dir_access(&spec.working_dir, &sid_str) {
-                observability::event(
-                    EventType::State,
-                    json!({ "kind": "sandbox.appcontainer.warn", "message": e }),
-                );
-            }
+            && let Err(e) = appcontainer::grant_dir_access(&spec.working_dir, &sid_str)
+        {
+            observability::event(
+                EventType::State,
+                json!({ "kind": "sandbox.appcontainer.warn", "message": e }),
+            );
+        }
 
         // 3) 管道骨架（与 restricted 模式一致）
         let job = JobGuard::new(&spec.limits, true)?;
@@ -393,9 +439,17 @@ fn spawn_appcontainer_impl(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
         six.StartupInfo.hStdError = err_w.get();
         six.lpAttributeList = attrs.ptr;
 
-        let app = wide(spec.application.to_str().ok_or_else(|| anyhow!("application 路径非 UTF-8"))?);
+        let app = wide(
+            spec.application
+                .to_str()
+                .ok_or_else(|| anyhow!("application 路径非 UTF-8"))?,
+        );
         let mut cmd_line = wide(&spec.command_line);
-        let cwd = wide(spec.working_dir.to_str().ok_or_else(|| anyhow!("working_dir 非 UTF-8"))?);
+        let cwd = wide(
+            spec.working_dir
+                .to_str()
+                .ok_or_else(|| anyhow!("working_dir 非 UTF-8"))?,
+        );
         let env = build_env_block();
 
         let mut pi: PROCESS_INFORMATION = mem::zeroed();
@@ -405,7 +459,10 @@ fn spawn_appcontainer_impl(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
             ptr::null(),
             ptr::null(),
             1,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            EXTENDED_STARTUPINFO_PRESENT
+                | CREATE_SUSPENDED
+                | CREATE_NO_WINDOW
+                | CREATE_UNICODE_ENVIRONMENT,
             env.as_ptr() as *const c_void,
             cwd.as_ptr(),
             &six.StartupInfo,
@@ -452,7 +509,14 @@ fn spawn_appcontainer_impl(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
             }),
         );
 
-        Ok(SandboxChild { job, process: proc_h.release(), pid: pi.dwProcessId, readers: Some(readers), closed: false, cancel: spec.cancel.clone() })
+        Ok(SandboxChild {
+            job,
+            process: proc_h.release(),
+            pid: pi.dwProcessId,
+            readers: Some(readers),
+            closed: false,
+            cancel: spec.cancel.clone(),
+        })
     }
 }
 
@@ -515,7 +579,12 @@ impl SandboxChild {
                 "stderr_chars": stderr.chars().count(),
             }),
         );
-        Ok(SandboxOutput { exit_code, timed_out, stdout, stderr })
+        Ok(SandboxOutput {
+            exit_code,
+            timed_out,
+            stdout,
+            stderr,
+        })
     }
 
     /// 收割读管道线程。主进程退出后写端可能仍被残留孙进程握着（EOF 不来），
@@ -613,8 +682,13 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// 环境白名单块（不继承父环境，密钥进不来）：NAME=VALUE\0 … \0。
 fn build_env_block() -> Vec<u16> {
-    let sys_root = std::env::var("SystemRoot")
-        .unwrap_or_else(|_| system_dir().parent().map(Path::display).map(|p| p.to_string()).unwrap_or_else(|| "C:\\Windows".into()));
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| {
+        system_dir()
+            .parent()
+            .map(Path::display)
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "C:\\Windows".into())
+    });
     let user_profile = std::env::var("USERPROFILE").unwrap_or_default();
     let temp = std::env::var("TEMP")
         .or_else(|_| std::env::var("TMP"))
@@ -643,21 +717,45 @@ fn build_env_block() -> Vec<u16> {
                     }
                 }
                 path
-            }
+            },
         ),
-        ("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC".into()),
-        ("NUMBER_OF_PROCESSORS".into(), std::env::var("NUMBER_OF_PROCESSORS").unwrap_or_else(|_| "1".into())),
-        ("PROCESSOR_ARCHITECTURE".into(), std::env::var("PROCESSOR_ARCHITECTURE").unwrap_or_else(|_| "AMD64".into())),
+        (
+            "PATHEXT".into(),
+            ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC".into(),
+        ),
+        (
+            "NUMBER_OF_PROCESSORS".into(),
+            std::env::var("NUMBER_OF_PROCESSORS").unwrap_or_else(|_| "1".into()),
+        ),
+        (
+            "PROCESSOR_ARCHITECTURE".into(),
+            std::env::var("PROCESSOR_ARCHITECTURE").unwrap_or_else(|_| "AMD64".into()),
+        ),
         ("TEMP".into(), temp.clone()),
         ("TMP".into(), temp),
-        ("COMPUTERNAME".into(), std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into())),
+        (
+            "COMPUTERNAME".into(),
+            std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into()),
+        ),
     ];
     if !user_profile.is_empty() {
         vars.push(("USERPROFILE".into(), user_profile.clone()));
-        vars.push(("HOMEDRIVE".into(), std::env::var("HOMEDRIVE").unwrap_or_default()));
-        vars.push(("HOMEPATH".into(), std::env::var("HOMEPATH").unwrap_or_default()));
-        vars.push(("LOCALAPPDATA".into(), std::env::var("LOCALAPPDATA").unwrap_or_default()));
-        vars.push(("APPDATA".into(), std::env::var("APPDATA").unwrap_or_default()));
+        vars.push((
+            "HOMEDRIVE".into(),
+            std::env::var("HOMEDRIVE").unwrap_or_default(),
+        ));
+        vars.push((
+            "HOMEPATH".into(),
+            std::env::var("HOMEPATH").unwrap_or_default(),
+        ));
+        vars.push((
+            "LOCALAPPDATA".into(),
+            std::env::var("LOCALAPPDATA").unwrap_or_default(),
+        ));
+        vars.push((
+            "APPDATA".into(),
+            std::env::var("APPDATA").unwrap_or_default(),
+        ));
     }
     vars.retain(|(_, v)| !v.is_empty());
     vars.sort_by_key(|(k, _)| k.to_uppercase());
@@ -681,6 +779,8 @@ mod tests {
     fn attr_list_accepts_handle_list() {
         let handles = [1isize as HANDLE, 2isize as HANDLE, 3isize as HANDLE];
         let attrs = AttrList::new(1).expect("属性列表应能初始化");
-        attrs.only_inherit(&handles).expect("HANDLE_LIST 属性应能写入");
+        attrs
+            .only_inherit(&handles)
+            .expect("HANDLE_LIST 属性应能写入");
     }
 }

@@ -22,7 +22,10 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         _ => PathBuf::from("."),
     };
     std::fs::create_dir_all(&dir)?;
-    let stem = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+    let stem = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".{stem}.tmp-{}-{seq}", std::process::id()));
 
@@ -83,7 +86,11 @@ mod tests {
         let f = d.join("a.txt");
         std::fs::write(&f, "旧内容旧内容旧内容").unwrap();
         write_atomic_str(&f, "新").unwrap();
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), "新", "旧内容必须被完整替换（不残留尾部）");
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "新",
+            "旧内容必须被完整替换（不残留尾部）"
+        );
         // 临时文件不许留痕
         let leftovers: Vec<_> = std::fs::read_dir(&d)
             .unwrap()
@@ -113,8 +120,15 @@ mod tests {
         std::fs::write(&good, "完好").unwrap();
         // 直接给一个不可能写入的路径（父目录是文件）
         let blocked = good.join("child.txt");
-        assert!(write_atomic_str(&blocked, "x").is_err(), "父路径是文件时必须报错");
-        assert_eq!(std::fs::read_to_string(&good).unwrap(), "完好", "原有文件不能被牵连");
+        assert!(
+            write_atomic_str(&blocked, "x").is_err(),
+            "父路径是文件时必须报错"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&good).unwrap(),
+            "完好",
+            "原有文件不能被牵连"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

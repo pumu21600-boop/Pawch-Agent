@@ -34,19 +34,19 @@
 //!   不白编码）；壳外浏览器打开面板时自动恢复帧流，两条路径并存。
 
 mod cdp;
-mod commands;
 mod command;
+mod commands;
 mod panel;
 mod session;
 mod snapshot;
 
 pub mod shell;
 
-pub use commands::{
-    ALL_METHODS, BrowserCommand, BrowserError, ErrorCode, KeyModifier, MouseButton, PageState, Point,
-    TabBrief, method_is_read_only,
-};
 pub(crate) use command::*;
+pub use commands::{
+    ALL_METHODS, BrowserCommand, BrowserError, ErrorCode, KeyModifier, MouseButton, PageState,
+    Point, TabBrief, method_is_read_only,
+};
 pub(crate) use panel::*;
 pub(crate) use session::*;
 pub(crate) use snapshot::*;
@@ -188,7 +188,10 @@ impl WebTab {
     }
     async fn remember_selector(&self, reference: &str, selector: &str) {
         if !reference.is_empty() && !selector.is_empty() {
-            self.ref_selectors.lock().await.insert(reference.to_string(), selector.to_string());
+            self.ref_selectors
+                .lock()
+                .await
+                .insert(reference.to_string(), selector.to_string());
         }
     }
     /// 导航后重置快照状态（2026-10-08 修）：diff 基线与 ref→selector 映射都是
@@ -306,7 +309,10 @@ impl BrowserSession {
         now_ms().saturating_sub(self.last_used_ms.load(Ordering::Relaxed)) / 1000
     }
     fn visible(&self) -> Option<String> {
-        self.visible_tab.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.visible_tab
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     fn set_visible(&self, id: &str) {
         *self.visible_tab.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
@@ -316,7 +322,10 @@ impl BrowserSession {
     }
     /// 壳里该显示的标签页（只有壳客户端写；见 `shell_tab` 字段注释）。
     fn shell_tab(&self) -> Option<String> {
-        self.shell_tab.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.shell_tab
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     fn set_shell_tab(&self, id: &str) {
         *self.shell_tab.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
@@ -335,7 +344,10 @@ impl BrowserSession {
         }
     }
     fn agent_tab_now(&self) -> Option<String> {
-        self.agent_tab_id.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.agent_tab_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     fn agent_tab_for_session(&self, sid: &str) -> Option<String> {
         self.session_agent_tabs
@@ -355,10 +367,16 @@ impl BrowserSession {
         *self.panel_showing.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn shell_suppressed(&self) -> bool {
-        *self.shell_suppress.lock().unwrap_or_else(|e| e.into_inner())
+        *self
+            .shell_suppress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
     fn set_shell_suppress(&self, v: bool) {
-        *self.shell_suppress.lock().unwrap_or_else(|e| e.into_inner()) = v;
+        *self
+            .shell_suppress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = v;
     }
     fn set_showing(&self, v: bool) {
         *self.panel_showing.lock().unwrap_or_else(|e| e.into_inner()) = v;
@@ -396,7 +414,10 @@ impl BrowserSession {
 /// keyed each，重复 key 抛错会中断整轮渲染，出接口前先兜住。
 fn dedupe_briefs(briefs: Vec<TabBrief>) -> Vec<TabBrief> {
     let mut seen = std::collections::HashSet::new();
-    briefs.into_iter().filter(|b| seen.insert(b.id.clone())).collect()
+    briefs
+        .into_iter()
+        .filter(|b| seen.insert(b.id.clone()))
+        .collect()
 }
 
 fn now_ms() -> u64 {
@@ -413,7 +434,11 @@ static REAPER: OnceLock<()> = OnceLock::new();
 /// 返回被摘下的句柄，kill 由调用方在锁外做——持锁杀进程会把慢操作带进全局锁。
 async fn take_session_if_current(s: &Arc<BrowserSession>) -> Option<Arc<BrowserSession>> {
     let mut g = SESSION.lock().await;
-    if g.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, s)) { g.take() } else { None }
+    if g.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, s)) {
+        g.take()
+    } else {
+        None
+    }
 }
 
 fn log(kind: &str, extra: Value) {
@@ -478,7 +503,10 @@ mod tests {
         let t = timeout_error_text("CDP 调用超时: Page.navigate", &diag);
         assert!(t.starts_with("访问超时："), "{t}");
         assert!(t.contains("不要再重试"), "终局文案要点名不许重试：{t}");
-        assert!(t.contains("close_browser 重开都救不了"), "点名重开也没用：{t}");
+        assert!(
+            t.contains("close_browser 重开都救不了"),
+            "点名重开也没用：{t}"
+        );
         assert!(!t.contains("可以重试一次"), "不得残留重试邀请：{t}");
         assert!(t.contains("结束本轮"), "让模型直接结束并向用户解释：{t}");
         // 未确诊（探测不到可信结论）时保留原来的「给出路」文案
@@ -497,12 +525,22 @@ mod tests {
     /// agent 被带去查代理/起服务，白烧十几轮）。
     #[test]
     fn local_url_errors_skip_proxy_diagnosis() {
-        assert!(crate::browser::command::is_local_url("http://127.0.0.1:8893/"));
-        assert!(crate::browser::command::is_local_url("http://localhost:5173/api/x"));
+        assert!(crate::browser::command::is_local_url(
+            "http://127.0.0.1:8893/"
+        ));
+        assert!(crate::browser::command::is_local_url(
+            "http://localhost:5173/api/x"
+        ));
         assert!(crate::browser::command::is_local_url("http://[::1]:8080/"));
-        assert!(crate::browser::command::is_local_url("file:///C:/tmp/a.html"));
-        assert!(!crate::browser::command::is_local_url("https://example.com/"));
-        assert!(!crate::browser::command::is_local_url("http://192.168.1.5:8000/"));
+        assert!(crate::browser::command::is_local_url(
+            "file:///C:/tmp/a.html"
+        ));
+        assert!(!crate::browser::command::is_local_url(
+            "https://example.com/"
+        ));
+        assert!(!crate::browser::command::is_local_url(
+            "http://192.168.1.5:8000/"
+        ));
         let diag = ProxyDiagnosis::ClientAliveSwitchOff("127.0.0.1:7897".into());
         let t = chrome_error_text("http://127.0.0.1:8893/", &diag);
         assert!(t.contains("没有服务在监听"), "{t}");
@@ -519,9 +557,18 @@ mod tests {
         let u = crate::browser::command::workspace_file_url(&ws, "页面.html").unwrap();
         assert!(u.starts_with("file:///"), "{u}");
         assert!(u.contains("%E9%A1%B5"), "中文要百分号编码: {u}");
-        assert!(crate::browser::command::workspace_file_url(&ws, "没有.html").is_err(), "缺文件要报人话");
-        assert!(crate::browser::command::workspace_file_url(&ws, "").is_err(), "空 path 要报错");
-        assert!(crate::browser::command::workspace_file_url(&ws, ".").is_err(), "目录不收");
+        assert!(
+            crate::browser::command::workspace_file_url(&ws, "没有.html").is_err(),
+            "缺文件要报人话"
+        );
+        assert!(
+            crate::browser::command::workspace_file_url(&ws, "").is_err(),
+            "空 path 要报错"
+        );
+        assert!(
+            crate::browser::command::workspace_file_url(&ws, ".").is_err(),
+            "目录不收"
+        );
         // 子目录相对路径也要能走
         std::fs::create_dir_all(ws.join("dist")).unwrap();
         std::fs::write(ws.join("dist").join("out.html"), "<p>y</p>").unwrap();
@@ -537,13 +584,19 @@ mod tests {
     fn http_error_page_is_not_a_network_failure() {
         // 状态码提取：中英混排正文里只认 "HTTP ERROR NNN"
         assert_eq!(
-            parse_http_error_code("找不到以下 Web 地址的网页：https://api.stepfun.com/step_plan/ HTTP ERROR 404"),
+            parse_http_error_code(
+                "找不到以下 Web 地址的网页：https://api.stepfun.com/step_plan/ HTTP ERROR 404"
+            ),
             Some(404)
         );
         assert_eq!(parse_http_error_code("HTTP ERROR 502"), Some(502));
         assert_eq!(parse_http_error_code("chrome-error://chromewebdata/"), None);
         assert_eq!(parse_http_error_code("HTTP ERROR abc"), None);
-        assert_eq!(parse_http_error_code("HTTP ERROR 999"), None, "超范围状态码不采信");
+        assert_eq!(
+            parse_http_error_code("HTTP ERROR 999"),
+            None,
+            "超范围状态码不采信"
+        );
         // 文案：站点可达、点名状态码、仍禁止重试，且不得残留网络/代理诊断
         let t = http_error_text(404);
         assert!(t.contains("站点可达"), "{t}");
@@ -561,28 +614,48 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         tokio::spawn(async move {
             loop {
-                let Ok((sock, _)) = l.accept().await else { break };
-                let Ok(mut ws) = tokio_tungstenite::accept_async(sock).await else { break };
+                let Ok((sock, _)) = l.accept().await else {
+                    break;
+                };
+                let Ok(mut ws) = tokio_tungstenite::accept_async(sock).await else {
+                    break;
+                };
                 loop {
-                    let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt))) = ws.next().await
-                    else { break };
-                    let Ok(v) = serde_json::from_str::<Value>(&txt) else { continue };
-                    let Some(id) = v.get("id").and_then(Value::as_u64) else { continue };
+                    let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt))) =
+                        ws.next().await
+                    else {
+                        break;
+                    };
+                    let Ok(v) = serde_json::from_str::<Value>(&txt) else {
+                        continue;
+                    };
+                    let Some(id) = v.get("id").and_then(Value::as_u64) else {
+                        continue;
+                    };
                     let method = v.get("method").and_then(Value::as_str).unwrap_or("");
                     // (是否成功, 载荷)：失败按真实 CDP 语法走顶层 error（客户端的清缓存
                     // 重试路径依赖真实错误形态，mock 不忠实就测不出回退路径）
                     let (ok, payload): (bool, Value) = match method {
-                        "Page.getFrameTree" => (true, json!({ "frameTree": { "frame": { "id": "F1" } } })),
-                        "Page.createIsolatedWorld" => (true, json!({ "executionContextId": 7 })),
-                        "Runtime.evaluate" if evaluate_ok => {
-                            (true, json!({ "result": { "value": "chrome-error://chromewebdata/" } }))
+                        "Page.getFrameTree" => {
+                            (true, json!({ "frameTree": { "frame": { "id": "F1" } } }))
                         }
-                        "Page.getNavigationHistory" => (true, json!({
-                            "currentIndex": 0,
-                            "entries": [ { "url": "https://www.google.com/" } ]
-                        })),
+                        "Page.createIsolatedWorld" => (true, json!({ "executionContextId": 7 })),
+                        "Runtime.evaluate" if evaluate_ok => (
+                            true,
+                            json!({ "result": { "value": "chrome-error://chromewebdata/" } }),
+                        ),
+                        "Page.getNavigationHistory" => (
+                            true,
+                            json!({
+                                "currentIndex": 0,
+                                "entries": [ { "url": "https://www.google.com/" } ]
+                            }),
+                        ),
                         // Runtime.evaluate 失败形态（求值不可用场景）
-                        _ => (false, json!({ "message": "Execution context was destroyed", "data": "" })),
+                        _ => (
+                            false,
+                            json!({ "message": "Execution context was destroyed", "data": "" }),
+                        ),
                     };
                     let body = if ok {
                         json!({ "id": id, "result": payload })
@@ -610,9 +683,15 @@ mod tests {
         let cdp = cdp::Cdp::connect(&ws).await.unwrap();
         let tab = WebTab::new("T1".into(), true, cdp, None);
         let url = current_page_url(&tab).await.unwrap();
-        assert_eq!(url, "chrome-error://chromewebdata/", "必须取页面自报的 href");
+        assert_eq!(
+            url, "chrome-error://chromewebdata/",
+            "必须取页面自报的 href"
+        );
         let note = chrome_error_note(&tab).await;
-        assert!(note.is_some_and(|n| n.contains("不要再重试导航")), "错误页必须被识别成落点失败");
+        assert!(
+            note.is_some_and(|n| n.contains("不要再重试导航")),
+            "错误页必须被识别成落点失败"
+        );
         // 场景二：求值不可用（弹窗/页面楔死）→ 回退导航历史，与旧版行为一致
         let ws2 = spawn_mock_cdp(false).await;
         let cdp2 = cdp::Cdp::connect(&ws2).await.unwrap();
@@ -629,8 +708,12 @@ mod tests {
         let cdp_b = cdp::Cdp::connect(&ws_b).await.unwrap();
         let tab_a = WebTab::new("tab-a".into(), true, cdp_a, None);
         let tab_b = WebTab::new("tab-b".into(), true, cdp_b, None);
-        tab_a.last_active_ms.store(now_ms().saturating_sub(90_000), Ordering::Relaxed);
-        tab_b.last_active_ms.store(now_ms().saturating_sub(10_000), Ordering::Relaxed);
+        tab_a
+            .last_active_ms
+            .store(now_ms().saturating_sub(90_000), Ordering::Relaxed);
+        tab_b
+            .last_active_ms
+            .store(now_ms().saturating_sub(10_000), Ordering::Relaxed);
         let (expired, remaining) = session::expired_idle_tabs(&[tab_a, tab_b], 60);
         assert_eq!(expired, vec!["tab-a".to_string()]);
         assert_eq!(remaining, 1);
@@ -656,7 +739,10 @@ mod tests {
             "\r\n    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    http=127.0.0.1:7890;https=127.0.0.1:7897\r\n",
         );
         assert!(on);
-        assert_eq!(srv.as_deref(), Some("http=127.0.0.1:7890;https=127.0.0.1:7897"));
+        assert_eq!(
+            srv.as_deref(),
+            Some("http=127.0.0.1:7890;https=127.0.0.1:7897")
+        );
         // 没有 ProxyServer 行
         let (on, srv) = parse_proxy_state("\r\n    ProxyEnable    REG_DWORD    0x0\r\n");
         assert!(!on);
@@ -671,7 +757,9 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         assert!(local_proxy_alive(&format!("127.0.0.1:{port}")));
         // 分号形态：一个活一个死，任一活即活
-        assert!(local_proxy_alive(&format!("http=127.0.0.1:1;https=127.0.0.1:{port}")));
+        assert!(local_proxy_alive(&format!(
+            "http=127.0.0.1:1;https=127.0.0.1:{port}"
+        )));
         // 全死
         assert!(!local_proxy_alive("127.0.0.1:1"));
         // 非法形态不 panic
@@ -682,16 +770,31 @@ mod tests {
     #[test]
     fn host_and_same_site_edges() {
         assert_eq!(host_of("https://www.deepseek.com/"), "deepseek.com");
-        assert_eq!(host_of("https://deepseek.com/en/index.html"), "deepseek.com");
-        assert_eq!(host_of("http://127.0.0.1:5173/menu.html?x=1"), "127.0.0.1:5173");
+        assert_eq!(
+            host_of("https://deepseek.com/en/index.html"),
+            "deepseek.com"
+        );
+        assert_eq!(
+            host_of("http://127.0.0.1:5173/menu.html?x=1"),
+            "127.0.0.1:5173"
+        );
         assert_eq!(host_of("about:blank"), "about:blank"); // 无 :// 的原样返回（调用方对 about:blank 有专门分支）
         assert_eq!(host_of(""), "");
         // 同站点（含 www 显式前缀差异、路径/查询差异）
-        assert!(same_site("https://deepseek.com/", "https://www.deepseek.com/en"));
+        assert!(same_site(
+            "https://deepseek.com/",
+            "https://www.deepseek.com/en"
+        ));
         assert!(same_site("https://a.com/x?y=1", "https://a.com/z"));
         // 跨站点
-        assert!(!same_site("https://www.deepseek.com/", "https://www.google.com"));
-        assert!(!same_site("https://deepseek.com/", "https://chat.deepseek.com/"));
+        assert!(!same_site(
+            "https://www.deepseek.com/",
+            "https://www.google.com"
+        ));
+        assert!(!same_site(
+            "https://deepseek.com/",
+            "https://chat.deepseek.com/"
+        ));
         // 空 URL 不算同站点（调用方据此直接用空白 agent 页）
         assert!(!same_site("about:blank", "https://deepseek.com/"));
         // file:// 同路径不同 query/hash 算同站点（避免本地 HTML 预览带 ?v= 时反复新建 tab）
@@ -765,23 +868,35 @@ mod tests {
         assert!(out.contains("已选择"), "应报告选择结果");
 
         // 5) wait_for：等输入回显文本
-        let out = command(r#"{"method":"wait_for","text":"输入：你好浏览器","timeout_ms":3000}"#, 8000)
-            .await
-            .expect("wait_for 失败");
+        let out = command(
+            r#"{"method":"wait_for","text":"输入：你好浏览器","timeout_ms":3000}"#,
+            8000,
+        )
+        .await
+        .expect("wait_for 失败");
         assert!(out.contains("已出现"), "wait_for 应命中: {out}");
 
         // 6) scroll + get_state + list
-        let out = command(r#"{"method":"scroll","delta_y":200}"#, 8000).await.expect("scroll 失败");
+        let out = command(r#"{"method":"scroll","delta_y":200}"#, 8000)
+            .await
+            .expect("scroll 失败");
         assert!(out.contains("已滚动"), "scroll 应报告: {out}");
-        let out = command(r#"{"method":"get_state"}"#, 8000).await.expect("get_state 失败");
+        let out = command(r#"{"method":"get_state"}"#, 8000)
+            .await
+            .expect("get_state 失败");
         assert!(out.contains("地址:"), "get_state 应含地址: {out}");
-        let out = command(r#"{"method":"list"}"#, 8000).await.expect("list 失败");
+        let out = command(r#"{"method":"list"}"#, 8000)
+            .await
+            .expect("list 失败");
         assert!(out.contains("agent"), "list 应含 agent 页: {out}");
 
         // 7) evaluate（隔离世界）
-        let out = command(r#"{"method":"evaluate","expression":"document.querySelector('h1').textContent"}"#, 8000)
-            .await
-            .expect("evaluate 失败");
+        let out = command(
+            r#"{"method":"evaluate","expression":"document.querySelector('h1').textContent"}"#,
+            8000,
+        )
+        .await
+        .expect("evaluate 失败");
         assert!(out.contains("冒烟测试页"), "evaluate 应拿到 h1 文本: {out}");
     }
 
@@ -854,7 +969,10 @@ mod tests {
         // 渲染：屏外链接要带标记
         let line = render_node(&new[1]);
         assert!(line.contains("屏外"), "屏外元素应有标记: {line}");
-        assert!(line.contains("→ https://example.com"), "链接应带 href: {line}");
+        assert!(
+            line.contains("→ https://example.com"),
+            "链接应带 href: {line}"
+        );
     }
 
     #[test]
@@ -916,14 +1034,23 @@ fn agent_side_navigate_blocks_file_url_but_panel_allows() {
     assert!(check_url("about:blank").is_ok());
     let e = check_url("file:///C:/Users/test/.ssh/id_rsa").unwrap_err();
     assert_eq!(e.code, ErrorCode::NavigationBlocked, "{e:?}");
-    assert!(e.message.contains("preview_file"), "错误要指路：{e}", e = e.message);
+    assert!(
+        e.message.contains("preview_file"),
+        "错误要指路：{e}",
+        e = e.message
+    );
     // 工作区内放行 / 区外拒绝（file_url_in_workspace 纯函数直测，不依赖进程全局工作区）
     let ws = std::env::temp_dir().join(format!("pw-fileurl-{}", std::process::id()));
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::write(ws.join("a.html"), "<p>x</p>").unwrap();
     let inside = crate::browser::command::workspace_file_url(&ws, "a.html").unwrap();
-    assert!(crate::browser::command::file_url_in_workspace(&inside, &ws).is_ok(), "{inside}");
-    assert!(crate::browser::command::file_url_in_workspace("file:///C:/Windows/win.ini", &ws).is_err());
+    assert!(
+        crate::browser::command::file_url_in_workspace(&inside, &ws).is_ok(),
+        "{inside}"
+    );
+    assert!(
+        crate::browser::command::file_url_in_workspace("file:///C:/Windows/win.ini", &ws).is_err()
+    );
     std::fs::remove_dir_all(&ws).ok();
     // 面板侧：用户手输本地文件放行
     assert!(check_panel_url("file:///C:/report.html").is_ok());

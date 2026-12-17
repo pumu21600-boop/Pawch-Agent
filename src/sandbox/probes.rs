@@ -9,8 +9,9 @@ use std::{
 };
 
 use super::{
+    SandboxLimits, SandboxSpec,
     backend::{AppContainerTier, SandboxTier, UnsandboxedTier},
-    run, SandboxLimits, SandboxSpec,
+    run,
 };
 // 仅测试路径（probe_memory_cap）用到，放这里避免非测试构建的 unused import 告警
 #[cfg(test)]
@@ -82,19 +83,33 @@ fn tier_spec(command: &str, working_dir: &Path, limits: SandboxLimits) -> Sandbo
 
 fn probe_echo_via(tier: &dyn SandboxTier, limits: SandboxLimits) -> ProbeResult {
     let name = "echo";
-    match tier.spawn(&tier_spec("/C echo hello-sandbox-42", &probe_workdir(), limits)) {
+    match tier.spawn(&tier_spec(
+        "/C echo hello-sandbox-42",
+        &probe_workdir(),
+        limits,
+    )) {
         Ok(child) => match child.wait(limits.timeout_ms) {
-            Ok(o) if o.stdout.contains("hello-sandbox-42") => {
-                ProbeResult { name, ok: true, detail: format!("输出捕获正常（档位 {}）", tier.id()) }
-            }
+            Ok(o) if o.stdout.contains("hello-sandbox-42") => ProbeResult {
+                name,
+                ok: true,
+                detail: format!("输出捕获正常（档位 {}）", tier.id()),
+            },
             Ok(o) => ProbeResult {
                 name,
                 ok: false,
                 detail: format!("stdout 未包含标记: {:?}", o.stdout),
             },
-            Err(e) => ProbeResult { name, ok: false, detail: e.to_string() },
+            Err(e) => ProbeResult {
+                name,
+                ok: false,
+                detail: e.to_string(),
+            },
         },
-        Err(e) => ProbeResult { name, ok: false, detail: e.to_string() },
+        Err(e) => ProbeResult {
+            name,
+            ok: false,
+            detail: e.to_string(),
+        },
     }
 }
 
@@ -109,18 +124,38 @@ fn probe_env_trim_via(tier: &dyn SandboxTier, limits: SandboxLimits) -> ProbeRes
                 .stdout
                 .lines()
                 .filter_map(|l| l.split_once('=').map(|(k, _)| k))
-                .filter(|k| !super::proc::SANDBOX_ENV_VARS.iter().any(|v| v.eq_ignore_ascii_case(k)))
+                .filter(|k| {
+                    !super::proc::SANDBOX_ENV_VARS
+                        .iter()
+                        .any(|v| v.eq_ignore_ascii_case(k))
+                })
                 .collect();
             // 直跑档继承完整环境，本探针不适用——只验证进程能跑
             if tier.id() == "unsandboxed" {
-                ProbeResult { name, ok: true, detail: "直跑档继承父环境（无白名单语义），进程可跑".into() }
+                ProbeResult {
+                    name,
+                    ok: true,
+                    detail: "直跑档继承父环境（无白名单语义），进程可跑".into(),
+                }
             } else if strangers.is_empty() {
-                ProbeResult { name, ok: true, detail: "子进程环境为纯白名单".into() }
+                ProbeResult {
+                    name,
+                    ok: true,
+                    detail: "子进程环境为纯白名单".into(),
+                }
             } else {
-                ProbeResult { name, ok: false, detail: format!("环境出现白名单外变量: {strangers:?}") }
+                ProbeResult {
+                    name,
+                    ok: false,
+                    detail: format!("环境出现白名单外变量: {strangers:?}"),
+                }
             }
         }
-        Err(e) => ProbeResult { name, ok: false, detail: e.to_string() },
+        Err(e) => ProbeResult {
+            name,
+            ok: false,
+            detail: e.to_string(),
+        },
     }
 }
 
@@ -153,23 +188,39 @@ fn probe_workspace_read_via(tier: &dyn SandboxTier, limits: SandboxLimits) -> Pr
         .and_then(|c| c.wait(limits.timeout_ms));
     let _ = std::fs::remove_file(&marker);
     match out {
-        Ok(o) if o.stdout.contains(TOKEN) => {
-            ProbeResult { name: "workspace_read", ok: true, detail: "工作目录内文件可读".into() }
-        }
+        Ok(o) if o.stdout.contains(TOKEN) => ProbeResult {
+            name: "workspace_read",
+            ok: true,
+            detail: "工作目录内文件可读".into(),
+        },
         Ok(o) => ProbeResult {
             name: "workspace_read",
             ok: false,
-            detail: format!("type {marker_name} 异常: exit={:?} out={:?}", o.exit_code, o.stderr),
+            detail: format!(
+                "type {marker_name} 异常: exit={:?} out={:?}",
+                o.exit_code, o.stderr
+            ),
         },
-        Err(e) => ProbeResult { name: "workspace_read", ok: false, detail: e.to_string() },
+        Err(e) => ProbeResult {
+            name: "workspace_read",
+            ok: false,
+            detail: e.to_string(),
+        },
     }
 }
 
 fn probe_timeout_kill_via(tier: &dyn SandboxTier, limits: SandboxLimits) -> ProbeResult {
-    let tight = SandboxLimits { timeout_ms: 1_000, ..limits };
+    let tight = SandboxLimits {
+        timeout_ms: 1_000,
+        ..limits
+    };
     let start = Instant::now();
     let out = tier
-        .spawn(&tier_spec("/C ping -n 30 127.0.0.1", &probe_workdir(), tight))
+        .spawn(&tier_spec(
+            "/C ping -n 30 127.0.0.1",
+            &probe_workdir(),
+            tight,
+        ))
         .and_then(|c| c.wait(1_000));
     let elapsed = start.elapsed();
     match out {
@@ -183,7 +234,11 @@ fn probe_timeout_kill_via(tier: &dyn SandboxTier, limits: SandboxLimits) -> Prob
             ok: false,
             detail: format!("timed_out={} 耗时={}ms", o.timed_out, elapsed.as_millis()),
         },
-        Err(e) => ProbeResult { name: "timeout_kill", ok: false, detail: e.to_string() },
+        Err(e) => ProbeResult {
+            name: "timeout_kill",
+            ok: false,
+            detail: e.to_string(),
+        },
     }
 }
 
@@ -218,17 +273,27 @@ fn cmd_spec(command: &str, working_dir: &Path, limits: SandboxLimits) -> Sandbox
 
 /// 输出捕获：cmd /C echo 的内容原样带回。
 pub fn probe_echo(limits: SandboxLimits) -> ProbeResult {
-    let out = run(&cmd_spec("/C echo hello-sandbox-42", &probe_workdir(), limits));
+    let out = run(&cmd_spec(
+        "/C echo hello-sandbox-42",
+        &probe_workdir(),
+        limits,
+    ));
     match out {
-        Ok(o) if o.stdout.contains("hello-sandbox-42") => {
-            ProbeResult { name: "echo", ok: true, detail: "输出捕获正常".into() }
-        }
+        Ok(o) if o.stdout.contains("hello-sandbox-42") => ProbeResult {
+            name: "echo",
+            ok: true,
+            detail: "输出捕获正常".into(),
+        },
         Ok(o) => ProbeResult {
             name: "echo",
             ok: false,
             detail: format!("stdout 未包含标记: {:?}", o.stdout),
         },
-        Err(e) => ProbeResult { name: "echo", ok: false, detail: e.to_string() },
+        Err(e) => ProbeResult {
+            name: "echo",
+            ok: false,
+            detail: e.to_string(),
+        },
     }
 }
 
@@ -241,10 +306,18 @@ pub fn probe_env_trim(limits: SandboxLimits) -> ProbeResult {
                 .stdout
                 .lines()
                 .filter_map(|l| l.split_once('=').map(|(k, _)| k))
-                .filter(|k| !super::proc::SANDBOX_ENV_VARS.iter().any(|v| v.eq_ignore_ascii_case(k)))
+                .filter(|k| {
+                    !super::proc::SANDBOX_ENV_VARS
+                        .iter()
+                        .any(|v| v.eq_ignore_ascii_case(k))
+                })
                 .collect();
             if strangers.is_empty() {
-                ProbeResult { name: "env_trim", ok: true, detail: "子进程环境为纯白名单".into() }
+                ProbeResult {
+                    name: "env_trim",
+                    ok: true,
+                    detail: "子进程环境为纯白名单".into(),
+                }
             } else {
                 ProbeResult {
                     name: "env_trim",
@@ -253,7 +326,11 @@ pub fn probe_env_trim(limits: SandboxLimits) -> ProbeResult {
                 }
             }
         }
-        Err(e) => ProbeResult { name: "env_trim", ok: false, detail: e.to_string() },
+        Err(e) => ProbeResult {
+            name: "env_trim",
+            ok: false,
+            detail: e.to_string(),
+        },
     }
 }
 
@@ -275,7 +352,8 @@ pub fn probe_privilege_strip(_limits: SandboxLimits) -> ProbeResult {
                     const PINNED: &[&str] = &["SeChangeNotifyPrivilege"];
                     let survivors: Vec<&String> =
                         s.iter().filter(|n| !PINNED.contains(&n.as_str())).collect();
-                    let ok = survivors.is_empty() && c.iter().any(|n| n == "SeChangeNotifyPrivilege");
+                    let ok =
+                        survivors.is_empty() && c.iter().any(|n| n == "SeChangeNotifyPrivilege");
                     ProbeResult {
                         name: "privilege_strip",
                         ok,
@@ -322,23 +400,39 @@ pub fn probe_workspace_read(limits: SandboxLimits) -> ProbeResult {
     let out = run(&cmd_spec(&format!("/C type {marker_name}"), &root, limits));
     let _ = std::fs::remove_file(&marker);
     match out {
-        Ok(o) if o.stdout.contains(TOKEN) => {
-            ProbeResult { name: "workspace_read", ok: true, detail: "工作目录内文件可读".into() }
-        }
+        Ok(o) if o.stdout.contains(TOKEN) => ProbeResult {
+            name: "workspace_read",
+            ok: true,
+            detail: "工作目录内文件可读".into(),
+        },
         Ok(o) => ProbeResult {
             name: "workspace_read",
             ok: false,
-            detail: format!("type {marker_name} 异常: exit={:?} out={:?}", o.exit_code, o.stderr),
+            detail: format!(
+                "type {marker_name} 异常: exit={:?} out={:?}",
+                o.exit_code, o.stderr
+            ),
         },
-        Err(e) => ProbeResult { name: "workspace_read", ok: false, detail: e.to_string() },
+        Err(e) => ProbeResult {
+            name: "workspace_read",
+            ok: false,
+            detail: e.to_string(),
+        },
     }
 }
 
 /// 超时团灭：墙钟超时到点整树击杀并标记 timed_out。
 pub fn probe_timeout_kill(limits: SandboxLimits) -> ProbeResult {
-    let tight = SandboxLimits { timeout_ms: 1_000, ..limits };
+    let tight = SandboxLimits {
+        timeout_ms: 1_000,
+        ..limits
+    };
     let start = Instant::now();
-    let out = run(&cmd_spec("/C ping -n 30 127.0.0.1", &probe_workdir(), tight));
+    let out = run(&cmd_spec(
+        "/C ping -n 30 127.0.0.1",
+        &probe_workdir(),
+        tight,
+    ));
     let elapsed = start.elapsed();
     match out {
         Ok(o) if o.timed_out && elapsed < Duration::from_millis(10_000) => ProbeResult {
@@ -351,7 +445,11 @@ pub fn probe_timeout_kill(limits: SandboxLimits) -> ProbeResult {
             ok: false,
             detail: format!("timed_out={} 耗时={}ms", o.timed_out, elapsed.as_millis()),
         },
-        Err(e) => ProbeResult { name: "timeout_kill", ok: false, detail: e.to_string() },
+        Err(e) => ProbeResult {
+            name: "timeout_kill",
+            ok: false,
+            detail: e.to_string(),
+        },
     }
 }
 
@@ -375,14 +473,23 @@ pub fn probe_kill_tree(limits: SandboxLimits) -> ProbeResult {
             .unwrap_or(0)
     };
 
-    let long = SandboxLimits { timeout_ms: 60_000, ..limits };
+    let long = SandboxLimits {
+        timeout_ms: 60_000,
+        ..limits
+    };
     let child = match super::spawn(&cmd_spec(
         "/C start /b ping -n 60 127.0.0.1 & ping -n 60 127.0.0.1",
         &probe_workdir(),
         long,
     )) {
         Ok(c) => c,
-        Err(e) => return ProbeResult { name: "kill_tree", ok: false, detail: e.to_string() },
+        Err(e) => {
+            return ProbeResult {
+                name: "kill_tree",
+                ok: false,
+                detail: e.to_string(),
+            };
+        }
     };
     std::thread::sleep(Duration::from_millis(1_500));
     let alive = count_pings();
@@ -400,11 +507,19 @@ pub fn probe_kill_tree(limits: SandboxLimits) -> ProbeResult {
     while Instant::now() < deadline {
         remaining = count_pings();
         if remaining == 0 {
-            return ProbeResult { name: "kill_tree", ok: true, detail: format!("Drop 后 {alive} 个 ping.exe 全部归零") };
+            return ProbeResult {
+                name: "kill_tree",
+                ok: true,
+                detail: format!("Drop 后 {alive} 个 ping.exe 全部归零"),
+            };
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    ProbeResult { name: "kill_tree", ok: false, detail: format!("Drop 后仍残留 {remaining} 个 ping.exe") }
+    ProbeResult {
+        name: "kill_tree",
+        ok: false,
+        detail: format!("Drop 后仍残留 {remaining} 个 ping.exe"),
+    }
 }
 
 /// 内存上限：用原生 hog（src/bin/sandbox_hog.rs，无 .NET 依赖）做差分——
@@ -415,18 +530,26 @@ pub fn probe_kill_tree(limits: SandboxLimits) -> ProbeResult {
 #[cfg(test)]
 pub fn probe_memory_cap(limits: SandboxLimits) -> ProbeResult {
     let Some(hog) = find_hog() else {
-        return ProbeResult { name: "memory_cap", ok: false, detail: "找不到 sandbox_hog.exe（先 cargo build）".into() };
+        return ProbeResult {
+            name: "memory_cap",
+            ok: false,
+            detail: "找不到 sandbox_hog.exe（先 cargo build）".into(),
+        };
     };
     let run_hog = |mb: usize, memory_mb: u32| -> Result<SandboxOutput, anyhow::Error> {
         run(&SandboxSpec {
             application: hog.clone(),
             command_line: format!("\"{}\" {mb}", hog.display()),
             working_dir: probe_workdir(),
-            limits: SandboxLimits { timeout_ms: 60_000, memory_mb, ..limits },
+            limits: SandboxLimits {
+                timeout_ms: 60_000,
+                memory_mb,
+                ..limits
+            },
             restricted: true,
-        appcontainer: false,
-        cancel: None,
-        allow_network: false,
+            appcontainer: false,
+            cancel: None,
+            allow_network: false,
         })
     };
     let control = run_hog(512, 2048);
@@ -436,7 +559,11 @@ pub fn probe_memory_cap(limits: SandboxLimits) -> ProbeResult {
             let control_ok = c.stdout.contains("HOG-ALLOC-OK");
             let restricted_dead = !r.stdout.contains("HOG-ALLOC-OK");
             if control_ok && restricted_dead {
-                ProbeResult { name: "memory_cap", ok: true, detail: "宽限额成功、超限被拒，内存上限生效".into() }
+                ProbeResult {
+                    name: "memory_cap",
+                    ok: true,
+                    detail: "宽限额成功、超限被拒，内存上限生效".into(),
+                }
             } else {
                 ProbeResult {
                     name: "memory_cap",
@@ -473,9 +600,12 @@ fn find_hog() -> Option<PathBuf> {
         }
     }
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    [dir.join("sandbox_hog.exe"), dir.join("..").join("sandbox_hog.exe")]
-        .into_iter()
-        .find(|cand| cand.exists())
+    [
+        dir.join("sandbox_hog.exe"),
+        dir.join("..").join("sandbox_hog.exe"),
+    ]
+    .into_iter()
+    .find(|cand| cand.exists())
 }
 
 /// 宿主 canary（仅测试用）：先真拉起一次受限 cmd /C echo，判断本机到底能不能
@@ -552,29 +682,47 @@ impl TierReport {
 /// - 请求 unsandboxed（需 allow_unsandboxed=true）无隔离面，只跑 canary 证明可拉起。
 pub fn resolve_tier(cfg: &SandboxConfig, unsandboxed_allowed: bool) -> TierReport {
     let limits = limits_of(cfg);
-    let requested = if unsandboxed_allowed { "unsandboxed".to_string() } else { cfg.mode.clone() };
-    let now = || std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-
-    let (effective_tier, fallback_reason): (Box<dyn SandboxTier>, Option<String>) = match requested.as_str() {
-        "appcontainer" => {
-            let ac = AppContainerTier { allow_network: cfg.allow_network };
-            // canary：AC 通道真实拉起一发 echo
-            let canary = probe_echo_via(&ac, SandboxLimits { timeout_ms: 15_000, ..limits });
-            if canary.ok {
-                (Box::new(ac), None)
-            } else {
-                (
-                    Box::new(super::backend::RestrictedTier),
-                    Some(format!("AppContainer canary 未通过：{}（已回退沙箱档）", canary.detail)),
-                )
-            }
-        }
-        "unsandboxed" => (Box::new(UnsandboxedTier), None),
-        _ => (Box::new(super::backend::RestrictedTier), None),
+    let requested = if unsandboxed_allowed {
+        "unsandboxed".to_string()
+    } else {
+        cfg.mode.clone()
     };
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    };
+
+    let (effective_tier, fallback_reason): (Box<dyn SandboxTier>, Option<String>) =
+        match requested.as_str() {
+            "appcontainer" => {
+                let ac = AppContainerTier {
+                    allow_network: cfg.allow_network,
+                };
+                // canary：AC 通道真实拉起一发 echo
+                let canary = probe_echo_via(
+                    &ac,
+                    SandboxLimits {
+                        timeout_ms: 15_000,
+                        ..limits
+                    },
+                );
+                if canary.ok {
+                    (Box::new(ac), None)
+                } else {
+                    (
+                        Box::new(super::backend::RestrictedTier),
+                        Some(format!(
+                            "AppContainer canary 未通过：{}（已回退沙箱档）",
+                            canary.detail
+                        )),
+                    )
+                }
+            }
+            "unsandboxed" => (Box::new(UnsandboxedTier), None),
+            _ => (Box::new(super::backend::RestrictedTier), None),
+        };
 
     let probes = effective_tier.probe_chain(limits);
     let report = TierReport {
@@ -600,10 +748,21 @@ pub fn resolve_tier(cfg: &SandboxConfig, unsandboxed_allowed: bool) -> TierRepor
 }
 
 /// 解析缓存：同配置（档位 + 网络开关）只探一次；refresh=true 强制重探（UI「重新检测」）。
-pub fn cached_tier_report(cfg: &SandboxConfig, unsandboxed_allowed: bool, refresh: bool) -> TierReport {
+pub fn cached_tier_report(
+    cfg: &SandboxConfig,
+    unsandboxed_allowed: bool,
+    refresh: bool,
+) -> TierReport {
     static CACHE: std::sync::RwLock<Option<((String, bool), TierReport)>> =
         std::sync::RwLock::new(None);
-    let key = (if unsandboxed_allowed { "unsandboxed".to_string() } else { cfg.mode.clone() }, cfg.allow_network);
+    let key = (
+        if unsandboxed_allowed {
+            "unsandboxed".to_string()
+        } else {
+            cfg.mode.clone()
+        },
+        cfg.allow_network,
+    );
     let mut guard = CACHE.write().unwrap_or_else(|e| e.into_inner());
     if !refresh
         && let Some(((k_mode, k_net), report)) = guard.as_ref()
@@ -616,20 +775,39 @@ pub fn cached_tier_report(cfg: &SandboxConfig, unsandboxed_allowed: bool, refres
             label: report.label.clone(),
             describe: report.describe.clone(),
             fallback_reason: report.fallback_reason.clone(),
-            probes: report.probes.iter().map(|p| ProbeResult { name: p.name, ok: p.ok, detail: p.detail.clone() }).collect(),
+            probes: report
+                .probes
+                .iter()
+                .map(|p| ProbeResult {
+                    name: p.name,
+                    ok: p.ok,
+                    detail: p.detail.clone(),
+                })
+                .collect(),
             probed_at_ms: report.probed_at_ms,
         };
     }
     let report = resolve_tier(cfg, unsandboxed_allowed);
-    *guard = Some((key, TierReport {
-        requested: report.requested.clone(),
-        effective: report.effective.clone(),
-        label: report.label.clone(),
-        describe: report.describe.clone(),
-        fallback_reason: report.fallback_reason.clone(),
-        probes: report.probes.iter().map(|p| ProbeResult { name: p.name, ok: p.ok, detail: p.detail.clone() }).collect(),
-        probed_at_ms: report.probed_at_ms,
-    }));
+    *guard = Some((
+        key,
+        TierReport {
+            requested: report.requested.clone(),
+            effective: report.effective.clone(),
+            label: report.label.clone(),
+            describe: report.describe.clone(),
+            fallback_reason: report.fallback_reason.clone(),
+            probes: report
+                .probes
+                .iter()
+                .map(|p| ProbeResult {
+                    name: p.name,
+                    ok: p.ok,
+                    detail: p.detail.clone(),
+                })
+                .collect(),
+            probed_at_ms: report.probed_at_ms,
+        },
+    ));
     report
 }
 
@@ -638,17 +816,24 @@ pub fn effective_tier(cfg: &SandboxConfig, unsandboxed_allowed: bool) -> Box<dyn
     let report = cached_tier_report(cfg, unsandboxed_allowed, false);
     match report.effective.as_str() {
         "unsandboxed" => Box::new(super::backend::UnsandboxedTier),
-        "appcontainer" => Box::new(AppContainerTier { allow_network: cfg.allow_network }),
+        "appcontainer" => Box::new(AppContainerTier {
+            allow_network: cfg.allow_network,
+        }),
         _ => Box::new(super::backend::RestrictedTier),
     }
 }
 
 /// 测试内 logger 初始化（sandbox 事件落 JSONL，探针依赖它）。
 #[cfg(test)]
-fn init_logger() {    static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+fn init_logger() {
+    static ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     ONCE.get_or_init(|| {
         let dir = std::env::temp_dir().join("agent-p3-test-logs");
-        let _ = crate::observability::init(&dir, "test.jsonl", format!("test-{}", uuid::Uuid::new_v4()));
+        let _ = crate::observability::init(
+            &dir,
+            "test.jsonl",
+            format!("test-{}", uuid::Uuid::new_v4()),
+        );
     });
 }
 
@@ -672,9 +857,17 @@ mod tests {
         let profile = crate::sandbox::appcontainer::profile_name_for(&ws);
         let spec = SandboxSpec {
             application: crate::sandbox::system_cmd(),
-            command_line: format!(r#""{}" /c echo hi-from-appcontainer"#, crate::sandbox::system_cmd().display()),
+            command_line: format!(
+                r#""{}" /c echo hi-from-appcontainer"#,
+                crate::sandbox::system_cmd().display()
+            ),
             working_dir: ws,
-            limits: SandboxLimits { timeout_ms: 15_000, memory_mb: 1024, active_processes: 32, cpu_percent: 0 },
+            limits: SandboxLimits {
+                timeout_ms: 15_000,
+                memory_mb: 1024,
+                active_processes: 32,
+                cpu_percent: 0,
+            },
             restricted: true,
             cancel: None,
             appcontainer: true,
@@ -682,9 +875,17 @@ mod tests {
         };
         let out = crate::sandbox::run(&spec).expect("AppContainer spawn 失败");
         crate::sandbox::appcontainer::delete_profile(&profile);
-        println!("[appcontainer] exit={:?} timed_out={} stdout={:?}", out.exit_code, out.timed_out, out.stdout.trim());
+        println!(
+            "[appcontainer] exit={:?} timed_out={} stdout={:?}",
+            out.exit_code,
+            out.timed_out,
+            out.stdout.trim()
+        );
         assert!(!out.timed_out);
-        assert!(out.stdout.contains("hi-from-appcontainer"), "输出应包含回显");
+        assert!(
+            out.stdout.contains("hi-from-appcontainer"),
+            "输出应包含回显"
+        );
     }
 
     /// 审计 C1：allow_network=true 时把 internetClient 能力挂进进程 token。
@@ -706,7 +907,12 @@ mod tests {
                 crate::sandbox::system_cmd().display()
             ),
             working_dir: ws,
-            limits: SandboxLimits { timeout_ms: 15_000, memory_mb: 1024, active_processes: 32, cpu_percent: 0 },
+            limits: SandboxLimits {
+                timeout_ms: 15_000,
+                memory_mb: 1024,
+                active_processes: 32,
+                cpu_percent: 0,
+            },
             restricted: true,
             cancel: None,
             appcontainer: true,
@@ -715,11 +921,22 @@ mod tests {
         let out = crate::sandbox::run(&spec).expect("带联网能力的 AppContainer spawn 失败");
         crate::sandbox::appcontainer::delete_profile(&profile);
         assert!(!out.timed_out);
-        assert!(out.stdout.contains("hi-with-network-cap"), "输出应包含回显: {:?}", out.stdout);
+        assert!(
+            out.stdout.contains("hi-with-network-cap"),
+            "输出应包含回显: {:?}",
+            out.stdout
+        );
     }
 
     fn cfg() -> SandboxConfig {
-        SandboxConfig { timeout_ms: 10_000, memory_mb: 1024, active_processes: 64, mode: "restricted".into(), appcontainer: false, allow_network: false }
+        SandboxConfig {
+            timeout_ms: 10_000,
+            memory_mb: 1024,
+            active_processes: 64,
+            mode: "restricted".into(),
+            appcontainer: false,
+            allow_network: false,
+        }
     }
 
     fn probe(name: &str, r: ProbeResult) -> ProbeResult {
@@ -821,7 +1038,16 @@ mod tests {
         }
         let results = run_fast_suite(&cfg());
         let names: Vec<&str> = results.iter().map(|r| r.name).collect();
-        assert_eq!(names, vec!["echo", "env_trim", "privilege_strip", "workspace_read", "timeout_kill"]);
+        assert_eq!(
+            names,
+            vec![
+                "echo",
+                "env_trim",
+                "privilege_strip",
+                "workspace_read",
+                "timeout_kill"
+            ]
+        );
         for r in &results {
             crate::observability::debug(&format!(
                 "[selftest] {}: {} ({})",
@@ -830,7 +1056,15 @@ mod tests {
                 r.detail
             ));
         }
-        assert!(results.iter().all(|r| r.ok), "fast suite 未全绿: {:?}", results.iter().filter(|r| !r.ok).map(|r| (r.name, r.detail.clone())).collect::<Vec<_>>());
+        assert!(
+            results.iter().all(|r| r.ok),
+            "fast suite 未全绿: {:?}",
+            results
+                .iter()
+                .filter(|r| !r.ok)
+                .map(|r| (r.name, r.detail.clone()))
+                .collect::<Vec<_>>()
+        );
     }
 
     // —— 档位探测链：解析出的生效档位与探测链自洽 ——
@@ -842,16 +1076,30 @@ mod tests {
         let r = resolve_tier(&c, false);
         assert_eq!(r.requested, "restricted");
         assert_eq!(r.effective, "restricted");
-        assert!(r.fallback_reason.is_none(), "受限档失败不回退，应如实暴露: {:?}", r.fallback_reason);
+        assert!(
+            r.fallback_reason.is_none(),
+            "受限档失败不回退，应如实暴露: {:?}",
+            r.fallback_reason
+        );
         if restricted_host_limitation().is_none() {
-            let bad: Vec<_> = r.probes.iter().filter(|p| !p.ok).map(|p| (p.name, p.detail.clone())).collect();
+            let bad: Vec<_> = r
+                .probes
+                .iter()
+                .filter(|p| !p.ok)
+                .map(|p| (p.name, p.detail.clone()))
+                .collect();
             assert!(bad.is_empty(), "受限档探测链应全绿: {bad:?}");
         }
         // 直跑请求（allow_unsandboxed 已开时 full-access 档的选档结果）
         let r2 = resolve_tier(&c, true);
         assert_eq!(r2.requested, "unsandboxed");
         assert_eq!(r2.effective, "unsandboxed");
-        let bad2: Vec<_> = r2.probes.iter().filter(|p| !p.ok).map(|p| (p.name, p.detail.clone())).collect();
+        let bad2: Vec<_> = r2
+            .probes
+            .iter()
+            .filter(|p| !p.ok)
+            .map(|p| (p.name, p.detail.clone()))
+            .collect();
         assert!(bad2.is_empty(), "直跑 canary 应通过: {bad2:?}");
         // JSON 形状（/api/sandbox/info 契约）
         let v = r.to_json();

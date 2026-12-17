@@ -12,7 +12,10 @@ pub(crate) fn build_chat_params(
         None => gateway::ChatParams::default(),
     };
     let prm = c.params_for(model);
-    let caps = prm.capabilities.clone().unwrap_or_else(|| c.capabilities.clone());
+    let caps = prm
+        .capabilities
+        .clone()
+        .unwrap_or_else(|| c.capabilities.clone());
     p.max_tokens = prm.max_output_tokens;
     p.temperature = prm.temperature;
     p.top_p = prm.top_p;
@@ -103,7 +106,10 @@ pub(crate) fn resolve_key(s: &Settings, c: &crate::config::settings::Config) -> 
 
 /// 审批档位归一化（四档 + 旧档名映射）。返回（生效档, 降级提示）。
 /// /api/chat 与无头会话共用——档位语义只有这一处解释。
-pub(crate) fn normalize_mode(cfg: &crate::config::AgentConfig, requested: &str) -> (String, Option<String>) {
+pub(crate) fn normalize_mode(
+    cfg: &crate::config::AgentConfig,
+    requested: &str,
+) -> (String, Option<String>) {
     let norm = |m: &str| -> String {
         match m.trim() {
             "suggest" => "read-only".into(),
@@ -227,7 +233,9 @@ pub(crate) async fn turn_system_prompt(
     // 曾插在中段，任何一条变化都把「它之后」的 workspace/skills/tools 稳定区
     // 全部作废（真机实测：长会话前段命中率爬得慢、成本压不下去）。垫尾后变化
     // 只作废它自己那一小段；system 的稳定前缀从第一轮起就跨会话可命中。
-    format!("{prompt}{workspace_hint}{location_hint}{skills_index}{ui_index}{selfop}{memory_md}{identity_fact}")
+    format!(
+        "{prompt}{workspace_hint}{location_hint}{skills_index}{ui_index}{selfop}{memory_md}{identity_fact}"
+    )
 }
 
 /// 新会话第一轮的「项目现状」brief（上一条同项目会话 + 工作区未提交改动）。
@@ -254,7 +262,10 @@ pub(crate) async fn first_turn_brief(
     .await
     .ok()
     .flatten();
-    state.session.project_brief(session_id, stats, ws).unwrap_or_default()
+    state
+        .session
+        .project_brief(session_id, stats, ws)
+        .unwrap_or_default()
 }
 
 /// 把 brief 并进**首条 user 消息**（纯函数，单测覆盖）。
@@ -318,9 +329,8 @@ pub(crate) fn strip_brief_from_first_user(messages: &mut [Value], brief: &str) {
         }
         None
     };
-    let fallback = |s: &str| -> Option<String> {
-        s.find(MARKER).map(|pos| s[..pos].trim_end().to_string())
-    };
+    let fallback =
+        |s: &str| -> Option<String> { s.find(MARKER).map(|pos| s[..pos].trim_end().to_string()) };
     match first.get_mut("content") {
         Some(Value::String(s)) => {
             if let Some(rest) = strip_suffix(s).or_else(|| fallback(s)) {
@@ -336,9 +346,15 @@ pub(crate) fn strip_brief_from_first_user(messages: &mut [Value], brief: &str) {
                 parts.remove(i);
             } else if let Some(part) = parts.iter_mut().rev().find(|p| {
                 p.get("type").and_then(Value::as_str) == Some("text")
-                    && p.get("text").and_then(Value::as_str).is_some_and(|t| strip_suffix(t).is_some())
+                    && p.get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| strip_suffix(t).is_some())
             }) {
-                let txt = part.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+                let txt = part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 if let Some(rest) = strip_suffix(&txt) {
                     part["text"] = Value::String(rest);
                 }
@@ -349,15 +365,18 @@ pub(crate) fn strip_brief_from_first_user(messages: &mut [Value], brief: &str) {
                         continue;
                     }
                     if let Some(txt) = part.get("text").and_then(Value::as_str)
-                        && let Some(rest) = fallback(txt) {
-                            part["text"] = Value::String(rest);
-                        }
+                        && let Some(rest) = fallback(txt)
+                    {
+                        part["text"] = Value::String(rest);
+                    }
                 }
             }
             // 纯 brief part（数组形态注入的那块）截断后成空串：整个撤掉
             parts.retain(|p| {
                 !(p.get("type").and_then(Value::as_str) == Some("text")
-                    && p.get("text").and_then(Value::as_str).is_some_and(str::is_empty))
+                    && p.get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(str::is_empty))
             });
         }
         _ => {}
@@ -369,7 +388,11 @@ pub(crate) fn strip_brief_from_first_user(messages: &mut [Value], brief: &str) {
 /// 更不知道审批档位根本没有它的通道，于是 dir/findstr 翻十六步撞上限被砍。这块就堵
 /// 这个：先认领请求类型，再查闸/认红线，没有合法通道就直接说，不许自己造路绕。
 fn selfop_policy(state: &AppState) -> String {
-    let self_on = state.settings.read().map(|s| s.features.self_mod).unwrap_or(false);
+    let self_on = state
+        .settings
+        .read()
+        .map(|s| s.features.self_mod)
+        .unwrap_or(false);
     format!(
         "\n\n## 自我管理与探索纪律\n\
         - 改自身（设置/渠道/插件技能启停/定时任务/会话/侧栏面板/边栏/主题/壁纸/终端/设置弹窗）\
@@ -434,13 +457,25 @@ pub(crate) fn assemble_turn_channels(
             .or_else(|| std::env::var("DEEPSEEK_API_KEY").ok())
             .unwrap_or_default()
     };
-    let mut params = build_chat_params(active_cfg, gateway::providers::find(&active_cfg.provider_id), &model);
+    let mut params = build_chat_params(
+        active_cfg,
+        gateway::providers::find(&active_cfg.provider_id),
+        &model,
+    );
     params.base_url = Some(base_url.clone());
     let primary = gateway::Channel::new(&base_url, &model, &api_key, params);
     // / 角色映射：优先 settings.roles，未设回落 config.toml [roles]；
     // features.roles=false（插件页「功能桥接」关）= 整条路由链跳过，全部走主渠道/默认退化
-    let roles = if s.features.roles { s.roles.as_ref() } else { None };
-    let cfg_roles = if s.features.roles { Some(&state.roles_cfg) } else { None };
+    let roles = if s.features.roles {
+        s.roles.as_ref()
+    } else {
+        None
+    };
+    let cfg_roles = if s.features.roles {
+        Some(&state.roles_cfg)
+    } else {
+        None
+    };
     let summary_name = roles
         .and_then(|r| r.summary.as_deref())
         .or_else(|| cfg_roles.and_then(|c| c.summary.as_deref()));
@@ -520,11 +555,21 @@ pub(crate) fn assemble_turn_channels(
     });
     // 思考参数自适应降级登记：该端点此前 400 拒收过思考字段（剥参重试成功）。
     // 同进程内只在首次提醒一次（2026-11-05：原来每轮都发，多个对话里反复出现同一条通知）
-    if state.gateway.take_thinking_degraded_notice(&base_url, &model) {
+    if state
+        .gateway
+        .take_thinking_degraded_notice(&base_url, &model)
+    {
         notices.push("该端点此前拒绝了思考参数，已自动关闭思考下发（对话正常进行）".to_string());
     }
     // 标题不再在这里生成：会话落盘时用首条用户消息前 10 字（2026-11-06）。
-    TurnChannels { primary, summary, fallbacks, downgrade, vision, notices }
+    TurnChannels {
+        primary,
+        summary,
+        fallbacks,
+        downgrade,
+        vision,
+        notices,
+    }
 }
 
 /// 检查模型是否具备指定模态的输入能力：只认用户手动勾选的能力标记，
@@ -569,7 +614,10 @@ mod brief_injection_tests {
 
     #[test]
     fn empty_brief_is_noop() {
-        let mut msgs = json!([{"role":"user","content":"问"}]).as_array().cloned().unwrap();
+        let mut msgs = json!([{"role":"user","content":"问"}])
+            .as_array()
+            .cloned()
+            .unwrap();
         inject_brief_into_first_user(&mut msgs, "");
         inject_brief_into_first_user(&mut msgs, "   \n  ");
         assert_eq!(msgs[0]["content"], json!("问"), "空 brief 不许碰消息");
@@ -577,7 +625,10 @@ mod brief_injection_tests {
 
     #[test]
     fn string_content_appends_brief() {
-        let mut msgs = json!([{"role":"user","content":"问"}]).as_array().cloned().unwrap();
+        let mut msgs = json!([{"role":"user","content":"问"}])
+            .as_array()
+            .cloned()
+            .unwrap();
         inject_brief_into_first_user(&mut msgs, "【项目现状】git 干净");
         assert_eq!(msgs[0]["content"], json!("问\n\n【项目现状】git 干净"));
     }
@@ -588,7 +639,10 @@ mod brief_injection_tests {
         let mut msgs = json!([{"role":"user","content":[
             {"type":"text","text":"看图"},
             {"type":"image_url","image_url":{"url":"https://example.com/cat.jpg"}}
-        ]}]).as_array().cloned().unwrap();
+        ]}])
+        .as_array()
+        .cloned()
+        .unwrap();
         inject_brief_into_first_user(&mut msgs, "【项目现状】有改动");
         let parts = msgs[0]["content"].as_array().unwrap();
         assert_eq!(parts.len(), 3);
@@ -604,7 +658,10 @@ mod brief_injection_tests {
             {"role":"user","content":"第一问"},
             {"role":"assistant","content":"第一答"},
             {"role":"user","content":"第二问"}
-        ]).as_array().cloned().unwrap();
+        ])
+        .as_array()
+        .cloned()
+        .unwrap();
         inject_brief_into_first_user(&mut msgs, "B");
         assert_eq!(msgs[1]["content"], json!("第一问\n\nB"));
         assert_eq!(msgs[2]["content"], json!("第一答"));
@@ -614,7 +671,10 @@ mod brief_injection_tests {
     #[test]
     fn no_user_message_is_noop() {
         // 全是 assistant/system（异常历史）：不崩、不动
-        let mut msgs = json!([{"role":"assistant","content":"答"}]).as_array().cloned().unwrap();
+        let mut msgs = json!([{"role":"assistant","content":"答"}])
+            .as_array()
+            .cloned()
+            .unwrap();
         inject_brief_into_first_user(&mut msgs, "B");
         assert_eq!(msgs[0]["content"], json!("答"));
     }
@@ -622,17 +682,24 @@ mod brief_injection_tests {
     #[test]
     fn null_content_message_is_skipped_gracefully() {
         // content 是 null（异常形态）：不该 panic，落到 _ 分支原样不动
-        let mut msgs = json!([{"role":"user","content":null}]).as_array().cloned().unwrap();
+        let mut msgs = json!([{"role":"user","content":null}])
+            .as_array()
+            .cloned()
+            .unwrap();
         inject_brief_into_first_user(&mut msgs, "B");
         assert_eq!(msgs[0]["content"], json!(null));
     }
 
-    const BRIEF: &str = "\n\n【项目现状 · 新对话接手】\n项目目录：C:\\x（x）\n- 上一条会话：「旧」（10-03）\n";
+    const BRIEF: &str =
+        "\n\n【项目现状 · 新对话接手】\n项目目录：C:\\x（x）\n- 上一条会话：「旧」（10-03）\n";
 
     #[test]
     fn strip_restores_original_string() {
         // 注入再剥离 = 原文一个字不差（落盘内容对用户可见，必须可逆）
-        let mut msgs = json!([{"role":"user","content":"你是什么模型"}]).as_array().cloned().unwrap();
+        let mut msgs = json!([{"role":"user","content":"你是什么模型"}])
+            .as_array()
+            .cloned()
+            .unwrap();
         inject_brief_into_first_user(&mut msgs, BRIEF);
         strip_brief_from_first_user(&mut msgs, BRIEF);
         assert_eq!(msgs[0]["content"], json!("你是什么模型"));
@@ -642,7 +709,10 @@ mod brief_injection_tests {
     fn strip_keeps_user_trailing_whitespace_byte_exact() {
         // 用户原文带结尾空白：剥离必须原样还原——brief 会随会话文件持久化，
         // 下一轮重放同一段；差一个字节，第一条 user 起整段缓存前缀就作废
-        let mut msgs = json!([{"role":"user","content":"第一问 \n"}]).as_array().cloned().unwrap();
+        let mut msgs = json!([{"role":"user","content":"第一问 \n"}])
+            .as_array()
+            .cloned()
+            .unwrap();
         inject_brief_into_first_user(&mut msgs, BRIEF);
         strip_brief_from_first_user(&mut msgs, BRIEF);
         assert_eq!(msgs[0]["content"], json!("第一问 \n"));
@@ -651,7 +721,10 @@ mod brief_injection_tests {
     #[test]
     fn injected_bytes_replay_identically_after_strip() {
         // 第一轮：原文+brief 发出去；落盘剥掉；第二轮从存储重放 → 必须逐字节一致
-        let mut msgs = json!([{"role":"user","content":"第一问"}]).as_array().cloned().unwrap();
+        let mut msgs = json!([{"role":"user","content":"第一问"}])
+            .as_array()
+            .cloned()
+            .unwrap();
         inject_brief_into_first_user(&mut msgs, BRIEF);
         let sent = msgs[0]["content"].clone();
         strip_brief_from_first_user(&mut msgs, BRIEF);
@@ -665,7 +738,10 @@ mod brief_injection_tests {
         let mut msgs = json!([{"role":"user","content":[
             {"type":"text","text":"看图"},
             {"type":"image_url","image_url":{"url":"https://example.com/cat.jpg"}}
-        ]}]).as_array().cloned().unwrap();
+        ]}])
+        .as_array()
+        .cloned()
+        .unwrap();
         inject_brief_into_first_user(&mut msgs, BRIEF);
         strip_brief_from_first_user(&mut msgs, BRIEF);
         let parts = msgs[0]["content"].as_array().unwrap();
@@ -681,7 +757,10 @@ mod brief_injection_tests {
         let mut msgs = json!([{"role":"user","content":[
             {"type":"text","text":merged},
             {"type":"image_url","image_url":{"url":"https://example.com/cat.jpg"}}
-        ]}]).as_array().cloned().unwrap();
+        ]}])
+        .as_array()
+        .cloned()
+        .unwrap();
         strip_brief_from_first_user(&mut msgs, BRIEF);
         let parts = msgs[0]["content"].as_array().unwrap();
         assert_eq!(parts.len(), 2);
@@ -694,20 +773,29 @@ mod brief_injection_tests {
             {"role":"user","content":format!("第一问{}", BRIEF)},
             {"role":"assistant","content":"答"},
             {"role":"user","content":format!("第二问{}", BRIEF)}
-        ]).as_array().cloned().unwrap();
+        ])
+        .as_array()
+        .cloned()
+        .unwrap();
         strip_brief_from_first_user(&mut msgs, BRIEF);
         assert_eq!(msgs[0]["content"], json!("第一问"));
-        assert_eq!(msgs[2]["content"], json!(format!("第二问{}", BRIEF)), "后续 user 消息不沾");
+        assert_eq!(
+            msgs[2]["content"],
+            json!(format!("第二问{}", BRIEF)),
+            "后续 user 消息不沾"
+        );
     }
 
     #[test]
     fn strip_without_marker_is_noop() {
-        let mut msgs = json!([{"role":"user","content":"普通提问"}]).as_array().cloned().unwrap();
+        let mut msgs = json!([{"role":"user","content":"普通提问"}])
+            .as_array()
+            .cloned()
+            .unwrap();
         strip_brief_from_first_user(&mut msgs, BRIEF);
         assert_eq!(msgs[0]["content"], json!("普通提问"));
     }
 }
-
 
 #[cfg(test)]
 mod role_value_tests {

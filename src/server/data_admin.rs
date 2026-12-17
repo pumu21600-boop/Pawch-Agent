@@ -196,7 +196,14 @@ fn zip_stat(zip: &Path) -> (u64, usize) {
         ps_quote(zip)
     );
     let Ok(out) = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
         .creation_flags(0x0800_0000)
         .output()
     else {
@@ -204,8 +211,14 @@ fn zip_stat(zip: &Path) -> (u64, usize) {
     };
     let s = String::from_utf8_lossy(&out.stdout);
     let mut it = s.trim().split('|');
-    let bytes = it.next().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
-    let files = it.next().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+    let bytes = it
+        .next()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let files = it
+        .next()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
     (bytes, files)
 }
 
@@ -220,7 +233,10 @@ fn zip_stat(zip: &Path) -> (u64, usize) {
 /// 不清/不改的话新服务还会用旧数据目录（2026-11-03 真机实测踩到：导入后重启没生效）。
 fn spawn_service_restart(stop_exe: &Path, start_exe: &Path, data: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let start_dir = start_exe.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let start_dir = start_exe
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
     let script = format!(
         "$env:PAWCH_AGENT_DATA_DIR = {}; \
          Remove-Item Env:AGENT_DATA_DIR -ErrorAction SilentlyContinue; \
@@ -234,7 +250,15 @@ fn spawn_service_restart(stop_exe: &Path, start_exe: &Path, data: &Path) -> Resu
         ps_quote(&start_dir)
     );
     std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
         .creation_flags(0x0800_0000)
         .spawn()
         .map(|_| ())
@@ -281,7 +305,10 @@ fn try_cleanup(old: &OldDirs) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut deleted = Vec::new();
     let mut locked = Vec::new();
     let mut refused = Vec::new();
-    for p in [old.install.clone(), old.data.clone()].into_iter().flatten() {
+    for p in [old.install.clone(), old.data.clone()]
+        .into_iter()
+        .flatten()
+    {
         let path = PathBuf::from(&p);
         // 安全闸：只删迁移记录里的旧目录，且绝不能是当前目录本身或其父目录
         if !path.is_absolute()
@@ -372,7 +399,10 @@ fn raise_explorer_window(path: &Path) {
     std::thread::spawn(move || {
         for _ in 0..20 {
             std::thread::sleep(std::time::Duration::from_millis(100));
-            let mut ctx = FindCabinet { title: title.clone(), found: 0 };
+            let mut ctx = FindCabinet {
+                title: title.clone(),
+                found: 0,
+            };
             unsafe {
                 EnumWindows(Some(enum_cabinet), &mut ctx as *mut _ as isize);
                 if ctx.found != 0 {
@@ -463,7 +493,14 @@ fn ps_literal(s: &str) -> String {
 fn run_powershell(script: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .output()
         .map_err(|e| format!("启动 powershell 失败: {e}"))?;
@@ -472,7 +509,10 @@ fn run_powershell(script: &str) -> Result<(), String> {
     } else {
         Err(format!(
             "powershell 执行失败: {}",
-            String::from_utf8_lossy(&out.stderr).chars().take(500).collect::<String>()
+            String::from_utf8_lossy(&out.stderr)
+                .chars()
+                .take(500)
+                .collect::<String>()
         ))
     }
 }
@@ -539,7 +579,9 @@ pub(super) async fn data_info() -> Json<Value> {
 }
 
 /// POST /api/data/pick —— 原生目录/文件选择框（服务进程弹窗，与工作区选择同一套）。
-pub(super) async fn data_pick(Json(req): Json<PickReq>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+pub(super) async fn data_pick(
+    Json(req): Json<PickReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let kind = req.kind.clone();
     let for_import = req.for_import;
     let picked = tokio::task::spawn_blocking(move || -> Option<String> {
@@ -592,7 +634,9 @@ pub(super) async fn data_pick(Json(req): Json<PickReq>) -> Result<Json<Value>, (
 }
 
 /// POST /api/data/move —— 全量迁移到新数据目录（只复制、不删旧；写 config，重启生效）。
-pub(super) async fn data_move(Json(req): Json<MoveReq>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+pub(super) async fn data_move(
+    Json(req): Json<MoveReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let target = PathBuf::from(req.target.trim());
     let current = crate::config::data_root();
     let include_cache = req.include_cache;
@@ -603,10 +647,14 @@ pub(super) async fn data_move(Json(req): Json<MoveReq>) -> Result<Json<Value>, (
         return Err(err_json("新目录和当前数据目录相同"));
     }
     if is_same_or_within(&target, &current) {
-        return Err(err_json("新目录不能放在当前数据目录里面：复制会递归到自己，请选外面的空目录"));
+        return Err(err_json(
+            "新目录不能放在当前数据目录里面：复制会递归到自己，请选外面的空目录",
+        ));
     }
     if target.exists() && count_entries(&target) > 0 {
-        return Err(err_json("目标目录不是空目录：请选一个空目录或新建目录，避免覆盖已有文件"));
+        return Err(err_json(
+            "目标目录不是空目录：请选一个空目录或新建目录，避免覆盖已有文件",
+        ));
     }
     let res = tokio::task::spawn_blocking({
         let target = target.clone();
@@ -646,7 +694,9 @@ pub(super) async fn data_move(Json(req): Json<MoveReq>) -> Result<Json<Value>, (
 ///
 /// 只复制不删旧；复制完自动重启后端（安装目录变了就从新目录起服务）；旧目录记在
 /// LAST_OLD_DIRS 里，等前端问「删不删」再走 /api/data/cleanup_old。
-pub(super) async fn data_migrate(Json(req): Json<MigrateReq>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+pub(super) async fn data_migrate(
+    Json(req): Json<MigrateReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let cur_install = crate::config::app_root();
     let cur_data = crate::config::data_root();
     let want_install = req.install_dir.trim();
@@ -668,7 +718,9 @@ pub(super) async fn data_migrate(Json(req): Json<MigrateReq>) -> Result<Json<Val
             ));
         }
         if paths_conflict(&new_install, &cur_install) || same_path(&new_install, &cur_data) {
-            return Err(err_json("新安装目录不能是当前安装目录本身/子目录，也不能和当前数据目录重合"));
+            return Err(err_json(
+                "新安装目录不能是当前安装目录本身/子目录，也不能和当前数据目录重合",
+            ));
         }
         if new_install.exists() && count_entries(&new_install) > 0 {
             return Err(err_json(format!(
@@ -683,7 +735,9 @@ pub(super) async fn data_migrate(Json(req): Json<MigrateReq>) -> Result<Json<Val
             return Err(err_json("数据目录要填完整路径，例如 D:\\pawch-data"));
         }
         if paths_conflict(&new_data, &cur_data) || same_path(&new_data, &cur_install) {
-            return Err(err_json("新数据目录不能是当前数据目录本身/子目录，也不能和当前安装目录重合"));
+            return Err(err_json(
+                "新数据目录不能是当前数据目录本身/子目录，也不能和当前安装目录重合",
+            ));
         }
         if new_data.exists() && count_entries(&new_data) > 0 {
             return Err(err_json(format!(
@@ -699,7 +753,10 @@ pub(super) async fn data_migrate(Json(req): Json<MigrateReq>) -> Result<Json<Val
     // 手动填的路径不存在时自动建空目录（用户要的行为）：先建好，复制阶段直接往里写
     if install_changed && !new_install.exists() {
         std::fs::create_dir_all(&new_install).map_err(|e| {
-            err_json(format!("创建安装目录失败（{}）: {e}", new_install.display()))
+            err_json(format!(
+                "创建安装目录失败（{}）: {e}",
+                new_install.display()
+            ))
         })?;
     }
     if data_changed && !new_data.exists() {
@@ -713,41 +770,49 @@ pub(super) async fn data_migrate(Json(req): Json<MigrateReq>) -> Result<Json<Val
     let data_dst = new_data.clone();
     let include_cache = false; // 迁移固定不复制 cache：可再生，且 WebView2 锁文件会打断迁移
     let _ = req.include_cache; // 字段保留兼容旧前端，实际忽略
-    let res = tokio::task::spawn_blocking(move || -> Result<(CopyStats, CopyStats, bool), String> {
-        let _guard = DATA_OP.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st_install = CopyStats::default();
-        let mut st_data = CopyStats::default();
-        if data_changed {
-            copy_tree(&data_src, &data_dst, &["cache"], &mut st_data)?;
-            st_data.skipped.retain(|s| s.as_str() != "cache");
-        }
-        if install_changed {
-            copy_tree(&install_src, &install_dst, &[], &mut st_install)?;
-            if !install_dst.join("pawch-agent.exe").is_file() {
-                return Err("复制完的新安装目录里没有 pawch-agent.exe（安装目录可能不完整）".to_string());
+    let res =
+        tokio::task::spawn_blocking(move || -> Result<(CopyStats, CopyStats, bool), String> {
+            let _guard = DATA_OP.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st_install = CopyStats::default();
+            let mut st_data = CopyStats::default();
+            if data_changed {
+                copy_tree(&data_src, &data_dst, &["cache"], &mut st_data)?;
+                st_data.skipped.retain(|s| s.as_str() != "cache");
             }
-        }
-        // 快捷方式先写（可失败）：失败时整体回滚，不能让系统指向半成品。
-        if install_changed {
-            update_shortcuts_registry(&install_dst)?;
-        }
-        // 唯一记录：新数据目录写进 config.toml [paths].data_dir。
-        // 没有指针兜底了，写失败就整笔回滚（否则重启后找不到新目录）。
-        let mut config_updated = false;
-        if data_changed {
-            let cfg_dir = if install_changed { &install_dst } else { &install_src };
-            match crate::config::set_config_key_at(
-                &cfg_dir.join("config.toml"),
-                "paths.data_dir",
-                &serde_json::Value::String(data_dst.display().to_string()),
-            ) {
-                Ok(_) => config_updated = true,
-                Err(e) => return Err(format!("写 config.toml 失败（迁移未生效）：{e}")),
+            if install_changed {
+                copy_tree(&install_src, &install_dst, &[], &mut st_install)?;
+                if !install_dst.join("pawch-agent.exe").is_file() {
+                    return Err(
+                        "复制完的新安装目录里没有 pawch-agent.exe（安装目录可能不完整）"
+                            .to_string(),
+                    );
+                }
             }
-        }
-        Ok((st_install, st_data, config_updated))
-    })
-    .await;
+            // 快捷方式先写（可失败）：失败时整体回滚，不能让系统指向半成品。
+            if install_changed {
+                update_shortcuts_registry(&install_dst)?;
+            }
+            // 唯一记录：新数据目录写进 config.toml [paths].data_dir。
+            // 没有指针兜底了，写失败就整笔回滚（否则重启后找不到新目录）。
+            let mut config_updated = false;
+            if data_changed {
+                let cfg_dir = if install_changed {
+                    &install_dst
+                } else {
+                    &install_src
+                };
+                match crate::config::set_config_key_at(
+                    &cfg_dir.join("config.toml"),
+                    "paths.data_dir",
+                    &serde_json::Value::String(data_dst.display().to_string()),
+                ) {
+                    Ok(_) => config_updated = true,
+                    Err(e) => return Err(format!("写 config.toml 失败（迁移未生效）：{e}")),
+                }
+            }
+            Ok((st_install, st_data, config_updated))
+        })
+        .await;
     let (st_install, st_data, config_updated) = match res {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
@@ -764,8 +829,16 @@ pub(super) async fn data_migrate(Json(req): Json<MigrateReq>) -> Result<Json<Val
     };
 
     let old = OldDirs {
-        install: if install_changed { Some(cur_install.display().to_string()) } else { None },
-        data: if data_changed { Some(cur_data.display().to_string()) } else { None },
+        install: if install_changed {
+            Some(cur_install.display().to_string())
+        } else {
+            None
+        },
+        data: if data_changed {
+            Some(cur_data.display().to_string())
+        } else {
+            None
+        },
         delete: false,
     };
     if old.install.is_some() || old.data.is_some() {
@@ -797,7 +870,11 @@ pub(super) async fn data_migrate(Json(req): Json<MigrateReq>) -> Result<Json<Val
     } else {
         stop_exe.clone()
     };
-    let restart_data = if data_changed { new_data.clone() } else { cur_data.clone() };
+    let restart_data = if data_changed {
+        new_data.clone()
+    } else {
+        cur_data.clone()
+    };
     let restarting = spawn_service_restart(&stop_exe, &start_exe, &restart_data).is_ok();
 
     Ok(Json(json!({
@@ -875,7 +952,9 @@ pub(super) async fn data_restart_app() -> Result<Json<Value>, (StatusCode, Json<
 }
 
 /// POST /api/data/export —— 导出数据目录为 zip（默认不含 cache；旧目录不动）。
-pub(super) async fn data_export(Json(req): Json<ExportReq>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+pub(super) async fn data_export(
+    Json(req): Json<ExportReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let current = crate::config::data_root();
     let include_cache = req.include_cache;
     let dest = if req.dest.trim().is_empty() {
@@ -908,14 +987,26 @@ pub(super) async fn data_export(Json(req): Json<ExportReq>) -> Result<Json<Value
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
-            let stage = std::env::temp_dir().join(format!("pawch-export-{}-{stamp}", std::process::id()));
+            let stage =
+                std::env::temp_dir().join(format!("pawch-export-{}-{stamp}", std::process::id()));
             let mut st = CopyStats::default();
             // 访问令牌不进导出包：导出常被拿去备份/换机，别把本机凭证一起带走
             // （数据目录搬迁/migrate 仍照常复制 token——那是同一台机换位置，保持凭证连续）
             let skip: &[&str] = if include_cache {
-                &["server.token", "server.port", "shell.ctl.port", "shell.cdp.port"]
+                &[
+                    "server.token",
+                    "server.port",
+                    "shell.ctl.port",
+                    "shell.cdp.port",
+                ]
             } else {
-                &["cache", "server.token", "server.port", "shell.ctl.port", "shell.cdp.port"]
+                &[
+                    "cache",
+                    "server.token",
+                    "server.port",
+                    "shell.ctl.port",
+                    "shell.cdp.port",
+                ]
             };
             let r = (|| {
                 copy_tree(&current, &stage, skip, &mut st)?;
@@ -968,7 +1059,10 @@ fn sibling_dir(current: &Path, suffix: &str) -> PathBuf {
 /// cache 原地不动（壳不用重启也能继续用）。
 fn spawn_swap_helper(staging: &Path, data: &Path, backup: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("取服务路径失败: {e}"))?;
-    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let dir = exe
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
     let script = format!(
         "$env:PAWCH_AGENT_DATA_DIR = {data_q}; \
          Remove-Item Env:AGENT_DATA_DIR -ErrorAction SilentlyContinue; \
@@ -1014,9 +1108,18 @@ fn spawn_ps_file(script: &str, tag: &str) -> Result<(), String> {
     );
     std::fs::write(&path, bytes).map_err(|e| format!("写临时脚本失败: {e}"))?;
     let out = std::fs::File::create(&log).map_err(|e| format!("建日志失败: {e}"))?;
-    let err = out.try_clone().map_err(|e| format!("复制日志句柄失败: {e}"))?;
+    let err = out
+        .try_clone()
+        .map_err(|e| format!("复制日志句柄失败: {e}"))?;
     std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File"])
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
         .arg(&path)
         .stdout(out)
         .stderr(err)
@@ -1051,13 +1154,17 @@ pub(crate) fn sweep_stale_temp() {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let tmp = std::env::temp_dir();
-        let Ok(rd) = std::fs::read_dir(&tmp) else { return };
+        let Ok(rd) = std::fs::read_dir(&tmp) else {
+            return;
+        };
         for entry in rd.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             let min_age: u64 = if name.starts_with("pawch-agent-shell.") {
                 24 * 3600
-            } else if name.starts_with("pawch-") && (name.ends_with(".ps1") || name.ends_with(".log")) {
+            } else if name.starts_with("pawch-")
+                && (name.ends_with(".ps1") || name.ends_with(".log"))
+            {
                 2 * 3600
             } else {
                 continue;
@@ -1081,7 +1188,10 @@ pub(crate) fn sweep_stale_temp() {
 /// 不退出就删不掉旧目录；从新安装目录重新打开壳，环境变量指到当前数据目录。
 fn spawn_app_restart(install: &Path, data: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("取服务路径失败: {e}"))?;
-    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let dir = exe
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
     let shell = install.join("Pawch Agent.exe");
     let start = if shell.is_file() {
         format!(
@@ -1116,7 +1226,9 @@ fn spawn_app_restart(install: &Path, data: &Path) -> Result<(), String> {
 /// 流程：解压到同卷 staging → helper 停服务 → 旧数据（除 cache）挪到备份目录 →
 /// staging 挪进数据目录 → 写旧目录记录（delete=false，等用户回答）→ 拉服务。
 /// 指定 `target` 时保留旧行为（解到该空目录 + 切指针），给自动化/兼容用。
-pub(super) async fn data_import(Json(req): Json<ImportReq>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+pub(super) async fn data_import(
+    Json(req): Json<ImportReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let zip = if req.zip.trim().is_empty() {
         let picked = tokio::task::spawn_blocking(|| {
             with_owner(
@@ -1154,7 +1266,9 @@ pub(super) async fn data_import(Json(req): Json<ImportReq>) -> Result<Json<Value
     let target_for_stat = target.clone();
     let (total_bytes, total_files) = {
         let z = zip.clone();
-        tokio::task::spawn_blocking(move || zip_stat(&z)).await.unwrap_or((0, 0))
+        tokio::task::spawn_blocking(move || zip_stat(&z))
+            .await
+            .unwrap_or((0, 0))
     };
     {
         let mut g = IMPORT_PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1252,7 +1366,11 @@ pub(super) async fn data_import_progress() -> Json<Value> {
     match snap {
         None => Json(json!({ "running": false })),
         Some(p) => {
-            let (bytes, files) = if p.done { (0, 0) } else { dir_stat(Path::new(&p.target)) };
+            let (bytes, files) = if p.done {
+                (0, 0)
+            } else {
+                dir_stat(Path::new(&p.target))
+            };
             Json(json!({
                 "running": !p.done,
                 "done": p.done,
@@ -1271,7 +1389,9 @@ pub(super) async fn data_import_progress() -> Json<Value> {
 ///
 /// 优先让**壳**（前台进程）来拉起资源管理器：后台服务进程起的窗口容易落在应用后面；
 /// 壳没连（纯浏览器/服务模式）才自己起 explorer，并尽力把窗口顶到前台。
-pub(super) async fn data_open(Json(req): Json<OpenReq>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+pub(super) async fn data_open(
+    Json(req): Json<OpenReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let path = match req.which.as_str() {
         "install" => crate::config::app_root(),
         "cache" => crate::config::cache_root(),
@@ -1279,14 +1399,18 @@ pub(super) async fn data_open(Json(req): Json<OpenReq>) -> Result<Json<Value>, (
     };
     std::fs::create_dir_all(&path).map_err(|e| err_json(format!("目录不存在: {e}")))?;
     if crate::browser::shell::open_path(&path) {
-        return Ok(Json(json!({ "ok": true, "path": path.display().to_string(), "via": "shell" })));
+        return Ok(Json(
+            json!({ "ok": true, "path": path.display().to_string(), "via": "shell" }),
+        ));
     }
     std::process::Command::new("explorer.exe")
         .arg(&path)
         .spawn()
         .map_err(|e| err_json(format!("打开目录失败: {e}")))?;
     raise_explorer_window(&path);
-    Ok(Json(json!({ "ok": true, "path": path.display().to_string() })))
+    Ok(Json(
+        json!({ "ok": true, "path": path.display().to_string() }),
+    ))
 }
 
 // —— 界面微调规则导出（2026-11-12）——
@@ -1308,7 +1432,10 @@ pub(super) async fn micro_export(
     let raw = req.filename.trim();
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
     let stem = if base.is_empty() {
-        format!("ui-css-rules-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"))
+        format!(
+            "ui-css-rules-{}",
+            chrono::Local::now().format("%Y%m%d-%H%M%S")
+        )
     } else {
         base.trim_end_matches(".json").to_string()
     };
@@ -1320,11 +1447,16 @@ pub(super) async fn micro_export(
     }
     std::fs::write(&path, req.json.as_bytes())
         .map_err(|e| err_json(format!("写入导出文件失败: {e}")))?;
-    Ok(Json(json!({ "ok": true, "path": path.display().to_string() })))
+    Ok(Json(
+        json!({ "ok": true, "path": path.display().to_string() }),
+    ))
 }
 
 fn err_json(msg: impl Into<String>) -> (StatusCode, Json<Value>) {
-    (StatusCode::BAD_REQUEST, Json(json!({ "error": msg.into() })))
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "error": msg.into() })),
+    )
 }
 
 // —— 自定义背景媒体（视频也能当壁纸）——
@@ -1398,7 +1530,9 @@ pub(super) async fn wallpaper_upload(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let Some(ext) = wallpaper_ext_of(mime) else {
-        return Err(err_json("只支持图片（png/jpg/gif/webp）或视频（mp4/webm/mov）"));
+        return Err(err_json(
+            "只支持图片（png/jpg/gif/webp）或视频（mp4/webm/mov）",
+        ));
     };
     if body.is_empty() {
         return Err(err_json("收到的是空文件"));
@@ -1412,12 +1546,18 @@ pub(super) async fn wallpaper_upload(
     wallpaper_clear_files(&dir.join("cache")); // 顺手清旧位置，别让旧图盖住新图
     std::fs::write(dir.join(format!("wallpaper.{ext}")), &body)
         .map_err(|e| err_json(format!("写背景文件失败: {e}")))?;
-    let kind = if mime.starts_with("video/") { "video" } else { "image" };
+    let kind = if mime.starts_with("video/") {
+        "video"
+    } else {
+        "image"
+    };
     observability::event(
         EventType::State,
         json!({ "kind": "wallpaper.set", "media": kind, "bytes": body.len() }),
     );
-    Ok(Json(json!({ "ok": true, "kind": kind, "url": "/api/wallpaper/file" })))
+    Ok(Json(
+        json!({ "ok": true, "kind": kind, "url": "/api/wallpaper/file" }),
+    ))
 }
 
 /// GET /api/wallpaper/file —— 背景媒体本体（按扩展名给 MIME）。
@@ -1506,7 +1646,12 @@ mod tests {
             .nth(1)
             .and_then(|s| s.split('\'').next())
             .unwrap();
-        let decoded = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
+        let decoded = String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(decoded, "C:/a'b’c");
     }
 
@@ -1516,7 +1661,11 @@ mod tests {
         let d = std::env::temp_dir().join(format!("agent-adopt-mf-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let rec = old_dirs_file(&d);
-        std::fs::write(&rec, br#"{"install":null,"data":"C:\\victim","delete":true}"#).unwrap();
+        std::fs::write(
+            &rec,
+            br#"{"install":null,"data":"C:\\victim","delete":true}"#,
+        )
+        .unwrap();
         assert!(rec.is_file());
         drop_inherited_migration_record(&d);
         assert!(!rec.exists(), "接管前必须移除外来迁移记录");
@@ -1540,7 +1689,10 @@ mod tests {
         let sibling = tmp("within-sibling");
         assert!(is_same_or_within(&root, &root));
         assert!(is_same_or_within(&sub, &root));
-        assert!(is_same_or_within(&root.join("not-yet"), &root), "不存在的子路径也要判出来");
+        assert!(
+            is_same_or_within(&root.join("not-yet"), &root),
+            "不存在的子路径也要判出来"
+        );
         assert!(!is_same_or_within(&sibling, &root));
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&sibling);

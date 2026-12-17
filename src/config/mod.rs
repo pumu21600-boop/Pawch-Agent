@@ -52,8 +52,7 @@ static DATA_ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
 /// 现有目录里本来就有 AGENTS.md / skills / skill-modules，一并算作数据）。
 /// USERPROFILE/HOME 不可用时回落安装目录下的 `.pawch-agent`。
 pub fn default_data_root() -> std::path::PathBuf {
-    if let Some(home) = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
         && !home.is_empty()
     {
         return std::path::PathBuf::from(home).join(".pawch-agent");
@@ -106,11 +105,18 @@ pub fn adopt_legacy_pointer(cfg: &Config, resolved: &Path) {
     {
         return; // 环境变量优先，临时覆盖不写死进 config
     }
-    let Some(pointer) = read_data_dir_pointer() else { return };
+    let Some(pointer) = read_data_dir_pointer() else {
+        return;
+    };
     if Path::new(pointer.trim()) != resolved {
         return;
     }
-    if set_config_key("paths.data_dir", &serde_json::Value::String(pointer.clone())).is_ok() {
+    if set_config_key(
+        "paths.data_dir",
+        &serde_json::Value::String(pointer.clone()),
+    )
+    .is_ok()
+    {
         let _ = std::fs::remove_file(data_dir_pointer());
     }
 }
@@ -159,7 +165,10 @@ mod app_root_tests {
         let root = app_root();
         assert_eq!(root, std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         assert!(root.join("config.toml").is_file(), "源码根应有 config.toml");
-        assert!(root.join("providers.json").is_file(), "源码根应有 providers.json");
+        assert!(
+            root.join("providers.json").is_file(),
+            "源码根应有 providers.json"
+        );
     }
 
     /// env_pawch：新名优先、旧名回落、都没有 None（改名迁移轮兼容一个版本）。
@@ -174,9 +183,17 @@ mod app_root_tests {
         }
         assert!(env_pawch("RENAME_PROBE").is_none(), "两边都没有 → None");
         unsafe { std::env::set_var(OLD, "legacy") };
-        assert_eq!(env_pawch("RENAME_PROBE").as_deref(), Some(std::ffi::OsStr::new("legacy")), "旧名回落");
+        assert_eq!(
+            env_pawch("RENAME_PROBE").as_deref(),
+            Some(std::ffi::OsStr::new("legacy")),
+            "旧名回落"
+        );
         unsafe { std::env::set_var(NEW, "fresh") };
-        assert_eq!(env_pawch("RENAME_PROBE").as_deref(), Some(std::ffi::OsStr::new("fresh")), "新名优先");
+        assert_eq!(
+            env_pawch("RENAME_PROBE").as_deref(),
+            Some(std::ffi::OsStr::new("fresh")),
+            "新名优先"
+        );
         unsafe {
             std::env::remove_var(NEW);
             std::env::remove_var(OLD);
@@ -184,8 +201,7 @@ mod app_root_tests {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[derive(Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Config {
     #[serde(default)]
     pub server: ServerConfig,
@@ -266,13 +282,15 @@ pub struct RolesConfig {
 }
 
 /// 子代理并行度（config.toml `[subagent]`；docs/subagent-draft.md 第 1 节）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 pub struct SubagentConfig {
     /// 全局并发子代理上限（0 = 不允许派发子代理）
     #[serde(default = "default_max_concurrent")]
+    #[ts(type = "number")]
     pub max_concurrent: usize,
     /// 单个父任务的活跃子代理上限（满员进 FIFO 队列，出队即跑，不丢不串）
     #[serde(default = "default_per_parent")]
+    #[ts(type = "number")]
     pub per_parent: usize,
 }
 
@@ -286,7 +304,10 @@ fn default_per_parent() -> usize {
 
 impl Default for SubagentConfig {
     fn default() -> Self {
-        Self { max_concurrent: default_max_concurrent(), per_parent: default_per_parent() }
+        Self {
+            max_concurrent: default_max_concurrent(),
+            per_parent: default_per_parent(),
+        }
     }
 }
 
@@ -338,7 +359,9 @@ fn default_checkpoint_enabled() -> bool {
 
 impl Default for RecoveryConfig {
     fn default() -> Self {
-        Self { checkpoint_enabled: default_checkpoint_enabled() }
+        Self {
+            checkpoint_enabled: default_checkpoint_enabled(),
+        }
     }
 }
 
@@ -542,7 +565,10 @@ fn default_recent_kept() -> usize {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        Self { host: default_host(), port: default_port() }
+        Self {
+            host: default_host(),
+            port: default_port(),
+        }
     }
 }
 impl Default for GatewayConfig {
@@ -609,9 +635,12 @@ pub fn set_config_key(key: &str, value: &serde_json::Value) -> Result<String, St
 }
 
 /// 同上，路径可注入（单测用）。
-pub fn set_config_key_at(path: &std::path::Path, key: &str, value: &serde_json::Value) -> Result<String, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("读 config.toml 失败: {e}"))?;
+pub fn set_config_key_at(
+    path: &std::path::Path,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("读 config.toml 失败: {e}"))?;
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| format!("config.toml 不是合法 TOML: {e}"))?;
@@ -688,11 +717,21 @@ fn coerce_to_existing(
             return Ok(value.clone());
         };
         if i + 1 == segs.len() {
-            let Some(v) = item.as_value() else { return Ok(value.clone()) };
+            let Some(v) = item.as_value() else {
+                return Ok(value.clone());
+            };
             let bad = || {
                 Err(format!(
                     "config.toml 的 {key} 是 {}，不能写成 {}（类型对不上会让重启失败）",
-                    if v.is_integer() { "整数" } else if v.is_float() { "浮点数" } else if v.is_bool() { "布尔" } else { "字符串" },
+                    if v.is_integer() {
+                        "整数"
+                    } else if v.is_float() {
+                        "浮点数"
+                    } else if v.is_bool() {
+                        "布尔"
+                    } else {
+                        "字符串"
+                    },
                     value
                 ))
             };
@@ -708,7 +747,9 @@ fn coerce_to_existing(
                     "false" => Ok(serde_json::Value::Bool(false)),
                     _ => bad(),
                 },
-                (serde_json::Value::Number(n), true, _, _, _) => Ok(serde_json::json!(n.to_string())),
+                (serde_json::Value::Number(n), true, _, _, _) => {
+                    Ok(serde_json::json!(n.to_string()))
+                }
                 (serde_json::Value::Bool(b), true, _, _, _) => Ok(serde_json::json!(b.to_string())),
                 // 2026-10-08 修：下面几类原先落 `_ => Ok(clone)` 原样落盘——
                 // ① 浮点写整数键：TOML 写成 `max_steps = 100.0`，serde 的 u32 字段
@@ -733,12 +774,13 @@ fn coerce_to_existing(
                         })
                 }
                 (serde_json::Value::Number(_), _, _, true, _) => Ok(value.clone()), // 整数写浮点键：serde 的 f64 收 visit_i64，安全
-                (serde_json::Value::Bool(_), _, true, _, _) | (serde_json::Value::Bool(_), _, _, true, _) => {
-                    bad()
-                }
+                (serde_json::Value::Bool(_), _, true, _, _)
+                | (serde_json::Value::Bool(_), _, _, true, _) => bad(),
                 (serde_json::Value::Array(new), _, _, _, _) => {
                     // 一维数组：元素类型逐個对（str→str/num→num/bool→bool）
-                    let Some(old) = v.as_array() else { return Ok(value.clone()) };
+                    let Some(old) = v.as_array() else {
+                        return Ok(value.clone());
+                    };
                     // toml_edit::Value 与 serde_json::Value 的判定 API 名字不同，分别取
                     let toml_kind = |x: &toml_edit::Value| {
                         if x.is_str() {
@@ -773,7 +815,9 @@ fn coerce_to_existing(
                 _ => Ok(value.clone()),
             };
         }
-        cur = item.as_table().ok_or_else(|| format!("config.toml 的 {} 不是小节", seg))?;
+        cur = item
+            .as_table()
+            .ok_or_else(|| format!("config.toml 的 {} 不是小节", seg))?;
     }
     Ok(value.clone())
 }
@@ -822,7 +866,10 @@ mod set_config_tests {
         let err = set_config_key_at(&p, "agent.max_steps", &serde_json::json!("abc")).unwrap_err();
         assert!(err.contains("类型对不上"), "{err}");
         let text = std::fs::read_to_string(&p).unwrap();
-        assert!(text.contains("max_steps = 0"), "拒写后文件应保持原样: {text}");
+        assert!(
+            text.contains("max_steps = 0"),
+            "拒写后文件应保持原样: {text}"
+        );
         // 键不存在 → 按 JSON 原类型新建
         set_config_key_at(&p, "agent.brand_new", &serde_json::json!("text")).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
@@ -842,7 +889,10 @@ mod set_config_tests {
         // 浮点写整数键：无小数部分的收成整数（100.0 → 100）
         set_config_key_at(&p, "agent.max_steps", &serde_json::json!(100.0)).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
-        assert!(text.contains("max_steps = 100"), "无小数浮点应收成整数: {text}");
+        assert!(
+            text.contains("max_steps = 100"),
+            "无小数浮点应收成整数: {text}"
+        );
         // 带小数的浮点 → 拒写（写下去重启必炸）
         let err = set_config_key_at(&p, "agent.max_steps", &serde_json::json!(100.5)).unwrap_err();
         assert!(err.contains("整数"), "应说明键是整数: {err}");
@@ -853,10 +903,14 @@ mod set_config_tests {
         assert!(err.contains("对不上"), "{err}");
         // 数组元素类型不符 → 拒
         std::fs::write(&p, "[gateway]\nfallback_configs = [\"a\", \"b\"]\n").unwrap();
-        let err = set_config_key_at(&p, "gateway.fallback_configs", &serde_json::json!([1, 2])).unwrap_err();
+        let err = set_config_key_at(&p, "gateway.fallback_configs", &serde_json::json!([1, 2]))
+            .unwrap_err();
         assert!(err.contains("数组"), "应点名数组元素类型: {err}");
         let text = std::fs::read_to_string(&p).unwrap();
-        assert!(text.contains("fallback_configs = [\"a\", \"b\"]"), "拒写后保持原值: {text}");
+        assert!(
+            text.contains("fallback_configs = [\"a\", \"b\"]"),
+            "拒写后保持原值: {text}"
+        );
         // 同类型数组照旧放行
         set_config_key_at(&p, "gateway.fallback_configs", &serde_json::json!(["x"])).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();

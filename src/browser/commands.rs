@@ -48,7 +48,10 @@ pub struct BrowserError {
 
 impl BrowserError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self {
+            code,
+            message: message.into(),
+        }
     }
 }
 
@@ -173,13 +176,17 @@ pub struct Point {
 /// 统一命令（`method` 内部 tag；字段缺省即 None）。
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "method")]
-pub enum BrowserCommand {    #[serde(rename = "navigate")]
+pub enum BrowserCommand {
+    #[serde(rename = "navigate")]
     Navigate { url: String, tab_id: Option<String> },
     /// 工作区文件直接渲染进浏览器（file:// 本地地址，不起服务、不走代理；
     /// 2026-10-31：agent 验证前端产物曾无视文字指引自己起服务白烧十几轮，
     /// 把「该怎么做」做成唯一做法）。分发层折叠成 Navigate。
     #[serde(rename = "preview_file")]
-    PreviewFile { path: String, tab_id: Option<String> },
+    PreviewFile {
+        path: String,
+        tab_id: Option<String>,
+    },
     #[serde(rename = "back")]
     Back { tab_id: Option<String> },
     #[serde(rename = "forward")]
@@ -282,9 +289,16 @@ pub enum BrowserCommand {    #[serde(rename = "navigate")]
     #[serde(rename = "get_state")]
     GetState { tab_id: Option<String> },
     #[serde(rename = "element_info")]
-    ElementInfo { x: f64, y: f64, tab_id: Option<String> },
+    ElementInfo {
+        x: f64,
+        y: f64,
+        tab_id: Option<String>,
+    },
     #[serde(rename = "evaluate")]
-    Evaluate { expression: String, tab_id: Option<String> },
+    Evaluate {
+        expression: String,
+        tab_id: Option<String>,
+    },
     /// 整页正文（document.body.innerText，走 max_chars 上限——evaluate 的输出
     /// 钉死 2000 字符，抓整页不够用）。web_fetch 的 JS 渲染回退与「把这个页面
     /// 正文读出来」都走它；read-only。
@@ -361,9 +375,14 @@ impl BrowserCommand {
 
 /// 解析统一命令。method 缺失/未知 → CapabilityUnsupported；JSON 坏 → ExecutionError。
 pub fn parse(args: &str) -> Result<BrowserCommand, BrowserError> {
-    let v: Value = serde_json::from_str(args)
-        .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, format!("参数不是合法 JSON: {e}")))?;
-    let method = v.get("method").and_then(Value::as_str).unwrap_or("").to_string();
+    let v: Value = serde_json::from_str(args).map_err(|e| {
+        BrowserError::new(ErrorCode::ExecutionError, format!("参数不是合法 JSON: {e}"))
+    })?;
+    let method = v
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     if method.is_empty() {
         return Err(BrowserError::new(
             ErrorCode::CapabilityUnsupported,
@@ -401,8 +420,16 @@ impl PageState {
     pub fn render(&self) -> String {
         let mut s = format!(
             "地址: {}\n标题: {}\n后退: {} 前进: {} 加载中: {}",
-            if self.url.is_empty() { "（空）" } else { &self.url },
-            if self.title.is_empty() { "（无标题）" } else { &self.title },
+            if self.url.is_empty() {
+                "（空）"
+            } else {
+                &self.url
+            },
+            if self.title.is_empty() {
+                "（无标题）"
+            } else {
+                &self.title
+            },
             if self.can_go_back { "可" } else { "不可" },
             if self.can_go_forward { "可" } else { "不可" },
             if self.loading { "是" } else { "否" },
@@ -473,7 +500,11 @@ mod tests {
     fn parse_click_ref_field() {
         let cmd = parse(r#"{"method":"click","ref":"e12","double_click":true}"#).unwrap();
         match cmd {
-            BrowserCommand::Click { reference, double_click, .. } => {
+            BrowserCommand::Click {
+                reference,
+                double_click,
+                ..
+            } => {
                 assert_eq!(reference.as_deref(), Some("e12"));
                 assert_eq!(double_click, Some(true));
             }
@@ -485,7 +516,12 @@ mod tests {
     fn parse_type_with_label_and_submit() {
         let cmd = parse(r#"{"method":"type","text":"hi","label":"搜索","submit":true}"#).unwrap();
         match cmd {
-            BrowserCommand::Type { text, label, submit, .. } => {
+            BrowserCommand::Type {
+                text,
+                label,
+                submit,
+                ..
+            } => {
                 assert_eq!(text, "hi");
                 assert_eq!(label.as_deref(), Some("搜索"));
                 assert_eq!(submit, Some(true));
@@ -519,14 +555,20 @@ mod tests {
         assert!(method_is_read_only("snapshot"));
         assert!(method_is_read_only("navigate"));
         assert!(method_is_read_only("list"));
-        assert!(method_is_read_only("page_text"), "page_text 只读 innerText，不动页面");
+        assert!(
+            method_is_read_only("page_text"),
+            "page_text 只读 innerText，不动页面"
+        );
         assert!(!method_is_read_only("click"));
         assert!(!method_is_read_only("evaluate"));
         // 表里每个方法都必须有分级（不许漏网）
         for m in ALL_METHODS {
             let _ = method_is_read_only(m);
         }
-        assert!(ALL_METHODS.contains(&"page_text"), "page_text 必须登记进 ALL_METHODS（工具 schema enum 用它）");
+        assert!(
+            ALL_METHODS.contains(&"page_text"),
+            "page_text 必须登记进 ALL_METHODS（工具 schema enum 用它）"
+        );
     }
 
     #[test]
@@ -541,13 +583,26 @@ mod tests {
     fn parse_screenshot_silent_flag() {
         // 缺省 = 交付（显示在对话里）；silent=true 才是内部截图
         let cmd = parse(r#"{"method":"screenshot"}"#).unwrap();
-        assert!(matches!(cmd, BrowserCommand::Screenshot { silent: None, .. }));
+        assert!(matches!(
+            cmd,
+            BrowserCommand::Screenshot { silent: None, .. }
+        ));
         let cmd = parse(r#"{"method":"screenshot","silent":true}"#).unwrap();
-        assert!(matches!(cmd, BrowserCommand::Screenshot { silent: Some(true), .. }));
+        assert!(matches!(
+            cmd,
+            BrowserCommand::Screenshot {
+                silent: Some(true),
+                ..
+            }
+        ));
         let cmd = parse(r#"{"method":"screenshot","silent":false,"full_page":true}"#).unwrap();
         assert!(matches!(
             cmd,
-            BrowserCommand::Screenshot { silent: Some(false), full_page: Some(true), .. }
+            BrowserCommand::Screenshot {
+                silent: Some(false),
+                full_page: Some(true),
+                ..
+            }
         ));
     }
 

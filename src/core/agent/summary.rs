@@ -69,7 +69,11 @@ mod tests {
         let snap = snapshot_msgs(&msgs);
         assert_eq!(snap.len(), 3, "system 头剥掉");
         let tool = snap.last().unwrap();
-        assert_eq!(tool["content"], json!("屏幕上有一个按钮"), "工具结果只留 text");
+        assert_eq!(
+            tool["content"],
+            json!("屏幕上有一个按钮"),
+            "工具结果只留 text"
+        );
         assert!(tool.get("tool_images").is_none(), "没有引用就不留空字段");
     }
 
@@ -106,6 +110,9 @@ mod tests {
         ];
         let snap = snapshot_msgs(&msgs);
         assert_eq!(snap[0]["content"], json!("看图"));
-        assert_eq!(snap[0]["attachments"][0]["path"], json!(".attachments/cat.png"));
+        assert_eq!(
+            snap[0]["attachments"][0]["path"],
+            json!(".attachments/cat.png")
+        );
     }
 }

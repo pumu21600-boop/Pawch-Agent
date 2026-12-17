@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::ExecConfig;
 
@@ -118,9 +118,7 @@ fn str_list(v: Option<&Value>) -> Vec<String> {
 fn parse_questions(v: &Value) -> Result<Vec<Question>, String> {
     let items: Vec<&Value> = match v.get("questions") {
         Some(qs) => {
-            let arr = qs
-                .as_array()
-                .ok_or("questions 要是数组：一次 1~4 个问题")?;
+            let arr = qs.as_array().ok_or("questions 要是数组：一次 1~4 个问题")?;
             if arr.is_empty() || arr.len() > 4 {
                 return Err(format!("questions 要 1~4 个问题（给了 {}）", arr.len()));
             }
@@ -198,7 +196,10 @@ fn parse_one(v: &Value, idx: usize) -> Result<Question, String> {
         let desc = o.get("description").and_then(Value::as_str).unwrap_or("");
         options.push((label.to_string(), desc.to_string()));
     }
-    let multi = v.get("multiSelect").and_then(Value::as_bool).unwrap_or(false);
+    let multi = v
+        .get("multiSelect")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let header = v
         .get("header")
         .and_then(Value::as_str)
@@ -314,7 +315,11 @@ fn format_answer(questions: &[Question], answers: &[Answer], dismissed: bool) ->
 /// ask 等待策略：一直等（默认）或 N 秒后自动继续。
 fn wait_policy() -> (bool, u64) {
     let (forever, secs) = crate::config::settings::shared_settings()
-        .and_then(|h| h.read().ok().map(|s| (s.ask_wait_forever, s.ask_timeout_secs)))
+        .and_then(|h| {
+            h.read()
+                .ok()
+                .map(|s| (s.ask_wait_forever, s.ask_timeout_secs))
+        })
         .unwrap_or((None, None));
     let secs = secs.filter(|n| *n > 0).unwrap_or(300).min(86400);
     (forever.unwrap_or(true), secs)
@@ -349,13 +354,11 @@ async fn wait_deadline(deadline: Option<tokio::time::Instant>) {
 pub async fn run(args: &str, cfg: &ExecConfig) -> Result<String, String> {
     let sink = match &cfg.ask {
         Some(s) => s.clone(),
-        None => {
-            return Err(
-                "ask 提问工具在无人值守任务（定时任务/子代理/程序化调用）中不可用：没有用户在场回答。\
+        None => return Err(
+            "ask 提问工具在无人值守任务（定时任务/子代理/程序化调用）中不可用：没有用户在场回答。\
                  请按已有信息自己定一个合理的默认值继续，并在回答里说明你的选择。"
-                    .to_string(),
-            )
-        }
+                .to_string(),
+        ),
     };
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
     let questions = parse_questions(&v)?;
@@ -535,31 +538,44 @@ mod tests {
     async fn validates_shape() {
         let sink = cfg(Some(test_sink()));
         // 旧单题形状：缺 question / label 重复 / 自带 Other / 选项太少
-        assert!(run(r#"{"options":[{"label":"a"},{"label":"b"}]}"#, &sink)
+        assert!(
+            run(r#"{"options":[{"label":"a"},{"label":"b"}]}"#, &sink)
+                .await
+                .is_err()
+        );
+        assert!(
+            run(
+                r#"{"question":"？","options":[{"label":"a"},{"label":"b"},{"label":"a"}]}"#,
+                &sink
+            )
             .await
-            .is_err());
-        assert!(run(
-            r#"{"question":"？","options":[{"label":"a"},{"label":"b"},{"label":"a"}]}"#,
-            &sink
-        )
-        .await
-        .is_err(), "label 重复要报错");
-        assert!(run(
-            r#"{"question":"？","options":[{"label":"Other"},{"label":"b"}]}"#,
-            &sink
-        )
-        .await
-        .is_err(), "不许自带 Other");
-        assert!(run(r#"{"question":"？","options":[{"label":"a"}]}"#, &sink)
+            .is_err(),
+            "label 重复要报错"
+        );
+        assert!(
+            run(
+                r#"{"question":"？","options":[{"label":"Other"},{"label":"b"}]}"#,
+                &sink
+            )
             .await
-            .is_err());
+            .is_err(),
+            "不许自带 Other"
+        );
+        assert!(
+            run(r#"{"question":"？","options":[{"label":"a"}]}"#, &sink)
+                .await
+                .is_err()
+        );
 
         // 新形状：0 题 / 5 题 / 题目重复 / 第 2 题选项重复都要拒
         assert!(run(r#"{"questions":[]}"#, &sink).await.is_err());
         let five = json!({"questions": [q("1？"), q("2？"), q("3？"), q("4？"), q("5？")]});
         assert!(run(&five.to_string(), &sink).await.is_err(), "最多 4 题");
         let dup = json!({"questions": [q("同一个？"), q("同一个？")]});
-        assert!(run(&dup.to_string(), &sink).await.is_err(), "题目文本要唯一");
+        assert!(
+            run(&dup.to_string(), &sink).await.is_err(),
+            "题目文本要唯一"
+        );
         let dup_opt = json!({"questions": [{
             "question": "选一个？",
             "options": [{"label": "a"}, {"label": "a"}]
@@ -632,7 +648,10 @@ mod tests {
         assert!(out.contains("这些回答"), "{out}");
 
         let (out, _) = ask_with_answer(&args, json!({"dismissed": true})).await;
-        assert!(out.contains("用户没有回答这些问题（直接关掉了提问）"), "{out}");
+        assert!(
+            out.contains("用户没有回答这些问题（直接关掉了提问）"),
+            "{out}"
+        );
         assert!(out.contains("「Q1？」"), "{out}");
         assert!(out.contains("「Q2？」"), "{out}");
     }

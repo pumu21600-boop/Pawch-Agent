@@ -4,7 +4,7 @@
 //! system 前缀会把缓存区整段作废。静态的路径放在 `turn_system_prompt` 的【本机位置】，
 //! 其余半静态/诊断信息走这个工具，模型问「开了哪些功能/环境怎样/有多少插件」时一次拿全。
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::ExecConfig;
 
@@ -80,7 +80,9 @@ fn dir_count(p: &std::path::Path) -> usize {
     let Ok(rd) = std::fs::read_dir(p) else {
         return 0;
     };
-    rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).count()
+    rd.flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .count()
 }
 
 fn git_version() -> String {
@@ -112,7 +114,15 @@ mod tests {
             ask: None,
         };
         let v: Value = serde_json::from_str(&run(&cfg).expect("self_status")).expect("json");
-        for key in ["version", "install_dir", "data_dir", "config_path", "settings_path", "workspace", "time"] {
+        for key in [
+            "version",
+            "install_dir",
+            "data_dir",
+            "config_path",
+            "settings_path",
+            "workspace",
+            "time",
+        ] {
             assert!(v.get(key).is_some(), "missing {key}");
         }
     }

@@ -24,6 +24,8 @@ use crate::observability::{self, EventType};
 pub mod anthropic;
 pub mod compat;
 pub mod effort;
+pub mod gemini;
+pub mod key_pool;
 pub mod providers;
 pub mod replay;
 pub mod responses;
@@ -31,8 +33,8 @@ pub mod tags;
 
 pub use compat::Protocol;
 
-pub mod openai;
 mod accounting;
+pub mod openai;
 
 pub use accounting::*;
 pub use openai::*;
@@ -153,7 +155,11 @@ fn cheap_hash(bytes: &[u8]) -> u64 {
 }
 
 fn msg_fingerprint(m: &Value) -> MsgFingerprint {
-    let role = m.get("role").and_then(Value::as_str).unwrap_or("").to_string();
+    let role = m
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let (chars, mut hash) = match m.get("content") {
         Some(Value::String(s)) => (s.chars().count() as u64, cheap_hash(s.as_bytes())),
         Some(v) => {
@@ -182,8 +188,9 @@ struct PrefixTrack {
     at: Instant,
 }
 
-static PREFIX_TRACK: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, PrefixTrack>>> =
-    std::sync::OnceLock::new();
+static PREFIX_TRACK: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, PrefixTrack>>,
+> = std::sync::OnceLock::new();
 
 fn prefix_track() -> &'static std::sync::Mutex<std::collections::HashMap<String, PrefixTrack>> {
     PREFIX_TRACK.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
@@ -197,14 +204,27 @@ fn track_prefix(ctx: &UsageCtx, base_url: &str, model: &str, body: &Value) -> Op
         .get("tools")
         .map(|t| cheap_hash(t.to_string().as_bytes()))
         .unwrap_or(0);
-    let key = format!("{}|{}|{}|{}", ctx.purpose, ctx.session_id, model, host_of(base_url));
+    let key = format!(
+        "{}|{}|{}|{}",
+        ctx.purpose,
+        ctx.session_id,
+        model,
+        host_of(base_url)
+    );
     let prev = {
         let mut map = prefix_track().lock().unwrap_or_else(|e| e.into_inner());
         // 会话数量有界：键数超限时清掉 10 分钟没动过的，防长跑进程无界增长
         if map.len() > 256 {
             map.retain(|_, t| t.at.elapsed().as_secs() < 600);
         }
-        map.insert(key, PrefixTrack { fps: cur.clone(), tools, at: Instant::now() })
+        map.insert(
+            key,
+            PrefixTrack {
+                fps: cur.clone(),
+                tools,
+                at: Instant::now(),
+            },
+        )
     }?;
     if prev.fps.is_empty() {
         return None;
@@ -221,7 +241,9 @@ fn track_prefix(ctx: &UsageCtx, base_url: &str, model: &str, body: &Value) -> Op
     }
     let at = |v: &[MsgFingerprint], idx: usize| {
         v.get(idx)
-            .map(|f| json!({ "role": f.role, "chars": f.chars, "hash": format!("{:016x}", f.hash) }))
+            .map(
+                |f| json!({ "role": f.role, "chars": f.chars, "hash": format!("{:016x}", f.hash) }),
+            )
             .unwrap_or(Value::Null)
     };
     Some(json!({
@@ -266,6 +288,8 @@ pub struct ChatParams {
     pub protocol: Option<Protocol>,
     /// 「自动补后缀」勾选（默认勾）：不勾时对话/模型列表 URL=Base URL 原样直发。
     pub suffix_auto: bool,
+    /// 多 Key 池还有备用 Key 时跳过单 Key 429 退避，立刻切到下一把 Key。
+    pub skip_429_retry: bool,
 }
 
 impl Default for ChatParams {
@@ -283,6 +307,7 @@ impl Default for ChatParams {
             cache_retention: CacheRetention::Short,
             protocol: None,
             suffix_auto: true,
+            skip_429_retry: false,
         }
     }
 }
@@ -290,7 +315,8 @@ impl Default for ChatParams {
 /// 提示缓存保留档（config.toml [cost] cache_retention）：进程级单值，启动时装载，
 /// 与 `usage::set_cap` 同款生命周期（config.toml 本就重启生效）。
 /// 各处组装 ChatParams 时读它——渠道级无单独档位，缓存是账号级前缀属性。
-static CACHE_RETENTION: std::sync::RwLock<CacheRetention> = std::sync::RwLock::new(CacheRetention::Short);
+static CACHE_RETENTION: std::sync::RwLock<CacheRetention> =
+    std::sync::RwLock::new(CacheRetention::Short);
 
 pub fn set_cache_retention(r: CacheRetention) {
     if let Ok(mut g) = CACHE_RETENTION.write() {
@@ -299,7 +325,10 @@ pub fn set_cache_retention(r: CacheRetention) {
 }
 
 pub fn cache_retention() -> CacheRetention {
-    CACHE_RETENTION.read().map(|g| *g).unwrap_or(CacheRetention::Short)
+    CACHE_RETENTION
+        .read()
+        .map(|g| *g)
+        .unwrap_or(CacheRetention::Short)
 }
 
 impl ChatParams {
@@ -323,7 +352,10 @@ impl Throttle {
     fn new(max_rpm: u32) -> Self {
         // ceil(60_000 / rpm) ms；rpm=0 不该走到这（Gateway 里已判空）
         let ms = (60_000f64 / max_rpm.max(1) as f64).ceil() as u64;
-        Self { min_interval: std::time::Duration::from_millis(ms.max(1)), last: tokio::sync::Mutex::new(None) }
+        Self {
+            min_interval: std::time::Duration::from_millis(ms.max(1)),
+            last: tokio::sync::Mutex::new(None),
+        }
     }
 
     async fn gate(&self) {
@@ -394,7 +426,11 @@ fn build_loopback_client() -> reqwest::Client {
 
 /// 已收到的 usage 三元组：取消/打断/读流失败时也要记账，别丢掉已经产生的费用。
 fn partial_tokens(t: &AssistantTurn) -> (u64, u64, u64) {
-    (t.prompt_tokens.unwrap_or(0), t.completion_tokens.unwrap_or(0), t.cached_tokens.unwrap_or(0))
+    (
+        t.prompt_tokens.unwrap_or(0),
+        t.completion_tokens.unwrap_or(0),
+        t.cached_tokens.unwrap_or(0),
+    )
 }
 
 /// 日志/事件里的 URL 脱敏：剥掉 `user:pass@` 凭据段，避免账号密码落进日志与台账
@@ -433,7 +469,9 @@ fn humanize_error_body(status: u16, text: &str) -> String {
             return "渠道的 Cloudflare 隧道不可达（1033：源站不在线/隧道断开）——渠道服务方的问题，稍后重试或换渠道".into();
         }
         if lower.contains("cloudflare") {
-            return format!("渠道返回了 Cloudflare 错误页（渠道侧拦截/源站异常，HTTP {status}）——稍后重试或换渠道");
+            return format!(
+                "渠道返回了 Cloudflare 错误页（渠道侧拦截/源站异常，HTTP {status}）——稍后重试或换渠道"
+            );
         }
         return "渠道返回了一个网页错误页（HTML，正文省略）——详情见服务日志 gateway.error".into();
     }
@@ -491,7 +529,9 @@ fn is_loopback_base_url(base_url: &str) -> bool {
     }
     // 127.0.0.0/8：四段全数字且首段是 127
     let mut it = host.split('.');
-    it.next() == Some("127") && it.clone().count() == 3 && it.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    it.next() == Some("127")
+        && it.clone().count() == 3
+        && it.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// 网络错误的完整因果链（2026-11-01 实测修）：reqwest 0.12 的 Display 即使带 `{:#}`
@@ -602,6 +642,8 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: String,
+    /// Google Gemini 原生思考签名（functionCall part 的 thoughtSignature，历史回放时需原样写回）
+    pub thought_signature: Option<String>,
 }
 
 pub enum ChatOutcome {
@@ -678,9 +720,15 @@ impl Gateway {
 
     /// 请求体是否携带思考字段（两协议：thinking 对象 / enable_thinking / reasoning_effort / 聊天模板）。
     fn body_has_thinking_params(body: &Value) -> bool {
-        ["thinking", "enable_thinking", "reasoning_effort", "reasoning", "chat_template_kwargs"]
-            .iter()
-            .any(|k| body.get(*k).is_some())
+        [
+            "thinking",
+            "enable_thinking",
+            "reasoning_effort",
+            "reasoning",
+            "chat_template_kwargs",
+        ]
+        .iter()
+        .any(|k| body.get(*k).is_some())
     }
 
     /// 打开本地限流：max_rpm>0 时生效。启动时由 main 配置一次（Arc 包装前）。
@@ -719,7 +767,10 @@ impl Gateway {
     /// 等一个 future，同时监听取消标志：取消先到返回 None（调用方据此收尾）。
     /// 网关里所有「可能长时间不返回」的等待（发请求/等响应头/等分片）都要过它——
     /// 否则渠道静默时点「停止」只能干等到超时（2026-10-20 修）。
-    async fn or_cancel<T>(cancel: &CancelFlag, fut: impl std::future::Future<Output = T>) -> Option<T> {
+    async fn or_cancel<T>(
+        cancel: &CancelFlag,
+        fut: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
         tokio::select! {
             () = cancel.cancelled() => None,
             v = fut => Some(v),
@@ -736,8 +787,22 @@ impl Gateway {
         base_url: &str,
         build: impl Fn(reqwest::Client) -> reqwest::RequestBuilder,
     ) -> anyhow::Result<reqwest::Response> {
+        self.send_with_429(base_url, true, build).await
+    }
+
+    async fn send_with_429(
+        &self,
+        base_url: &str,
+        allow_429_retry: bool,
+        build: impl Fn(reqwest::Client) -> reqwest::RequestBuilder,
+    ) -> anyhow::Result<reqwest::Response> {
         const HEADERS_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
-        match tokio::time::timeout(HEADERS_WAIT, self.send_inner(base_url, build)).await {
+        match tokio::time::timeout(
+            HEADERS_WAIT,
+            self.send_inner(base_url, allow_429_retry, build),
+        )
+        .await
+        {
             Ok(r) => r,
             Err(_) => Err(anyhow::anyhow!(
                 "渠道 600 秒未返回响应头（渠道或代理无响应，可重试）"
@@ -745,15 +810,10 @@ impl Gateway {
         }
     }
 
-    /// 实际发请求；两类自愈：
-    /// 1. 网络层失败（连接/超时类）→ 重建客户端重试一次（Clash 开关热恢复）；
-    /// 2. 渠道 429 → 指数退避重试最多 3 次（尊重 Retry-After 头，缺省 1s/2s/4s），
-    ///    仍 429 才把错误抛给上层。用户不该看见瞬时限流。
-    ///
-    /// `base_url` 决定用哪个客户端：环回主机（本地模型服务）永不走代理。
     async fn send_inner(
         &self,
         base_url: &str,
+        allow_429_retry: bool,
         build: impl Fn(reqwest::Client) -> reqwest::RequestBuilder,
     ) -> anyhow::Result<reqwest::Response> {
         self.gate().await;
@@ -764,7 +824,11 @@ impl Gateway {
             if is_loopback_base_url(base_url) {
                 g.loopback_client.clone()
             } else {
-                g.client.read().ok().map(|c| c.clone()).unwrap_or_else(build_client)
+                g.client
+                    .read()
+                    .ok()
+                    .map(|c| c.clone())
+                    .unwrap_or_else(build_client)
             }
         };
         loop {
@@ -772,7 +836,10 @@ impl Gateway {
             match build(client).send().await {
                 Ok(r) => {
                     let max_retries = crate::config::settings::current_max_retries();
-                    if r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt_429 < max_retries {
+                    if allow_429_retry
+                        && r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                        && attempt_429 < max_retries
+                    {
                         attempt_429 += 1;
                         let wait = r
                             .headers()
@@ -785,7 +852,9 @@ impl Gateway {
                             EventType::State,
                             json!({ "kind": "gateway.retry_429", "attempt": attempt_429, "wait_ms": wait * 1000 }),
                         );
-                        observability::debug(&format!("[gateway] 429 限流，{wait}s 后第 {attempt_429} 次重试"));
+                        observability::debug(&format!(
+                            "[gateway] 429 限流，{wait}s 后第 {attempt_429} 次重试"
+                        ));
                         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
                         continue;
                     }
@@ -871,6 +940,7 @@ impl Gateway {
             Protocol::OpenAiCompletions => Self::chat_url(base_url),
             Protocol::AnthropicMessages => anthropic::messages_url(base_url),
             Protocol::OpenAiResponses => crate::gateway::responses::responses_url(base_url),
+            Protocol::GoogleGemini => gemini::endpoint_url(base_url, "", false, true),
         }
     }
 
@@ -883,13 +953,51 @@ impl Gateway {
         Self::request_url(base_url, protocol)
     }
 
+    /// 含模型名的端点 URL（Google Gemini 需要把模型名拼进 `:generateContent` / `:streamGenerateContent` 路径）。
+    pub fn endpoint_url_for(
+        base_url: &str,
+        model: &str,
+        protocol: Protocol,
+        stream: bool,
+        suffix_auto: bool,
+    ) -> String {
+        if protocol == Protocol::GoogleGemini {
+            return gemini::endpoint_url(base_url, model, stream, suffix_auto);
+        }
+        Self::endpoint_url_with(base_url, protocol, suffix_auto)
+    }
+
+    /// 按逗号/换行拆出多 Key（保留顺序、去空白与空项）；用于多 Key 轮询与故障切换。
+    pub fn split_api_keys(raw: &str) -> Vec<&str> {
+        raw.split([',', '\n', '\r'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
+    /// 取第 `idx` 个 Key（越界回绕）；空输入返回 `""`。
+    pub fn pick_api_key(raw: &str, idx: usize) -> &str {
+        let keys = Self::split_api_keys(raw);
+        if keys.is_empty() {
+            ""
+        } else {
+            keys[idx % keys.len()]
+        }
+    }
+
     /// 按协议挂鉴权：OpenAI Authorization Bearer；Anthropic x-api-key + anthropic-version。
-    fn auth(rb: reqwest::RequestBuilder, api_key: &str, protocol: Protocol) -> reqwest::RequestBuilder {
+    fn auth(
+        rb: reqwest::RequestBuilder,
+        api_key: &str,
+        protocol: Protocol,
+    ) -> reqwest::RequestBuilder {
+        let key = Self::pick_api_key(api_key, 0);
         match protocol {
-            Protocol::OpenAiCompletions | Protocol::OpenAiResponses => rb.bearer_auth(api_key),
+            Protocol::OpenAiCompletions | Protocol::OpenAiResponses => rb.bearer_auth(key),
             Protocol::AnthropicMessages => rb
-                .header("x-api-key", api_key)
+                .header("x-api-key", key)
                 .header("anthropic-version", anthropic::ANTHROPIC_VERSION),
+            Protocol::GoogleGemini => rb.header("x-goog-api-key", key),
         }
     }
 
@@ -911,7 +1019,8 @@ impl Gateway {
     fn anthropic_mount_root(base: &str) -> Option<String> {
         let b = base.trim().trim_end_matches('/');
         let b = b.strip_suffix("/v1").unwrap_or(b);
-        b.strip_suffix("/anthropic").map(|r| r.trim_end_matches('/').to_string())
+        b.strip_suffix("/anthropic")
+            .map(|r| r.trim_end_matches('/').to_string())
     }
 
     /// 模型清单候选地址（按顺序试，只有 404 才换下一个）。Anthropic /v1/models
@@ -919,7 +1028,11 @@ impl Gateway {
     /// 1. 协议惯例端点（官方 Anthropic / 中转都认）；
     /// 2. Anthropic 兼容层把清单也挂在同一个 base 下（OpenAI 形状）；
     /// 3. 剥掉 `/anthropic` 后的厂商根：`/models`、`/v1/models`（Bearer）。
-    fn model_list_candidates(base_url: &str, protocol: Protocol, suffix_auto: bool) -> Vec<(String, Protocol)> {
+    fn model_list_candidates(
+        base_url: &str,
+        protocol: Protocol,
+        suffix_auto: bool,
+    ) -> Vec<(String, Protocol)> {
         let base = if suffix_auto {
             base_url.trim().trim_end_matches('/').to_string()
         } else {
@@ -943,6 +1056,9 @@ impl Gateway {
             Protocol::OpenAiCompletions | Protocol::OpenAiResponses => {
                 push(Self::models_url(&base), Protocol::OpenAiCompletions);
             }
+            Protocol::GoogleGemini => {
+                push(gemini::models_url(&base), Protocol::GoogleGemini);
+            }
         }
         out
     }
@@ -960,7 +1076,10 @@ impl Gateway {
         let mut last_fail: Option<(u16, String)> = None;
         let mut auth_fail: Option<(u16, String)> = None;
         for (url, auth_protocol) in &candidates {
-            observability::event(EventType::State, json!({ "kind": "gateway.request", "url": redact_url(url), "body": json!(null) }));
+            observability::event(
+                EventType::State,
+                json!({ "kind": "gateway.request", "url": redact_url(url), "body": json!(null) }),
+            );
             observability::debug(&format!("[gateway] GET {url}"));
 
             let response = self
@@ -969,7 +1088,10 @@ impl Gateway {
                 .with_context(|| format!("请求渠道失败: {}（网络层不通：检查 Clash/系统代理；若程序刚重新构建过，可能是安全软件拦了新程序的联网）", redact_url(url)))?;
 
             let status = response.status();
-            observability::event(EventType::State, json!({ "kind": "gateway.response", "status": status.as_u16() }));
+            observability::event(
+                EventType::State,
+                json!({ "kind": "gateway.response", "status": status.as_u16() }),
+            );
             if status.is_success() {
                 let data: Value = response.json().await.context("解析模型列表失败")?;
                 let mut ids: Vec<String> = data
@@ -977,10 +1099,21 @@ impl Gateway {
                     .and_then(Value::as_array)
                     .map(|arr| {
                         arr.iter()
-                            .filter_map(|m| m.pointer("/id").and_then(Value::as_str).map(String::from))
+                            .filter_map(|m| {
+                                m.pointer("/id").and_then(Value::as_str).map(String::from)
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
+                if ids.is_empty()
+                    && let Some(arr) = data.pointer("/models").and_then(Value::as_array)
+                {
+                    ids = arr
+                        .iter()
+                        .filter_map(|m| m.pointer("/name").and_then(Value::as_str))
+                        .map(|n| n.strip_prefix("models/").unwrap_or(n).to_string())
+                        .collect();
+                }
                 ids.sort();
                 ids.dedup();
                 observability::debug(&format!("[gateway] models: {ids:?}"));
@@ -1010,7 +1143,10 @@ impl Gateway {
                 EventType::Error,
                 json!({ "kind": "gateway.error", "status": status.as_u16(), "body": log_body(&text) }),
             );
-            return Err(anyhow!("渠道返回 {status}: {}", humanize_error_body(status.as_u16(), &text)));
+            return Err(anyhow!(
+                "渠道返回 {status}: {}",
+                humanize_error_body(status.as_u16(), &text)
+            ));
         }
 
         let (code, body) = auth_fail.or(last_fail).unwrap_or((404, String::new()));
@@ -1047,7 +1183,8 @@ impl Gateway {
             params.thinking_format,
             params.protocol,
         );
-        let url = Self::endpoint_url_with(base_url, compat.protocol, params.suffix_auto);
+        let url =
+            Self::endpoint_url_for(base_url, model, compat.protocol, false, params.suffix_auto);
         // 降级登记：该端点已确认拒收思考字段 → 本请求直接不发（人话提示由每轮渠道组装时出）
         let degraded = self.thinking_is_degraded(base_url, model);
         let mut eff_params = if degraded {
@@ -1062,7 +1199,15 @@ impl Gateway {
         eff_params.base_url = Some(url.clone());
         let mut outgoing = messages.clone();
         replay::apply_outgoing_transforms(&mut outgoing, model, &compat);
-        let body = build_body_with_compat(model, &outgoing, false, &eff_params, None, &compat, &ctx.session_id);
+        let body = build_body_with_compat(
+            model,
+            &outgoing,
+            false,
+            &eff_params,
+            None,
+            &compat,
+            &ctx.session_id,
+        );
         // 前缀诊断（2026-11-30）：只在与上一条请求对比发现**已发送过的历史被改写**
         // 时记一条；纯追加（正常增量命中）不记。一次性调用（retention=none，如摘要/
         // 身份/媒体转写/连接测试）本来就不进缓存，不参与跟踪（不给日志添噪）。
@@ -1090,12 +1235,21 @@ impl Gateway {
             return Err(anyhow!(msg));
         }
         let mut response = match self
-            .send(base_url, |c| Self::auth(c.post(&url), api_key, compat.protocol).json(&body))
+            .send(base_url, |c| {
+                Self::auth(c.post(&url), api_key, compat.protocol).json(&body)
+            })
             .await
         {
             Ok(r) => r,
             Err(e) => {
-                record_usage(ctx, base_url, params.provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("{e:#}")));
+                record_usage(
+                    ctx,
+                    base_url,
+                    params.provider_id.as_deref(),
+                    model,
+                    started.elapsed().as_millis() as u64,
+                    UsageOutcome::err("error", format!("{e:#}")),
+                );
                 return Err(anyhow!("请求渠道失败: {}", redact_url(&url)));
             }
         };
@@ -1112,14 +1266,31 @@ impl Gateway {
                 p.thinking = None;
                 p
             };
-            let retry_body = build_body_with_compat(model, &outgoing, false, &retry_params, None, &compat, &ctx.session_id);
+            let retry_body = build_body_with_compat(
+                model,
+                &outgoing,
+                false,
+                &retry_params,
+                None,
+                &compat,
+                &ctx.session_id,
+            );
             response = match self
-                .send(base_url, |c| Self::auth(c.post(&url), api_key, compat.protocol).json(&retry_body))
+                .send(base_url, |c| {
+                    Self::auth(c.post(&url), api_key, compat.protocol).json(&retry_body)
+                })
                 .await
             {
                 Ok(r) => r,
                 Err(e) => {
-                    record_usage(ctx, base_url, params.provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("{e:#}")));
+                    record_usage(
+                        ctx,
+                        base_url,
+                        params.provider_id.as_deref(),
+                        model,
+                        started.elapsed().as_millis() as u64,
+                        UsageOutcome::err("error", format!("{e:#}")),
+                    );
                     return Err(anyhow!("请求渠道失败: {}", redact_url(&url)));
                 }
             };
@@ -1134,13 +1305,33 @@ impl Gateway {
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
-            record_usage(ctx, base_url, params.provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("渠道返回 {status}")));
-            return Err(anyhow!("渠道返回 {status}: {}", humanize_error_body(status.as_u16(), &text)));
+            record_usage(
+                ctx,
+                base_url,
+                params.provider_id.as_deref(),
+                model,
+                started.elapsed().as_millis() as u64,
+                UsageOutcome::err("error", format!("渠道返回 {status}")),
+            );
+            return Err(anyhow!(
+                "渠道返回 {status}: {}",
+                humanize_error_body(status.as_u16(), &text)
+            ));
         }
         let data: Value = response.json().await.context("解析补全响应失败")?;
         if let Some(err) = body_error(&data) {
-            let msg = err.get("message").and_then(Value::as_str).unwrap_or_default();
-            record_usage(ctx, base_url, params.provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("渠道业务错误: {msg}")));
+            let msg = err
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            record_usage(
+                ctx,
+                base_url,
+                params.provider_id.as_deref(),
+                model,
+                started.elapsed().as_millis() as u64,
+                UsageOutcome::err("error", format!("渠道业务错误: {msg}")),
+            );
             return Err(anyhow!("渠道业务错误: {msg} (raw: {err})"));
         }
         // Responses 协议：合成回 OpenAI chat.completion 形状，usage/正文抽取零感知
@@ -1151,7 +1342,14 @@ impl Gateway {
         };
         // 台账：usage 三路分计量（渠道不回 usage 时记 0，请求与延迟照记）
         let (p, c, k) = usage_triple(&data);
-        record_usage(ctx, base_url, params.provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::ok((p, c, k)));
+        record_usage(
+            ctx,
+            base_url,
+            params.provider_id.as_deref(),
+            model,
+            started.elapsed().as_millis() as u64,
+            UsageOutcome::ok((p, c, k)),
+        );
         // aux 响应一行摘要（2026-11-08）：以前请求有日志、响应全盲——「摘要为空」只能
         // 干猜上游回了什么。finish_reason + 计量落一条，一眼定位「截断/空回/拒答」。
         observability::event(
@@ -1183,8 +1381,11 @@ impl Gateway {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
+            Protocol::GoogleGemini => gemini::extract_response_text(&data).unwrap_or_default(),
         };
-        if compat.protocol == Protocol::AnthropicMessages {
+        if compat.protocol == Protocol::AnthropicMessages
+            || compat.protocol == Protocol::GoogleGemini
+        {
             return Ok(raw);
         }
         // 反代 <think> 当正文吐：剥离标签，摘要只要正文
@@ -1209,15 +1410,25 @@ impl Gateway {
         }
         let url = embed_url(base_url);
         let body = json!({ "model": model, "input": input });
-        observability::event(EventType::State, json!({ "kind": "gateway.request", "url": redact_url(&url), "purpose": "embedding", "inputs": input.len() }));
+        observability::event(
+            EventType::State,
+            json!({ "kind": "gateway.request", "url": redact_url(&url), "purpose": "embedding", "inputs": input.len() }),
+        );
         let response = self
-            .send(base_url, |c| c.post(&url).bearer_auth(api_key).json(&body))
+            .send(base_url, |c| {
+                c.post(&url)
+                    .bearer_auth(Self::pick_api_key(api_key, 0))
+                    .json(&body)
+            })
             .await
             .with_context(|| format!("请求渠道失败: {}", redact_url(&url)))?;
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
-            return Err(anyhow!("渠道返回 {status}: {}", humanize_error_body(status.as_u16(), &text)));
+            return Err(anyhow!(
+                "渠道返回 {status}: {}",
+                humanize_error_body(status.as_u16(), &text)
+            ));
         }
         let data: Value = response.json().await.context("解析 embeddings 响应失败")?;
         let vecs: Vec<Vec<f64>> = data
@@ -1320,7 +1531,10 @@ impl Gateway {
 
         // 每轮模型决策前先查取消标志
         if cancel.is_set() {
-            observability::event(EventType::State, json!({ "kind": "cancel", "phase": "before_request" }));
+            observability::event(
+                EventType::State,
+                json!({ "kind": "cancel", "phase": "before_request" }),
+            );
             return Ok(ChatOutcome::Cancelled(None));
         }
 
@@ -1331,7 +1545,13 @@ impl Gateway {
             channel.params.thinking_format,
             channel.params.protocol,
         );
-        let url = Self::endpoint_url_with(base_url, compat.protocol, channel.params.suffix_auto);
+        let url = Self::endpoint_url_for(
+            base_url,
+            &channel.model,
+            compat.protocol,
+            true,
+            channel.params.suffix_auto,
+        );
         // 降级登记：该端点已确认拒收思考字段 → 本请求直接不发（人话提示由每轮渠道组装时出）
         let degraded = self.thinking_is_degraded(base_url, model);
         let mut eff_params = if degraded {
@@ -1351,7 +1571,11 @@ impl Gateway {
         let mut send_params = eff_params.clone();
         // 这个渠道的扩容值已经被端点拒过一次 → 直接按配置原值发，不再每轮重撞 400
         let inflate_allowed = !self.max_tokens_inflate_rejected(base_url, model);
-        let inflated = match (inflate_allowed, eff_params.max_tokens, effective_max_tokens(&eff_params)) {
+        let inflated = match (
+            inflate_allowed,
+            eff_params.max_tokens,
+            effective_max_tokens(&eff_params),
+        ) {
             (true, Some(orig), Some(eff)) if eff != orig => {
                 send_params.max_tokens = Some(eff);
                 observability::event(
@@ -1362,7 +1586,15 @@ impl Gateway {
             }
             _ => false,
         };
-        let body = build_body_with_compat(model, &outgoing, true, &send_params, tools, &compat, &ctx.session_id);
+        let body = build_body_with_compat(
+            model,
+            &outgoing,
+            true,
+            &send_params,
+            tools,
+            &compat,
+            &ctx.session_id,
+        );
         // 前缀诊断（2026-11-30）：只在与上一条请求对比发现**已发送过的历史被改写**
         // 时记一条；纯追加（正常增量命中）不记。一次性调用（retention=none）不参与跟踪。
         let prefix_diff = (send_params.cache_retention != CacheRetention::None)
@@ -1395,7 +1627,11 @@ impl Gateway {
         // 总超时（600s），期间 cancel 标志无从检查（2026-10-20 修）。
         let sent = Self::or_cancel(
             cancel,
-            self.send(base_url, |c| Self::auth(c.post(&url), &channel.api_key, compat.protocol).json(&body).timeout(STREAM_BODY_TOTAL)),
+            self.send_with_429(base_url, !channel.params.skip_429_retry, |c| {
+                Self::auth(c.post(&url), &channel.api_key, compat.protocol)
+                    .json(&body)
+                    .timeout(STREAM_BODY_TOTAL)
+            }),
         )
         .await;
         let Some(sent) = sent else {
@@ -1403,13 +1639,27 @@ impl Gateway {
                 EventType::State,
                 json!({ "kind": "cancel", "phase": "awaiting_response", "url": redact_url(&url) }),
             );
-            record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("cancelled", "用户取消".into()));
+            record_usage(
+                ctx,
+                base_url,
+                provider_id.as_deref(),
+                model,
+                started.elapsed().as_millis() as u64,
+                UsageOutcome::err("cancelled", "用户取消".into()),
+            );
             return Ok(ChatOutcome::Cancelled(None));
         };
         let mut response = match sent {
             Ok(r) => r,
             Err(e) => {
-                record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("{e:#}")));
+                record_usage(
+                    ctx,
+                    base_url,
+                    provider_id.as_deref(),
+                    model,
+                    started.elapsed().as_millis() as u64,
+                    UsageOutcome::err("error", format!("{e:#}")),
+                );
                 return Err(anyhow!(
                     "请求渠道失败: {}（{:#}；网络层不通：检查 Clash/系统代理；若程序刚重新构建过，可能是安全软件拦了新程序的联网）",
                     redact_url(&url),
@@ -1428,20 +1678,46 @@ impl Gateway {
                 EventType::State,
                 json!({ "kind": "gateway.max_tokens_inflate_retry", "status": 400, "url": redact_url(&url), "model": model, "error_body": text.chars().take(300).collect::<String>() }),
             );
-            let retry_body = build_body_with_compat(model, &outgoing, true, &eff_params, tools, &compat, &ctx.session_id);
+            let retry_body = build_body_with_compat(
+                model,
+                &outgoing,
+                true,
+                &eff_params,
+                tools,
+                &compat,
+                &ctx.session_id,
+            );
             let sent = Self::or_cancel(
                 cancel,
-                self.send(base_url, |c| Self::auth(c.post(&url), &channel.api_key, compat.protocol).json(&retry_body).timeout(STREAM_BODY_TOTAL)),
+                self.send(base_url, |c| {
+                    Self::auth(c.post(&url), &channel.api_key, compat.protocol)
+                        .json(&retry_body)
+                        .timeout(STREAM_BODY_TOTAL)
+                }),
             )
             .await;
             let Some(sent) = sent else {
-                record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("cancelled", "用户取消".into()));
+                record_usage(
+                    ctx,
+                    base_url,
+                    provider_id.as_deref(),
+                    model,
+                    started.elapsed().as_millis() as u64,
+                    UsageOutcome::err("cancelled", "用户取消".into()),
+                );
                 return Ok(ChatOutcome::Cancelled(None));
             };
             response = match sent {
                 Ok(r) => r,
                 Err(e) => {
-                    record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("{e:#}")));
+                    record_usage(
+                        ctx,
+                        base_url,
+                        provider_id.as_deref(),
+                        model,
+                        started.elapsed().as_millis() as u64,
+                        UsageOutcome::err("error", format!("{e:#}")),
+                    );
                     return Err(anyhow!(
                         "请求渠道失败: {}（{:#}；网络层不通：检查 Clash/系统代理；若程序刚重新构建过，可能是安全软件拦了新程序的联网）",
                         redact_url(&url),
@@ -1474,20 +1750,46 @@ impl Gateway {
                 p.thinking = None;
                 p
             };
-            let retry_body = build_body_with_compat(model, &outgoing, true, &retry_params, tools, &compat, &ctx.session_id);
+            let retry_body = build_body_with_compat(
+                model,
+                &outgoing,
+                true,
+                &retry_params,
+                tools,
+                &compat,
+                &ctx.session_id,
+            );
             let sent = Self::or_cancel(
                 cancel,
-                self.send(base_url, |c| Self::auth(c.post(&url), &channel.api_key, compat.protocol).json(&retry_body).timeout(STREAM_BODY_TOTAL)),
+                self.send(base_url, |c| {
+                    Self::auth(c.post(&url), &channel.api_key, compat.protocol)
+                        .json(&retry_body)
+                        .timeout(STREAM_BODY_TOTAL)
+                }),
             )
             .await;
             let Some(sent) = sent else {
-                record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("cancelled", "用户取消".into()));
+                record_usage(
+                    ctx,
+                    base_url,
+                    provider_id.as_deref(),
+                    model,
+                    started.elapsed().as_millis() as u64,
+                    UsageOutcome::err("cancelled", "用户取消".into()),
+                );
                 return Ok(ChatOutcome::Cancelled(None));
             };
             response = match sent {
                 Ok(r) => r,
                 Err(e) => {
-                    record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("{e:#}")));
+                    record_usage(
+                        ctx,
+                        base_url,
+                        provider_id.as_deref(),
+                        model,
+                        started.elapsed().as_millis() as u64,
+                        UsageOutcome::err("error", format!("{e:#}")),
+                    );
                     return Err(anyhow!(
                         "请求渠道失败: {}（{:#}；网络层不通：检查 Clash/系统代理；若程序刚重新构建过，可能是安全软件拦了新程序的联网）",
                         redact_url(&url),
@@ -1505,18 +1807,39 @@ impl Gateway {
         }
 
         let status = response.status();
-        observability::event(EventType::State, json!({ "kind": "gateway.response", "status": status.as_u16() }));
+        observability::event(
+            EventType::State,
+            json!({ "kind": "gateway.response", "status": status.as_u16() }),
+        );
         observability::debug(&format!("[gateway] response status: {status}"));
         // 断流现场取证（2026-11-01）：协议版本与关键响应头挂在响应对象上，读完就没了——
         // 先抄下来，读流出错时一并写进日志。是上游 RST 还是提前 EOF、有没有中转兜底，
         // 全靠这几个字段判断（没有它们只有一句「读流失败」，查不了）。
         let http_version = format!("{:?}", response.version());
-        let header_summary = ["server", "cf-ray", "content-type", "content-encoding", "transfer-encoding", "connection"]
-            .iter()
-            .filter_map(|k| response.headers().get(*k).and_then(|v| v.to_str().ok()).map(|v| format!("{k}={v}")))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let header_summary = [
+            "server",
+            "cf-ray",
+            "content-type",
+            "content-encoding",
+            "transfer-encoding",
+            "connection",
+        ]
+        .iter()
+        .filter_map(|k| {
+            response
+                .headers()
+                .get(*k)
+                .and_then(|v| v.to_str().ok())
+                .map(|v| format!("{k}={v}"))
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
         if !status.is_success() {
+            let retry_after_secs = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok());
             let text = response.text().await.unwrap_or_default();
             observability::event(
                 EventType::Error,
@@ -1538,8 +1861,21 @@ impl Gateway {
                     }),
                 );
             }
-            record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("渠道返回 {status}")));
-            let retry_hint = if status.is_server_error() { "（已自动重试 5 次仍失败）" } else { "" };
+            record_usage(
+                ctx,
+                base_url,
+                provider_id.as_deref(),
+                model,
+                started.elapsed().as_millis() as u64,
+                UsageOutcome::err("error", format!("渠道返回 {status}")),
+            );
+            let retry_hint = if status.is_server_error() {
+                "（已自动重试 5 次仍失败）".to_string()
+            } else if let Some(secs) = retry_after_secs {
+                format!(" (retry-after: {secs}s)")
+            } else {
+                String::new()
+            };
             // 错误消息只带一行人话：整页 HTML（Cloudflare 530 隧道页）不贴原文——
             // 2026-11-13 真机它被糊进对话气泡还随错误落盘；全文在 gateway.error 日志里
             return Err(anyhow!(
@@ -1558,7 +1894,14 @@ impl Gateway {
             .to_ascii_lowercase();
         if ctype.contains("text/html") || ctype.contains("application/json") {
             let text = response.text().await.unwrap_or_default();
-            record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("渠道返回非事件流（{ctype}）")));
+            record_usage(
+                ctx,
+                base_url,
+                provider_id.as_deref(),
+                model,
+                started.elapsed().as_millis() as u64,
+                UsageOutcome::err("error", format!("渠道返回非事件流（{ctype}）")),
+            );
             anyhow::bail!(
                 "渠道返回的不是事件流（Content-Type: {ctype}）：{}。请重试或更换渠道。",
                 humanize_error_body(status.as_u16(), &text)
@@ -1584,8 +1927,10 @@ impl Gateway {
         // Anthropic / Responses 协议：事件流经各自 SseTranslator 合成回 OpenAI delta 分片再进同一聚合器
         let mut translator = anthropic::SseTranslator::default();
         let mut responses_translator = responses::SseTranslator::default();
+        let mut gemini_translator = gemini::SseTranslator::default();
         let is_anthropic = compat.protocol == Protocol::AnthropicMessages;
         let is_responses = compat.protocol == Protocol::OpenAiResponses;
+        let is_gemini = compat.protocol == Protocol::GoogleGemini;
         // 打断信号（「立即发送」）：None = 该调用不支持打断（摘要/标题等辅助调用）。
         // 用一个进程级永不置位的信号兜底，select! 不用分叉两套写法。
         static NEVER_INTERRUPT: std::sync::OnceLock<CancelFlag> = std::sync::OnceLock::new();
@@ -1674,7 +2019,14 @@ impl Gateway {
                             "headers": header_summary,
                         }),
                     );
-                    record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("读流失败: {}", error_chain(&e))));
+                    record_usage(
+                        ctx,
+                        base_url,
+                        provider_id.as_deref(),
+                        model,
+                        started.elapsed().as_millis() as u64,
+                        UsageOutcome::err("error", format!("读流失败: {}", error_chain(&e))),
+                    );
                     anyhow::bail!(detail);
                 }
             };
@@ -1730,7 +2082,19 @@ impl Gateway {
                     );
                     // 先 finish 再记录：输出耗时需要 finished_at（首包不需要）
                     agg.finish();
-                    record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err_with("cancelled", "用户取消".into(), partial_tokens(&agg.turn)).timed(&agg.turn, started));
+                    record_usage(
+                        ctx,
+                        base_url,
+                        provider_id.as_deref(),
+                        model,
+                        started.elapsed().as_millis() as u64,
+                        UsageOutcome::err_with(
+                            "cancelled",
+                            "用户取消".into(),
+                            partial_tokens(&agg.turn),
+                        )
+                        .timed(&agg.turn, started),
+                    );
                     let mut turn = agg.turn;
                     turn.tool_calls.clear();
                     return Ok(ChatOutcome::Cancelled(Some(turn)));
@@ -1765,7 +2129,14 @@ impl Gateway {
                         }
                         Ok(anthropic::Translated::Ignore) => {}
                         Err(msg) => {
-                            record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("渠道流式错误: {msg}")));
+                            record_usage(
+                                ctx,
+                                base_url,
+                                provider_id.as_deref(),
+                                model,
+                                started.elapsed().as_millis() as u64,
+                                UsageOutcome::err("error", format!("渠道流式错误: {msg}")),
+                            );
                             anyhow::bail!("渠道流式错误: {msg}");
                         }
                     }
@@ -1781,9 +2152,21 @@ impl Gateway {
                         }
                         Ok(responses::Translated::Ignore) => {}
                         Err(msg) => {
-                            record_usage(ctx, base_url, provider_id.as_deref(), model, started.elapsed().as_millis() as u64, UsageOutcome::err("error", format!("渠道流式错误: {msg}")));
+                            record_usage(
+                                ctx,
+                                base_url,
+                                provider_id.as_deref(),
+                                model,
+                                started.elapsed().as_millis() as u64,
+                                UsageOutcome::err("error", format!("渠道流式错误: {msg}")),
+                            );
                             anyhow::bail!("渠道流式错误: {msg}");
                         }
+                    }
+                } else if is_gemini {
+                    for mut synthetic in gemini_translator.push_chunk(&chunk) {
+                        agg.feed(&mut synthetic, &data);
+                        on_chunk(&synthetic);
                     }
                 } else {
                     agg.feed(&mut chunk, &data);
@@ -1843,7 +2226,10 @@ impl Gateway {
                 provider_id.as_deref(),
                 model,
                 started.elapsed().as_millis() as u64,
-                UsageOutcome::err("error", format!("{parse_failures} 个 SSE 分片解析失败且无可用内容")),
+                UsageOutcome::err(
+                    "error",
+                    format!("{parse_failures} 个 SSE 分片解析失败且无可用内容"),
+                ),
             );
             anyhow::bail!(
                 "渠道返回了无法解析的数据（{parse_failures} 个分片解析失败，且未收到任何正文/工具调用）：\

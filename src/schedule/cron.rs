@@ -24,7 +24,10 @@ pub struct CronSpec {
 pub fn parse(expr: &str) -> Result<CronSpec, String> {
     let parts: Vec<&str> = expr.split_whitespace().collect();
     if parts.len() != 5 {
-        return Err(format!("cron 需要 5 段（分 时 日 月 周），收到 {} 段", parts.len()));
+        return Err(format!(
+            "cron 需要 5 段（分 时 日 月 周），收到 {} 段",
+            parts.len()
+        ));
     }
     let minutes = field(parts[0], 0, 59, "分")?;
     let hours = field(parts[1], 0, 23, "时")?;
@@ -32,10 +35,19 @@ pub fn parse(expr: &str) -> Result<CronSpec, String> {
     let months = field(parts[3], 1, 12, "月")?;
     // 周：0 和 7 都算周日——显式写了 7 才归一成 0（不能反过来给不含 0 的规格补周日）
     let dow_raw = field(parts[4], 0, 7, "周")?;
-    let mut dow: Vec<u32> = dow_raw.iter().map(|d| if *d == 7 { 0 } else { *d }).collect();
+    let mut dow: Vec<u32> = dow_raw
+        .iter()
+        .map(|d| if *d == 7 { 0 } else { *d })
+        .collect();
     dow.sort_unstable();
     dow.dedup();
-    Ok(CronSpec { minutes, hours, dom, months, dow })
+    Ok(CronSpec {
+        minutes,
+        hours,
+        dom,
+        months,
+        dow,
+    })
 }
 
 /// 解析一段字段：`*` / `*/n` / `a` / `a-b` / `a-b/n` / 逗号组合。
@@ -110,11 +122,13 @@ impl CronSpec {
             if self.months.contains(&day.month()) && self.day_matches(day) {
                 for h in &self.hours {
                     for m in &self.minutes {
-                        let Some(naive) = day.and_hms_opt(*h, *m, 0) else { continue };
+                        let Some(naive) = day.and_hms_opt(*h, *m, 0) else {
+                            continue;
+                        };
                         let cand = match naive.and_local_timezone(Local) {
                             chrono::LocalResult::Single(t) => t,
                             chrono::LocalResult::Ambiguous(t, _) => t, //  ambiguous 取早的那个
-                            chrono::LocalResult::None => continue,    //  DST 跳过的钟点不存在
+                            chrono::LocalResult::None => continue,     //  DST 跳过的钟点不存在
                         };
                         if cand > from {
                             return Some(cand);
@@ -173,14 +187,22 @@ impl CronSpec {
         } else if !is_full(&self.dow, 0, 6) {
             parts.push(format!(
                 "每周{}",
-                self.dow.iter().map(|d| WEEK_CN[*d as usize]).collect::<Vec<_>>().join("")
+                self.dow
+                    .iter()
+                    .map(|d| WEEK_CN[*d as usize])
+                    .collect::<Vec<_>>()
+                    .join("")
             ));
         }
         if !is_full(&self.months, 1, 12) {
             // 月份受限 = 一年只在那几个月跑，说「每月」是错的（如 `25 20 4 10 *`
             // 实际每年 10 月 4 日一次），日也受限时并进去说「每年 X 月 Y 日」
             if !is_full(&self.dom, 1, 31) {
-                parts.push(format!("每年 {} 月 {} 日", list(&self.months), list(&self.dom)));
+                parts.push(format!(
+                    "每年 {} 月 {} 日",
+                    list(&self.months),
+                    list(&self.dom)
+                ));
             } else {
                 parts.push(format!("每年 {} 月", list(&self.months)));
             }
@@ -215,7 +237,10 @@ fn even_step(v: &[u32]) -> Option<u32> {
 }
 
 fn list(v: &[u32]) -> String {
-    v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")
+    v.iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// 小时集合的人话窗口：连续段合并成区间（9–18 点），不连续列举（9、12、15 点）。
@@ -260,7 +285,10 @@ mod tests {
         assert!(parse("0 0 1 */3 *").is_ok());
         assert!(parse("0 0 * * 7").is_ok(), "7 = 周日应接受");
         // 超大 step：只校验了非 0，旧实现 v += step 在 debug 下溢出 panic
-        assert!(parse("*/4294967295 * * * *").is_ok(), "u32::MAX 步长不许 panic");
+        assert!(
+            parse("*/4294967295 * * * *").is_ok(),
+            "u32::MAX 步长不许 panic"
+        );
         // 错误形态
         assert!(parse("0 9 * *").is_err(), "少一段");
         assert!(parse("60 9 * * *").is_err(), "分越界");
@@ -275,39 +303,75 @@ mod tests {
     fn next_after_daily_and_interval() {
         let spec = parse("0 9 * * *").unwrap();
         // 当天 9 点前 → 当天 9 点；9 点整 → 次日 9 点（严格大于）
-        assert_eq!(spec.next_after(lt(2026, 9, 24, 7, 30)), Some(lt(2026, 9, 24, 9, 0)));
-        assert_eq!(spec.next_after(lt(2026, 9, 24, 9, 0)), Some(lt(2026, 9, 25, 9, 0)));
+        assert_eq!(
+            spec.next_after(lt(2026, 9, 24, 7, 30)),
+            Some(lt(2026, 9, 24, 9, 0))
+        );
+        assert_eq!(
+            spec.next_after(lt(2026, 9, 24, 9, 0)),
+            Some(lt(2026, 9, 25, 9, 0))
+        );
         // 错过 9 点 → 次日
-        assert_eq!(spec.next_after(lt(2026, 9, 24, 18, 0)), Some(lt(2026, 9, 25, 9, 0)));
+        assert_eq!(
+            spec.next_after(lt(2026, 9, 24, 18, 0)),
+            Some(lt(2026, 9, 25, 9, 0))
+        );
         let quarter = parse("*/15 * * * *").unwrap();
-        assert_eq!(quarter.next_after(lt(2026, 9, 24, 9, 1)), Some(lt(2026, 9, 24, 9, 15)));
-        assert_eq!(quarter.next_after(lt(2026, 9, 24, 9, 46)), Some(lt(2026, 9, 24, 10, 0)));
+        assert_eq!(
+            quarter.next_after(lt(2026, 9, 24, 9, 1)),
+            Some(lt(2026, 9, 24, 9, 15))
+        );
+        assert_eq!(
+            quarter.next_after(lt(2026, 9, 24, 9, 46)),
+            Some(lt(2026, 9, 24, 10, 0))
+        );
     }
 
     #[test]
     fn next_after_weekday_and_dow_or_dom() {
         // 2026-09-24 是周四；工作日上午 10 点
         let spec = parse("0 10 * * 1-5").unwrap();
-        assert_eq!(spec.next_after(lt(2026, 9, 24, 8, 0)), Some(lt(2026, 9, 24, 10, 0)));
+        assert_eq!(
+            spec.next_after(lt(2026, 9, 24, 8, 0)),
+            Some(lt(2026, 9, 24, 10, 0))
+        );
         // 周四 11 点 → 周五 10 点
-        assert_eq!(spec.next_after(lt(2026, 9, 24, 11, 0)), Some(lt(2026, 9, 25, 10, 0)));
+        assert_eq!(
+            spec.next_after(lt(2026, 9, 24, 11, 0)),
+            Some(lt(2026, 9, 25, 10, 0))
+        );
         // 周日都跳过：周六(9/26)晚 → 下周一(9/28)
-        assert_eq!(spec.next_after(lt(2026, 9, 26, 20, 0)), Some(lt(2026, 9, 28, 10, 0)));
+        assert_eq!(
+            spec.next_after(lt(2026, 9, 26, 20, 0)),
+            Some(lt(2026, 9, 28, 10, 0))
+        );
         // 日与周都受限 = 或：每月 1 号 或 每周一
         let or_spec = parse("0 10 1 * 1").unwrap();
         // 9/24 周四 11 点 → 下一个周一 9/28（或语义：不等 10/1）
-        assert_eq!(or_spec.next_after(lt(2026, 9, 24, 11, 0)), Some(lt(2026, 9, 28, 10, 0)));
+        assert_eq!(
+            or_spec.next_after(lt(2026, 9, 24, 11, 0)),
+            Some(lt(2026, 9, 28, 10, 0))
+        );
     }
 
     #[test]
     fn next_after_month_and_list() {
         // 每季度首日零点
         let spec = parse("0 0 1 1,4,7,10 *").unwrap();
-        assert_eq!(spec.next_after(lt(2026, 9, 24, 12, 0)), Some(lt(2026, 10, 1, 0, 0)));
+        assert_eq!(
+            spec.next_after(lt(2026, 9, 24, 12, 0)),
+            Some(lt(2026, 10, 1, 0, 0))
+        );
         // 列表小时
         let spec = parse("0 8,20 * * *").unwrap();
-        assert_eq!(spec.next_after(lt(2026, 9, 24, 9, 0)), Some(lt(2026, 9, 24, 20, 0)));
-        assert_eq!(spec.next_after(lt(2026, 9, 24, 21, 0)), Some(lt(2026, 9, 25, 8, 0)));
+        assert_eq!(
+            spec.next_after(lt(2026, 9, 24, 9, 0)),
+            Some(lt(2026, 9, 24, 20, 0))
+        );
+        assert_eq!(
+            spec.next_after(lt(2026, 9, 24, 21, 0)),
+            Some(lt(2026, 9, 25, 8, 0))
+        );
     }
 
     #[test]
@@ -323,9 +387,15 @@ mod tests {
         assert_eq!(parse("*/15 * * * *").unwrap().describe(), "每 15 分钟");
         assert_eq!(parse("0 9 * * *").unwrap().describe(), "每天 09:00");
         assert_eq!(parse("0 9 * * 1-5").unwrap().describe(), "工作日 09:00");
-        assert_eq!(parse("30 8,20 * * *").unwrap().describe(), "每天 8,20 时 30 分");
+        assert_eq!(
+            parse("30 8,20 * * *").unwrap().describe(),
+            "每天 8,20 时 30 分"
+        );
         assert_eq!(parse("0 9 1 * *").unwrap().describe(), "每月 1 日 09:00");
-        assert_eq!(parse("0 0 1 1,7 *").unwrap().describe(), "每年 1,7 月 1 日 00:00");
+        assert_eq!(
+            parse("0 0 1 1,7 *").unwrap().describe(),
+            "每年 1,7 月 1 日 00:00"
+        );
         // 月份受限+日不限：纯按月份（真机实测 `25 20 4 10 *` 曾被说成「每月」，实际每年一次）
         assert_eq!(parse("0 9 * 3 *").unwrap().describe(), "每年 3 月 09:00");
         assert_eq!(parse("0 9 * * 1,3").unwrap().describe(), "每周一三 09:00");

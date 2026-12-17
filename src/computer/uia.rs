@@ -60,7 +60,12 @@ pub fn find(needle: &str, hwnd: Option<isize>) -> Result<UiaReport, String> {
     // 脚本自己失败时 stdout 里可能有原因；文件没出来就当整体失败
     let text = match text {
         Some(t) => t,
-        None => return Err(format!("UIA 查询没出结果（{}）", run.err().unwrap_or_else(|| "脚本无输出".into()))),
+        None => {
+            return Err(format!(
+                "UIA 查询没出结果（{}）",
+                run.err().unwrap_or_else(|| "脚本无输出".into())
+            ));
+        }
     };
     let text = text.trim_start_matches('\u{feff}');
     if let Some(rest) = text.strip_prefix("ERR ") {
@@ -194,10 +199,20 @@ try {{
 fn run_encoded(script: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let utf16: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
     let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &utf16);
     let mut child = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &b64])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &b64,
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

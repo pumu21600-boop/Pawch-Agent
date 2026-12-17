@@ -16,6 +16,7 @@
 use std::path::Path;
 
 use axum::{
+    Json,
     extract::Request,
     http::{
         HeaderValue, Method, StatusCode,
@@ -23,7 +24,6 @@ use axum::{
     },
     middleware::Next,
     response::{IntoResponse, Response},
-    Json,
 };
 use serde_json::json;
 
@@ -85,7 +85,10 @@ fn restrict_to_current_user(path: &Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Some(user) = std::env::var("USERNAME").ok().filter(|u| !u.is_empty()) else {
-        eprintln!("[pawch-agent] 无法确定当前用户名，跳过 {} 的 ACL 收紧", path.display());
+        eprintln!(
+            "[pawch-agent] 无法确定当前用户名，跳过 {} 的 ACL 收紧",
+            path.display()
+        );
         return;
     };
     let grant = format!("{user}:F");
@@ -119,7 +122,11 @@ fn needs_token(path: &str) -> bool {
 
 fn authorized(req: &Request) -> bool {
     let expected = current();
-    if let Some(v) = req.headers().get(AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+    if let Some(v) = req
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
         let v = v.trim();
         let bearer = v
             .strip_prefix("Bearer ")
@@ -174,7 +181,10 @@ pub async fn issue_cookie(req: Request, next: Next) -> Response {
         resp.headers_mut()
             .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         if resp.status().is_success() {
-            let cookie = format!("{COOKIE_NAME}={}; HttpOnly; SameSite=Strict; Path=/", current());
+            let cookie = format!(
+                "{COOKIE_NAME}={}; HttpOnly; SameSite=Strict; Path=/",
+                current()
+            );
             if let Ok(v) = HeaderValue::from_str(&cookie) {
                 resp.headers_mut().append(SET_COOKIE, v);
             }

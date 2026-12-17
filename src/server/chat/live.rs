@@ -8,7 +8,7 @@
 //!
 //! 只保留当前一轮（按 session 覆盖）；一轮结束就摘掉，不会跨轮串事件。
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -103,7 +103,10 @@ pub(super) fn attach(session: &str, after: u64) -> Option<LiveAttach> {
 /// 一轮结束：只摘自己的槽（迟到的旧轮别把同一会话的新轮摘掉）。
 pub(super) fn end(session: &str, live: &Arc<TurnLive>) {
     let mut m = live_map().lock().unwrap_or_else(|e| e.into_inner());
-    if m.get(session).map(|cur| Arc::ptr_eq(cur, live)).unwrap_or(false) {
+    if m.get(session)
+        .map(|cur| Arc::ptr_eq(cur, live))
+        .unwrap_or(false)
+    {
         m.remove(session);
     }
 }
@@ -116,7 +119,10 @@ pub(super) struct LiveGuard {
 
 impl LiveGuard {
     pub(super) fn new(session: &str, live: Arc<TurnLive>) -> Self {
-        Self { session: session.to_string(), live }
+        Self {
+            session: session.to_string(),
+            live,
+        }
     }
 }
 
@@ -176,7 +182,10 @@ mod tests {
         let (after, _rx) = attach("sess-live-test", 1).expect("在跑的一轮");
         assert_eq!(after.len(), 1);
         assert_eq!(after[0]["content"], json!("b"));
-        assert!(attach("sess-live-test-absent", 0).is_none(), "没在跑=附件失败");
+        assert!(
+            attach("sess-live-test-absent", 0).is_none(),
+            "没在跑=附件失败"
+        );
         end("sess-live-test", &live);
         assert!(attach("sess-live-test", 0).is_none(), "结束即摘槽");
     }

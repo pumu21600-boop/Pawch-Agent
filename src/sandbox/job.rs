@@ -12,17 +12,17 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, HANDLE},
     System::{
         JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicUIRestrictions,
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+            JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+            JOB_OBJECT_LIMIT_PROCESS_TIME, JOB_OBJECT_UILIMIT_DESKTOP,
+            JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
+            JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES,
+            JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
+            JOB_OBJECT_UILIMIT_WRITECLIPBOARD, JOBOBJECT_BASIC_LIMIT_INFORMATION,
+            JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
             JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation,
-            JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS,
-            JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
-            JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_LIMIT_PROCESS_TIME,
-            JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
-            JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS,
-            JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
-            JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
             SetInformationJobObject, TerminateJobObject,
         },
         Threading::IO_COUNTERS,
@@ -89,13 +89,17 @@ impl JobGuard {
                 ) == 0
                 {
                     CloseHandle(handle);
-                    bail!("SetInformationJobObject(ExtendedLimit) 失败: {}", GetLastError());
+                    bail!(
+                        "SetInformationJobObject(ExtendedLimit) 失败: {}",
+                        GetLastError()
+                    );
                 }
                 // CPU 硬上限（可选，cpu_percent>0 才设）：整树压到单核的 N%——
                 // 防超时窗口内吃满一颗核拖卡宿主；默认 0 = 不限（构建/装依赖类活儿不限速）
                 if limits.cpu_percent > 0 {
                     let mut rate: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION = mem::zeroed();
-                    rate.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+                    rate.ControlFlags =
+                        JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
                     rate.Anonymous.CpuRate = limits.cpu_percent.min(100) * 100; // 单位 = 百分比×100
                     if SetInformationJobObject(
                         handle,
@@ -127,7 +131,10 @@ impl JobGuard {
                 ) == 0
                 {
                     CloseHandle(handle);
-                    bail!("SetInformationJobObject(UIRestrictions) 失败: {}", GetLastError());
+                    bail!(
+                        "SetInformationJobObject(UIRestrictions) 失败: {}",
+                        GetLastError()
+                    );
                 }
             } else {
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
@@ -140,7 +147,10 @@ impl JobGuard {
                 ) == 0
                 {
                     CloseHandle(handle);
-                    bail!("SetInformationJobObject(ExtendedLimit) 失败: {}", GetLastError());
+                    bail!(
+                        "SetInformationJobObject(ExtendedLimit) 失败: {}",
+                        GetLastError()
+                    );
                 }
             }
             Ok(Self { handle })
@@ -187,7 +197,12 @@ mod tests {
     use super::*;
 
     fn limits() -> SandboxLimits {
-        SandboxLimits { timeout_ms: 5_000, memory_mb: 256, active_processes: 4, cpu_percent: 0 }
+        SandboxLimits {
+            timeout_ms: 5_000,
+            memory_mb: 256,
+            active_processes: 4,
+            cpu_percent: 0,
+        }
     }
 
     fn read_limits(job: &JobGuard) -> JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
@@ -222,7 +237,12 @@ mod tests {
                 mem::size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
                 &mut ret,
             );
-            assert_ne!(ok, 0, "QueryInformationJobObject(CpuRate) 失败: {}", GetLastError());
+            assert_ne!(
+                ok,
+                0,
+                "QueryInformationJobObject(CpuRate) 失败: {}",
+                GetLastError()
+            );
             info
         }
     }
@@ -243,10 +263,17 @@ mod tests {
         ] {
             assert_ne!(f & flag, 0, "{name} 未落进 Job（flags={f:#x}）");
         }
-        assert_eq!(info.ProcessMemoryLimit, 256 * 1024 * 1024, "内存上限字节数要精确");
+        assert_eq!(
+            info.ProcessMemoryLimit,
+            256 * 1024 * 1024,
+            "内存上限字节数要精确"
+        );
         assert_eq!(info.BasicLimitInformation.ActiveProcessLimit, 4);
         // CPU 兜底 = 墙钟超时（100ns 单位）；漏了这条就会有无超时的吃核 runaway
-        assert_eq!(info.BasicLimitInformation.PerProcessUserTimeLimit, 5_000 * 10_000);
+        assert_eq!(
+            info.BasicLimitInformation.PerProcessUserTimeLimit,
+            5_000 * 10_000
+        );
 
         // UI 限制是独立信息类，单独回读
         // SAFETY: job.handle 有效；ui 是栈上 POD，QueryInformationJobObject 按 size_of 与
@@ -268,7 +295,12 @@ mod tests {
                 JOB_OBJECT_UILIMIT_HANDLES,
                 JOB_OBJECT_UILIMIT_EXITWINDOWS,
             ] {
-                assert_ne!(ui.UIRestrictionsClass & flag, 0, "UI 限制缺位（{:#x}）", ui.UIRestrictionsClass);
+                assert_ne!(
+                    ui.UIRestrictionsClass & flag,
+                    0,
+                    "UI 限制缺位（{:#x}）",
+                    ui.UIRestrictionsClass
+                );
             }
         }
     }
@@ -277,11 +309,22 @@ mod tests {
     /// 默认 0 = 完全不设 CpuRate 信息类（保持不限速语义）。
     #[test]
     fn cpu_rate_control_is_really_applied() {
-        let l = SandboxLimits { cpu_percent: 50, ..limits() };
+        let l = SandboxLimits {
+            cpu_percent: 50,
+            ..limits()
+        };
         let job = JobGuard::new(&l, true).expect("建带 CPU 上限的 Job 应成功");
         let rate = read_cpu_rate(&job);
-        assert_ne!(rate.ControlFlags & JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, 0, "CpuRate 未启用");
-        assert_ne!(rate.ControlFlags & JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, 0, "CpuRate 非硬顶");
+        assert_ne!(
+            rate.ControlFlags & JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+            0,
+            "CpuRate 未启用"
+        );
+        assert_ne!(
+            rate.ControlFlags & JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+            0,
+            "CpuRate 非硬顶"
+        );
         // SAFETY: rate 是 read_cpu_rate 从内核读回的结构，且上一行已断言 ControlFlags 含
         // JOB_OBJECT_CPU_RATE_CONTROL_ENABLE；只有该控制位启用时 Anonymous 联合体的 CpuRate
         // 分支才是内核写入的有效成员。
@@ -289,7 +332,11 @@ mod tests {
         assert_eq!(cpu, 5_000, "CpuRate = 百分比×100（50% → 5000）");
 
         let off = JobGuard::new(&limits(), true).expect("建默认 Job 应成功");
-        assert_eq!(read_cpu_rate(&off).ControlFlags & JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, 0, "默认不得设 CpuRate");
+        assert_eq!(
+            read_cpu_rate(&off).ControlFlags & JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+            0,
+            "默认不得设 CpuRate"
+        );
     }
 
     /// 本机直跑：只留生命周期保险丝，不带资源笼（内存/进程数上限都不设）。
@@ -298,8 +345,7 @@ mod tests {
         let job = JobGuard::new(&limits(), false).expect("建直跑 Job 应成功");
         let info = read_limits(&job);
         assert_eq!(
-            info.BasicLimitInformation.LimitFlags,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            info.BasicLimitInformation.LimitFlags, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             "脱笼模式不该带资源上限"
         );
         assert_eq!(info.ProcessMemoryLimit, 0);

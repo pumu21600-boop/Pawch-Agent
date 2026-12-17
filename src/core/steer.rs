@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::cancel::CancelFlag;
 
@@ -112,13 +112,23 @@ impl SteerQueue {
 
     /// 追加一条带 content 的消息（2026-11-03：引导/立即发送带附件——图片等原生
     /// 内容块由服务层的媒体流水线构好，这里只负责排队）。
-    pub fn push_content(&self, session_id: &str, text: String, content: Value, mode: SteerMode) -> usize {
+    pub fn push_content(
+        &self,
+        session_id: &str,
+        text: String,
+        content: Value,
+        mode: SteerMode,
+    ) -> usize {
         if mode == SteerMode::Interrupt {
             self.interrupt_flag(session_id).set();
         }
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let v = m.entry(session_id.to_string()).or_default();
-        v.push(SteerMsg { text, content, mode });
+        v.push(SteerMsg {
+            text,
+            content,
+            mode,
+        });
         v.len()
     }
 
@@ -131,7 +141,9 @@ impl SteerQueue {
     /// 找不到（没排过 / 已被取走 / 文本不同）返回 false，调用方按新消息正常入队。
     pub fn promote(&self, session_id: &str, text: &str, mode: SteerMode) -> bool {
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(v) = m.get_mut(session_id) else { return false };
+        let Some(v) = m.get_mut(session_id) else {
+            return false;
+        };
         match mode {
             SteerMode::Steer => v
                 .iter_mut()
@@ -153,8 +165,13 @@ impl SteerQueue {
     /// 只移除未取走的 Queued；已被取走或已升为引导/打断的返回 false。
     pub fn remove_queued(&self, session_id: &str, text: &str) -> bool {
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(v) = m.get_mut(session_id) else { return false };
-        let Some(pos) = v.iter().position(|s| s.mode == SteerMode::Queued && s.text == text) else {
+        let Some(v) = m.get_mut(session_id) else {
+            return false;
+        };
+        let Some(pos) = v
+            .iter()
+            .position(|s| s.mode == SteerMode::Queued && s.text == text)
+        else {
             return false;
         };
         v.remove(pos);
@@ -197,7 +214,9 @@ impl SteerQueue {
     /// 本会话的打断信号（取或建；等待方 select! 它，push(Interrupt) 置位它）。
     pub fn interrupt_flag(&self, session_id: &str) -> Arc<CancelFlag> {
         let mut m = self.interrupts.lock().unwrap_or_else(|e| e.into_inner());
-        m.entry(session_id.to_string()).or_insert_with(|| Arc::new(CancelFlag::new())).clone()
+        m.entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(CancelFlag::new()))
+            .clone()
     }
 
     /// 本会话挂着的引导消息文本（**只读不动队列**）。GET /api/cancel 带出去给前端
@@ -251,7 +270,9 @@ impl SteerQueue {
     /// 返回带 mode：消费方据此给消息打标记（引导=steered 静默，打断=interrupted 气泡）。
     pub fn drain_immediate(&self, session_id: &str) -> Vec<SteerMsg> {
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(v) = m.get_mut(session_id) else { return Vec::new() };
+        let Some(v) = m.get_mut(session_id) else {
+            return Vec::new();
+        };
         let mut now = Vec::new();
         let mut keep = Vec::new();
         let mut took_interrupt = false;
@@ -332,10 +353,20 @@ mod tests {
         // drain_all 带 mode（followup 轮按它打标记）
         let took = q.drain_all("a");
         assert_eq!(took.len(), 2);
-        assert_eq!((took[0].text.as_str(), took[0].mode), ("第一条", SteerMode::Queued));
-        assert_eq!((took[1].text.as_str(), took[1].mode), ("第二条", SteerMode::Steer));
+        assert_eq!(
+            (took[0].text.as_str(), took[0].mode),
+            ("第一条", SteerMode::Queued)
+        );
+        assert_eq!(
+            (took[1].text.as_str(), took[1].mode),
+            ("第二条", SteerMode::Steer)
+        );
         assert!(q.drain_all("a").is_empty(), "取空后再取是空表，不报错");
-        assert_eq!(q.drain_all("b")[0].text, "别人的", "别的会话的消息不得被顺带清掉");
+        assert_eq!(
+            q.drain_all("b")[0].text,
+            "别人的",
+            "别的会话的消息不得被顺带清掉"
+        );
     }
 
     #[test]
@@ -357,7 +388,10 @@ mod tests {
         assert!(q.drain_immediate("s").is_empty(), "取完立即项后为空");
         // 收尾把剩下的全取走（先到先得：排队一 → 排队二）
         let left = q.drain_all("s");
-        assert_eq!(left.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), vec!["排队一", "排队二"]);
+        assert_eq!(
+            left.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+            vec!["排队一", "排队二"]
+        );
         assert!(q.drain_all("s").is_empty());
     }
 
@@ -371,10 +405,16 @@ mod tests {
         let now = q.drain_immediate("s");
         assert_eq!(now.len(), 1, "升级后的条目应能被决策点当引导取走");
         assert_eq!(now[0].mode, SteerMode::Steer);
-        assert!(q.drain_all("s").is_empty(), "升级后队列里不许残留同文本的排队副本");
+        assert!(
+            q.drain_all("s").is_empty(),
+            "升级后队列里不许残留同文本的排队副本"
+        );
         // 文本对不上 / 队列里没有：不动，调用方按新消息入队
         assert!(!q.promote("s", "不存在的一句", SteerMode::Steer));
-        assert!(!q.promote("s", "把配色改成暖色", SteerMode::Queued), "Queued 不能升级成 Queued");
+        assert!(
+            !q.promote("s", "把配色改成暖色", SteerMode::Queued),
+            "Queued 不能升级成 Queued"
+        );
     }
 
     /// 「引导过的消息再点立即发送」必须原地升打断，不许再排一条
@@ -398,7 +438,10 @@ mod tests {
     fn promote_interrupt_takes_over_queued_or_steer_in_place() {
         let q = SteerQueue::new();
         q.push("s", "停下先改这个".into(), SteerMode::Steer);
-        assert!(q.promote("s", "停下先改这个", SteerMode::Interrupt), "已引导的条目可原地升打断");
+        assert!(
+            q.promote("s", "停下先改这个", SteerMode::Interrupt),
+            "已引导的条目可原地升打断"
+        );
         assert_eq!(q.pending("s"), 1, "升级不能增加条数");
         let took = q.drain_all("s");
         assert_eq!(took.len(), 1);
@@ -447,16 +490,26 @@ mod tests {
         q.push("s", "引导一".into(), SteerMode::Steer);
         q.push("s", "引导二".into(), SteerMode::Steer);
         // 只列引导，排队不打进标记；探针不消费——drain_immediate 还能全量取走
-        assert_eq!(q.steer_texts("s"), vec!["引导一".to_string(), "引导二".to_string()]);
+        assert_eq!(
+            q.steer_texts("s"),
+            vec!["引导一".to_string(), "引导二".to_string()]
+        );
         assert_eq!(q.pending("s"), 3);
         let now = q.drain_immediate("s");
         assert_eq!(now.len(), 2, "引导被模型取走");
-        assert!(q.steer_texts("s").is_empty(), "取走后探针为空，前端标记交给会话文件接力");
+        assert!(
+            q.steer_texts("s").is_empty(),
+            "取走后探针为空，前端标记交给会话文件接力"
+        );
     }
 
     #[test]
     fn to_message_marks_only_immediate_modes() {
-        let make = |mode| SteerMsg { text: "x".into(), content: json!("x"), mode };
+        let make = |mode| SteerMsg {
+            text: "x".into(),
+            content: json!("x"),
+            mode,
+        };
         let s = make(SteerMode::Steer).to_message();
         assert_eq!(s["steered"], json!(true), "引导 → 已引导行");
         assert!(s.get("interrupted").is_none());
@@ -464,7 +517,10 @@ mod tests {
         assert_eq!(i["interrupted"], json!(true), "打断 → 正常气泡");
         assert!(i.get("steered").is_none());
         let q = make(SteerMode::Queued).to_message();
-        assert!(q.get("steered").is_none() && q.get("interrupted").is_none(), "排队 = 普通用户消息，不许标已引导");
+        assert!(
+            q.get("steered").is_none() && q.get("interrupted").is_none(),
+            "排队 = 普通用户消息，不许标已引导"
+        );
         assert_eq!(q["role"], json!("user"));
         assert!(q["ts"].as_u64().unwrap_or(0) > 0);
     }
@@ -474,15 +530,26 @@ mod tests {
     /// 当成新一轮回答；刷新前后形态也不一致）。
     #[test]
     fn to_turn_message_never_marks_steered() {
-        let make = |mode| SteerMsg { text: "x".into(), content: json!("x"), mode };
+        let make = |mode| SteerMsg {
+            text: "x".into(),
+            content: json!("x"),
+            mode,
+        };
         for mode in [SteerMode::Steer, SteerMode::Queued] {
             let m = make(mode).to_turn_message();
-            assert!(m.get("steered").is_none(), "新轮的第一条用户消息不许标已引导");
+            assert!(
+                m.get("steered").is_none(),
+                "新轮的第一条用户消息不许标已引导"
+            );
             assert!(m.get("interrupted").is_none());
             assert_eq!(m["role"], json!("user"));
         }
         let i = make(SteerMode::Interrupt).to_turn_message();
-        assert_eq!(i["interrupted"], json!(true), "打断仍标 interrupted（展示为普通气泡）");
+        assert_eq!(
+            i["interrupted"],
+            json!(true),
+            "打断仍标 interrupted（展示为普通气泡）"
+        );
         assert!(i.get("steered").is_none());
     }
 
@@ -494,10 +561,16 @@ mod tests {
         q.push("s", "排队一".into(), SteerMode::Queued);
         q.push("s", "引导一".into(), SteerMode::Steer);
         q.push("s", "排队二".into(), SteerMode::Queued);
-        assert_eq!(q.queued_texts("s"), vec!["排队一".to_string(), "排队二".to_string()]);
+        assert_eq!(
+            q.queued_texts("s"),
+            vec!["排队一".to_string(), "排队二".to_string()]
+        );
         assert_eq!(q.pending("s"), 3, "探针不得消费消息");
         q.drain_immediate("s");
-        assert_eq!(q.queued_texts("s"), vec!["排队一".to_string(), "排队二".to_string()]);
+        assert_eq!(
+            q.queued_texts("s"),
+            vec!["排队一".to_string(), "排队二".to_string()]
+        );
         q.drain_all("s");
         assert!(q.queued_texts("s").is_empty());
     }

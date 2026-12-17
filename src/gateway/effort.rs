@@ -6,7 +6,9 @@
 //! 规则与上游保持一致；本产品没有模型目录（catalog），supported 列表全部由模型 id 推导。
 
 /// 上游规范档位集（含 off 输入别名；"none" 是 API 侧的"关"）。
-const CANONICAL: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "off"];
+const CANONICAL: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "off",
+];
 
 const GPT_5_EFFORTS: [&str; 4] = ["minimal", "low", "medium", "high"];
 const GPT_51_EFFORTS: [&str; 4] = ["none", "low", "medium", "high"];
@@ -56,14 +58,20 @@ fn model_matches(id: &str, re: fn(&str) -> bool) -> bool {
 // 当前未接线（档位解析只用到 5.6 与 codex 分支）；保留以便跟上游对齐时不产生差异。
 #[allow(dead_code)]
 fn is_gpt_5_4_mini(id: &str) -> bool {
-    id.strip_prefix("gpt-5.4-mini").map(|r| r.is_empty() || r.starts_with('-')).unwrap_or(false)
+    id.strip_prefix("gpt-5.4-mini")
+        .map(|r| r.is_empty() || r.starts_with('-'))
+        .unwrap_or(false)
 }
 #[allow(dead_code)]
 fn is_gpt_5_5(id: &str) -> bool {
-    id.strip_prefix("gpt-5.5").map(|r| r.is_empty() || r.starts_with('-')).unwrap_or(false)
+    id.strip_prefix("gpt-5.5")
+        .map(|r| r.is_empty() || r.starts_with('-'))
+        .unwrap_or(false)
 }
 fn is_gpt_5_6(id: &str) -> bool {
-    id.strip_prefix("gpt-5.6").map(|r| r.is_empty() || r.starts_with('-')).unwrap_or(false)
+    id.strip_prefix("gpt-5.6")
+        .map(|r| r.is_empty() || r.starts_with('-'))
+        .unwrap_or(false)
 }
 fn is_gpt_5_x_codex(id: &str) -> bool {
     // /^gpt-5(\.\d+)?-codex(?:-|$)/
@@ -81,7 +89,9 @@ fn is_gpt_5_x_codex(id: &str) -> bool {
         }
         None => rest,
     };
-    rest.strip_prefix("-codex").map(|r| r.is_empty() || r.starts_with('-')).unwrap_or(false)
+    rest.strip_prefix("-codex")
+        .map(|r| r.is_empty() || r.starts_with('-'))
+        .unwrap_or(false)
 }
 fn is_gpt_5_family(id: &str) -> bool {
     id == "gpt-5"
@@ -196,20 +206,22 @@ fn is_disabled(effort: &str) -> bool {
 /// 把请求档位解析成该模型支持的最近档位（上游 resolveOpenAIReasoningEffortForModel）。
 /// `fallback_map`：渠道配置的覆盖表（键为规范名，值为渠道原生标签，如 off→"none"）。
 /// 返回 None = 该模型无法表达"思考"档位（连关都关不掉时调用方按未开启处理）。
-pub fn resolve_effort(model_id: &str, requested: &str, fallback_map: Option<&std::collections::HashMap<String, String>>) -> Option<String> {
+pub fn resolve_effort(
+    model_id: &str,
+    requested: &str,
+    fallback_map: Option<&std::collections::HashMap<String, String>>,
+) -> Option<String> {
     let req = normalize_effort(requested);
     let mapped = fallback_map.and_then(|m| {
-        m.get(&req)
-            .cloned()
-            .or_else(|| {
-                if CANONICAL.contains(&req.as_str()) {
-                    m.iter()
-                        .find(|(k, _)| normalize_effort(k) == req)
-                        .map(|(_, v)| v.clone())
-                } else {
-                    None
-                }
-            })
+        m.get(&req).cloned().or_else(|| {
+            if CANONICAL.contains(&req.as_str()) {
+                m.iter()
+                    .find(|(k, _)| normalize_effort(k) == req)
+                    .map(|(_, v)| v.clone())
+            } else {
+                None
+            }
+        })
     });
     let normalized = mapped.map(|m| m.trim().to_string()).unwrap_or(req.clone());
     let supported = supported_efforts(model_id);
@@ -262,9 +274,15 @@ mod tests {
         // İ 小写映射 2 字节 → 3 字节，长度变化同样不能炸
         assert_eq!(normalize_model_id("gpt-5.1-İ-İ-İ"), "gpt-5.1-i̇-i̇-i̇");
         // 带日期后缀的非 ASCII 名照旧剥后缀
-        assert_eq!(normalize_model_id("gpt-5.2-中文-2025-06-09"), "gpt-5.2-中文");
+        assert_eq!(
+            normalize_model_id("gpt-5.2-中文-2025-06-09"),
+            "gpt-5.2-中文"
+        );
         // 档位解析链路同样不能炸
-        assert_eq!(resolve_effort("gpt-5-中文测试", "high", None).as_deref(), Some("high"));
+        assert_eq!(
+            resolve_effort("gpt-5-中文测试", "high", None).as_deref(),
+            Some("high")
+        );
     }
 
     /// 2026-10-08 修：中转渠道常见的 `openai/gpt-5.1` 带厂商前缀——不剥的话
@@ -274,15 +292,24 @@ mod tests {
     fn vendor_prefix_is_stripped() {
         assert_eq!(normalize_model_id("openai/gpt-5.1"), "gpt-5.1");
         assert_eq!(normalize_model_id("OpenAI/GPT-5.6-2026-01-01"), "gpt-5.6");
-        assert!(is_gpt_5_6_model("openai/gpt-5.6-mini"), "带前缀也要认出 5.6 族");
-        assert!(!supports_temperature("openai/gpt-5.6"), "5.6 族仍拒收 temperature");
+        assert!(
+            is_gpt_5_6_model("openai/gpt-5.6-mini"),
+            "带前缀也要认出 5.6 族"
+        );
+        assert!(
+            !supports_temperature("openai/gpt-5.6"),
+            "5.6 族仍拒收 temperature"
+        );
         assert!(supports_temperature("openai/gpt-5.5"), "5.5 族不受影响");
     }
 
     #[test]
     fn supported_lists_by_family() {
         // gpt-5 原代：无 none
-        assert_eq!(supported_efforts("gpt-5"), GPT_5_EFFORTS.to_vec().as_slice());
+        assert_eq!(
+            supported_efforts("gpt-5"),
+            GPT_5_EFFORTS.to_vec().as_slice()
+        );
         // gpt-5.1+ 有 none
         assert!(supported_efforts("gpt-5.1").contains(&"none"));
         // gpt-5.2+ 有 xhigh
@@ -290,24 +317,42 @@ mod tests {
         // gpt-5.6 有 max
         assert!(supported_efforts("gpt-5.6-mini").contains(&"max"));
         // 未知模型走通用三档
-        assert_eq!(supported_efforts("some-vendor-model"), GENERIC_EFFORTS.to_vec().as_slice());
+        assert_eq!(
+            supported_efforts("some-vendor-model"),
+            GENERIC_EFFORTS.to_vec().as_slice()
+        );
     }
 
     #[test]
     fn resolves_with_downgrade() {
-        assert_eq!(resolve_effort("gpt-5", "high", None).as_deref(), Some("high"));
+        assert_eq!(
+            resolve_effort("gpt-5", "high", None).as_deref(),
+            Some("high")
+        );
         // xhigh 在 gpt-5 上降为 high
-        assert_eq!(resolve_effort("gpt-5", "xhigh", None).as_deref(), Some("high"));
+        assert_eq!(
+            resolve_effort("gpt-5", "xhigh", None).as_deref(),
+            Some("high")
+        );
         // off：gpt-5 无 none → None（不发参数）；gpt-5.1+ → "none"
         assert_eq!(resolve_effort("gpt-5", "off", None), None);
-        assert_eq!(resolve_effort("gpt-5.1", "off", None).as_deref(), Some("none"));
+        assert_eq!(
+            resolve_effort("gpt-5.1", "off", None).as_deref(),
+            Some("none")
+        );
         // fallback_map 命中但通用三档不含 none：关不掉 → None（上游同款，宁缺勿错）
         let mut m = std::collections::HashMap::new();
         m.insert("off".to_string(), "none".to_string());
         assert_eq!(resolve_effort("custom-model", "off", Some(&m)), None);
         // max → xhigh 降一级（gpt-5.2 有 xhigh）
-        assert_eq!(resolve_effort("gpt-5.2", "max", None).as_deref(), Some("xhigh"));
-        assert_eq!(resolve_effort("gpt-5.6", "max", None).as_deref(), Some("max"));
+        assert_eq!(
+            resolve_effort("gpt-5.2", "max", None).as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            resolve_effort("gpt-5.6", "max", None).as_deref(),
+            Some("max")
+        );
     }
 
     #[test]
@@ -323,7 +368,10 @@ mod tests {
     fn pro_family_uses_pro_efforts() {
         assert_eq!(supported_efforts("gpt-5.2-pro"), &GPT_PRO_EFFORTS[..]);
         assert_eq!(supported_efforts("gpt-5.2.1-pro"), &GPT_PRO_EFFORTS[..]);
-        assert_eq!(supported_efforts("gpt-5.2-pro-2026-01-01"), &GPT_PRO_EFFORTS[..]);
+        assert_eq!(
+            supported_efforts("gpt-5.2-pro-2026-01-01"),
+            &GPT_PRO_EFFORTS[..]
+        );
         // 普通 5.2 与 gpt-5-pro 不回归
         assert_eq!(supported_efforts("gpt-5.2"), &GPT_52_EFFORTS[..]);
         assert_eq!(supported_efforts("gpt-5-pro"), &GPT_5_PRO_EFFORTS[..]);

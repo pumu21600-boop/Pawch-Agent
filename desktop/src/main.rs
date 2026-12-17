@@ -31,8 +31,10 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use serde_json::{Value, json};
-use tauri::{LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl, WebviewWindowBuilder};
+use serde_json::{json, Value};
+use tauri::{
+    LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl, WebviewWindowBuilder,
+};
 use tauri_runtime::ResizeDirection;
 
 const DEFAULT_SERVICE_PORT: u16 = 5173;
@@ -62,9 +64,7 @@ fn write_port_file(data_dir: &Path, filename: &str, port: u16) {
     let _ = std::fs::create_dir_all(data_dir);
     let path = data_dir.join(filename);
     let tmp = data_dir.join(format!("{filename}.tmp.{}", std::process::id()));
-    if std::fs::write(&tmp, format!("{port}\n")).is_ok()
-        && std::fs::rename(&tmp, &path).is_err()
-    {
+    if std::fs::write(&tmp, format!("{port}\n")).is_ok() && std::fs::rename(&tmp, &path).is_err() {
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::write(&path, format!("{port}\n"));
     }
@@ -82,12 +82,20 @@ fn pick_preferred_or_free_port(preferred: u16) -> u16 {
 
 fn active_service_port() -> u16 {
     let p = ACTIVE_SERVICE_PORT.load(Ordering::Relaxed);
-    if p != 0 { p } else { DEFAULT_SERVICE_PORT }
+    if p != 0 {
+        p
+    } else {
+        DEFAULT_SERVICE_PORT
+    }
 }
 
 fn active_cdp_port() -> u16 {
     let p = ACTIVE_CDP_PORT.load(Ordering::Relaxed);
-    if p != 0 { p } else { DEFAULT_CDP_PORT }
+    if p != 0 {
+        p
+    } else {
+        DEFAULT_CDP_PORT
+    }
 }
 
 fn active_ctl_port() -> u16 {
@@ -288,7 +296,11 @@ fn win_minimize(win: tauri::Window) {
 #[tauri::command]
 fn win_toggle_maximize(win: tauri::Window) {
     let was_max = win.is_maximized().unwrap_or(false);
-    let r = if was_max { win.unmaximize() } else { win.maximize() };
+    let r = if was_max {
+        win.unmaximize()
+    } else {
+        win.maximize()
+    };
     slog(&format!(
         "win_toggle_maximize: label={} was_max={} size={:?} result={:?}",
         win.label(),
@@ -332,7 +344,14 @@ fn open_external(url: String) {
 
 /// 无边框窗边缘拉伸（Windows 没有原生 resize 边框，边缘热区按下时从这里起拖）。
 #[tauri::command]
-fn set_web_rect(host: tauri::State<'_, WebviewHost>, label: String, x: f64, y: f64, w: f64, h: f64) {
+fn set_web_rect(
+    host: tauri::State<'_, WebviewHost>,
+    label: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) {
     let offscreen = x == -4000.0 && y == -4000.0;
     if label.is_empty() || !(w >= 200.0 && h >= 200.0 && (offscreen || (x >= 0.0 && y >= 0.0))) {
         return;
@@ -414,9 +433,8 @@ fn probe_pawch_health(port: u16) -> bool {
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-    let req = format!(
-        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
+    let req =
+        format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }
@@ -436,7 +454,10 @@ fn probe_pawch_health(port: u16) -> bool {
     if lower.contains("\nx-pawch-agent: 1") || lower.contains("\r\nx-pawch-agent: 1") {
         return true;
     }
-    if let Some((_, body)) = raw.split_once("\r\n\r\n").or_else(|| raw.split_once("\n\n")) {
+    if let Some((_, body)) = raw
+        .split_once("\r\n\r\n")
+        .or_else(|| raw.split_once("\n\n"))
+    {
         return body.trim() == "ok";
     }
     false
@@ -445,7 +466,10 @@ fn probe_pawch_health(port: u16) -> bool {
 /// 探测运行中的 Pawch 服务端口：优先 <data_dir>/server.port，再查当前记录端口与默认 5173。
 fn discover_running_service_port() -> Option<u16> {
     let mut candidates = Vec::with_capacity(3);
-    if let Some(p) = DATA_DIR.get().and_then(|d| read_port_file(d, SERVER_PORT_FILE)) {
+    if let Some(p) = DATA_DIR
+        .get()
+        .and_then(|d| read_port_file(d, SERVER_PORT_FILE))
+    {
         candidates.push(p);
     }
     let cur = active_service_port();
@@ -534,7 +558,11 @@ fn ensure_service() -> Option<u32> {
 /// 壳日志（release 下无控制台，写文件兜底；只记 webview 宿主的诊断信息）。
 fn slog(msg: &str) {
     let path = std::env::temp_dir().join("pawch-agent-shell.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -594,7 +622,10 @@ fn list_wry_webview_children(main_hwnd: isize) -> Vec<isize> {
         }
         1
     }
-    let mut ctx = Ctx { parent: main_hwnd, out: Vec::new() };
+    let mut ctx = Ctx {
+        parent: main_hwnd,
+        out: Vec::new(),
+    };
     unsafe {
         EnumChildWindows(main_hwnd, Some(cb), &mut ctx as *mut Ctx as isize);
     }
@@ -610,7 +641,7 @@ fn list_wry_webview_children(main_hwnd: isize) -> Vec<isize> {
 /// 点击，导致「界面大部分按钮点不了」。正常存活的 WebView2 容器必有子窗
 /// (`Chrome_WidgetWin_0`)；无子窗且非主界面容器的即死残留，直接销毁。
 fn cleanup_orphan_webview_hwnds_on_main(main_hwnd: isize) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, GW_CHILD, GetWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetWindow, GW_CHILD};
     let main_wv = MAIN_WEBVIEW_HWND.load(Ordering::Relaxed);
     for child in list_wry_webview_children(main_hwnd) {
         if child == main_wv {
@@ -619,14 +650,18 @@ fn cleanup_orphan_webview_hwnds_on_main(main_hwnd: isize) {
         let has_inner = unsafe { GetWindow(child, GW_CHILD) } != 0;
         if !has_inner {
             let ok = unsafe { DestroyWindow(child) } != 0;
-            slog(&format!("cleanup_orphan_webview: hwnd={child} destroyed={ok}"));
+            slog(&format!(
+                "cleanup_orphan_webview: hwnd={child} destroyed={ok}"
+            ));
         }
     }
 }
 
 /// 投递到主线程执行空容器清理（FIFO 排在已投递的 `CreateWebview` 之后）。
 fn schedule_orphan_cleanup(app: &tauri::AppHandle) {
-    let Some(win) = app.get_window("main") else { return };
+    let Some(win) = app.get_window("main") else {
+        return;
+    };
     let Ok(hwnd) = win.hwnd() else { return };
     let main_hwnd = hwnd.0 as isize;
     let _ = app.run_on_main_thread(move || {
@@ -639,7 +674,9 @@ fn schedule_orphan_cleanup(app: &tauri::AppHandle) {
 fn set_main_webview_low_memory(app: &tauri::AppHandle, low: bool) {
     let app_h = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let Some(w) = app_h.get_webview_window("main") else { return };
+        let Some(w) = app_h.get_webview_window("main") else {
+            return;
+        };
         let _ = w.with_webview(move |wv| {
             use webview2_com::Microsoft::Web::WebView2::Win32::{
                 ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
@@ -648,8 +685,12 @@ fn set_main_webview_low_memory(app: &tauri::AppHandle, low: bool) {
             use windows::core::Interface;
             unsafe {
                 let ctrl = wv.controller();
-                let Ok(core) = ctrl.CoreWebView2() else { return };
-                let Ok(core19) = core.cast::<ICoreWebView2_19>() else { return };
+                let Ok(core) = ctrl.CoreWebView2() else {
+                    return;
+                };
+                let Ok(core19) = core.cast::<ICoreWebView2_19>() else {
+                    return;
+                };
                 let level = if low {
                     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
                 } else {
@@ -690,7 +731,7 @@ fn cleanup_shell_files() {
 }
 
 fn instance_guard() -> Option<isize> {
-    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     let name: Vec<u16> = "Local\\Pawch-Agent-Shell\0".encode_utf16().collect();
@@ -724,7 +765,11 @@ fn find_main_window() -> Option<isize> {
     let class: Vec<u16> = "Tauri Window\0".encode_utf16().collect();
     let title: Vec<u16> = "Pawch Agent\0".encode_utf16().collect();
     let h = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
-    if h == 0 { None } else { Some(h) }
+    if h == 0 {
+        None
+    } else {
+        Some(h)
+    }
 }
 
 /// 把窗口强制顶到前台。从 explorer/终端拉起的进程没有前台权限，单纯
@@ -735,8 +780,8 @@ fn find_main_window() -> Option<isize> {
 fn force_foreground(hwnd: isize) {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SW_RESTORE,
-        SetForegroundWindow, ShowWindow,
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+        ShowWindow, SW_RESTORE,
     };
     unsafe {
         let fg = GetForegroundWindow();
@@ -817,13 +862,27 @@ fn main_window_on_screen(main: isize) -> bool {
     if unsafe { IsWindowVisible(main as _) } == 0 {
         return false;
     }
-    let mut ctx = OcclusionCtx { main, rects: Vec::new(), reached_self: false };
-    unsafe { EnumWindows(Some(collect_windows_above), &mut ctx as *mut OcclusionCtx as isize) };
+    let mut ctx = OcclusionCtx {
+        main,
+        rects: Vec::new(),
+        reached_self: false,
+    };
+    unsafe {
+        EnumWindows(
+            Some(collect_windows_above),
+            &mut ctx as *mut OcclusionCtx as isize,
+        )
+    };
     // 没枚举到自己的窗口（桌面异常）：按可见处理，宁可白渲染也不误冻
     if !ctx.reached_self {
         return true;
     }
-    let mut mr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut mr = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     if unsafe { GetWindowRect(main as _, &mut mr) } == 0 {
         return true;
     }
@@ -840,11 +899,11 @@ struct OcclusionCtx {
 /// EnumWindows 回调：按 Z 序收集排在我们前面的可见窗口；遇到主窗口即停。
 unsafe extern "system" fn collect_windows_above(hwnd: isize, lparam: isize) -> i32 {
     use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
         WS_EX_TRANSPARENT,
     };
-    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     let ctx = &mut *(lparam as *mut OcclusionCtx);
     if hwnd == ctx.main {
         ctx.reached_self = true;
@@ -868,7 +927,12 @@ unsafe extern "system" fn collect_windows_above(hwnd: isize, lparam: isize) -> i
     if code == 0 && cloaked != 0 {
         return 1;
     }
-    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     if GetWindowRect(hwnd, &mut r) != 0 && r.right > r.left && r.bottom > r.top {
         ctx.rects.push(r);
     }
@@ -877,9 +941,14 @@ unsafe extern "system" fn collect_windows_above(hwnd: isize, lparam: isize) -> i
 
 /// 遮挡矩形并集是否完全盖住 target：y 轴切成带，每带内 x 区间并集必须无缝铺满。
 fn rects_fully_cover(target: &RECT, occluders: &[RECT]) -> bool {
-    let mut rs: Vec<RECT> = occluders
+    let rs: Vec<RECT> = occluders
         .iter()
-        .filter(|r| r.left < target.right && r.right > target.left && r.top < target.bottom && r.bottom > target.top)
+        .filter(|r| {
+            r.left < target.right
+                && r.right > target.left
+                && r.top < target.bottom
+                && r.bottom > target.top
+        })
         .copied()
         .collect();
     if rs.is_empty() {
@@ -1166,14 +1235,21 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
                 // 没有自身背景色的页面会被 UA 直接画成 #121212 深色画布，
                 // background_color 只在页面不画的地方生效，根本轮不到（真机 2026-11-07
                 // CDP 截图实锤）。set_theme 同时经 ThemeChanged 事件同步全部存量 webview。
-                let theme =
-                    if c.0 > 128 { tauri::Theme::Light } else { tauri::Theme::Dark };
+                let theme = if c.0 > 128 {
+                    tauri::Theme::Light
+                } else {
+                    tauri::Theme::Dark
+                };
                 let _ = win.set_theme(Some(theme));
             }
             // 初始不可见时强制建到屏幕外：wry 建容器默认带 WS_VISIBLE，随后 hide() 才隐藏；
             // 屏幕外创建既不闪白块，也确保即便创建异常也不会压到主界面上。
             let (init_x, init_y) = if visible { (x, y) } else { (-4000.0, -4000.0) };
-            match win.add_child(builder, LogicalPosition::new(init_x, init_y), LogicalSize::new(w, h)) {
+            match win.add_child(
+                builder,
+                LogicalPosition::new(init_x, init_y),
+                LogicalSize::new(w, h),
+            ) {
                 Ok(wv) => {
                     if !visible {
                         let _ = wv.hide();
@@ -1266,7 +1342,11 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
             // 窗口主题卡在 Light，之后切深色 → 菜单/DevTools 全跟浅色（真机 2026-11-08）。
             // 顺手随 URL 传给菜单页——比菜单页自己读 localStorage 更权威（无时序差）。
             let theme = op_str(op, "theme", "dark");
-            let _ = win.set_theme(Some(if theme == "light" { tauri::Theme::Light } else { tauri::Theme::Dark }));
+            let _ = win.set_theme(Some(if theme == "light" {
+                tauri::Theme::Light
+            } else {
+                tauri::Theme::Dark
+            }));
             let svc_port = active_service_port();
             let url = format!(
                 "http://127.0.0.1:{svc_port}/menu.html?ax={ax}&ay={ay}&aw={aw}&ah={ah}&tab={tab}&theme={theme}"
@@ -1285,7 +1365,9 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
                 Ok(wv) => {
                     let _ = wv.set_focus();
                     host.insert(MENU_LABEL.to_string(), wv);
-                    slog(&format!("menu {MENU_LABEL} {x},{y} {w}x{h} anchor={ax},{ay}"));
+                    slog(&format!(
+                        "menu {MENU_LABEL} {x},{y} {w}x{h} anchor={ax},{ay}"
+                    ));
                 }
                 Err(e) => slog(&format!("menu {MENU_LABEL} 失败: {e}")),
             }
@@ -1335,7 +1417,12 @@ fn config_path() -> Option<PathBuf> {
 fn read_data_dir(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
-    let v = doc.get("paths")?.get("data_dir")?.as_str()?.trim().to_string();
+    let v = doc
+        .get("paths")?
+        .get("data_dir")?
+        .as_str()?
+        .trim()
+        .to_string();
     (!v.is_empty()).then_some(v)
 }
 
@@ -1398,7 +1485,9 @@ fn resolve_data_dir() -> PathBuf {
         .pick_folder()
         .unwrap_or_else(|| default.clone());
     if let Err(e) = write_data_dir_config(&picked) {
-        slog(&format!("写数据目录到 config.toml 失败（{e}），本次目录下次启动会再问一次"));
+        slog(&format!(
+            "写数据目录到 config.toml 失败（{e}），本次目录下次启动会再问一次"
+        ));
     }
     picked
 }
@@ -1427,13 +1516,17 @@ fn main() {
     ACTIVE_CDP_PORT.store(cdp_port, Ordering::Relaxed);
     write_port_file(&data_dir, SHELL_CDP_PORT_FILE, cdp_port);
     if cdp_port != DEFAULT_CDP_PORT {
-        slog(&format!("默认 CDP 端口 {DEFAULT_CDP_PORT} 被占，已自动切换至 {cdp_port}"));
+        slog(&format!(
+            "默认 CDP 端口 {DEFAULT_CDP_PORT} 被占，已自动切换至 {cdp_port}"
+        ));
     }
 
     // 服务保活先于窗口（窗口加载本机 HTTP 服务，服务没起会白屏）
     ensure_service();
     let svc_port = active_service_port();
-    slog(&format!("主窗口目标服务端口: 127.0.0.1:{svc_port}，CDP: {cdp_port}"));
+    slog(&format!(
+        "主窗口目标服务端口: 127.0.0.1:{svc_port}，CDP: {cdp_port}"
+    ));
 
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -1451,9 +1544,7 @@ fn main() {
             app.manage(WebviewHost::default());
             // 动态创建主窗口：使用协商后的 HTTP 服务端口与 CDP 端口
             let main_url_str = format!("http://127.0.0.1:{}", active_service_port());
-            let main_url: tauri::Url = main_url_str
-                .parse()
-                .expect("合法的本机服务 URL");
+            let main_url: tauri::Url = main_url_str.parse().expect("合法的本机服务 URL");
             let main_win = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(main_url))
                 .title("Pawch Agent")
                 .inner_size(1280.0, 860.0)
@@ -1520,7 +1611,8 @@ fn main() {
                                 }
                             } else if !visible
                                 && !low_mem
-                                && hidden_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
+                                && hidden_since
+                                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
                             {
                                 low_mem = true;
                                 set_main_webview_low_memory(&vis_app, true);
@@ -1565,7 +1657,10 @@ fn main() {
 
             let _tray = TrayIconBuilder::with_id("main-tray")
                 .icon(app.default_window_icon().expect("缺窗口图标").clone())
-                .tooltip(format!("Pawch Agent（127.0.0.1:{}）", active_service_port()))
+                .tooltip(format!(
+                    "Pawch Agent（127.0.0.1:{}）",
+                    active_service_port()
+                ))
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
@@ -1576,7 +1671,7 @@ fn main() {
                     }
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, ev| {
+                .on_tray_icon_event(|_tray, ev| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
@@ -1629,10 +1724,8 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!(
-            "pawch-shell-test-{}-{name}",
-            std::process::id()
-        ));
+        let p =
+            std::env::temp_dir().join(format!("pawch-shell-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p

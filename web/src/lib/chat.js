@@ -264,9 +264,13 @@ export function messageParts(m) {
 /// 打断（interrupted）是真用户气泡，照旧拆分。
 export function mergeAssistantRun(list) {
   const out = [];
-  let pending = []; // 待插入的引导标记（原样 user 消息）
+  let pending = []; // 待插入的引导标记（steered user）或轮中压缩标记（compact_marker）
   const takeParts = () => {
-    const parts = pending.map((s) => ({ type: 'steer', text: s.content, ts: s.ts }));
+    const parts = pending.map((s) =>
+      s.kind === 'compact_marker'
+        ? { type: 'compact', id: s.id, text: s.content, state: s.state || 'done' }
+        : { type: 'steer', text: s.content, ts: s.ts }
+    );
     pending = [];
     return parts;
   };
@@ -275,7 +279,7 @@ export function mergeAssistantRun(list) {
     pending = [];
   };
   for (const m of list) {
-    if (m.role === 'user' && m.steered) {
+    if ((m.role === 'user' && m.steered) || (m.role === 'system' && m.kind === 'compact_marker')) {
       pending.push(m);
       continue;
     }
@@ -671,7 +675,10 @@ export function completedHasProcess(parts) {
 /// 只给「当前这一块」打活点——同一轮里已完成的旧过程块不该继续闪。
 export function processIsLive(items) {
   return (items || []).some(
-    (i) => (i.type === 'tool' && i.status === 'running') || (i.type === 'thinking' && !i.done)
+    (i) =>
+      (i.type === 'tool' && i.status === 'running') ||
+      (i.type === 'thinking' && !i.done) ||
+      (i.type === 'compact' && i.state === 'running')
   );
 }
 

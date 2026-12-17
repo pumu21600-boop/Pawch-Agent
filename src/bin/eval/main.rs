@@ -13,7 +13,10 @@
 
 mod eval_core;
 
-use eval_core::{default_base_url, http_client, load_tasks, run_assertion, snapshot, drive_chat, drive_turn, sanitize_setup_rel, TaskReport};
+use eval_core::{
+    TaskReport, default_base_url, drive_chat, drive_turn, http_client, load_tasks, run_assertion,
+    sanitize_setup_rel, snapshot,
+};
 use std::path::PathBuf;
 
 /// setup_files 相对路径消毒在 eval_core（sanitize_setup_rel）——与断言引擎同侧，
@@ -33,7 +36,10 @@ async fn main() {
         }
     }
 
-    let tasks_dir = std::env::current_dir().unwrap_or_default().join("evals").join("tasks");
+    let tasks_dir = std::env::current_dir()
+        .unwrap_or_default()
+        .join("evals")
+        .join("tasks");
     let all = match load_tasks(&tasks_dir) {
         Ok(t) => t,
         Err(e) => {
@@ -58,19 +64,26 @@ async fn main() {
         .send()
         .await
     {
-        Ok(r) => r
-            .json::<serde_json::Value>()
-            .await
-            .ok()
-            .and_then(|v| v.get("current").and_then(|c| c.as_str()).map(|s| s.to_string())),
+        Ok(r) => r.json::<serde_json::Value>().await.ok().and_then(|v| {
+            v.get("current")
+                .and_then(|c| c.as_str())
+                .map(|s| s.to_string())
+        }),
         Err(_) => None,
     };
-    println!("[eval] 服务 {base}，当前工作区 {:?}", original_ws.as_deref().unwrap_or("(未知)"));
+    println!(
+        "[eval] 服务 {base}，当前工作区 {:?}",
+        original_ws.as_deref().unwrap_or("(未知)")
+    );
 
     let mut reports: Vec<TaskReport> = Vec::new();
     for task in &tasks {
         let t0 = std::time::Instant::now();
-        println!("[eval] ▶ 任务 {}（{} 条断言）", task.name, task.assertions.len());
+        println!(
+            "[eval] ▶ 任务 {}（{} 条断言）",
+            task.name,
+            task.assertions.len()
+        );
 
         // 1) 独立临时工作区 + setup_files
         // 2026-10-08：路径带 pid——同毫秒并发（CI 重跑/两个终端）会互删工作区，
@@ -79,11 +92,17 @@ async fn main() {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let ws: PathBuf = std::env::temp_dir()
-            .join(format!("agent_eval_ws_{}_{}_{}", task.name, stamp, std::process::id()));
+        let ws: PathBuf = std::env::temp_dir().join(format!(
+            "agent_eval_ws_{}_{}_{}",
+            task.name,
+            stamp,
+            std::process::id()
+        ));
         if let Err(e) = std::fs::create_dir_all(&ws) {
             reports.push(TaskReport {
-                name: task.name.clone(), passed: 0, failed: 0,
+                name: task.name.clone(),
+                passed: 0,
+                failed: 0,
                 duration_ms: t0.elapsed().as_millis() as u64,
                 drive_error: Some(format!("建临时工作区失败: {e}")),
             });
@@ -95,10 +114,12 @@ async fn main() {
             // 任务 JSON 里一个笔误（"C:\temp\x" / "../.."）就把种子文件写到临时工作区
             // 之外的真实位置，且不报错，随后断言对临时目录判一串假红。
             let full = match sanitize_setup_rel(rel) {
-                Some(p) => p,
+                Some(p) => ws.join(p),
                 None => {
                     reports.push(TaskReport {
-                        name: task.name.clone(), passed: 0, failed: 0,
+                        name: task.name.clone(),
+                        passed: 0,
+                        failed: 0,
                         duration_ms: t0.elapsed().as_millis() as u64,
                         drive_error: Some(format!("setup_files 路径非法（拒绝写出工作区）: {rel}")),
                     });
@@ -144,7 +165,9 @@ async fn main() {
         };
         if let Err(e) = switch {
             reports.push(TaskReport {
-                name: task.name.clone(), passed: 0, failed: 0,
+                name: task.name.clone(),
+                passed: 0,
+                failed: 0,
                 duration_ms: t0.elapsed().as_millis() as u64,
                 drive_error: Some(e),
             });
@@ -156,16 +179,24 @@ async fn main() {
         let session_id = format!("eval-{}-{stamp}", task.name);
         let mut drive = drive_chat(&base, task, &session_id).await;
         if let Some(fu) = task.followup_prompt.clone() {
-            println!("[eval]   ↳ 第二轮（followup，plan_mode={}）", task.followup_plan_mode);
+            println!(
+                "[eval]   ↳ 第二轮（followup，plan_mode={}）",
+                task.followup_plan_mode
+            );
             // 第二轮要带完整历史（含第一轮的 assistant 文本）——服务端以 messages 为消息源，
             // 只发一句「计划已批准」会丢计划上下文（真机踩过：模型答「任务信息不足」）
-            let mut history: Vec<serde_json::Value> = vec![serde_json::json!({ "role": "user", "content": task.prompt })];
+            let mut history: Vec<serde_json::Value> =
+                vec![serde_json::json!({ "role": "user", "content": task.prompt })];
             if let Ok(first) = &drive
-                && !first.text.trim().is_empty() {
-                    history.push(serde_json::json!({ "role": "assistant", "content": first.text }));
-                }
+                && !first.text.trim().is_empty()
+            {
+                history.push(serde_json::json!({ "role": "assistant", "content": first.text }));
+            }
             history.push(serde_json::json!({ "role": "user", "content": fu }));
-            let first_events = drive.as_ref().map(|d| d.sse_events.clone()).unwrap_or_default();
+            let first_events = drive
+                .as_ref()
+                .map(|d| d.sse_events.clone())
+                .unwrap_or_default();
             let first_timed_out = drive.as_ref().map(|d| d.timed_out).unwrap_or(false);
             let second = drive_turn(
                 &base,
@@ -202,7 +233,14 @@ async fn main() {
                 if d.timed_out {
                     eprintln!("[eval]   整体超时（{}s）", task.timeout_secs);
                 }
-                (d.sse_events, d.error.clone().or(if d.timed_out { Some("整体超时".into()) } else { None }))
+                (
+                    d.sse_events,
+                    d.error.clone().or(if d.timed_out {
+                        Some("整体超时".into())
+                    } else {
+                        None
+                    }),
+                )
             }
             Err(e) => (Default::default(), Some(format!("{e:#}"))),
         };
@@ -243,7 +281,10 @@ async fn main() {
             .await
         {
             Ok(r) if r.status().is_success() => {}
-            Ok(r) => eprintln!("[eval]   ! 删除评测会话 {session_id} 失败: HTTP {}", r.status()),
+            Ok(r) => eprintln!(
+                "[eval]   ! 删除评测会话 {session_id} 失败: HTTP {}",
+                r.status()
+            ),
             Err(e) => eprintln!("[eval]   ! 删除评测会话 {session_id} 失败: {e}"),
         }
     }
@@ -258,7 +299,10 @@ async fn main() {
             .await
         {
             Ok(r) if r.status().is_success() => println!("[eval] 已恢复原工作区 {orig}"),
-            Ok(r) => eprintln!("[eval] ! 恢复原工作区 {orig} 失败: HTTP {}（请手动切回）", r.status()),
+            Ok(r) => eprintln!(
+                "[eval] ! 恢复原工作区 {orig} 失败: HTTP {}（请手动切回）",
+                r.status()
+            ),
             Err(e) => eprintln!("[eval] ! 恢复原工作区 {orig} 失败: {e}（请手动切回）"),
         }
     } else {

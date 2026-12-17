@@ -8,9 +8,13 @@
 //! `model_chunk` 为流式分片（单任务可上千条），按**连续段聚合**成一条
 //! `{count, first_ts, last_ts, chars}`，时间线展示不逐分片渲染。
 
-use std::{fs::File, io::{BufRead, BufReader}, path::Path};
+use std::{
+    fs::File,
+    io::{BufRead, BufReader},
+    path::Path,
+};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// 单条时间线事件：payload 原样透传（不改写不删字段），附加展平的元信息。
 #[derive(Debug, Clone)]
@@ -89,7 +93,7 @@ where
                 Ok(l) => l,
                 Err(_) => continue, // IO 抖动行跳过
             };
-        let trimmed = line.trim();
+            let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
@@ -97,8 +101,16 @@ where
                 Ok(v) => v,
                 Err(_) => continue, // 损坏行跳过
             };
-            let ts = record.get("ts").and_then(Value::as_str).unwrap_or("").to_string();
-            let etype = record.get("event_type").and_then(Value::as_str).unwrap_or("").to_string();
+            let ts = record
+                .get("ts")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let etype = record
+                .get("event_type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let payload = record.get("payload").cloned().unwrap_or(Value::Null);
 
             let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -118,8 +130,11 @@ where
             // 缺字段（旧日志）保持宽容，照旧闭合。
             let end_session = payload.get("session").and_then(Value::as_str).unwrap_or("");
             let end_mine = end_session.is_empty()
-                || cur.as_ref().is_none_or(|t| t.session.is_empty() || t.session == end_session);
-            let is_task_end = etype == "state" && (kind == "loop.finish" || kind == "cancel") && end_mine;
+                || cur
+                    .as_ref()
+                    .is_none_or(|t| t.session.is_empty() || t.session == end_session);
+            let is_task_end =
+                etype == "state" && (kind == "loop.finish" || kind == "cancel") && end_mine;
             // 任务归属（时间线按工作区过滤用）：task.start 新带的 session 优先，
             // 旧日志回落任务内第一条 session.saved 的 session（实测 46 个任务里 45 个可归属）
             let ev_session = payload
@@ -149,7 +164,13 @@ where
                     tasks.push(t);
                 }
                 if cur.is_none() {
-                    cur = Some(TaskTrace { start_ts: ts.clone(), end_ts: ts.clone(), session: ev_session.clone(), events: Vec::new(), lost_start: false });
+                    cur = Some(TaskTrace {
+                        start_ts: ts.clone(),
+                        end_ts: ts.clone(),
+                        session: ev_session.clone(),
+                        events: Vec::new(),
+                        lost_start: false,
+                    });
                 }
             } else if is_step0_tool || is_orphan_activity {
                 // cur 此时必为 None（条件里已保证），直接开新任务
@@ -167,12 +188,15 @@ where
                 if t.session.is_empty() && !ev_session.is_empty() {
                     t.session = ev_session.clone();
                 }
-                t.events.push(TraceEvent { ts: ts.clone(), etype, payload });
+                t.events.push(TraceEvent {
+                    ts: ts.clone(),
+                    etype,
+                    payload,
+                });
             }
-            if is_task_end
-                && let Some(t) = cur.take() {
-                    tasks.push(t);
-                }
+            if is_task_end && let Some(t) = cur.take() {
+                tasks.push(t);
+            }
             // 边界之前的孤儿事件（首个文件开头处：进程启动/config.changed 等）不归属任何任务，丢弃
         }
     }
@@ -245,7 +269,8 @@ mod tests {
 
     fn write_tmp(tag: &str, lines: &[String]) -> (tempfile_like::Guard, std::path::PathBuf) {
         // tag 区分测试用例，避免同进程并行测试共用临时目录竞态
-        let dir = std::env::temp_dir().join(format!("agent_trace_test_{}_{}", std::process::id(), tag));
+        let dir =
+            std::env::temp_dir().join(format!("agent_trace_test_{}_{}", std::process::id(), tag));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.jsonl");
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
@@ -263,11 +288,13 @@ mod tests {
     }
 
     fn rec(ts: &str, etype: &str, payload: serde_json::Value) -> String {
-        serde_json::json!({"ts": ts, "session_id": "s", "event_type": etype, "payload": payload}).to_string()
+        serde_json::json!({"ts": ts, "session_id": "s", "event_type": etype, "payload": payload})
+            .to_string()
     }
 
     fn rec_s(ts: &str, etype: &str, payload: serde_json::Value, sid: &str) -> String {
-        serde_json::json!({"ts": ts, "session_id": sid, "event_type": etype, "payload": payload}).to_string()
+        serde_json::json!({"ts": ts, "session_id": sid, "event_type": etype, "payload": payload})
+            .to_string()
     }
 
     #[test]
@@ -275,17 +302,62 @@ mod tests {
         // 任务归属走 payload.session（task.start 新字段 / 任务内 session.saved 旧日志）；
         // 顶层 session_id（进程级日志会话）不参与过滤——按它过滤 = 时间线全空（真机实测）
         let lines = vec![
-            rec_s("2026-09-04T00:00:00Z", "state", serde_json::json!({"kind":"task.start","session":"sa"}), "proc-1"),
-            rec_s("2026-09-04T00:00:01Z", "thought", serde_json::json!({"text":"a"}), "proc-1"),
-            rec_s("2026-09-04T00:00:02Z", "state", serde_json::json!({"kind":"loop.finish"}), "proc-1"),
+            rec_s(
+                "2026-09-04T00:00:00Z",
+                "state",
+                serde_json::json!({"kind":"task.start","session":"sa"}),
+                "proc-1",
+            ),
+            rec_s(
+                "2026-09-04T00:00:01Z",
+                "thought",
+                serde_json::json!({"text":"a"}),
+                "proc-1",
+            ),
+            rec_s(
+                "2026-09-04T00:00:02Z",
+                "state",
+                serde_json::json!({"kind":"loop.finish"}),
+                "proc-1",
+            ),
             // 旧日志形态：task.start 不带 session，靠任务内 session.saved 归属
-            rec_s("2026-09-04T00:00:03Z", "state", serde_json::json!({"kind":"task.start"}), "proc-1"),
-            rec_s("2026-09-04T00:00:03.5Z", "state", serde_json::json!({"kind":"session.saved","session":"sb"}), "proc-1"),
-            rec_s("2026-09-04T00:00:04Z", "thought", serde_json::json!({"text":"b"}), "proc-1"),
-            rec_s("2026-09-04T00:00:05Z", "state", serde_json::json!({"kind":"loop.finish"}), "proc-1"),
+            rec_s(
+                "2026-09-04T00:00:03Z",
+                "state",
+                serde_json::json!({"kind":"task.start"}),
+                "proc-1",
+            ),
+            rec_s(
+                "2026-09-04T00:00:03.5Z",
+                "state",
+                serde_json::json!({"kind":"session.saved","session":"sb"}),
+                "proc-1",
+            ),
+            rec_s(
+                "2026-09-04T00:00:04Z",
+                "thought",
+                serde_json::json!({"text":"b"}),
+                "proc-1",
+            ),
+            rec_s(
+                "2026-09-04T00:00:05Z",
+                "state",
+                serde_json::json!({"kind":"loop.finish"}),
+                "proc-1",
+            ),
             // 推不出归属的任务：过滤视图下一律不出现
-            rec_s("2026-09-04T00:00:06Z", "state", serde_json::json!({"kind":"task.start"}), "proc-1"),
-            rec_s("2026-09-04T00:00:07Z", "state", serde_json::json!({"kind":"loop.finish"}), "proc-1"),
+            rec_s(
+                "2026-09-04T00:00:06Z",
+                "state",
+                serde_json::json!({"kind":"task.start"}),
+                "proc-1",
+            ),
+            rec_s(
+                "2026-09-04T00:00:07Z",
+                "state",
+                serde_json::json!({"kind":"loop.finish"}),
+                "proc-1",
+            ),
         ];
         let (_g, path) = write_tmp("scoped", &lines);
 
@@ -293,29 +365,78 @@ mod tests {
         let t = read_tasks_scoped(&path, 10, Some(&only_a)).unwrap();
         assert_eq!(t.len(), 1, "只留 sa 的任务");
         assert_eq!(t[0].session, "sa");
-        assert_eq!(read_tasks_scoped(&path, 1, Some(&only_a)).unwrap().len(), 1, "先筛后截断：limit=1 也能拿到命中任务");
+        assert_eq!(
+            read_tasks_scoped(&path, 1, Some(&only_a)).unwrap().len(),
+            1,
+            "先筛后截断：limit=1 也能拿到命中任务"
+        );
 
         let only_b = std::collections::HashSet::from(["sb".to_string()]);
         let t = read_tasks_scoped(&path, 10, Some(&only_b)).unwrap();
         assert_eq!(t.len(), 1, "旧日志任务靠 session.saved 归属");
-        assert!(t[0].events.iter().any(|e| e.payload.get("text").and_then(|x| x.as_str()) == Some("b")));
+        assert!(
+            t[0].events
+                .iter()
+                .any(|e| e.payload.get("text").and_then(|x| x.as_str()) == Some("b"))
+        );
 
         let empty: std::collections::HashSet<String> = std::collections::HashSet::new();
-        assert!(read_tasks_scoped(&path, 10, Some(&empty)).unwrap().is_empty(), "空集 = 空时间线（工作区还没有会话）");
-        assert_eq!(read_tasks_scoped(&path, 10, None).unwrap().len(), 3, "None = 不过滤");
+        assert!(
+            read_tasks_scoped(&path, 10, Some(&empty))
+                .unwrap()
+                .is_empty(),
+            "空集 = 空时间线（工作区还没有会话）"
+        );
+        assert_eq!(
+            read_tasks_scoped(&path, 10, None).unwrap().len(),
+            3,
+            "None = 不过滤"
+        );
     }
 
     #[test]
     fn splits_tasks_by_task_start_and_aggregates_chunks() {
         let lines = vec![
-            rec("2026-09-04T00:00:00Z", "state", serde_json::json!({"kind":"startup"})),
-            rec("2026-09-04T00:00:01Z", "state", serde_json::json!({"kind":"task.start"})),
-            rec("2026-09-04T00:00:01.5Z", "model_chunk", serde_json::json!({"data":"a"})),
-            rec("2026-09-04T00:00:01.6Z", "model_chunk", serde_json::json!({"data":"bb"})),
-            rec("2026-09-04T00:00:02Z", "tool_call", serde_json::json!({"step":0,"name":"shell","arguments":"dir"})),
-            rec("2026-09-04T00:00:03Z", "tool_result", serde_json::json!({"step":0,"ok":true})),
-            rec("2026-09-04T00:00:04Z", "state", serde_json::json!({"kind":"loop.finish","step":1})),
-            rec("2026-09-04T00:00:10Z", "tool_call", serde_json::json!({"step":0,"name":"git","arguments":"status"})),
+            rec(
+                "2026-09-04T00:00:00Z",
+                "state",
+                serde_json::json!({"kind":"startup"}),
+            ),
+            rec(
+                "2026-09-04T00:00:01Z",
+                "state",
+                serde_json::json!({"kind":"task.start"}),
+            ),
+            rec(
+                "2026-09-04T00:00:01.5Z",
+                "model_chunk",
+                serde_json::json!({"data":"a"}),
+            ),
+            rec(
+                "2026-09-04T00:00:01.6Z",
+                "model_chunk",
+                serde_json::json!({"data":"bb"}),
+            ),
+            rec(
+                "2026-09-04T00:00:02Z",
+                "tool_call",
+                serde_json::json!({"step":0,"name":"shell","arguments":"dir"}),
+            ),
+            rec(
+                "2026-09-04T00:00:03Z",
+                "tool_result",
+                serde_json::json!({"step":0,"ok":true}),
+            ),
+            rec(
+                "2026-09-04T00:00:04Z",
+                "state",
+                serde_json::json!({"kind":"loop.finish","step":1}),
+            ),
+            rec(
+                "2026-09-04T00:00:10Z",
+                "tool_call",
+                serde_json::json!({"step":0,"name":"git","arguments":"status"}),
+            ),
         ];
         let (_g, path) = write_tmp("splits", &lines);
         let tasks = read_tasks_scoped(&path, 10, None).unwrap();
@@ -325,9 +446,18 @@ mod tests {
         let t2 = &tasks[1];
         assert_eq!(t2.duration_ms(), 3000);
         let rendered = render_events(t2);
-        let agg = rendered.iter().find(|e| e["etype"] == "model_chunk").unwrap();
+        let agg = rendered
+            .iter()
+            .find(|e| e["etype"] == "model_chunk")
+            .unwrap();
         assert_eq!(agg["payload"]["count"], 2, "连续 model_chunk 聚合成一条");
-        assert_eq!(rendered.iter().filter(|e| e["etype"] == "tool_call").count(), 1);
+        assert_eq!(
+            rendered
+                .iter()
+                .filter(|e| e["etype"] == "tool_call")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -335,9 +465,21 @@ mod tests {
         let lines = vec![
             "这不是JSON".into(),
             "".into(),
-            rec("2026-09-04T00:00:00Z", "state", serde_json::json!({"kind":"task.start"})),
-            rec("2026-09-04T00:00:02Z", "state", serde_json::json!({"kind":"task.start"})),
-            rec("2026-09-04T00:00:04Z", "state", serde_json::json!({"kind":"task.start"})),
+            rec(
+                "2026-09-04T00:00:00Z",
+                "state",
+                serde_json::json!({"kind":"task.start"}),
+            ),
+            rec(
+                "2026-09-04T00:00:02Z",
+                "state",
+                serde_json::json!({"kind":"task.start"}),
+            ),
+            rec(
+                "2026-09-04T00:00:04Z",
+                "state",
+                serde_json::json!({"kind":"task.start"}),
+            ),
         ];
         let (_g, path) = write_tmp("badlines", &lines);
         let tasks = read_tasks_scoped(&path, 2, None).unwrap();
@@ -361,17 +503,37 @@ mod tests {
         let (_g2, cur) = write_tmp(
             "span-cur",
             &[
-                rec_s("2026-10-02T04:55:40Z", "tool_call", serde_json::json!({"step":1,"name":"shell"}), "proc-1"),
-                rec_s("2026-10-02T04:55:50Z", "state", serde_json::json!({"kind":"loop.finish"}), "proc-1"),
+                rec_s(
+                    "2026-10-02T04:55:40Z",
+                    "tool_call",
+                    serde_json::json!({"step":1,"name":"shell"}),
+                    "proc-1",
+                ),
+                rec_s(
+                    "2026-10-02T04:55:50Z",
+                    "state",
+                    serde_json::json!({"kind":"loop.finish"}),
+                    "proc-1",
+                ),
             ],
         );
         // 顺序 = 时间正序（最旧在前）：归档在先、当前文件在后
         let only_a = std::collections::HashSet::from(["sa".to_string()]);
-        let tasks = read_tasks_scoped_multi([&old, &cur].iter().map(|p| p.as_path()), 10, Some(&only_a)).unwrap();
+        let tasks =
+            read_tasks_scoped_multi([&old, &cur].iter().map(|p| p.as_path()), 10, Some(&only_a))
+                .unwrap();
         assert_eq!(tasks.len(), 1, "跨文件是一个任务，不是 0 个或 2 个");
         assert_eq!(tasks[0].session, "sa", "归属跟着 task.start 走");
-        assert_eq!(tasks[0].events.len(), 3, "task.start + tool_call + loop.finish 拼全");
-        assert!(tasks[0].duration_ms() >= 22_000, "时长跨文件累计：{}", tasks[0].duration_ms());
+        assert_eq!(
+            tasks[0].events.len(),
+            3,
+            "task.start + tool_call + loop.finish 拼全"
+        );
+        assert!(
+            tasks[0].duration_ms() >= 22_000,
+            "时长跨文件累计：{}",
+            tasks[0].duration_ms()
+        );
     }
 
     /// 轮转兜底：task.start 被归档吃掉后，剩下的工具事件不能当孤儿全丢。
@@ -383,10 +545,26 @@ mod tests {
     fn orphan_tool_events_after_rotation_become_a_partial_task() {
         // 没有 task.start；step 也不是 0（真机 step 是进程级累加计数器，永远不回 0）
         let lines = vec![
-            rec("2026-10-06T08:00:00Z", "state", serde_json::json!({"kind":"startup"})),
-            rec("2026-10-06T08:07:09Z", "tool_call", serde_json::json!({"step":7768,"name":"shell","arguments":"del x"})),
-            rec("2026-10-06T08:07:20Z", "tool_result", serde_json::json!({"step":7768,"ok":true})),
-            rec("2026-10-06T08:07:31Z", "tool_call", serde_json::json!({"step":7769,"name":"shell","arguments":"del y"})),
+            rec(
+                "2026-10-06T08:00:00Z",
+                "state",
+                serde_json::json!({"kind":"startup"}),
+            ),
+            rec(
+                "2026-10-06T08:07:09Z",
+                "tool_call",
+                serde_json::json!({"step":7768,"name":"shell","arguments":"del x"}),
+            ),
+            rec(
+                "2026-10-06T08:07:20Z",
+                "tool_result",
+                serde_json::json!({"step":7768,"ok":true}),
+            ),
+            rec(
+                "2026-10-06T08:07:31Z",
+                "tool_call",
+                serde_json::json!({"step":7769,"name":"shell","arguments":"del y"}),
+            ),
         ];
         let (_g, path) = write_tmp("orphan", &lines);
         let tasks = read_tasks_scoped(&path, 10, None).unwrap();
@@ -397,16 +575,32 @@ mod tests {
         // start_ts 用兜底边界那条的时刻，且必须照实反映「这不是真起点」
         assert_eq!(t.start_ts, "2026-10-06T08:07:09Z");
         // 进程启动的 state 不该被算进任务
-        assert!(t.events.iter().all(|e| e.payload.get("kind").and_then(Value::as_str) != Some("startup")));
+        assert!(
+            t.events
+                .iter()
+                .all(|e| e.payload.get("kind").and_then(Value::as_str) != Some("startup"))
+        );
     }
 
     /// 正常任务（有 task.start）不能被误标成起点缺失。
     #[test]
     fn normal_task_is_not_marked_lost_start() {
         let lines = vec![
-            rec("2026-10-06T08:00:00Z", "state", serde_json::json!({"kind":"task.start","session":"s1"})),
-            rec("2026-10-06T08:00:02Z", "tool_call", serde_json::json!({"step":5,"name":"shell"})),
-            rec("2026-10-06T08:00:03Z", "tool_result", serde_json::json!({"step":5,"ok":true})),
+            rec(
+                "2026-10-06T08:00:00Z",
+                "state",
+                serde_json::json!({"kind":"task.start","session":"s1"}),
+            ),
+            rec(
+                "2026-10-06T08:00:02Z",
+                "tool_call",
+                serde_json::json!({"step":5,"name":"shell"}),
+            ),
+            rec(
+                "2026-10-06T08:00:03Z",
+                "tool_result",
+                serde_json::json!({"step":5,"ok":true}),
+            ),
         ];
         let (_g, path) = write_tmp("normal", &lines);
         let tasks = read_tasks_scoped(&path, 10, None).unwrap();
@@ -424,26 +618,81 @@ mod tests {
     fn partial_tasks_merge_until_real_turn_end() {
         let lines = vec![
             // 第一轮（起点已丢）：两步工具 + 两条 session.saved，不许被切碎
-            rec("2026-10-06T08:00:00Z", "state", serde_json::json!({"kind":"session.saved","session":"s1","messages":1})),
-            rec("2026-10-06T08:00:02Z", "tool_call", serde_json::json!({"step":7768,"name":"shell"})),
-            rec("2026-10-06T08:00:03Z", "tool_result", serde_json::json!({"step":7768,"ok":true})),
-            rec("2026-10-06T08:00:04Z", "state", serde_json::json!({"kind":"session.saved","session":"s1","messages":5})),
-            rec("2026-10-06T08:00:06Z", "tool_call", serde_json::json!({"step":7769,"name":"git"})),
-            rec("2026-10-06T08:00:07Z", "tool_result", serde_json::json!({"step":7769,"ok":true})),
-            rec("2026-10-06T08:00:09Z", "state", serde_json::json!({"kind":"loop.finish","session":"s1","step":7769})),
+            rec(
+                "2026-10-06T08:00:00Z",
+                "state",
+                serde_json::json!({"kind":"session.saved","session":"s1","messages":1}),
+            ),
+            rec(
+                "2026-10-06T08:00:02Z",
+                "tool_call",
+                serde_json::json!({"step":7768,"name":"shell"}),
+            ),
+            rec(
+                "2026-10-06T08:00:03Z",
+                "tool_result",
+                serde_json::json!({"step":7768,"ok":true}),
+            ),
+            rec(
+                "2026-10-06T08:00:04Z",
+                "state",
+                serde_json::json!({"kind":"session.saved","session":"s1","messages":5}),
+            ),
+            rec(
+                "2026-10-06T08:00:06Z",
+                "tool_call",
+                serde_json::json!({"step":7769,"name":"git"}),
+            ),
+            rec(
+                "2026-10-06T08:00:07Z",
+                "tool_result",
+                serde_json::json!({"step":7769,"ok":true}),
+            ),
+            rec(
+                "2026-10-06T08:00:09Z",
+                "state",
+                serde_json::json!({"kind":"loop.finish","session":"s1","step":7769}),
+            ),
             // 第二轮：起点同样丢了，自己一条
-            rec("2026-10-06T08:10:02Z", "tool_call", serde_json::json!({"step":7800,"name":"git"})),
-            rec("2026-10-06T08:10:03Z", "tool_result", serde_json::json!({"step":7800,"ok":true})),
-            rec("2026-10-06T08:10:03Z", "state", serde_json::json!({"kind":"session.saved","session":"s1","messages":10})),
-            rec("2026-10-06T08:10:04Z", "state", serde_json::json!({"kind":"loop.finish","session":"s1","step":7800})),
+            rec(
+                "2026-10-06T08:10:02Z",
+                "tool_call",
+                serde_json::json!({"step":7800,"name":"git"}),
+            ),
+            rec(
+                "2026-10-06T08:10:03Z",
+                "tool_result",
+                serde_json::json!({"step":7800,"ok":true}),
+            ),
+            rec(
+                "2026-10-06T08:10:03Z",
+                "state",
+                serde_json::json!({"kind":"session.saved","session":"s1","messages":10}),
+            ),
+            rec(
+                "2026-10-06T08:10:04Z",
+                "state",
+                serde_json::json!({"kind":"loop.finish","session":"s1","step":7800}),
+            ),
         ];
         let (_g, path) = write_tmp("partial-turn", &lines);
         let tasks = read_tasks_scoped(&path, 10, None).unwrap();
         assert_eq!(tasks.len(), 2, "两轮要切成两个任务: {}", tasks.len());
-        assert!(tasks.iter().all(|t| t.lost_start), "都没有 task.start，都该标起点缺失");
+        assert!(
+            tasks.iter().all(|t| t.lost_start),
+            "都没有 task.start，都该标起点缺失"
+        );
         // 第一轮：tool_call + tool_result + session.saved + tool_call + tool_result + loop.finish
-        assert_eq!(tasks[1].events.len(), 6, "一轮内的 session.saved 不许断开任务");
-        assert_eq!(tasks[0].events.len(), 4, "第二轮：工具两步 + 落盘 + loop.finish");
+        assert_eq!(
+            tasks[1].events.len(),
+            6,
+            "一轮内的 session.saved 不许断开任务"
+        );
+        assert_eq!(
+            tasks[0].events.len(),
+            4,
+            "第二轮：工具两步 + 落盘 + loop.finish"
+        );
         // 归属照样能从 session.saved 推出来
         assert_eq!(tasks[0].session, "s1");
         assert_eq!(tasks[1].session, "s1");

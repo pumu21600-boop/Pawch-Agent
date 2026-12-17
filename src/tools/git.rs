@@ -125,7 +125,12 @@ pub(crate) fn where_git() -> Option<PathBuf> {
         .creation_flags(0x0800_0000) // 不闪控制台窗口
         .output()
         .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(String::from))
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()
+                .map(String::from)
+        })
         .map(PathBuf::from)
         .filter(|p| p.exists())
 }
@@ -220,16 +225,18 @@ pub(crate) fn bundled_runtime_dir() -> Option<PathBuf> {
 pub(crate) fn bundled_zip_candidates() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(p) = crate::config::env_pawch("GIT_ZIP")
-        && !p.to_string_lossy().trim().is_empty() {
-            v.push(PathBuf::from(p));
-        }
+        && !p.to_string_lossy().trim().is_empty()
+    {
+        v.push(PathBuf::from(p));
+    }
     if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent() {
-            v.push(dir.join("tools").join("git-runtime.zip"));
-            if let Some(root) = dir.parent().and_then(Path::parent) {
-                v.push(root.join("runtime").join("git-runtime.zip"));
-            }
+        && let Some(dir) = exe.parent()
+    {
+        v.push(dir.join("tools").join("git-runtime.zip"));
+        if let Some(root) = dir.parent().and_then(Path::parent) {
+            v.push(root.join("runtime").join("git-runtime.zip"));
         }
+    }
     v
 }
 
@@ -317,7 +324,10 @@ pub(crate) fn register_git_dirs(git_exe: &Path) {
 
 pub(crate) async fn git(args: &str, cfg: &ExecConfig) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
-    let gargs = v.get("args").and_then(Value::as_str).ok_or("缺少 args 参数")?;
+    let gargs = v
+        .get("args")
+        .and_then(Value::as_str)
+        .ok_or("缺少 args 参数")?;
     if gargs.trim().is_empty() {
         return Err("args 为空".to_string());
     }

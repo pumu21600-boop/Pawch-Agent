@@ -44,18 +44,19 @@ pub(crate) use crate::{
 pub(crate) use crate::config::AgentConfig;
 pub(crate) use crate::core::agent::{self, AgentEvent, LoopOutcome};
 
-pub(crate) mod chat; // 截图落盘要调用 ensure_attachments_ignored（core/agent/image_replay）
+mod android;
 pub(crate) mod attachments; // 输入框附件用系统程序打开（文档类预览兜底，2026-11-10）
-mod client_log; // 前端未捕获异常 / Promise 拒绝上报（2026-11-13 埋点补齐）
 pub(crate) mod auth;
-pub(crate) mod port;
+pub(crate) mod chat; // 截图落盘要调用 ensure_attachments_ignored（core/agent/image_replay）
+mod client_log; // 前端未捕获异常 / Promise 拒绝上报（2026-11-13 埋点补齐）
 pub(crate) mod compact; // 2026-11-07 收尾静默压缩（触发判定 + 后台任务）
 pub(crate) mod data_admin;
-mod plugins;
 mod gate;
 mod git;
 mod headless;
 pub(crate) mod memory;
+mod plugins;
+pub(crate) mod port;
 mod schedule;
 mod sessions;
 pub(crate) mod settings; // settings 工具（tools/settings.rs）复用 apply_settings_update / sync_runtime
@@ -65,9 +66,8 @@ pub(crate) mod ui_events; // 2026-10-03：服务端→前端 UI 事件流（ui �
 mod ui_prefs; // UI 偏好（微调规则/自定义 CSS）落数据目录，迁移/清缓存不丢
 mod update; // 版本更新：检查 Release / 下载（镜像回退 + SHA256）/ 静默安装
 mod usage;
-pub(crate) mod workspace; // settings 工具的 workspace 动作复用 canon_workspace/apply_workspace
 mod webpanel;
-mod android; // 2026-11-22：安卓模拟器面板（状态/启停/SSE 帧流/坐标回传）
+pub(crate) mod workspace; // settings 工具的 workspace 动作复用 canon_workspace/apply_workspace // 2026-11-22：安卓模拟器面板（状态/启停/SSE 帧流/坐标回传）
 
 /// HTTP 层契约测试（2026-10-30）：bin-only crate，放 crate 内用 oneshot 打 router。
 #[cfg(test)]
@@ -86,11 +86,11 @@ pub(super) async fn computer_state() -> Json<Value> {
 
 use chat::*;
 use client_log::*;
-use plugins::*;
 use gate::*;
 use git::*;
 use headless::*;
 use memory::*;
+use plugins::*;
 use schedule::*;
 use sessions::*;
 use settings::*;
@@ -103,7 +103,6 @@ use workspace::*;
 pub(crate) use headless::{HeadlessRequest, run_headless_inner};
 // 档位归一化只有 turn.rs 一处解释（chat 与无头共用）；定时任务推导高危策略也要用它
 pub(crate) use chat::normalize_mode;
-
 
 #[derive(Clone)]
 pub struct AppState {
@@ -135,17 +134,21 @@ pub struct AppState {
     /// 工作区可切换 → 当前界面工作区用 RwLock 换引用，后台并发会话通过 memory_cache 按工作区隔离
     pub memory: Arc<std::sync::RwLock<Arc<crate::memory::Memory>>>,
     /// 按工作区路径缓存的 Memory 实例（多会话跨项目并发时互不串记忆）
-    pub memory_cache: Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<crate::memory::Memory>>>>,
+    pub memory_cache:
+        Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<crate::memory::Memory>>>>,
     /// 记忆配置（切换工作区时重开 Memory 用）
     pub mem_cfg: Arc<crate::config::MemoryConfig>,
     /// 挂起的工具审批：approval id → 决定通道
-    pub approvals: Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    pub approvals: Arc<
+        std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+    >,
     /// A3：挂起审批的附加信息 —— approval id → (scope, session_id)，
     /// 供「本会话内同类允许」在用户决定时回写记忆。
     pub approval_meta: Arc<std::sync::Mutex<std::collections::HashMap<String, (String, String)>>>,
     /// A3：会话内已授权的审批范围 —— session_id → scope 集合（见 core::rules::approval_scope）。
     /// **仅内存，不落 settings.json**；清空会话时一并清除，服务重启即失效。
-    pub approved_scopes: Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>>,
+    pub approved_scopes:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>>,
     /// 当前审批档位（侧栏切换即时生效，含进行中的请求）
     pub approval_mode: Arc<std::sync::RwLock<String>>,
     /// 每会话审批档覆盖（M1）：并发多会话各跑各的档位，互不覆盖；
@@ -162,7 +165,11 @@ pub struct AppState {
 impl AppState {
     /// 获取指定工作区绑定的 Memory 实例（并发多会话跨项目时互不串记忆）。
     pub fn memory_for(&self, ws: &std::path::Path) -> Arc<crate::memory::Memory> {
-        let cur = self.memory.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let cur = self
+            .memory
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if cur.ws_path() == ws {
             return cur;
         }
@@ -204,9 +211,15 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
     let mut app = Router::new()
         .route("/api/providers", get(list_providers))
         .route("/api/settings", get(get_settings).put(put_settings))
-        .route("/api/settings/schema", get(crate::server::settings::get_settings_schema))
+        .route(
+            "/api/settings/schema",
+            get(crate::server::settings::get_settings_schema),
+        )
         .route("/api/models", post(list_models))
         .route("/api/models/test", post(test_model))
+        .route("/api/models/key-pool", get(get_key_pool))
+        .route("/api/models/key-pool/probe", post(probe_key_pool))
+        .route("/api/models/key-pool/manage", post(manage_key_pool))
         .route("/api/configs", post(manage_configs))
         .route("/api/workspace", get(get_workspace).post(set_workspace))
         .route("/api/approvals", post(decide_approval))
@@ -235,7 +248,9 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         // 定时任务：清单（含下次运行/通知）/ 新建改 / 删 / 立即运行
         .route(
             "/api/schedules",
-            get(list_schedules).post(save_schedule).delete(delete_schedule),
+            get(list_schedules)
+                .post(save_schedule)
+                .delete(delete_schedule),
         )
         .route("/api/schedules/run", post(run_schedule_now))
         .route("/api/schedules/cron-text", get(cron_text))
@@ -243,23 +258,41 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/schedules/notice", delete(dismiss_schedule_notice))
         .route("/api/session", get(get_session).delete(clear_session))
         .route("/api/session/worktree", get(git::session_worktree_status))
-        .route("/api/session/worktree/merge", post(git::session_worktree_merge))
-        .route("/api/session/worktree/discard", post(git::session_worktree_discard))
+        .route(
+            "/api/session/worktree/merge",
+            post(git::session_worktree_merge),
+        )
+        .route(
+            "/api/session/worktree/discard",
+            post(git::session_worktree_discard),
+        )
         // 压缩失败后手动重试：清「暂停」标记，下一轮收尾重新走触发判定（2026-11-10）
         .route("/api/compact/retry", post(crate::server::compact::retry))
         .route("/api/sessions", get(list_sessions))
-        .route("/api/running", get(crate::server::sessions::running_sessions))
+        .route(
+            "/api/running",
+            get(crate::server::sessions::running_sessions),
+        )
         .route("/api/sessions/new", post(new_session))
         .route("/api/sessions/open", post(open_session))
         .route("/api/sessions/transcript", get(session_transcript))
         .route("/api/sessions/meta", post(session_meta))
         .route("/api/sessions/fork", post(fork_session))
-        .route("/api/sessions/truncate", post(crate::server::sessions::truncate_session))
+        .route(
+            "/api/sessions/truncate",
+            post(crate::server::sessions::truncate_session),
+        )
         .route("/api/workspace/picker", post(pick_workspace))
         .route("/api/workspace/remove", post(remove_workspace))
-        .route("/api/workspace/folders", post(crate::server::workspace::workspace_folders))
+        .route(
+            "/api/workspace/folders",
+            post(crate::server::workspace::workspace_folders),
+        )
         .route("/api/workspace/alias", post(alias_workspace))
-        .route("/api/checkpoints", get(list_checkpoints).post(create_checkpoint))
+        .route(
+            "/api/checkpoints",
+            get(list_checkpoints).post(create_checkpoint),
+        )
         .route("/api/git/status", get(git_status))
         .route("/api/git/overview", get(git_overview))
         .route("/api/git/info", get(git_runtime_info))
@@ -283,13 +316,25 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/plugins/tool", post(plugin_tool))
         // 用户插件能力授权：首次使用受控能力前展示能力清单并确认
         // 2026-10-03：服务端→前端 UI 事件流（ui 工具开/关侧栏面板、settings 变更即时刷新）
-        .route("/api/ui/events", get(crate::server::ui_events::ui_events_stream))
+        .route(
+            "/api/ui/events",
+            get(crate::server::ui_events::ui_events_stream),
+        )
         // 子代理（2026-10-20 免打扰模式第 2 轮）：派发历史（UI 面板数据源）+ 手动取消
-        .route("/api/subagents", get(crate::server::subagent::list_subagents))
-        .route("/api/subagents/cancel", post(crate::server::subagent::cancel_subagent))
+        .route(
+            "/api/subagents",
+            get(crate::server::subagent::list_subagents),
+        )
+        .route(
+            "/api/subagents/cancel",
+            post(crate::server::subagent::cancel_subagent),
+        )
         // 任务账本（M1/M4）：持久化任务列表、单任务事件与调用树查询
         .route("/api/tasks", get(crate::server::subagent::list_tasks))
-        .route("/api/tasks/events", get(crate::server::subagent::task_events))
+        .route(
+            "/api/tasks/events",
+            get(crate::server::subagent::task_events),
+        )
         .route("/api/tasks/tree", get(crate::server::subagent::task_tree))
         // 数据管理（2026-11-02）：安装目录/数据目录展示、迁移、导出、导入
         .route("/api/data/info", get(data_admin::data_info))
@@ -301,7 +346,10 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/data/restart_app", post(data_admin::data_restart_app))
         .route("/api/data/export", post(data_admin::data_export))
         .route("/api/data/import", post(data_admin::data_import))
-        .route("/api/data/import/progress", get(data_admin::data_import_progress))
+        .route(
+            "/api/data/import/progress",
+            get(data_admin::data_import_progress),
+        )
         // UI 偏好（微调规则/自定义 CSS）：存数据目录，不走 WebView2 的 Local Storage
         .route(
             "/api/ui-prefs",
@@ -329,16 +377,30 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         // 操作电脑（第 4 轮）：最近截图路径 + 动作流水（UI 面板数据源；重开也能回看）
         .route("/api/computer/state", get(computer_state))
         // 反向：前端上报界面状态（ui 工具 state 方法读它；open/close 识别 no-op）
-        .route("/api/ui/state", post(crate::server::ui_events::ui_state_post))
+        .route(
+            "/api/ui/state",
+            post(crate::server::ui_events::ui_state_post),
+        )
         // 契约 v1（027）：模型自产插件 draft 隔离区 + 一键转正 + 丢弃
-        .route("/api/plugins/draft", post(submit_draft).delete(discard_draft))
+        .route(
+            "/api/plugins/draft",
+            post(submit_draft).delete(discard_draft),
+        )
         .route("/api/plugins/promote", post(promote_draft))
         // 成本台账：按供应商/模型的 token、次数、费用报表 + 价格表与重算
         .route("/api/usage", get(get_usage))
-        .route("/api/usage/prices", get(get_usage_prices).put(put_usage_prices))
+        .route(
+            "/api/usage/prices",
+            get(get_usage_prices).put(put_usage_prices),
+        )
         .route("/api/usage/recompute", post(post_usage_recompute))
         // 存储一门（027）：插件命名空间的结构化读写（内核保留区不在任何插件写路径上）
-        .route("/api/plugin/data", get(read_plugin_data).put(write_plugin_data).delete(delete_plugin_data))
+        .route(
+            "/api/plugin/data",
+            get(read_plugin_data)
+                .put(write_plugin_data)
+                .delete(delete_plugin_data),
+        )
         .route("/api/workspace/file", post(write_workspace_file))
         .route("/api/tool-diff", get(tool_diff))
         // 组件总线 v0：扩展静态资源（路径式路由，扩展内相对 URL 天然可用）
@@ -375,18 +437,54 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/browser/close-others", post(browser_close_other_tabs))
         .route("/api/browser/close-all", post(browser_close_all_tabs))
         // 安卓面板（2026-11-22）：与 agent android 工具共享同一台模拟器与帧源
-        .route("/api/android/state", get(crate::server::android::android_state))
-        .route("/api/android/probe", get(crate::server::android::android_probe))
-        .route("/api/android/start", post(crate::server::android::android_start))
-        .route("/api/android/stop", post(crate::server::android::android_stop))
-        .route("/api/android/frames", get(crate::server::android::android_frames))
-        .route("/api/android/frame", get(crate::server::android::android_frame))
-        .route("/api/android/screenshot", get(crate::server::android::android_screenshot))
-        .route("/api/android/touch", post(crate::server::android::android_touch))
-        .route("/api/android/key", post(crate::server::android::android_key))
-        .route("/api/android/text", post(crate::server::android::android_text))
-        .route("/api/android/install", post(crate::server::android::android_install))
-        .route("/api/android/launch", post(crate::server::android::android_launch))
+        .route(
+            "/api/android/state",
+            get(crate::server::android::android_state),
+        )
+        .route(
+            "/api/android/probe",
+            get(crate::server::android::android_probe),
+        )
+        .route(
+            "/api/android/start",
+            post(crate::server::android::android_start),
+        )
+        .route(
+            "/api/android/stop",
+            post(crate::server::android::android_stop),
+        )
+        .route(
+            "/api/android/frames",
+            get(crate::server::android::android_frames),
+        )
+        .route(
+            "/api/android/frame",
+            get(crate::server::android::android_frame),
+        )
+        .route(
+            "/api/android/screenshot",
+            get(crate::server::android::android_screenshot),
+        )
+        .route(
+            "/api/android/touch",
+            post(crate::server::android::android_touch),
+        )
+        .route(
+            "/api/android/key",
+            post(crate::server::android::android_key),
+        )
+        .route(
+            "/api/android/text",
+            post(crate::server::android::android_text),
+        )
+        .route(
+            "/api/android/install",
+            post(crate::server::android::android_install),
+        )
+        .route(
+            "/api/android/launch",
+            post(crate::server::android::android_launch),
+        )
         .route("/api/workspace/files", get(list_workspace_files))
         .route("/api/workspace/file", get(read_workspace_file))
         .route("/api/workspace/dir", get(list_workspace_dir))
@@ -399,7 +497,10 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/shell", post(run_shell))
         .route("/api/skills", get(list_skills).post(post_skills))
         .route("/api/client-log", post(post_client_log))
-        .route("/api/health", get(|| async { ([("x-pawch-agent", "1")], "ok") }))
+        .route(
+            "/api/health",
+            get(|| async { ([("x-pawch-agent", "1")], "ok") }),
+        )
         .with_state(state);
 
     let index = dist_dir.join("index.html");
@@ -536,7 +637,10 @@ fn check_origin(host_header: &str, origin: Option<&str>) -> Result<(), String> {
     let Some(origin) = origin else {
         return Ok(()); // 非浏览器客户端（curl / eval / 服务自管理）
     };
-    let rest = origin.split_once("://").map(|(_, r)| r).ok_or_else(|| format!("Origin 不合法: {origin}"))?;
+    let rest = origin
+        .split_once("://")
+        .map(|(_, r)| r)
+        .ok_or_else(|| format!("Origin 不合法: {origin}"))?;
     let (o_host, o_port) = split_host(rest);
     if !is_loopback_host(o_host) {
         return Err(format!("Origin 不是本机地址: {origin}"));
@@ -544,7 +648,9 @@ fn check_origin(host_header: &str, origin: Option<&str>) -> Result<(), String> {
     let norm = |p: Option<u16>, scheme: &str| p.unwrap_or(if scheme == "https" { 443 } else { 80 });
     let scheme = origin.split_once("://").map(|(s, _)| s).unwrap_or("http");
     if norm(o_port, scheme) != norm(host_port, "http") {
-        return Err(format!("Origin 与 Host 端口不一致: {origin} vs {host_header}"));
+        return Err(format!(
+            "Origin 与 Host 端口不一致: {origin} vs {host_header}"
+        ));
     }
     Ok(())
 }
@@ -611,7 +717,9 @@ async fn no_cache_html(req: Request, next: Next) -> Response {
 }
 
 pub(super) fn json_event(payload: Value) -> Event {
-    Event::default().json_data(payload).expect("SSE 事件序列化失败")
+    Event::default()
+        .json_data(payload)
+        .expect("SSE 事件序列化失败")
 }
 
 /// 内置冒烟页（frontend/dist 未构建时的回退）：设置面板 + 输入框 + 发送 + 流式显示 + 停止。
@@ -884,10 +992,24 @@ mod tests {
 
     #[test]
     fn loopback_detection() {
-        for ok in ["localhost", "LOCALHOST", "127.0.0.1", "127.1.2.3", "::1", "localhost."] {
+        for ok in [
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.1",
+            "127.1.2.3",
+            "::1",
+            "localhost.",
+        ] {
             assert!(is_loopback_host(ok), "{ok} 应判为回环");
         }
-        for bad in ["example.com", "evil.test", "0.0.0.0", "10.0.0.5", "192.168.1.9", ""] {
+        for bad in [
+            "example.com",
+            "evil.test",
+            "0.0.0.0",
+            "10.0.0.5",
+            "192.168.1.9",
+            "",
+        ] {
             assert!(!is_loopback_host(bad), "{bad} 不应判为回环");
         }
     }
@@ -910,11 +1032,23 @@ mod tests {
         // Origin 侧同样变体
         assert!(check_origin("127.0.0.1:5173", Some("http://127.0.0.1.evil.com:5173")).is_err());
         // 端口伪装：四段不完整/超段/非数字一律拒
-        for bad in ["127.evil.com", "127.0.0", "127.0.0.1.2", "127.0.0.256", "127x.0.0.1"] {
+        for bad in [
+            "127.evil.com",
+            "127.0.0",
+            "127.0.0.1.2",
+            "127.0.0.256",
+            "127x.0.0.1",
+        ] {
             assert!(!is_loopback_host(bad), "{bad} 不应判为回环");
         }
         // 合法形态照旧放行（含前导零与尾点）
-        for good in ["127.0.0.1", "127.1.2.3", "127.000.000.001", "127.0.0.1.", "LOCALHOST"] {
+        for good in [
+            "127.0.0.1",
+            "127.1.2.3",
+            "127.000.000.001",
+            "127.0.0.1.",
+            "LOCALHOST",
+        ] {
             assert!(is_loopback_host(good), "{good} 应判为回环");
         }
     }
@@ -931,5 +1065,4 @@ mod tests {
         assert!(check_origin("localhost", Some("http://localhost")).is_ok());
         assert!(check_origin("localhost:80", Some("http://localhost:80")).is_ok());
     }
-
 }

@@ -6,13 +6,29 @@ use super::*;
 /// GET /api/usage?group=provider|model&range=today|7d|30d|all&session=<id>
 /// —— 台账聚合报表。数字全部来自 `<log_dir>/usage/ledger.jsonl`（网关单点记录，费用已冻结）。
 /// `session` 非空 = 只算该会话（「用量价格」插件的「当前对话」口径）；缺省 = 全量。
-pub(super) async fn get_usage(State(state): State<AppState>, Query(q): Query<UsageQuery>) -> Json<Value> {
+pub(super) async fn get_usage(
+    State(state): State<AppState>,
+    Query(q): Query<UsageQuery>,
+) -> Json<Value> {
     // 缺省口径：按供应商、看全部（面板自己传 session + range）
-    let group = if q.group.trim().is_empty() { crate::usage::GROUP_PROVIDER.to_string() } else { q.group };
-    let range = if q.range.trim().is_empty() { "all".to_string() } else { q.range };
+    let group = if q.group.trim().is_empty() {
+        crate::usage::GROUP_PROVIDER.to_string()
+    } else {
+        q.group
+    };
+    let range = if q.range.trim().is_empty() {
+        "all".to_string()
+    } else {
+        q.range
+    };
     let report = crate::usage::report(&group, &range, &q.session);
     // 币种与汇率是展示层设置（settings.cost）：金额一律美元存，界面按它折算
-    let cost = state.settings.read().unwrap_or_else(|e| e.into_inner()).cost.clone();
+    let cost = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .cost
+        .clone();
     Json(json!({
         "group": report.group,
         "range": report.range,
@@ -46,7 +62,11 @@ pub struct UsageQuery {
 
 /// GET /api/usage/prices —— 价格设置页要的一切：现有价格表、可选渠道、币种与汇率、累计/上限。
 pub(super) async fn get_usage_prices(State(state): State<AppState>) -> Json<Value> {
-    let s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     // 渠道清单：从现有配置带出（名称 + host + 模型），价格键就是 host + 模型 id。
     // models 带该渠道**配置的全部模型**（真机实测：不只当前选中的那个——一个渠道里
     // 多个模型价目不同，价格页要能按渠道带出模型来选）
@@ -106,17 +126,30 @@ pub(super) async fn put_usage_prices(
         Some("CNY") => "CNY".to_string(),
         _ => "USD".to_string(),
     };
-    let rate = req.get("usd_cny_rate").and_then(Value::as_f64).unwrap_or(7.2);
+    let rate = req
+        .get("usd_cny_rate")
+        .and_then(Value::as_f64)
+        .unwrap_or(7.2);
     let rate = if rate > 0.0 { rate } else { 7.2 };
 
     // 2026-10-08 修：settings 写互斥（读-改-写整条链路持锁，防并发写者互覆盖）
-    let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
-    let mut s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     s.cost.prices = prices.clone();
     s.cost.currency = currency;
     s.cost.usd_cny_rate = rate;
     if let Err(e) = s.save() {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        );
     }
     crate::usage::install_prices(&s.cost.prices);
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
@@ -129,11 +162,14 @@ pub(super) async fn put_usage_prices(
         json!({ "kind": "usage.prices_saved", "rows": prices.len(), "currency": s.cost.currency,
                "recomputed": recompute.as_ref().map(|(n, u)| json!({ "records": n, "unpriced": u })) }),
     );
-    (StatusCode::OK, Json(json!({
-        "ok": true,
-        "prices": prices,
-        "recomputed": recompute.as_ref().map(|(n, u)| json!({ "records": n, "unpriced": u })),
-    })))
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "prices": prices,
+            "recomputed": recompute.as_ref().map(|(n, u)| json!({ "records": n, "unpriced": u })),
+        })),
+    )
 }
 
 /// POST /api/usage/recompute —— 用当前价格表重算全部历史记录的费用（配错价后的显式补救）。
@@ -141,9 +177,14 @@ pub(super) async fn post_usage_recompute() -> (StatusCode, Json<Value>) {
     match crate::usage::recompute() {
         Ok((n, unpriced)) => (
             StatusCode::OK,
-            Json(json!({ "ok": true, "records": n, "unpriced": unpriced, "spend_total_usd": crate::usage::spend_total() })),
+            Json(
+                json!({ "ok": true, "records": n, "unpriced": unpriced, "spend_total_usd": crate::usage::spend_total() }),
+            ),
         ),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        ),
     }
 }
 
@@ -151,5 +192,9 @@ pub(super) async fn post_usage_recompute() -> (StatusCode, Json<Value>) {
 fn host_of(base_url: &str) -> String {
     let b = base_url.trim();
     let after_scheme = b.split_once("://").map(|(_, r)| r).unwrap_or(b);
-    after_scheme.split('/').next().unwrap_or(after_scheme).to_string()
+    after_scheme
+        .split('/')
+        .next()
+        .unwrap_or(after_scheme)
+        .to_string()
 }

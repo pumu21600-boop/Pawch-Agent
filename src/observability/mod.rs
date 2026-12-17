@@ -13,13 +13,13 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
     },
 };
 
 use chrono::{SecondsFormat, Utc};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// 运行中体积复查间隔（条）：写满这么多条检查一次，避免每条都 stat。
 const ROTATE_CHECK_EVERY: u64 = 500;
@@ -143,8 +143,10 @@ impl Logger {
                     if let Ok(meta) = fs::metadata(&self.path)
                         && meta.len() > self.max_bytes
                         && archive_current(&self.path, self.keep).is_ok()
-                        && let Ok(nf) =
-                            OpenOptions::new().create(true).append(true).open(&self.path)
+                        && let Ok(nf) = OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&self.path)
                     {
                         *f = nf;
                         rotated = Some(meta.len());
@@ -198,7 +200,9 @@ fn backup_path(path: &Path, n: usize) -> PathBuf {
 pub(crate) fn warn_write_failed(what: &str, e: &std::io::Error) {
     static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        console_err(&format!("[logger] {what}写盘失败（后续同类错误只报一次）: {e}"));
+        console_err(&format!(
+            "[logger] {what}写盘失败（后续同类错误只报一次）: {e}"
+        ));
     }
 }
 
@@ -246,7 +250,13 @@ pub const DEFAULT_KEEP_ARCHIVES: usize = 3;
 /// 进程启动时调用一次（默认轮转上限 20MB；生产走 init_full，本入口供测试用）。
 #[cfg(test)]
 pub fn init(dir: &Path, file_name: &str, session_id: String) -> anyhow::Result<()> {
-    init_full(dir, file_name, session_id, 20 * 1024 * 1024, DEFAULT_KEEP_ARCHIVES)
+    init_full(
+        dir,
+        file_name,
+        session_id,
+        20 * 1024 * 1024,
+        DEFAULT_KEEP_ARCHIVES,
+    )
 }
 
 /// 初始化：轮转上限 + 归档保留份数（生产入口，走 config.toml [logging]）。
@@ -307,9 +317,14 @@ pub fn install_panic_hook() {
                     .location()
                     .map(|l| format!("{}:{}", l.file(), l.line()))
                     .unwrap_or_default();
-                let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
-                let backtrace =
-                    truncate_chars(&std::backtrace::Backtrace::force_capture().to_string(), 4000);
+                let thread = std::thread::current()
+                    .name()
+                    .unwrap_or("unnamed")
+                    .to_string();
+                let backtrace = truncate_chars(
+                    &std::backtrace::Backtrace::force_capture().to_string(),
+                    4000,
+                );
                 try_event(
                     EventType::Error,
                     panic_record(&message, &location, &thread, &backtrace),
@@ -395,7 +410,11 @@ mod tests {
             assert_eq!(rotate_file(&path, 50, 3).unwrap(), Some(100));
         }
         assert!(!path.exists());
-        assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), vec![b'e'; 100], ".1 应是最新归档");
+        assert_eq!(
+            fs::read(backup_path(&path, 1)).unwrap(),
+            vec![b'e'; 100],
+            ".1 应是最新归档"
+        );
         assert_eq!(fs::read(backup_path(&path, 2)).unwrap(), vec![b'd'; 100]);
         assert_eq!(fs::read(backup_path(&path, 3)).unwrap(), vec![b'c'; 100]);
         assert!(!backup_path(&path, 4).exists(), "超上限的最旧归档应被丢弃");
@@ -407,7 +426,10 @@ mod tests {
         let path = tmp_path("keep0");
         fs::write(&path, vec![b'x'; 100]).unwrap();
         assert_eq!(rotate_file(&path, 50, 0).unwrap(), Some(100));
-        assert!(!path.exists() && !backup_path(&path, 1).exists(), "keep=0 应直接删除不留归档");
+        assert!(
+            !path.exists() && !backup_path(&path, 1).exists(),
+            "keep=0 应直接删除不留归档"
+        );
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

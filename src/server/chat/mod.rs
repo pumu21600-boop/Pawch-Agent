@@ -1,9 +1,9 @@
 //! /api/chat 流式对话 + 请求级参数组装 + 取消（自 server.rs 按域拆出）
 
-use super::*;
 use super::gate::ChatGate;
 use super::memory::read_system_prompt;
 use super::subagent;
+use super::*;
 use crate::core::steer::SteerMode;
 mod cancel;
 mod identity;
@@ -14,9 +14,9 @@ mod turn;
 pub(crate) use cancel::*;
 // 截断后圆环重算（sessions.rs）复用同一套渠道装配：思考计不计入的判定必须跟
 // 下一轮真正的请求同一把尺子，不能各写一份。
-pub(crate) use turn::assemble_turn_channels;
 pub(crate) use identity::clear_cache as clear_identity_cache;
 pub(crate) use media::*;
+pub(crate) use turn::assemble_turn_channels;
 pub(crate) use turn::*;
 
 /// 协议能否承载某种媒体输入块——能力勾选之外的协议硬约束（2026-11-11）：
@@ -35,15 +35,16 @@ fn protocol_can_carry(proto: gateway::Protocol, kind: &str) -> bool {
 fn media_variant_has_block(variant: &Value, block_type: &str) -> bool {
     variant.as_array().is_some_and(|msgs| {
         msgs.iter().any(|m| {
-            m.get("content").and_then(Value::as_array).is_some_and(|parts| {
-                parts
-                    .iter()
-                    .any(|p| p.get("type").and_then(Value::as_str) == Some(block_type))
-            })
+            m.get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|parts| {
+                    parts
+                        .iter()
+                        .any(|p| p.get("type").and_then(Value::as_str) == Some(block_type))
+                })
         })
     })
 }
-
 
 #[derive(Debug, Deserialize)]
 pub struct ChatRequest {
@@ -110,12 +111,18 @@ fn now_ms() -> u64 {
 /// 本轮上下文 = 会话文件里的历史 + 本条新用户消息（见 chat() 里「历史的事实源」那段）。
 /// 文件末尾已经是同一条用户消息（同一条重发）就不重复接，免得上下文里同一句话出现两遍。
 /// 接不上（请求尾不是用户消息且 message 为空）时按原样返回文件历史，宁可少接不乱接。
-fn merge_file_history(mut file_msgs: Vec<Value>, req_history: &[Value], message: &str) -> Vec<Value> {
+fn merge_file_history(
+    mut file_msgs: Vec<Value>,
+    req_history: &[Value],
+    message: &str,
+) -> Vec<Value> {
     let mut tail = req_history
         .last()
         .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
         .cloned()
-        .or_else(|| (!message.trim().is_empty()).then(|| json!({ "role": "user", "content": message })));
+        .or_else(|| {
+            (!message.trim().is_empty()).then(|| json!({ "role": "user", "content": message }))
+        });
     if let Some(last) = tail.as_mut() {
         // 发送时间随消息落盘（2026-10-27）：前端气泡本来有 ts，但历史请求里没有，
         // 重开/切回会话后用户消息的时间就消失了。模型请求侧由 sanitize 剥掉 ts。
@@ -124,7 +131,10 @@ fn merge_file_history(mut file_msgs: Vec<Value>, req_history: &[Value], message:
         }
         let already = file_msgs
             .last()
-            .map(|p| p.get("role").and_then(Value::as_str) == Some("user") && p.get("content") == last.get("content"))
+            .map(|p| {
+                p.get("role").and_then(Value::as_str) == Some("user")
+                    && p.get("content") == last.get("content")
+            })
             .unwrap_or(false);
         if !already {
             file_msgs.push(last.clone());
@@ -209,7 +219,11 @@ fn apply_projections_to_last_user(history: &mut [Value], projections: &[String])
             last_msg["content"] = json!(parts);
         }
         _ => {
-            let orig = last_msg["content"].as_str().unwrap_or("").trim().to_string();
+            let orig = last_msg["content"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string();
             let combined = if orig.is_empty() {
                 projections.join("\n\n")
             } else {
@@ -231,7 +245,8 @@ fn stamp_stats_config(messages: &mut [Value], config: &str) {
     }
     for m in messages.iter_mut() {
         if let Some(st) = m.get_mut("stats").and_then(Value::as_object_mut) {
-            st.entry("config".to_string()).or_insert_with(|| json!(config));
+            st.entry("config".to_string())
+                .or_insert_with(|| json!(config));
         }
     }
 }
@@ -243,11 +258,7 @@ fn stamp_stats_config(messages: &mut [Value], config: &str) {
 /// 现在把任务体包进 `catch_unwind`：捕到 panic 就发一条 `error` 事件（前端显示
 /// 错误气泡）+ 一条 `done`（前端正常收尾），并落一条 JSONL（kind=chat.turn_panicked）。
 /// 返回值仅供测试断言（None = 正常结束）。
-pub(super) async fn run_turn_guarded<F, S>(
-    session: &str,
-    mut send: S,
-    fut: F,
-) -> Option<String>
+pub(super) async fn run_turn_guarded<F, S>(session: &str, mut send: S, fut: F) -> Option<String>
 where
     F: std::future::Future<Output = ()>,
     S: FnMut(Value),
@@ -285,11 +296,21 @@ fn panic_payload_text(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// 取消一条仍在服务端排队中的消息（不打断当前正在跑的一轮）。
-pub(super) async fn cancel_queued(State(state): State<AppState>, Json(req): Json<Value>) -> impl IntoResponse {
-    let session_id = req.get("session_id").and_then(Value::as_str).unwrap_or("").trim();
+pub(super) async fn cancel_queued(
+    State(state): State<AppState>,
+    Json(req): Json<Value>,
+) -> impl IntoResponse {
+    let session_id = req
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let text = req.get("text").and_then(Value::as_str).unwrap_or("").trim();
     if session_id.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 session_id" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 session_id" })),
+        );
     }
     let removed = state.steer.remove_queued(session_id, text);
     if removed {
@@ -325,7 +346,11 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     let gateway = state.gateway.clone();
     let cancel_registry = state.cancel.clone();
     let steer_queue = state.steer.clone();
-    let s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let mut active_cfg = {
         let cid = req.config_id.trim();
         if !cid.is_empty() {
@@ -340,7 +365,11 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     };
     if let Some(th) = req.thinking.as_deref() {
         let v = th.trim();
-        active_cfg.thinking = if v.is_empty() { None } else { Some(v.to_string()) };
+        active_cfg.thinking = if v.is_empty() {
+            None
+        } else {
+            Some(v.to_string())
+        };
     }
     let cfg = (*state.agent_cfg).clone();
     let sandbox_cfg = (*state.sandbox_cfg).clone();
@@ -460,7 +489,11 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                 .to_string()
         };
         if text.is_empty() && attachments.is_empty() {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "消息为空" }))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "消息为空" })),
+            )
+                .into_response();
         }
         // 防线（2026-09-27 前端重发风暴教训）：单会话排队上限。正常永远到不了——
         // 每条消息客户端只发一次；堆到上限说明客户端在循环重发，拒收并给人话，
@@ -497,7 +530,8 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
         // 就改档，不再排一条新的——否则重启后的 followup 会把同一句话跑两遍
         //（引导一条 + 打断一条）。找不到才按 Queued 入队。
         let promoted = req.promote && state.steer.promote(&session_id, &text, mode);
-        let already_queued = mode == SteerMode::Interrupt && state.steer.has_pending(&session_id, &text);
+        let already_queued =
+            mode == SteerMode::Interrupt && state.steer.has_pending(&session_id, &text);
         let pending = if promoted || already_queued {
             state.steer.pending(&session_id)
         } else {
@@ -507,8 +541,18 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             let content = if attachments.is_empty() {
                 json!(text.clone())
             } else {
-                let fallback = if text.is_empty() { "请查看附带的媒体文件" } else { text.as_str() };
-                steer_content_with_attachments(fallback, &attachments, &active_cfg.caps_for(&req.model), &pinned_ws).await
+                let fallback = if text.is_empty() {
+                    "请查看附带的媒体文件"
+                } else {
+                    text.as_str()
+                };
+                steer_content_with_attachments(
+                    fallback,
+                    &attachments,
+                    &active_cfg.caps_for(&req.model),
+                    &pinned_ws,
+                )
+                .await
             };
             state.steer.push_content(&session_id, text, content, mode)
         };
@@ -561,8 +605,15 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             // 标记就地作废（不能留给之后一次普通的「停止」）
             state.steer.take_restart(&session_id);
             let extra = state.steer.drain_all(&session_id);
-            let snap = session.get(&session_id).map(|s| s.messages).unwrap_or_default();
-            let mut merged = if snap.is_empty() { history.clone() } else { snap };
+            let snap = session
+                .get(&session_id)
+                .map(|s| s.messages)
+                .unwrap_or_default();
+            let mut merged = if snap.is_empty() {
+                history.clone()
+            } else {
+                snap
+            };
             // 接管 = 这些队列消息由**本次请求**起成新一轮：它们没有并进任何正在跑的
             // 轮，落盘/展示必须是普通用户消息（to_turn_message，不许标 steered——
             // 2026-11-12 真机：接管把引导落成「已引导」静默行，实际却被当新一轮回答）。
@@ -717,14 +768,15 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     tokio::spawn(crate::tools::with_workspace(
         task_ws,
         crate::tools::with_session(task_sid, async move {
-        // 本轮结束（任何出口）自动摘直播槽
-        let _live_guard = live_guard;
-        let live_for_guard = live_turn.clone();
-        // 取消登记在 handler 入口已占位。守卫必须在**任务体第一行**就接管——放在
-        // 任务体内部的话，之前任何一处 panic 都会带着仍然登记着的会话一起 unwind，
-        // 留下「永远在跑」的僵尸（2026-10-30 真机 panic 自检实测）。
-        let initial_run = CancelRun::from_flag(cancel_registry.clone(), &guard_session, run_flag);
-        run_turn_guarded(
+            // 本轮结束（任何出口）自动摘直播槽
+            let _live_guard = live_guard;
+            let live_for_guard = live_turn.clone();
+            // 取消登记在 handler 入口已占位。守卫必须在**任务体第一行**就接管——放在
+            // 任务体内部的话，之前任何一处 panic 都会带着仍然登记着的会话一起 unwind，
+            // 留下「永远在跑」的僵尸（2026-10-30 真机 panic 自检实测）。
+            let initial_run =
+                CancelRun::from_flag(cancel_registry.clone(), &guard_session, run_flag);
+            run_turn_guarded(
             &guard_session,
             |payload| {
                 // panic 兜底的 error/done 也要进直播，否则重新附着的页面收不到收尾。
@@ -1182,9 +1234,10 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                         last_route = (provider.to_string(), vch.model.clone());
 
                         let mut params = vch.params.clone();
-                        // DSH 规范：上限 1500 tokens，清空思考参数
-                        params.max_tokens = Some(params.max_tokens.unwrap_or(1500).min(1500));
-                        params.thinking = None;
+                        // 媒体转写只需要正文描述：显式关闭思考避免推理吃光 max_tokens 导致正文为空；
+                        // 上限放宽到 4096，兼容不支持关思考的强制推理模型
+                        params.max_tokens = Some(params.max_tokens.unwrap_or(4096).min(4096));
+                        params.thinking = Some("off".to_string());
                         // 一次性媒体转写：前缀不会复用，不发缓存标记（省 cache write 溢价）
                         params.cache_retention = gateway::compat::CacheRetention::None;
 
@@ -1346,17 +1399,30 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             let outcome = agent::run_task(
                 &gateway,
                 // 续跑一轮时这些值复用（Channel 是克隆廉价的连接参数快照）
-                &agent::LoopChannels {
-                    primary: ch.primary.clone(),
-                    fallbacks: ch.fallbacks.clone(),
-                    // 预算降级渠道 + 共享超预算标志（见上方 budget_fired）
-                    downgrade: ch.downgrade.clone(),
-                    // 视觉转写渠道（主模型没勾图片解析时，给截图当眼睛）
-                    vision: ch.vision.clone(),
-                    budget_hit: budget_fired.clone(),
-                    // 子代理派发（None 的任务不许派发）
-                    subagents: subagents.clone(),
-                    prior_anchor,
+                &{
+                    let (compact_enabled, compact_percent) = {
+                        let s = state.settings.read().unwrap_or_else(|e| e.into_inner());
+                        (
+                            s.compact_enabled.unwrap_or(true),
+                            s.compact_percent.unwrap_or(85),
+                        )
+                    };
+                    agent::LoopChannels {
+                        primary: ch.primary.clone(),
+                        fallbacks: ch.fallbacks.clone(),
+                        // 预算降级渠道 + 共享超预算标志（见上方 budget_fired）
+                        downgrade: ch.downgrade.clone(),
+                        // 视觉转写渠道（主模型没勾图片解析时，给截图当眼睛）
+                        vision: ch.vision.clone(),
+                        budget_hit: budget_fired.clone(),
+                        // 子代理派发（None 的任务不许派发）
+                        subagents: subagents.clone(),
+                        prior_anchor,
+                        summary: ch.summary.clone(),
+                        compact_enabled,
+                        compact_percent,
+                        transcripts_dir: Some(state.session.transcripts_dir()),
+                    }
                 },
                 // 提示词保持最小：prompts/system.md（"用中文简洁回答"）+ AGENTS.md 仓库事实 + 技能索引（无技能时不占上下文）。
                 // 不注入模型名/身份/角色——特意为之，模型自造身份属可接受代价（坑 13）
@@ -1521,6 +1587,52 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                     AgentEvent::Notice(n) => send(json!({ "notice": n })),
                     // 临时通知撤回（如「正在重试…」在重试成功后）：前端删掉最后一条同文系统消息
                     AgentEvent::NoticeClear(n) => send(json!({ "notice_clear": n })),
+                    AgentEvent::CompactStarted { id, pre_k, text } => {
+                        send(json!({ "compact_started": { "id": id, "pre_k": pre_k, "text": text } }));
+                        crate::server::ui_events::emit(json!({
+                            "kind": "compact_started",
+                            "session": session_id,
+                            "id": id,
+                            "pre_k": pre_k,
+                            "text": text,
+                        }));
+                    }
+                    AgentEvent::CompactDone {
+                        id,
+                        record,
+                        marker,
+                        pre_tokens,
+                        post_tokens,
+                        breakdown,
+                    } => {
+                        let emit_cb: crate::server::compact::SseEmit = {
+                            let tx = tx.clone();
+                            Arc::new(move |v: Value| {
+                                let _ = tx.send(Ok(crate::server::json_event(v)));
+                            })
+                        };
+                        crate::server::compact::commit_from_agent(
+                            &state,
+                            &session_id,
+                            &id,
+                            record,
+                            marker,
+                            pre_tokens,
+                            post_tokens,
+                            &breakdown,
+                            Some(&emit_cb),
+                        );
+                    }
+                    AgentEvent::CompactFailed { id, text, reason } => {
+                        send(json!({ "compact_failed": { "id": id, "text": text, "reason": reason } }));
+                        crate::server::ui_events::emit(json!({
+                            "kind": "compact_failed",
+                            "session": session_id,
+                            "id": id,
+                            "text": text,
+                            "reason": reason,
+                        }));
+                    }
                 },
             )
             .await;
@@ -1656,7 +1768,8 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             },
         )
         .await;
-    })));
+        }),
+    ));
 
     Sse::new(UnboundedReceiverStream::new(rx)).into_response()
 }
@@ -1673,8 +1786,16 @@ pub(super) struct CancelRun {
 impl CancelRun {
     /// 接管一个**已登记**的标志（登记在 handler 入口由 `try_begin` 完成，
     /// 这样「拒并发」与「占位」是同一个原子动作）。
-    pub(super) fn from_flag(registry: Arc<CancelRegistry>, session_id: &str, flag: Arc<CancelFlag>) -> Self {
-        Self { registry, session: session_id.to_string(), flag }
+    pub(super) fn from_flag(
+        registry: Arc<CancelRegistry>,
+        session_id: &str,
+        flag: Arc<CancelFlag>,
+    ) -> Self {
+        Self {
+            registry,
+            session: session_id.to_string(),
+            flag,
+        }
     }
 }
 
@@ -1707,7 +1828,10 @@ mod tests {
         let err = events[0]["error"].as_str().unwrap_or_default();
         assert!(err.contains("boom-turn"), "错误事件要带原因: {err}");
         assert_eq!(events[1]["done"], json!(true), "要补 done 让前端收尾");
-        assert!(!reg.is_active("sess-panic"), "panic 后不许留下「永远在跑」的僵尸会话");
+        assert!(
+            !reg.is_active("sess-panic"),
+            "panic 后不许留下「永远在跑」的僵尸会话"
+        );
     }
 
     /// JSONL 记录形状（前端错误气泡之外的排障现场）。
@@ -1738,10 +1862,20 @@ mod tests {
             json!({"role":"user","content":"打开终端面板"}),
         ];
         let merged = merge_file_history(file.clone(), &req, "打开终端面板");
-        assert_eq!(merged.len(), 5, "文件历史 4 条 + 新用户消息 1 条: {merged:?}");
+        assert_eq!(
+            merged.len(),
+            5,
+            "文件历史 4 条 + 新用户消息 1 条: {merged:?}"
+        );
         assert_eq!(merged[3]["content"], "改好了", "上一轮的收尾文本还在");
-        assert!(merged[1].get("tool_calls").is_some(), "工具调用必须留在上下文里");
-        assert!(merged[1].get("reasoning_content").is_some(), "思考必须留在上下文里");
+        assert!(
+            merged[1].get("tool_calls").is_some(),
+            "工具调用必须留在上下文里"
+        );
+        assert!(
+            merged[1].get("reasoning_content").is_some(),
+            "思考必须留在上下文里"
+        );
         assert_eq!(merged[1]["tool_calls"], file[1]["tool_calls"]);
         assert_eq!(merged[4]["role"], "user");
         assert_eq!(merged[4]["content"], "打开终端面板");
@@ -1770,20 +1904,31 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0]["role"], json!("user"));
         assert_eq!(merged[0]["content"], json!("第一条"));
-        assert!(merged[0]["ts"].as_u64().unwrap_or(0) > 0, "新会话首条也要有发送时间: {merged:?}");
+        assert!(
+            merged[0]["ts"].as_u64().unwrap_or(0) > 0,
+            "新会话首条也要有发送时间: {merged:?}"
+        );
     }
 
     /// 请求尾不是用户消息、但 message 有正文：用 message 补一条，别把这轮的话丢了。
     #[test]
     fn missing_user_tail_falls_back_to_message_field() {
-        let file = vec![json!({"role":"user","content":"上一轮"}),
-                        json!({"role":"assistant","content":"答完"})];
-        let req = vec![json!({"role":"user","content":"上一轮"}), json!({"role":"assistant","content":"答完"})];
+        let file = vec![
+            json!({"role":"user","content":"上一轮"}),
+            json!({"role":"assistant","content":"答完"}),
+        ];
+        let req = vec![
+            json!({"role":"user","content":"上一轮"}),
+            json!({"role":"assistant","content":"答完"}),
+        ];
         let merged = merge_file_history(file, &req, "这轮的话");
         assert_eq!(merged.len(), 3);
         assert_eq!(merged[2]["role"], json!("user"));
         assert_eq!(merged[2]["content"], json!("这轮的话"));
-        assert!(merged[2]["ts"].as_u64().unwrap_or(0) > 0, "补进来的 user 也要有发送时间: {merged:?}");
+        assert!(
+            merged[2]["ts"].as_u64().unwrap_or(0) > 0,
+            "补进来的 user 也要有发送时间: {merged:?}"
+        );
     }
 
     #[test]
@@ -1826,7 +1971,10 @@ mod tests {
         let dir2 = std::env::temp_dir().join(format!("agent-a5-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir2).unwrap();
         ensure_attachments_ignored(&dir2);
-        assert!(!dir2.join(".gitignore").exists(), "非 git 仓库不落 .gitignore");
+        assert!(
+            !dir2.join(".gitignore").exists(),
+            "非 git 仓库不落 .gitignore"
+        );
     }
 
     /// 角色/降级渠道的 key 回落链（B2）——没单独存 key 的配置靠环境变量兜底，
@@ -1984,7 +2132,13 @@ async fn steer_content_with_attachments(
             }
             continue;
         }
-        let kind_cn = if is_vid { "视频" } else if is_aud { "音频" } else { "图片" };
+        let kind_cn = if is_vid {
+            "视频"
+        } else if is_aud {
+            "音频"
+        } else {
+            "图片"
+        };
         let safe_name = persist_attachment(att, &ws).unwrap_or_else(|| "attachment".to_string());
         notes.push(format!(
             "[{kind_cn}附件「{}」已保存到工作区 .attachments/{}；引导消息不转接{kind_cn}专家，当前主渠道也未开启{kind_cn}理解，无法直接查看。需要时用工具读取，或让用户改用支持{kind_cn}的模型。]",
@@ -2052,7 +2206,10 @@ mod projection_tests {
         let text = parts[0]["text"].as_str().unwrap();
         assert!(text.contains("文档附件已收到"), "投影应在正文里: {text}");
         assert!(text.contains("看看这张截图和合同"), "原正文应保留: {text}");
-        assert!(text.find("文档附件").unwrap() < text.find("看看这张").unwrap(), "投影在前");
+        assert!(
+            text.find("文档附件").unwrap() < text.find("看看这张").unwrap(),
+            "投影在前"
+        );
         assert_eq!(parts[1]["type"], json!("image_url"), "图片 part 原样");
     }
 
@@ -2072,7 +2229,10 @@ mod projection_tests {
         assert_eq!(parts.len(), 2, "两个 text part 应合成一条: {parts:?}");
         assert_eq!(parts[0]["type"], json!("text"));
         let text = parts[0]["text"].as_str().unwrap();
-        assert!(text.contains("第一段") && text.contains("第二段"), "两段正文都在: {text}");
+        assert!(
+            text.contains("第一段") && text.contains("第二段"),
+            "两段正文都在: {text}"
+        );
         assert_eq!(parts[1]["type"], json!("input_audio"), "音频 part 原样");
     }
 
@@ -2086,8 +2246,16 @@ mod projection_tests {
             json!({"role": "assistant", "content": "旧答", "stats": {"model": "m0", "config": "旧配置"}}),
         ];
         stamp_stats_config(&mut msgs, "商汤");
-        assert_eq!(msgs[1]["stats"]["config"], json!("商汤"), "新消息补上配置名");
-        assert_eq!(msgs[3]["stats"]["config"], json!("旧配置"), "已有配置不覆盖");
+        assert_eq!(
+            msgs[1]["stats"]["config"],
+            json!("商汤"),
+            "新消息补上配置名"
+        );
+        assert_eq!(
+            msgs[3]["stats"]["config"],
+            json!("旧配置"),
+            "已有配置不覆盖"
+        );
         assert!(msgs[0].get("stats").is_none(), "无 stats 的消息不硬塞");
         // 空配置名（异常态）不写空串
         let mut m2 = vec![json!({"role": "assistant", "content": "x", "stats": {"model": "m"}})];

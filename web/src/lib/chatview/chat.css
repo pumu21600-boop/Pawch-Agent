@@ -129,7 +129,13 @@
   user-select: none;
 }
 
+.compact-divider.in-process {
+  margin: 6px auto 2px;
+  max-width: 100%;
+}
+
 .compact-divider.running {
+  color: var(--think-accent);
   animation: compact-pulse 1.6s ease-in-out infinite;
 }
 

@@ -10,6 +10,7 @@ on:
   push:
     branches: [dev, main]
   pull_request:
+  workflow_call:
   workflow_dispatch:
 
 env:
@@ -25,9 +26,16 @@ jobs:
       # 工具链由 rust-toolchain.toml 钉死（stable-x86_64-pc-windows-msvc）
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: 版本号一致性校验
+        shell: pwsh
+        run: ./scripts/check-versions.ps1
+
+      - name: 格式检查（rustfmt）
+        run: cargo fmt --all -- --check
 
       - name: clippy（告警即失败）
         run: cargo clippy --all-targets -- -D warnings
@@ -45,6 +53,9 @@ jobs:
         run: cargo test --no-fail-fast
         timeout-minutes: 25
 
+      - name: ts-rs 契约漂移检查
+        run: git diff --exit-code web/src/lib/generated
+
       - name: 沙箱探针是否真跑过（写 job summary）
         shell: pwsh
         run: |
@@ -57,6 +68,18 @@ jobs:
       # 令牌 401/200、页面 cookie、流式回答、会话落盘、重启恢复五条契约。
       - name: 端到端冒烟（隔离实例 + mock 渠道）
         run: node scripts/e2e_smoke.mjs
+
+      # 0.7：零外部 API Key 确定性 eval 回放（5 个高信号任务，复用 eval.exe 黑盒断言引擎）
+      - name: 确定性 eval 回放（5 任务 / mock 渠道）
+        run: node scripts/eval_replay.mjs
+
+      # 供 ui-smoke job 复用已编译好的 pawch-agent.exe，避免重复编译 Rust
+      - name: 上传服务二进制（供 UI 无头冒烟复用）
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-pawch-agent-bin
+          path: target/debug/pawch-agent.exe
+          retention-days: 1
 
   frontend:
     name: 前端（单测 + 构建）
@@ -73,6 +96,14 @@ jobs:
       - name: 安装依赖
         working-directory: web
         run: npm ci
+
+      - name: 前端类型检查（svelte-check）
+        working-directory: web
+        run: npm run check
+
+      - name: 前端 ESLint（仅报错级 bug 规则）
+        working-directory: web
+        run: npm run lint -- --quiet
 
       # 2026-10-30 起前端有纯逻辑单测（node:test，零额外依赖）：聊天分段/合并、
       # 工具人话化、markdown 安全渲染。UI 改排布最容易回归的就是这些规则。
@@ -95,6 +126,42 @@ jobs:
       - name: markdown 样式产物检查
         run: node scripts/check_md_css.mjs
 
+      # 供 ui-smoke job 复用前端构建产物
+      - name: 上传前端构建产物（供 UI 无头冒烟复用）
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-web-dist
+          path: web/dist
+          retention-days: 1
+
+  # 0.6：CI 无头 UI 冒烟（自动拉起临时端口服务 + mock 渠道 + 无头 Edge/Chrome，
+  # 覆盖布局/设置/MCP/Skill/主题/右侧面板切换/流式工具卡收敛，零本机状态依赖）
+  ui-smoke:
+    name: UI 冒烟（无头隔离）
+    needs: [rust, frontend]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: 下载服务二进制
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-pawch-agent-bin
+          path: target/debug
+
+      - name: 下载前端构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-web-dist
+          path: web/dist
+
+      - name: 运行无头 UI 冒烟
+        run: node scripts/ui_smoke.mjs --isolated --exe target/debug/pawch-agent.exe
+
   # 供应链审计（D7）：已知漏洞 / 许可证白名单 / 依赖来源。策略见仓库根 deny.toml。
   supply-chain:
     name: 供应链（cargo deny）
@@ -114,21 +181,58 @@ jobs:
         working-directory: desktop
         run: cargo deny --config ../deny.toml check
 
+      # 安装器是独立 crate + 独立 lock，同样纳入供应链审计
+      - name: 安装器 crate
+        working-directory: installer
+        run: cargo deny --config ../deny.toml check
+
   # 桌面壳是独立 crate（start.bat 日常入口会一并起它，内置浏览器就是壳里的 child
-  # webview），但它不参与根 crate 的 clippy/test——之前 CI 里连编译都没验证过，
-  # 编不过只会在用户机器上炸。这里补一道最小编译门禁。
+  # webview），但它不参与根 crate 的 clippy/test——这里补齐格式、clippy 与构建门禁。
   desktop:
-    name: 桌面壳（构建）
+    name: 桌面壳（fmt + clippy + 构建）
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
 
+      - name: 格式检查（rustfmt）
+        working-directory: desktop
+        run: cargo fmt --all -- --check
+
+      - name: clippy（告警即失败）
+        working-directory: desktop
+        run: cargo clippy --all-targets -- -D warnings
+
       - name: 构建壳
         working-directory: desktop
         run: cargo build
+
+  # 安装器独立 crate 最小编译与格式门禁
+  installer:
+    name: 安装器（fmt + check）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: installer
+
+      - name: 格式检查（rustfmt）
+        working-directory: installer
+        run: cargo fmt --all -- --check
+
+      - name: 编译检查
+        working-directory: installer
+        run: cargo check --all-targets

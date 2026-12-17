@@ -113,7 +113,10 @@ pub(super) async fn save_schedule(
         // 2026-10-08 修：settings 写互斥——schedules 也住 settings.json，只持
         // settings RwLock 挡不住持 settings_write 的写者（工具/其它 handler），
         // 并发时后写者拿陈旧基线整份覆盘。锁序：settings_write → settings RwLock。
-        let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
+        let _w = state
+            .settings_write
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
         if is_new {
             s.schedules.push(req.clone());
@@ -127,9 +130,8 @@ pub(super) async fn save_schedule(
             let last_session = t.last_session_id.clone();
             // 已完成的单次任务被编辑并重新启用（选了将来的时间）：清掉完成态，
             // 卡片回到「待运行」，不再顶着上一次的「已完成」。
-            let reactivated_done = t.once_ts > 0
-                && last_status.as_deref() == Some("done")
-                && req.enabled;
+            let reactivated_done =
+                t.once_ts > 0 && last_status.as_deref() == Some("done") && req.enabled;
             *t = req.clone();
             t.created_ts = created;
             t.last_run_ts = last_run;
@@ -175,7 +177,10 @@ pub(super) async fn delete_schedule(
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 id" })));
     }
     // 2026-10-08 修：settings 写互斥（同 save_schedule；锁序：settings_write → settings RwLock）
-    let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
     let before = s.schedules.len();
     s.schedules.retain(|t| t.id != id);
@@ -183,7 +188,10 @@ pub(super) async fn delete_schedule(
     let snapshot = s.clone();
     drop(s);
     if !removed {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "任务不存在" })));
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "任务不存在" })),
+        );
     }
     if let Err(e) = snapshot.save() {
         return (
@@ -191,7 +199,10 @@ pub(super) async fn delete_schedule(
             Json(json!({ "error": format!("删除落盘失败: {e}") })),
         );
     }
-    observability::event(EventType::State, json!({ "kind": "schedule.deleted", "task": id }));
+    observability::event(
+        EventType::State,
+        json!({ "kind": "schedule.deleted", "task": id }),
+    );
     (StatusCode::OK, Json(json!({ "ok": true })))
 }
 
@@ -234,7 +245,10 @@ mod tests {
     fn reactivated_once_resets_schedule_basis() {
         let mut t = task(1_800_000_000, true, Some(1_700_000_000));
         reset_reactivated_once(&mut t);
-        assert!(t.last_run_ts.is_none(), "重新启用的一次性任务必须清掉排期基准");
+        assert!(
+            t.last_run_ts.is_none(),
+            "重新启用的一次性任务必须清掉排期基准"
+        );
     }
 
     #[test]

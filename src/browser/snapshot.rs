@@ -122,19 +122,45 @@ pub(crate) fn parse_snapshot(value: &Value) -> Result<(Vec<OutlineNode>, Vec<Dom
     if let Some(arr) = value.get("elements").and_then(Value::as_array) {
         for n in arr {
             elements.push(OutlineNode {
-                reference: n.get("ref").and_then(Value::as_str).unwrap_or_default().to_string(),
-                tag: n.get("tag").and_then(Value::as_str).unwrap_or_default().to_string(),
+                reference: n
+                    .get("ref")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                tag: n
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
                 role: n.get("role").and_then(Value::as_str).map(str::to_string),
-                name: n.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
-                text: n.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+                name: n
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                text: n
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
                 value: n.get("value").and_then(Value::as_str).map(str::to_string),
                 href: n.get("href").and_then(Value::as_str).map(str::to_string),
                 depth: n.get("depth").and_then(Value::as_u64).unwrap_or(0) as usize,
-                selector: n.get("selector").and_then(Value::as_str).unwrap_or_default().to_string(),
-                in_viewport: n.get("inViewport").and_then(Value::as_bool).unwrap_or(false),
+                selector: n
+                    .get("selector")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                in_viewport: n
+                    .get("inViewport")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 disabled: n.get("disabled").and_then(Value::as_bool).unwrap_or(false),
                 checked: n.get("checked").and_then(Value::as_bool),
-                parent_reference: n.get("parentRef").and_then(Value::as_str).map(str::to_string),
+                parent_reference: n
+                    .get("parentRef")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             });
         }
     }
@@ -142,13 +168,28 @@ pub(crate) fn parse_snapshot(value: &Value) -> Result<(Vec<OutlineNode>, Vec<Dom
     if let Some(arr) = value.get("dom").and_then(Value::as_array) {
         for n in arr {
             dom.push(DomNode {
-                tag: n.get("tag").and_then(Value::as_str).unwrap_or_default().to_string(),
+                tag: n
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
                 depth: n.get("depth").and_then(Value::as_u64).unwrap_or(0) as usize,
-                in_viewport: n.get("inViewport").and_then(Value::as_bool).unwrap_or(false),
+                in_viewport: n
+                    .get("inViewport")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 reference: n.get("ref").and_then(Value::as_str).map(str::to_string),
                 role: n.get("role").and_then(Value::as_str).map(str::to_string),
-                name: n.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
-                text: n.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+                name: n
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                text: n
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
             });
         }
     }
@@ -211,19 +252,32 @@ pub(crate) fn diff_outline(old: &[OutlineNode], new: &[OutlineNode]) -> (String,
         old.iter().map(|n| (n.reference.as_str(), n)).collect();
     let new_map: std::collections::HashMap<&str, &OutlineNode> =
         new.iter().map(|n| (n.reference.as_str(), n)).collect();
-    let added: Vec<&OutlineNode> = new.iter().filter(|n| !old_map.contains_key(n.reference.as_str())).collect();
-    let removed: Vec<&OutlineNode> = old.iter().filter(|n| !new_map.contains_key(n.reference.as_str())).collect();
+    let added: Vec<&OutlineNode> = new
+        .iter()
+        .filter(|n| !old_map.contains_key(n.reference.as_str()))
+        .collect();
+    let removed: Vec<&OutlineNode> = old
+        .iter()
+        .filter(|n| !new_map.contains_key(n.reference.as_str()))
+        .collect();
     let changed: Vec<(&OutlineNode, &OutlineNode)> = new
         .iter()
         .filter_map(|n| old_map.get(n.reference.as_str()).map(|o| (o, n)))
-        .filter(|(o, n)| o.text != n.text || o.name != n.name || o.value != n.value || o.href != n.href)
+        .filter(|(o, n)| {
+            o.text != n.text || o.name != n.name || o.value != n.value || o.href != n.href
+        })
         .map(|(o, n)| (*o, n))
         .collect();
 
     if old.is_empty() {
         return ("首次快照（无基线可比）".into(), vec![]);
     }
-    let summary = format!("增量: +{} 新增 -{} 移除 ~{} 变化", added.len(), removed.len(), changed.len());
+    let summary = format!(
+        "增量: +{} 新增 -{} 移除 ~{} 变化",
+        added.len(),
+        removed.len(),
+        changed.len()
+    );
     let mut detail = Vec::new();
     for n in added.iter().take(15) {
         detail.push(format!("  + {}", render_node(n).trim_start()));
@@ -234,7 +288,12 @@ pub(crate) fn diff_outline(old: &[OutlineNode], new: &[OutlineNode]) -> (String,
     for (o, n) in changed.iter().take(15) {
         let before = o.value.clone().unwrap_or_else(|| o.text.clone());
         let after = n.value.clone().unwrap_or_else(|| n.text.clone());
-        detail.push(format!("  ~ [{}] \"{}\" → \"{}\"", n.reference, truncate_str(&before, 40), truncate_str(&after, 40)));
+        detail.push(format!(
+            "  ~ [{}] \"{}\" → \"{}\"",
+            n.reference,
+            truncate_str(&before, 40),
+            truncate_str(&after, 40)
+        ));
     }
     (summary, detail)
 }
@@ -271,10 +330,24 @@ pub(crate) async fn take_snapshot(
         .evaluate_in_isolated_world(ISOLATED_WORLD, &expr)
         .await
         .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, e).to_string())?;
-    let url = value.get("url").and_then(Value::as_str).unwrap_or("").to_string();
-    let title = value.get("title").and_then(Value::as_str).unwrap_or("").to_string();
-    let truncated = value.get("truncated").and_then(Value::as_bool).unwrap_or(false);
-    let dom_truncated = value.get("domTruncated").and_then(Value::as_bool).unwrap_or(false);
+    let url = value
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let title = value
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let truncated = value
+        .get("truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let dom_truncated = value
+        .get("domTruncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let (nodes, dom) = parse_snapshot(&value)?;
 
     // ref → selector 映射落盘（ref 失效后兜底定位）
@@ -299,7 +372,12 @@ pub(crate) async fn take_snapshot(
     }
     if !dom.is_empty() {
         out.push_str("\n--- 页面正文 ---\n");
-        out.push_str(&dom.iter().map(render_dom_node).collect::<Vec<_>>().join("\n"));
+        out.push_str(
+            &dom.iter()
+                .map(render_dom_node)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
         if dom_truncated {
             out.push_str("\n（正文节点过多，已截断）");
         }
@@ -393,15 +471,25 @@ pub(crate) async fn locate(
         if val.get("ok").and_then(Value::as_bool) == Some(true) {
             let x = val.get("x").and_then(Value::as_i64).unwrap_or(0);
             let y = val.get("y").and_then(Value::as_i64).unwrap_or(0);
-            let tag = val.get("tag").and_then(Value::as_str).unwrap_or("?").to_string();
-            let name = val.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let tag = val
+                .get("tag")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .to_string();
+            let name = val
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let how = val.get("how").and_then(Value::as_str).unwrap_or("?");
             return Ok((x, y, format!("{tag} \"{name}\"（{how} 定位）")));
         }
         if !reference.is_empty() {
             return Err(BrowserError::new(
                 ErrorCode::RefNotFound,
-                format!("ref {reference} 在页面上已不存在（DOM 变了）。先 browser snapshot 拿最新 ref；或给 text/label 语义定位、x/y 坐标兜底"),
+                format!(
+                    "ref {reference} 在页面上已不存在（DOM 变了）。先 browser snapshot 拿最新 ref；或给 text/label 语义定位、x/y 坐标兜底"
+                ),
             ));
         }
         return Err(BrowserError::new(
@@ -465,7 +553,12 @@ pub(crate) async fn click_and_settle(
             )
             .await
             .ok()
-            .and_then(|v| v.get("result").and_then(|r| r.get("value")).and_then(Value::as_str).map(str::to_string));
+            .and_then(|v| {
+                v.get("result")
+                    .and_then(|r| r.get("value"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
         match state.as_deref() {
             // 求值失败 = 上下文正在换页（旧 context 已销毁），视为导航中
             None => navigated = true,
@@ -493,4 +586,3 @@ pub(crate) async fn click_and_settle(
 }
 
 // —— 对工具层暴露的操作（统一命令分发）——
-

@@ -58,7 +58,7 @@ const EN = {
   '合并回主分支': 'Merge to main',
   '保留分支': 'Keep branch',
   '提交并合并回主分支，随后清理 Worktree': 'Commit and merge back into main branch, then clean up Worktree',
-  '删除 Worktree 目录但保留分支': 'Remove Worktree directory but keep branch',
+  '提交改动并清理 Worktree 目录，保留分支': 'Commit changes, remove Worktree directory, and keep branch',
   '删除 Worktree 目录及临时分支': 'Remove Worktree directory and temporary branch',
   '本会话已在独立 Worktree 分支中运行': 'This chat is already running in an isolated Worktree branch',
   '已开启 Worktree 隔离分支（点击取消）': 'Worktree isolated branch enabled (click to cancel)',
@@ -1080,6 +1080,27 @@ const EN = {
   '缺环境': 'Missing environment',
   '启动中…（首次约 40 秒）': 'Starting… (about 40s on first start)',
   '关闭中…': 'Stopping…',
+  '批量测活': 'Probe Pool',
+  '测活': 'Probe',
+  '测活中…': 'Probing…',
+  '当前粘性': 'Sticky Active',
+  '就绪': 'Ready',
+  '不可用': 'Unavailable',
+  '测试池内所有 API Key 连通性并刷新冷却状态': 'Probe all API keys in the pool and refresh cooldown status',
+  '添加 Key': 'Add Key',
+  '添加一把新的 API Key 到当前配置池': 'Add a new API key to the current config pool',
+  '粘贴或输入新的 API Key…': 'Paste or enter a new API key…',
+  '粘贴 API Key，填好后点右侧保存': 'Paste API key and click Save on the right',
+  '请输入 API Key': 'Please enter an API key',
+  '点击设为当前粘性 Key': 'Click to set as sticky active key',
+  '移除这把 Key': 'Remove this key',
+  '移除 Key': 'Remove key',
+  '备选': 'Backup',
+  '上移': 'Move up',
+  '下移': 'Move down',
+  '清除此配置保存的全部 API Key': 'Clear all saved API keys for this config',
+  '未设置（作主对话模型时建议填写）': 'Unset (recommended for main chat models)',
+  '上下文长度必须为大于 0 的整数': 'Context length must be an integer greater than 0',
 };
 
 // 动态句子：数字、会话名、路径等。顺序敏感，先具体后宽泛。
@@ -1415,6 +1436,9 @@ const RULES = [
   [/^(\d+)\s*个文件已改动$/, (_, n) => `${n} file${n === '1' ? '' : 's'} changed`],
   [/^合并失败[:：]\s*(.+)$/, 'Merge failed: $1'],
   [/^清理失败[:：]\s*(.+)$/, 'Cleanup failed: $1'],
+  [/^（(\d+)\s*把 Key · 粘性保缓存）$/, ' ($1 keys · sticky cache)'],
+  [/^冷却中\s*(\d+)s$/, 'Cooling $1s'],
+  [/^可用\s*(\d+)ms$/, 'OK $1ms'],
 ];
 
 function wan(n) {

@@ -1,4 +1,5 @@
 <script>
+  import { apiFetchOk, apiGet, apiPost } from './api';
   // 数据管理（2026-11-02，2026-11-03 改版）：
   // 安装目录 / 数据目录都是可编辑输入框（📂 选目录或直接填），改了才能点「迁移」；
   // 迁移只复制不删旧，完成后自动重启后端，再弹窗问旧目录「删除 / 我自己删」。
@@ -25,16 +26,7 @@
   let pct = 0;
   let progTimer = null;
 
-  async function api(path, body) {
-    const res = await fetch(path, body === undefined ? {} : {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok || j.error) throw new Error(j.error || `HTTP ${res.status}`);
-    return j;
-  }
+  const api = (path, body) => (body === undefined ? apiGet(path) : apiPost(path, body));
 
   const norm = (s) => (s || '').trim().replace(/[\\/]+$/, '').toLowerCase();
   const isAbs = (s) => /^[a-zA-Z]:[\\/]/.test((s || '').trim()) || /^\\\\/.test((s || '').trim());
@@ -93,7 +85,7 @@
       try {
         // 导入会换掉 server.token（导出包刻意不带令牌）：先拉一次静态首页让服务补发新 cookie，
         // 否则下面带旧 cookie 的 /api/data/info 永远 401，界面就卡在「正在重启后端…」。
-        await fetch('/', { cache: 'no-store' });
+        await apiFetchOk('/', { cache: 'no-store' });
         const d = await api('/api/data/info');
         if (d.started_at && d.started_at !== oldStarted) return true;
       } catch {

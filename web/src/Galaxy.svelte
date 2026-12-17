@@ -2,6 +2,7 @@
   // 记忆星图（2D 版）：项目 = 星座，会话 = 星点。
   // 数据/检索走 /api/memory/*；布局与绘制全在 2D canvas，坐标由 galaxy/atlas.js 决定。
   import { onMount, onDestroy, createEventDispatcher, tick } from 'svelte';
+  import { apiGet, apiPost } from './lib/api';
   import { buildAtlas, mulberry32 } from './galaxy/atlas.js';
 
   const dispatch = createEventDispatcher();
@@ -418,10 +419,7 @@
     loading = true;
     errMsg = '';
     try {
-      const r = await fetch(force ? '/api/memory/library/reindex' : '/api/memory/library', {
-        method: force ? 'POST' : 'GET',
-      });
-      const d = await r.json();
+      const d = force ? await apiPost('/api/memory/library/reindex') : await apiGet('/api/memory/library');
       if (destroyed) return;
       autoEntries = (d.auto_memory && d.auto_memory.entries) || [];
       items = [...(d.items || []), ...autoEntries.map(toAutoItem)];
@@ -448,12 +446,7 @@
     searching = true;
     searchNotice = '';
     try {
-      const r = await fetch('/api/memory/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: q, top_k: 60 }),
-      });
-      const d = await r.json();
+      const d = await apiPost('/api/memory/search', { query: q, top_k: 60 });
       if (destroyed) return;
       results = d.results || [];
       searchNotice = d.notice || '';
@@ -482,12 +475,7 @@
     query = '';
     focusProj = null;
     try {
-      const r = await fetch('/api/memory/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ like: src.id, top_k: 24 }),
-      });
-      const d = await r.json();
+      const d = await apiPost('/api/memory/search', { like: src.id, top_k: 24 });
       if (destroyed) return;
       results = d.results || [];
       matchIds = new Set(results.map((x) => x.id));

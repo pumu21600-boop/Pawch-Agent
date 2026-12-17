@@ -75,13 +75,17 @@ pub fn looks_sensitive(text: &str) -> Option<&'static str> {
             && domain.contains('.')
             && !domain.starts_with('.')
             && !domain.ends_with('.')
-            && domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+            && domain
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
         {
             return Some("含邮箱地址");
         }
     }
     // ③ 密码/账号值是 X：关键词 + 分隔符 + ≥6 字符且含 ASCII 的值
-    const KEYS: &[&str] = &["密码", "账号", "口令", "令牌", "密钥", "token", "secret", "api_key", "apikey"];
+    const KEYS: &[&str] = &[
+        "密码", "账号", "口令", "令牌", "密钥", "token", "secret", "api_key", "apikey",
+    ];
     let lower = text.to_ascii_lowercase();
     for key in KEYS {
         let mut from = 0usize;
@@ -93,7 +97,14 @@ pub fn looks_sensitive(text: &str) -> Option<&'static str> {
             // 跳过「是/为/:/=/空格/引号」一类分隔符
             let mut j = i;
             while let Some(c) = text[j..].chars().next() {
-                if c == '是' || c == '为' || c == ':' || c == '=' || c == '"' || c == '\'' || c.is_whitespace() {
+                if c == '是'
+                    || c == '为'
+                    || c == ':'
+                    || c == '='
+                    || c == '"'
+                    || c == '\''
+                    || c.is_whitespace()
+                {
                     j += c.len_utf8();
                 } else {
                     break;
@@ -383,7 +394,12 @@ impl Profile {
 
     /// 换一条：按原文匹配，只改正文，元数据（src/日期/hits/状态）原样保留。
     /// 匹配不上报错，绝不整段重写。
-    pub fn replace(&mut self, section: Section, match_text: &str, new_text: &str) -> Result<(), String> {
+    pub fn replace(
+        &mut self,
+        section: Section,
+        match_text: &str,
+        new_text: &str,
+    ) -> Result<(), String> {
         let i = self.locate(section, match_text)?;
         let text = sanitize(new_text.trim());
         if text.is_empty() {
@@ -408,7 +424,12 @@ impl Profile {
 
     /// 合并路径（写入前先搜、搜到就合并）：hits+1；教训区 confirm=true 时
     /// 「观察中」转「已确认」。只换那一行的元数据注释，正文一字不动。
-    pub fn merge_hit(&mut self, section: Section, match_text: &str, confirm: bool) -> Result<(), String> {
+    pub fn merge_hit(
+        &mut self,
+        section: Section,
+        match_text: &str,
+        confirm: bool,
+    ) -> Result<(), String> {
         let i = self.locate(section, match_text)?;
         let mut lines: Vec<String> = self.raw.lines().map(str::to_string).collect();
         let mut e = parse_entry_line(&lines[i]).ok_or("这条不在了，可能你删了或改了")?;
@@ -433,11 +454,15 @@ impl Profile {
         let mut removed = Vec::new();
         for (offset, line) in lines[start + 1..end].iter().enumerate() {
             let i = start + 1 + offset;
-            let Some(e) = parse_entry_line(line) else { continue };
+            let Some(e) = parse_entry_line(line) else {
+                continue;
+            };
             if e.status.as_deref() != Some(STATUS_OBSERVING) {
                 continue;
             }
-            let Ok(d) = NaiveDate::parse_from_str(e.date.trim(), "%Y-%m-%d") else { continue };
+            let Ok(d) = NaiveDate::parse_from_str(e.date.trim(), "%Y-%m-%d") else {
+                continue;
+            };
             if (today - d).num_days() > OBSERVATION_MAX_AGE_DAYS {
                 drop_idx.push(i);
                 removed.push(e.text);
@@ -466,7 +491,8 @@ impl Profile {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        crate::fsx::write_atomic_str(&self.path, &text).map_err(|e| format!("写入 profile.md 失败: {e}"))
+        crate::fsx::write_atomic_str(&self.path, &text)
+            .map_err(|e| format!("写入 profile.md 失败: {e}"))
     }
 }
 
@@ -475,7 +501,10 @@ mod tests {
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("agent-profile-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        let d = std::env::temp_dir().join(format!(
+            "agent-profile-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -488,10 +517,27 @@ mod tests {
     fn add_creates_sections_and_appends_in_block() {
         let d = tmp("add");
         let mut p = Profile::open(&d);
-        p.add(Section::Prefs, Entry::new("以后回答先给结论", "工作区", "2026-10-09", Section::Prefs)).unwrap();
-        p.add(Section::Lessons, Entry::new("cargo test 失败先看前 50 行", "agent-copy", "2026-10-08", Section::Lessons)).unwrap();
+        p.add(
+            Section::Prefs,
+            Entry::new("以后回答先给结论", "工作区", "2026-10-09", Section::Prefs),
+        )
+        .unwrap();
+        p.add(
+            Section::Lessons,
+            Entry::new(
+                "cargo test 失败先看前 50 行",
+                "agent-copy",
+                "2026-10-08",
+                Section::Lessons,
+            ),
+        )
+        .unwrap();
         // 第二个偏好插在偏好区末尾，不跑到教训区去
-        p.add(Section::Prefs, Entry::new("回复用中文", "工作区", "2026-10-09", Section::Prefs)).unwrap();
+        p.add(
+            Section::Prefs,
+            Entry::new("回复用中文", "工作区", "2026-10-09", Section::Prefs),
+        )
+        .unwrap();
         let raw = std::fs::read_to_string(p.path()).unwrap();
         assert_eq!(
             raw,
@@ -501,7 +547,11 @@ mod tests {
         assert_eq!(es.len(), 3);
         assert_eq!(es[0].0, Section::Prefs);
         assert_eq!(es[2].0, Section::Lessons);
-        assert_eq!(es[2].1.status.as_deref(), Some("观察中"), "教训区首记默认观察中");
+        assert_eq!(
+            es[2].1.status.as_deref(),
+            Some("观察中"),
+            "教训区首记默认观察中"
+        );
         assert_eq!(es[0].1.status, None, "偏好区不带状态");
         std::fs::remove_dir_all(&d).ok();
     }
@@ -521,7 +571,11 @@ mod tests {
         // 合并一行：只换元数据注释
         p.merge_hit(Section::Prefs, "旧偏好乙", false).unwrap();
         // 加一行：插在偏好区末尾（用户加的空行分隔不动）
-        p.add(Section::Prefs, Entry::new("偏好丙", "工作区", "2026-10-09", Section::Prefs)).unwrap();
+        p.add(
+            Section::Prefs,
+            Entry::new("偏好丙", "工作区", "2026-10-09", Section::Prefs),
+        )
+        .unwrap();
         let raw = std::fs::read_to_string(p.path()).unwrap();
         assert_eq!(
             raw,
@@ -540,19 +594,45 @@ mod tests {
     fn match_failure_errors_and_never_readds() {
         let d = tmp("nomatch");
         let mut p = Profile::open(&d);
-        p.add(Section::Prefs, Entry::new("偏好甲", "ws", "2026-10-09", Section::Prefs)).unwrap();
+        p.add(
+            Section::Prefs,
+            Entry::new("偏好甲", "ws", "2026-10-09", Section::Prefs),
+        )
+        .unwrap();
         // 匹配不上：报错且文件不变（不硬盖、不偷偷加回来）
         let before = std::fs::read_to_string(p.path()).unwrap();
-        assert!(p.replace(Section::Prefs, "不存在的条目", "x").unwrap_err().contains("这条不在了"));
-        assert!(p.remove(Section::Prefs, "偏好甲改过一个字").unwrap_err().contains("这条不在了"));
-        assert!(p.merge_hit(Section::Lessons, "偏好甲", true).unwrap_err().contains("这条不在了"));
-        assert_eq!(std::fs::read_to_string(p.path()).unwrap(), before, "报错不得改动文件");
+        assert!(
+            p.replace(Section::Prefs, "不存在的条目", "x")
+                .unwrap_err()
+                .contains("这条不在了")
+        );
+        assert!(
+            p.remove(Section::Prefs, "偏好甲改过一个字")
+                .unwrap_err()
+                .contains("这条不在了")
+        );
+        assert!(
+            p.merge_hit(Section::Lessons, "偏好甲", true)
+                .unwrap_err()
+                .contains("这条不在了")
+        );
+        assert_eq!(
+            std::fs::read_to_string(p.path()).unwrap(),
+            before,
+            "报错不得改动文件"
+        );
         // 用户删掉的条目不偷偷加回来
         p.remove(Section::Prefs, "偏好甲").unwrap();
         assert!(p.merge_hit(Section::Prefs, "偏好甲", false).is_err());
         assert_eq!(p.entries().len(), 0);
         // 空文本拒绝
-        assert!(p.add(Section::Prefs, Entry::new("  ", "ws", "2026-10-09", Section::Prefs)).is_err());
+        assert!(
+            p.add(
+                Section::Prefs,
+                Entry::new("  ", "ws", "2026-10-09", Section::Prefs)
+            )
+            .is_err()
+        );
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -560,8 +640,16 @@ mod tests {
     fn merge_hit_confirms_observation_only_in_lessons() {
         let d = tmp("merge");
         let mut p = Profile::open(&d);
-        p.add(Section::Lessons, Entry::new("坑一", "ws", "2026-10-09", Section::Lessons)).unwrap();
-        p.add(Section::Prefs, Entry::new("偏好甲", "ws", "2026-10-09", Section::Prefs)).unwrap();
+        p.add(
+            Section::Lessons,
+            Entry::new("坑一", "ws", "2026-10-09", Section::Lessons),
+        )
+        .unwrap();
+        p.add(
+            Section::Prefs,
+            Entry::new("偏好甲", "ws", "2026-10-09", Section::Prefs),
+        )
+        .unwrap();
         // 第二次佐证：观察中 → 已确认，hits+1
         p.merge_hit(Section::Lessons, "坑一", true).unwrap();
         let es = p.entries();
@@ -570,12 +658,20 @@ mod tests {
         assert_eq!(lesson.1.status.as_deref(), Some("已确认"));
         // 偏好区 confirm 不起状态（偏好区本来就不带状态）
         p.merge_hit(Section::Prefs, "偏好甲", true).unwrap();
-        let prefs = p.entries().into_iter().find(|(s, _)| *s == Section::Prefs).unwrap();
+        let prefs = p
+            .entries()
+            .into_iter()
+            .find(|(s, _)| *s == Section::Prefs)
+            .unwrap();
         assert_eq!(prefs.1.hits, 2);
         assert_eq!(prefs.1.status, None);
         // 已确认的再合并不退回观察中
         p.merge_hit(Section::Lessons, "坑一", true).unwrap();
-        let lesson2 = p.entries().into_iter().find(|(s, _)| *s == Section::Lessons).unwrap();
+        let lesson2 = p
+            .entries()
+            .into_iter()
+            .find(|(s, _)| *s == Section::Lessons)
+            .unwrap();
         assert_eq!(lesson2.1.hits, 3);
         assert_eq!(lesson2.1.status.as_deref(), Some("已确认"));
         std::fs::remove_dir_all(&d).ok();
@@ -591,12 +687,22 @@ mod tests {
         .unwrap();
         let mut p = Profile::open(&d);
         let removed = p.prune_stale(today());
-        assert_eq!(removed, vec!["老观察条目".to_string()], "只清超 30 天的观察中");
+        assert_eq!(
+            removed,
+            vec!["老观察条目".to_string()],
+            "只清超 30 天的观察中"
+        );
         let raw = std::fs::read_to_string(p.path()).unwrap();
         assert!(!raw.contains("老观察条目"));
         assert!(raw.contains("新观察条目"), "30 天内的观察中不清");
-        assert!(raw.contains("老已确认条目"), "已确认的教训不清（归宿是上限预警的压缩清单）");
-        assert!(raw.contains("日期坏了"), "日期解析不出不清（宁可留着不误杀）");
+        assert!(
+            raw.contains("老已确认条目"),
+            "已确认的教训不清（归宿是上限预警的压缩清单）"
+        );
+        assert!(
+            raw.contains("日期坏了"),
+            "日期解析不出不清（宁可留着不误杀）"
+        );
         assert!(raw.contains("老偏好"), "偏好区永不被自动清");
         // 幂等：再扫一遍无事
         assert!(p.prune_stale(today()).is_empty());
@@ -608,7 +714,16 @@ mod tests {
         let d = tmp("chars");
         let mut p = Profile::open(&d);
         assert_eq!(p.chars(), 0, "空文件 0 字符");
-        p.add(Section::Prefs, Entry::new("密钥是 sk-abc123456789 别记", "ws", "2026-10-09", Section::Prefs)).unwrap();
+        p.add(
+            Section::Prefs,
+            Entry::new(
+                "密钥是 sk-abc123456789 别记",
+                "ws",
+                "2026-10-09",
+                Section::Prefs,
+            ),
+        )
+        .unwrap();
         let raw = std::fs::read_to_string(p.path()).unwrap();
         assert!(raw.contains("sk-***"), "写入前过 sanitize: {raw}");
         assert!(!raw.contains("abc123456789"));
@@ -650,9 +765,15 @@ mod tests {
         let p = Profile::open(&d);
         let t = p.injected_text();
         assert!(t.starts_with("## 偏好区"), "{t}");
-        assert!(t.contains("- 偏好甲 <!-- src: ws · 2026-10-09 · hits: 2 -->"), "{t}");
+        assert!(
+            t.contains("- 偏好甲 <!-- src: ws · 2026-10-09 · hits: 2 -->"),
+            "{t}"
+        );
         assert!(!t.contains("教训区"), "空分区不注入: {t}");
-        assert!(!t.contains("用户自己加的标题备注"), "分区外自注不进注入: {t}");
+        assert!(
+            !t.contains("用户自己加的标题备注"),
+            "分区外自注不进注入: {t}"
+        );
         assert!(!t.contains("不该进注入"), "未知分区不进注入: {t}");
         // 一个条目都没有：整块空
         let d2 = tmp("inject-empty");
@@ -705,9 +826,16 @@ mod tests {
         .unwrap();
         let mut p = Profile::open(&d);
         assert_eq!(p.entries().len(), 1, "只解释已知分区");
-        p.add(Section::Prefs, Entry::new("偏好乙", "ws", "2026-10-09", Section::Prefs)).unwrap();
+        p.add(
+            Section::Prefs,
+            Entry::new("偏好乙", "ws", "2026-10-09", Section::Prefs),
+        )
+        .unwrap();
         let raw = std::fs::read_to_string(p.path()).unwrap();
-        assert!(raw.contains("## 自定义区\n- 用户自己的一行 <!-- 随便写 -->"), "未知分区原样保留");
+        assert!(
+            raw.contains("## 自定义区\n- 用户自己的一行 <!-- 随便写 -->"),
+            "未知分区原样保留"
+        );
         assert!(raw.contains("普通文字段落，不是条目"), "分区外文字原样保留");
         assert!(raw.contains("- 偏好乙"));
         std::fs::remove_dir_all(&d).ok();

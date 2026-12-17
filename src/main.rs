@@ -4,8 +4,8 @@
 
 mod android;
 mod artifacts;
-mod browser;
 mod bootstrap;
+mod browser;
 mod compact;
 mod computer;
 mod config;
@@ -139,11 +139,14 @@ async fn main() -> anyhow::Result<()> {
     if let Ok(n) = crate::db::tasks::mark_unfinished_incomplete_at(&log_dir)
         && n > 0
     {
-        observability::debug(&format!("[tasks] 启动时将 {n} 条未完成任务标记为 incomplete"));
+        observability::debug(&format!(
+            "[tasks] 启动时将 {n} 条未完成任务标记为 incomplete"
+        ));
     }
 
     // —— 设置：settings.json 持久化；首次用 config.toml 的 gateway 节作种子 ——
-    let user_settings = config::settings::Settings::load(&config.gateway.base_url, &config.gateway.model);
+    let user_settings =
+        config::settings::Settings::load(&config.gateway.base_url, &config.gateway.model);
     crate::mcp::sync_configs(&user_settings.mcp_servers); // 启动同步 MCP server 配置
     // 预连启用中的 MCP server（「装了就装了」）：异步拉起不阻塞启动
     // （npx 首发装包要几十秒），失败静默保持离线、工具调用路径会再试。
@@ -173,7 +176,9 @@ async fn main() -> anyhow::Result<()> {
     usage::init(&log_dir.join("usage"));
     usage::set_cap(config.cost.spend_cap_usd);
     // 提示缓存保留档（[cost] cache_retention）：进程级单值，渠道组装时读
-    gateway::set_cache_retention(gateway::compat::CacheRetention::parse(&config.cost.cache_retention));
+    gateway::set_cache_retention(gateway::compat::CacheRetention::parse(
+        &config.cost.cache_retention,
+    ));
     observability::debug(&format!(
         "[cost] 提示缓存保留档: {}（决定 cache_control 断点 / prompt_cache_key / 长保留 TTL）",
         gateway::cache_retention().as_str()
@@ -201,7 +206,10 @@ async fn main() -> anyhow::Result<()> {
     // 本地限流：[gateway] max_rpm>0 时打开（全渠道共用节流器）
     gw.set_max_rpm(config.gateway.max_rpm);
     if config.gateway.max_rpm > 0 {
-        observability::debug(&format!("[gateway] 本地限流已开启: {} rpm", config.gateway.max_rpm));
+        observability::debug(&format!(
+            "[gateway] 本地限流已开启: {} rpm",
+            config.gateway.max_rpm
+        ));
     }
     let gateway = Arc::new(gw);
     // D2：会话级取消注册表（每轮任务按 session_id 登记自己的取消标志）
@@ -273,7 +281,10 @@ async fn main() -> anyhow::Result<()> {
     let memory = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
         memory::Memory::open(&ws, &mem_cfg),
     )));
-    memory.read().unwrap_or_else(|e| e.into_inner()).ensure_agents_template(&ws);
+    memory
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .ensure_agents_template(&ws);
     let state = server::AppState {
         gateway,
         cancel,
@@ -347,3 +358,28 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod ts_bindings_tests {
+    use std::path::Path;
+    use ts_rs::TS;
+
+    #[test]
+    fn export_ts_bindings() {
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/lib/generated");
+        std::fs::create_dir_all(&out).expect("create web/src/lib/generated");
+        crate::session::SessionUsage::export_all_to(&out).unwrap();
+        crate::session::SessionFile::export_all_to(&out).unwrap();
+        crate::session::SessionMeta::export_all_to(&out).unwrap();
+        crate::compact::CompactRecord::export_all_to(&out).unwrap();
+        crate::worktree::WorktreeInfo::export_all_to(&out).unwrap();
+        crate::worktree::WorktreeStatus::export_all_to(&out).unwrap();
+        crate::context::Breakdown::export_all_to(&out).unwrap();
+        crate::core::agent::AgentEvent::export_all_to(&out).unwrap();
+        crate::config::settings::ModelCapabilities::export_all_to(&out).unwrap();
+        crate::config::settings::ModelParams::export_all_to(&out).unwrap();
+        crate::config::settings::RolesSettings::export_all_to(&out).unwrap();
+        crate::config::settings::FeatureSettings::export_all_to(&out).unwrap();
+        crate::server::settings::SettingsUpdate::export_all_to(&out).unwrap();
+        crate::config::SubagentConfig::export_all_to(&out).unwrap();
+    }
+}

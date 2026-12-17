@@ -413,7 +413,10 @@ pub fn get_task_at(log_dir: &Path, task_id: &str) -> anyhow::Result<Option<TaskR
 }
 
 /// 查询某子会话当前仍在运行的子代理任务 ID（供 `run_loop` 把子代理内工具事件挂回父派发记录）。
-pub fn active_subagent_task_for_child_at(log_dir: &Path, child_session_id: &str) -> anyhow::Result<Option<String>> {
+pub fn active_subagent_task_for_child_at(
+    log_dir: &Path,
+    child_session_id: &str,
+) -> anyhow::Result<Option<String>> {
     let conn = open_log_db(log_dir)?;
     conn.query_row(
         "SELECT id FROM tasks WHERE kind = 'subagent' AND child_session_id = ?1 \
@@ -447,7 +450,8 @@ pub fn list_tasks_at(
             }
         }
         (Some(sid), None) => {
-            let sql = format!("{TASK_SELECT} WHERE session_id = ?1 ORDER BY started_at DESC LIMIT ?2");
+            let sql =
+                format!("{TASK_SELECT} WHERE session_id = ?1 ORDER BY started_at DESC LIMIT ?2");
             let mut stmt = conn.prepare(&sql)?;
             for row in stmt.query_map(params![sid, lim], row_to_task)? {
                 rows_out.push(row?);
@@ -550,7 +554,9 @@ pub fn unconfirmed_tool_calls_at(
         if e.event_type != "tool.started" {
             continue;
         }
-        let Some(op_id) = e.operation_id else { continue };
+        let Some(op_id) = e.operation_id else {
+            continue;
+        };
         if completed.contains(&op_id) {
             continue;
         }
@@ -562,11 +568,7 @@ pub fn unconfirmed_tool_calls_at(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
-            danger_level: e
-                .payload
-                .get("danger")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as u8,
+            danger_level: e.payload.get("danger").and_then(Value::as_u64).unwrap_or(0) as u8,
             args_preview: e
                 .payload
                 .get("args")
@@ -580,11 +582,7 @@ pub fn unconfirmed_tool_calls_at(
 }
 
 /// 将单条任务下的 `tool.started`/`tool.completed` 事件配对为工具 Span 节点。
-fn tool_spans_for_task(
-    log_dir: &Path,
-    task_id: &str,
-    root_started_at: u64,
-) -> Vec<TaskTreeNode> {
+fn tool_spans_for_task(log_dir: &Path, task_id: &str, root_started_at: u64) -> Vec<TaskTreeNode> {
     let Ok(events) = list_events_at(log_dir, task_id) else {
         return Vec::new();
     };
@@ -664,17 +662,25 @@ pub fn list_task_tree_at(
 
         for sub in &subagents {
             // 归属到时间窗覆盖该子代理启动时刻的主任务（留 1s 容差防时钟抖动）
-            if sub.started_at + 1000 >= t.started_at && sub.started_at <= turn_end.saturating_add(1000) {
+            if sub.started_at + 1000 >= t.started_at
+                && sub.started_at <= turn_end.saturating_add(1000)
+            {
                 let sub_dur = if sub.duration_ms > 0 {
                     sub.duration_ms
                 } else {
-                    sub.finished_at.unwrap_or(now).saturating_sub(sub.started_at)
+                    sub.finished_at
+                        .unwrap_or(now)
+                        .saturating_sub(sub.started_at)
                 };
                 let sub_tools = tool_spans_for_task(log_dir, &sub.id, t.started_at);
                 children.push(TaskTreeNode {
                     id: sub.id.clone(),
                     kind: "subagent".into(),
-                    label: if sub.label.is_empty() { "子代理".into() } else { sub.label.clone() },
+                    label: if sub.label.is_empty() {
+                        "子代理".into()
+                    } else {
+                        sub.label.clone()
+                    },
                     detail: sub.model.clone(),
                     status: sub.status.as_str().into(),
                     started_at: sub.started_at,
@@ -691,7 +697,11 @@ pub fn list_task_tree_at(
         trees.push(TaskTreeNode {
             id: t.id,
             kind: "turn".into(),
-            label: if t.label.is_empty() { "对话任务".into() } else { t.label },
+            label: if t.label.is_empty() {
+                "对话任务".into()
+            } else {
+                t.label
+            },
             detail: t.model,
             status: t.status.as_str().into(),
             started_at: t.started_at,
@@ -760,7 +770,9 @@ pub fn record_tool_completed(task_id: &str, operation_id: &str, tool_name: &str,
             }),
         )
     {
-        crate::observability::debug(&format!("[tasks] record_tool_completed({task_id}) 失败: {e}"));
+        crate::observability::debug(&format!(
+            "[tasks] record_tool_completed({task_id}) 失败: {e}"
+        ));
     }
 }
 
@@ -846,7 +858,9 @@ mod tests {
         assert!(rec.finished_at.is_some());
 
         // 终态后再次尝试流转应被拒绝
-        let moved = transition_task_at(&dir, "turn-1", TaskStatus::Completed, &TaskPatch::default()).unwrap();
+        let moved =
+            transition_task_at(&dir, "turn-1", TaskStatus::Completed, &TaskPatch::default())
+                .unwrap();
         assert!(!moved, "终态任务不得被改回 completed");
 
         // 查出未确认副作用：只应包含 call-2
@@ -860,7 +874,13 @@ mod tests {
         let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
         assert_eq!(
             types,
-            vec!["task.started", "tool.started", "tool.completed", "tool.started", "task.incomplete"]
+            vec![
+                "task.started",
+                "tool.started",
+                "tool.completed",
+                "tool.started",
+                "task.incomplete"
+            ]
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -898,7 +918,9 @@ mod tests {
             .unwrap()
         );
         assert_eq!(
-            active_subagent_task_for_child_at(&dir, "sess-child-1").unwrap().as_deref(),
+            active_subagent_task_for_child_at(&dir, "sess-child-1")
+                .unwrap()
+                .as_deref(),
             Some("disp-1")
         );
         assert!(
@@ -914,7 +936,11 @@ mod tests {
             )
             .unwrap()
         );
-        assert!(active_subagent_task_for_child_at(&dir, "sess-child-1").unwrap().is_none());
+        assert!(
+            active_subagent_task_for_child_at(&dir, "sess-child-1")
+                .unwrap()
+                .is_none()
+        );
 
         let subs = list_tasks_at(&dir, None, Some(TaskKind::Subagent), 50).unwrap();
         assert_eq!(subs.len(), 1);
@@ -997,14 +1023,23 @@ mod tests {
             &dir,
             "disp-sub",
             TaskStatus::Failed,
-            &TaskPatch { tokens: Some(500), duration_ms: Some(1200), error: Some("timeout"), ..Default::default() },
+            &TaskPatch {
+                tokens: Some(500),
+                duration_ms: Some(1200),
+                error: Some("timeout"),
+                ..Default::default()
+            },
         )
         .unwrap();
         transition_task_at(
             &dir,
             "turn-root",
             TaskStatus::Completed,
-            &TaskPatch { tokens: Some(1500), duration_ms: Some(3000), ..Default::default() },
+            &TaskPatch {
+                tokens: Some(1500),
+                duration_ms: Some(3000),
+                ..Default::default()
+            },
         )
         .unwrap();
 
@@ -1013,7 +1048,11 @@ mod tests {
         let root = &trees[0];
         assert_eq!(root.kind, "turn");
         assert_eq!(root.children.len(), 2, "主任务下应挂 1 个工具 + 1 个子代理");
-        let sub = root.children.iter().find(|c| c.kind == "subagent").expect("应包含子代理子树");
+        let sub = root
+            .children
+            .iter()
+            .find(|c| c.kind == "subagent")
+            .expect("应包含子代理子树");
         assert_eq!(sub.label, "检查前端体积");
         assert_eq!(sub.status, "failed");
         assert_eq!(sub.children.len(), 1, "子代理下应挂内部工具 span");

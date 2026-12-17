@@ -40,10 +40,21 @@ pub(crate) async fn current_session() -> Result<Arc<BrowserSession>, String> {
 /// 页面状态（隔离世界求值 + 导航历史）。
 pub(crate) async fn page_state(tab: &WebTab) -> Result<PageState, BrowserError> {
     let (title, url) = tab_title_url(tab).await;
-    let mut st = PageState { url, title, ..Default::default() };
+    let mut st = PageState {
+        url,
+        title,
+        ..Default::default()
+    };
     if let Ok(hist) = tab.cdp.call("Page.getNavigationHistory", json!({})).await {
-        let index = hist.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
-        let count = hist.get("entries").and_then(Value::as_array).map(|a| a.len() as i64).unwrap_or(0);
+        let index = hist
+            .get("currentIndex")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let count = hist
+            .get("entries")
+            .and_then(Value::as_array)
+            .map(|a| a.len() as i64)
+            .unwrap_or(0);
         st.can_go_back = index > 0;
         st.can_go_forward = index + 1 < count;
     }
@@ -96,7 +107,9 @@ pub(crate) fn file_url_in_workspace(url: &str, ws: &std::path::Path) -> Result<(
     if u.scheme() != "file" {
         return Err("非 file 地址".into());
     }
-    let p = u.to_file_path().map_err(|_| "file 地址解析失败".to_string())?;
+    let p = u
+        .to_file_path()
+        .map_err(|_| "file 地址解析失败".to_string())?;
     let p = p.canonicalize().map_err(|_| "文件不存在".to_string())?;
     let ws_canon = ws.canonicalize().map_err(|_| "工作区不存在".to_string())?;
     if p.starts_with(&ws_canon) {
@@ -113,12 +126,13 @@ pub(crate) fn workspace_file_url(ws: &std::path::Path, rel: &str) -> Result<Stri
     if rel_trim.is_empty() {
         return Err("path 不能为空：传工作区相对路径，如 index.html 或 dist/页面.html".into());
     }
-    let canon = ws
-        .join(rel_trim)
-        .canonicalize()
-        .map_err(|_| format!("工作区里没有这个文件：{rel_trim}（先确认文件名/目录，或先把文件写出来再预览）"))?;
+    let canon = ws.join(rel_trim).canonicalize().map_err(|_| {
+        format!("工作区里没有这个文件：{rel_trim}（先确认文件名/目录，或先把文件写出来再预览）")
+    })?;
     if !canon.is_file() {
-        return Err(format!("「{rel_trim}」不是文件（可能是目录），preview_file 只收文件"));
+        return Err(format!(
+            "「{rel_trim}」不是文件（可能是目录），preview_file 只收文件"
+        ));
     }
     // Windows canonicalize 给 verbatim 路径（\\?\C:\...），url crate 不认，剥掉前缀
     let plain = canon.to_string_lossy();
@@ -132,7 +146,12 @@ pub(crate) fn workspace_file_url(ws: &std::path::Path, rel: &str) -> Result<Stri
 pub(crate) async fn navigate_tab(tab: &WebTab, url: &str) -> Result<Option<&'static str>, String> {
     let nav = tab
         .cdp
-        .call_and_wait_event("Page.navigate", json!({ "url": url }), "Page.loadEventFired", LOAD_TIMEOUT)
+        .call_and_wait_event(
+            "Page.navigate",
+            json!({ "url": url }),
+            "Page.loadEventFired",
+            LOAD_TIMEOUT,
+        )
         .await;
     match nav {
         Ok(_) => {
@@ -140,7 +159,9 @@ pub(crate) async fn navigate_tab(tab: &WebTab, url: &str) -> Result<Option<&'sta
             tab.reset_snapshot_state().await; // ref/diff 基线按页编号，换页即废（2026-10-08 修）
             Ok(None)
         }
-        Err(e) if e.contains("等待事件超时") => Ok(Some("（页面加载未在预算内完成，以下为当前状态）\n")),
+        Err(e) if e.contains("等待事件超时") => {
+            Ok(Some("（页面加载未在预算内完成，以下为当前状态）\n"))
+        }
         Err(e) => Err(e),
     }
 }
@@ -152,7 +173,10 @@ pub(crate) async fn history_go(tab: &WebTab, offset: i64) -> Result<(), BrowserE
         .call("Page.getNavigationHistory", json!({}))
         .await
         .map_err(exec_err)?;
-    let index = hist.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
+    let index = hist
+        .get("currentIndex")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     let entries = hist.get("entries").and_then(Value::as_array);
     let target = index + offset;
     if let Some(entries) = entries
@@ -161,7 +185,10 @@ pub(crate) async fn history_go(tab: &WebTab, offset: i64) -> Result<(), BrowserE
         && let Some(entry_id) = entry.get("id").and_then(Value::as_i64)
     {
         tab.cdp
-            .call("Page.navigateToHistoryEntry", json!({ "entryId": entry_id }))
+            .call(
+                "Page.navigateToHistoryEntry",
+                json!({ "entryId": entry_id }),
+            )
             .await
             .map_err(exec_err)?;
         // 给导航一点沉降时间（不硬等 load：历史条目可能早已缓存）
@@ -185,9 +212,18 @@ pub(crate) const WAIT_FOR_JS: &str = r#"((mode, needle) => {
 
 pub(crate) async fn wait_for(tab: &WebTab, cmd: &BrowserCommand) -> Result<String, BrowserError> {
     let (selector, text, text_gone, timeout_ms) = match cmd {
-        BrowserCommand::WaitFor { selector, text, text_gone, timeout_ms, .. } => {
-            (selector.clone(), text.clone(), text_gone.clone(), *timeout_ms)
-        }
+        BrowserCommand::WaitFor {
+            selector,
+            text,
+            text_gone,
+            timeout_ms,
+            ..
+        } => (
+            selector.clone(),
+            text.clone(),
+            text_gone.clone(),
+            *timeout_ms,
+        ),
         _ => unreachable!(),
     };
     let (mode, needle) = if let Some(s) = selector {
@@ -202,7 +238,11 @@ pub(crate) async fn wait_for(tab: &WebTab, cmd: &BrowserCommand) -> Result<Strin
             "wait_for 需要 selector / text / text_gone 之一",
         ));
     };
-    let budget = Duration::from_millis(timeout_ms.unwrap_or(WAIT_FOR_DEFAULT_MS).min(WAIT_FOR_MAX_MS));
+    let budget = Duration::from_millis(
+        timeout_ms
+            .unwrap_or(WAIT_FOR_DEFAULT_MS)
+            .min(WAIT_FOR_MAX_MS),
+    );
     let expr = format!(
         "{WAIT_FOR_JS}({}, {})",
         serde_json::to_string(mode).unwrap(),
@@ -228,7 +268,10 @@ pub(crate) async fn wait_for(tab: &WebTab, cmd: &BrowserCommand) -> Result<Strin
         if Instant::now() > deadline {
             return Err(BrowserError::new(
                 ErrorCode::Timeout,
-                format!("等待超时（{}ms）：{mode}「{needle}」未满足。可先 snapshot 看当前页面", budget.as_millis()),
+                format!(
+                    "等待超时（{}ms）：{mode}「{needle}」未满足。可先 snapshot 看当前页面",
+                    budget.as_millis()
+                ),
             ));
         }
         tokio::time::sleep(Duration::from_millis(120)).await;
@@ -326,23 +369,31 @@ pub(crate) fn agent_activate(session: &Arc<BrowserSession>, id: &str) {
     }
 }
 
-pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<String, BrowserError> {
+pub(crate) async fn dispatch(
+    cmd: BrowserCommand,
+    max_chars: usize,
+) -> Result<String, BrowserError> {
     // 会话级命令（不作用单 tab）
     match &cmd {
         BrowserCommand::NewTab => {
-            let session =
-                ensure_session().await.map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, e))?;
+            let session = ensure_session()
+                .await
+                .map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, e))?;
             session.touch();
             let tab = create_tab(&session, "about:blank", false)
                 .await
                 .map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, e))?;
             agent_activate(&session, &tab.id);
             sweep_session(&session).await;
-            return Ok(format!("已新建标签页 {}（about:blank）。browser navigate 可加载地址。", tab.id));
+            return Ok(format!(
+                "已新建标签页 {}（about:blank）。browser navigate 可加载地址。",
+                tab.id
+            ));
         }
         BrowserCommand::List => {
-            let session =
-                current_session().await.map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, e))?;
+            let session = current_session()
+                .await
+                .map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, e))?;
             session.touch();
             let briefs = session.tab_briefs().await;
             if briefs.is_empty() {
@@ -356,17 +407,27 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
                     if b.agent { "[agent] " } else { "" },
                     if b.visible { "[可见] " } else { "" },
                     if b.suspended { "[已挂起] " } else { "" },
-                    if b.title.is_empty() { "（无标题）" } else { &b.title },
-                    if b.url.is_empty() { "about:blank".to_string() } else { b.url.clone() },
+                    if b.title.is_empty() {
+                        "（无标题）"
+                    } else {
+                        &b.title
+                    },
+                    if b.url.is_empty() {
+                        "about:blank".to_string()
+                    } else {
+                        b.url.clone()
+                    },
                 ));
             }
             return Ok(out);
         }
         BrowserCommand::ActivateTab { tab_id } => {
-            let session =
-                current_session().await.map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, e))?;
+            let session = current_session()
+                .await
+                .map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, e))?;
             session.touch();
-            let tab = get_tab(&session, tab_id).map_err(|e| BrowserError::new(ErrorCode::CapabilityUnsupported, e))?;
+            let tab = get_tab(&session, tab_id)
+                .map_err(|e| BrowserError::new(ErrorCode::CapabilityUnsupported, e))?;
             ensure_live(&tab)
                 .await
                 .map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, e))?;
@@ -376,7 +437,9 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
         }
         BrowserCommand::Capabilities => {
             let host = match current_session().await {
-                Ok(s) if s.mode == HostMode::Shell => "桌面壳 child webview（真页面）+ 页面级 CDP".to_string(),
+                Ok(s) if s.mode == HostMode::Shell => {
+                    "桌面壳 child webview（真页面）+ 页面级 CDP".to_string()
+                }
                 _ => "无头 Edge/Chrome + 页面级 CDP".to_string(),
             };
             return Ok(format!(
@@ -389,7 +452,11 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
             let alive = mode.is_some();
             close_internal("tool").await;
             if alive {
-                let how = if mode == Some(HostMode::Shell) { "壳内页面已全部关闭" } else { "进程已退出" };
+                let how = if mode == Some(HostMode::Shell) {
+                    "壳内页面已全部关闭"
+                } else {
+                    "进程已退出"
+                };
                 return Ok(format!("浏览器已关闭（{how}；下次命令会自动重新拉起）。"));
             }
             return Ok("浏览器本来就没在运行。".into());
@@ -398,28 +465,36 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
     }
 
     // tab 级命令：解析目标页（缺省 = agent 专用页）
-    let session = ensure_session().await.map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, friendly_backend_error(&e)))?;
+    let session = ensure_session().await.map_err(|e| {
+        BrowserError::new(ErrorCode::BackendUnavailable, friendly_backend_error(&e))
+    })?;
     session.touch();
     let tab = match cmd.tab_id() {
-        Some(id) => get_tab(&session, id).map_err(|e| BrowserError::new(ErrorCode::CapabilityUnsupported, e))?,
+        Some(id) => get_tab(&session, id)
+            .map_err(|e| BrowserError::new(ErrorCode::CapabilityUnsupported, e))?,
         // navigate 且没指定页：跨站点开新标签（同站点/空白页复用），其余方法一律用 agent 当前页
         None => match &cmd {
             BrowserCommand::Navigate { url, .. } => {
                 check_url(url)?; // 先验地址，别为非法 URL 白开一页
                 agent_tab_for_navigate(&session, url)
                     .await
-                    .map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, friendly_backend_error(&e)))?
+                    .map_err(|e| {
+                        BrowserError::new(ErrorCode::BackendUnavailable, friendly_backend_error(&e))
+                    })?
                     .0
             }
-            _ => agent_tab(&session)
-                .await
-                .map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, friendly_backend_error(&e)))?,
+            _ => agent_tab(&session).await.map_err(|e| {
+                BrowserError::new(ErrorCode::BackendUnavailable, friendly_backend_error(&e))
+            })?,
         },
     };
     tab.touch();
-    ensure_live(&tab)
-        .await
-        .map_err(|e| BrowserError::new(ErrorCode::BackendUnavailable, format!("恢复挂起标签页失败: {e}")))?;
+    ensure_live(&tab).await.map_err(|e| {
+        BrowserError::new(
+            ErrorCode::BackendUnavailable,
+            format!("恢复挂起标签页失败: {e}"),
+        )
+    })?;
 
     match cmd {
         // preview_file 在入口（command）已折算成 Navigate；这里兜底防御
@@ -465,21 +540,39 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
             history_go(&tab, if back { -1 } else { 1 }).await?;
             tab.cdp.invalidate_worlds();
             let st = page_state(&tab).await?;
-            Ok(format!("已{}。\n{}", if back { "后退" } else { "前进" }, st.render()))
+            Ok(format!(
+                "已{}。\n{}",
+                if back { "后退" } else { "前进" },
+                st.render()
+            ))
         }
         BrowserCommand::Reload { .. } => {
-            tab.cdp.call("Page.reload", json!({})).await.map_err(exec_err)?;
+            tab.cdp
+                .call("Page.reload", json!({}))
+                .await
+                .map_err(exec_err)?;
             tokio::time::sleep(Duration::from_millis(400)).await;
             tab.cdp.invalidate_worlds();
             let st = page_state(&tab).await?;
             Ok(format!("已刷新。\n{}", st.render()))
         }
-        BrowserCommand::Snapshot { max_elements, include_hidden, .. } => {
-            take_snapshot(&tab, max_chars, max_elements, include_hidden == Some(true))
-                .await
-                .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, e))
-        }
-        BrowserCommand::Click { reference, x, y, text, button, double_click, modifiers, .. } => {
+        BrowserCommand::Snapshot {
+            max_elements,
+            include_hidden,
+            ..
+        } => take_snapshot(&tab, max_chars, max_elements, include_hidden == Some(true))
+            .await
+            .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, e)),
+        BrowserCommand::Click {
+            reference,
+            x,
+            y,
+            text,
+            button,
+            double_click,
+            modifiers,
+            ..
+        } => {
             let (px, py, desc) = match (reference.as_deref(), text.as_deref(), x, y) {
                 (None, None, Some(x), Some(y)) => (x as i64, y as i64, format!("坐标 ({x},{y})")),
                 (r, t, _, _) => locate(&tab, r.unwrap_or(""), t.unwrap_or(""), "").await?,
@@ -487,40 +580,85 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
             let button = button.unwrap_or_default();
             let mask = modifier_mask(&modifiers);
             if double_click == Some(true) {
-                dispatch_click(&tab, px, py, button, mask).await.map_err(exec_err)?;
-                dispatch_click(&tab, px, py, button, mask).await.map_err(exec_err)?;
+                dispatch_click(&tab, px, py, button, mask)
+                    .await
+                    .map_err(exec_err)?;
+                dispatch_click(&tab, px, py, button, mask)
+                    .await
+                    .map_err(exec_err)?;
             } else {
-                click_and_settle(&tab, px, py, button, mask).await.map_err(exec_err)?;
+                click_and_settle(&tab, px, py, button, mask)
+                    .await
+                    .map_err(exec_err)?;
             }
-            log("browser.click", json!({ "target": desc, "x": px, "y": py, "tab": tab.id }));
+            log(
+                "browser.click",
+                json!({ "target": desc, "x": px, "y": py, "tab": tab.id }),
+            );
             let snap = take_snapshot(&tab, max_chars, None, false)
                 .await
                 .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, e))?;
             Ok(format!("已点击 {desc}（{px},{py}）\n{snap}"))
         }
-        BrowserCommand::Fill { reference, value, .. } => {
+        BrowserCommand::Fill {
+            reference, value, ..
+        } => {
             let (px, py, desc) = locate(&tab, &reference, "", "").await?;
-            input_into(&tab, px, py, &value, false).await.map_err(exec_err)?;
-            log("browser.fill", json!({ "target": desc, "chars": value.chars().count(), "tab": tab.id }));
+            input_into(&tab, px, py, &value, false)
+                .await
+                .map_err(exec_err)?;
+            log(
+                "browser.fill",
+                json!({ "target": desc, "chars": value.chars().count(), "tab": tab.id }),
+            );
             let snap = take_snapshot(&tab, max_chars, None, false)
                 .await
                 .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, e))?;
-            Ok(format!("已填入 {desc}：{} 字符\n{snap}", value.chars().count()))
+            Ok(format!(
+                "已填入 {desc}：{} 字符\n{snap}",
+                value.chars().count()
+            ))
         }
-        BrowserCommand::Type { reference, text, label, submit, .. } => {
-            let (px, py, desc) = locate(&tab, reference.as_deref().unwrap_or(""), "", label.as_deref().unwrap_or("")).await?;
-            input_into(&tab, px, py, &text, submit == Some(true)).await.map_err(exec_err)?;
-            log("browser.type", json!({ "target": desc, "chars": text.chars().count(), "tab": tab.id }));
+        BrowserCommand::Type {
+            reference,
+            text,
+            label,
+            submit,
+            ..
+        } => {
+            let (px, py, desc) = locate(
+                &tab,
+                reference.as_deref().unwrap_or(""),
+                "",
+                label.as_deref().unwrap_or(""),
+            )
+            .await?;
+            input_into(&tab, px, py, &text, submit == Some(true))
+                .await
+                .map_err(exec_err)?;
+            log(
+                "browser.type",
+                json!({ "target": desc, "chars": text.chars().count(), "tab": tab.id }),
+            );
             let snap = take_snapshot(&tab, max_chars, None, false)
                 .await
                 .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, e))?;
             Ok(format!(
                 "已向 {desc} 输入 {} 字符{}\n{snap}",
                 text.chars().count(),
-                if submit == Some(true) { " 并回车" } else { "" }
+                if submit == Some(true) {
+                    " 并回车"
+                } else {
+                    ""
+                }
             ))
         }
-        BrowserCommand::Press { key, reference, modifiers, .. } => {
+        BrowserCommand::Press {
+            key,
+            reference,
+            modifiers,
+            ..
+        } => {
             let mask = modifier_mask(&modifiers);
             if let Some(r) = reference.as_deref()
                 && !r.is_empty()
@@ -536,7 +674,14 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
             let st = page_state(&tab).await?;
             Ok(format!("已按键 {key}。\n{}", st.render()))
         }
-        BrowserCommand::Scroll { reference, x, y, delta_x, delta_y, .. } => {
+        BrowserCommand::Scroll {
+            reference,
+            x,
+            y,
+            delta_x,
+            delta_y,
+            ..
+        } => {
             if let Some(r) = reference.as_deref()
                 && !r.is_empty()
             {
@@ -581,7 +726,10 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
             tokio::time::sleep(Duration::from_millis(150)).await;
             let pos = tab
                 .cdp
-                .evaluate_in_isolated_world(ISOLATED_WORLD, "[Math.round(scrollX), Math.round(scrollY)]")
+                .evaluate_in_isolated_world(
+                    ISOLATED_WORLD,
+                    "[Math.round(scrollX), Math.round(scrollY)]",
+                )
                 .await
                 .ok()
                 .and_then(|v| v.as_array().cloned())
@@ -595,21 +743,31 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
                 .unwrap_or_default();
             Ok(format!("已滚动{pos}"))
         }
-        BrowserCommand::Hover { reference, x, y, .. } => {
+        BrowserCommand::Hover {
+            reference, x, y, ..
+        } => {
             let (px, py, desc) = match (reference.as_deref(), x, y) {
                 (Some(r), _, _) if !r.is_empty() => locate(&tab, r, "", "").await?,
                 (None, Some(x), Some(y)) => (x as i64, y as i64, format!("坐标 ({x},{y})")),
                 _ => {
-                    return Err(BrowserError::new(ErrorCode::CapabilityUnsupported, "hover 需要 ref 或 x/y"));
+                    return Err(BrowserError::new(
+                        ErrorCode::CapabilityUnsupported,
+                        "hover 需要 ref 或 x/y",
+                    ));
                 }
             };
             tab.cdp
-                .call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": px as f64, "y": py as f64 }))
+                .call(
+                    "Input.dispatchMouseEvent",
+                    json!({ "type": "mouseMoved", "x": px as f64, "y": py as f64 }),
+                )
                 .await
                 .map_err(exec_err)?;
             Ok(format!("已悬停 {desc}"))
         }
-        BrowserCommand::Select { reference, values, .. } => {
+        BrowserCommand::Select {
+            reference, values, ..
+        } => {
             let expr = format!(
                 "{SELECT_JS}({}, {})",
                 serde_json::to_string(&reference).unwrap(),
@@ -621,15 +779,23 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
                 .await
                 .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, e))?;
             if res.get("ok").and_then(Value::as_bool) != Some(true) {
-                let why = res.get("why").and_then(Value::as_str).unwrap_or("没有匹配选项");
-                return Err(BrowserError::new(ErrorCode::RefNotFound, format!("select 失败: {why}")));
+                let why = res
+                    .get("why")
+                    .and_then(Value::as_str)
+                    .unwrap_or("没有匹配选项");
+                return Err(BrowserError::new(
+                    ErrorCode::RefNotFound,
+                    format!("select 失败: {why}"),
+                ));
             }
             let snap = take_snapshot(&tab, max_chars, None, false)
                 .await
                 .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, e))?;
             Ok(format!("已选择 {}。\n{snap}", values.join(" / ")))
         }
-        BrowserCommand::Check { reference, checked, .. } => {
+        BrowserCommand::Check {
+            reference, checked, ..
+        } => {
             let expr = format!(
                 "{CHECK_JS}({}, {})",
                 serde_json::to_string(&reference).unwrap(),
@@ -641,15 +807,34 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
                 .await
                 .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, e))?;
             if res.get("ok").and_then(Value::as_bool) != Some(true) {
-                let why = res.get("why").and_then(Value::as_str).unwrap_or("ref 不存在");
-                return Err(BrowserError::new(ErrorCode::RefNotFound, format!("check 失败: {why}")));
+                let why = res
+                    .get("why")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ref 不存在");
+                return Err(BrowserError::new(
+                    ErrorCode::RefNotFound,
+                    format!("check 失败: {why}"),
+                ));
             }
             let snap = take_snapshot(&tab, max_chars, None, false)
                 .await
                 .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, e))?;
-            Ok(format!("已{}。\n{snap}", if checked.unwrap_or(true) { "勾选" } else { "取消勾选" }))
+            Ok(format!(
+                "已{}。\n{snap}",
+                if checked.unwrap_or(true) {
+                    "勾选"
+                } else {
+                    "取消勾选"
+                }
+            ))
         }
-        BrowserCommand::Drag { from_reference, to_reference, from, to, .. } => {
+        BrowserCommand::Drag {
+            from_reference,
+            to_reference,
+            from,
+            to,
+            ..
+        } => {
             let (fx, fy, _) = resolve_point(&tab, from_reference.as_deref(), from, "起点").await?;
             let (tx, ty, _) = resolve_point(&tab, to_reference.as_deref(), to, "终点").await?;
             tab.cdp
@@ -665,7 +850,10 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
                 let mx = fx + (tx - fx) * i as f64 / 5.0;
                 let my = fy + (ty - fy) * i as f64 / 5.0;
                 tab.cdp
-                    .call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": mx, "y": my, "button": "left" }))
+                    .call(
+                        "Input.dispatchMouseEvent",
+                        json!({ "type": "mouseMoved", "x": mx, "y": my, "button": "left" }),
+                    )
                     .await
                     .map_err(exec_err)?;
             }
@@ -679,7 +867,13 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
             tokio::time::sleep(Duration::from_millis(200)).await;
             Ok(format!("已从 ({fx},{fy}) 拖到 ({tx},{ty})"))
         }
-        BrowserCommand::Screenshot { reference, full_page, clip, silent, .. } => {
+        BrowserCommand::Screenshot {
+            reference,
+            full_page,
+            clip,
+            silent,
+            ..
+        } => {
             // agent 侧拿不到图片内容（文本通道）：截图落进面板帧缓冲，用户可在面板直接看
             let mut params = json!({ "format": "jpeg", "quality": 80 });
             if full_page == Some(true) {
@@ -721,19 +915,31 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
                 }
             }
             if let Some(c) = clip {
-                params["clip"] = json!({ "x": c.x, "y": c.y, "width": c.width, "height": c.height, "scale": 1 });
+                params["clip"] =
+                    json!({ "x": c.x, "y": c.y, "width": c.width, "height": c.height, "scale": 1 });
             } else if let Some((x, y, w, h)) = element_clip {
                 params["clip"] = json!({ "x": x, "y": y, "width": w.max(1.0), "height": h.max(1.0), "scale": 1 });
             }
-            let res = tab.cdp.call("Page.captureScreenshot", params).await.map_err(exec_err)?;
+            let res = tab
+                .cdp
+                .call("Page.captureScreenshot", params)
+                .await
+                .map_err(exec_err)?;
             let data = res
                 .get("data")
                 .and_then(Value::as_str)
                 .ok_or_else(|| BrowserError::new(ErrorCode::ExecutionError, "截图结果缺 data"))?;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(data)
-                .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, format!("截图 base64 解码失败: {e}")))?;
-            *tab.frame.lock().await = Some(Frame { data: bytes.clone() });
+                .map_err(|e| {
+                    BrowserError::new(
+                        ErrorCode::ExecutionError,
+                        format!("截图 base64 解码失败: {e}"),
+                    )
+                })?;
+            *tab.frame.lock().await = Some(Frame {
+                data: bytes.clone(),
+            });
             let st = page_state(&tab).await?;
             // 静默截图（2026-11-05：「自检用，别打扰对话」）：图照样内联给模型，
             // 但不落盘、结果里也不写图片链接——前端只认链接，对话里就不会出现。
@@ -756,7 +962,12 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
             // 又慢，还会把编辑器/聊天窗一起拍进去。页面截图直接内联，模型看这个就够。
             // 超大整页图（>2MB）不内联，避免把请求撑爆；仍可用落盘路径/快照验收。
             let inline = if bytes.len() <= 2_000_000 {
-                format!("{}{}{}", crate::computer::IMG_OPEN, data, crate::computer::IMG_CLOSE)
+                format!(
+                    "{}{}{}",
+                    crate::computer::IMG_OPEN,
+                    data,
+                    crate::computer::IMG_CLOSE
+                )
             } else {
                 String::new()
             };
@@ -847,12 +1058,18 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
             // 上限——走 max_chars 而不是钉死 2000（抓整篇文章/长页面用）。
             let val = tab
                 .cdp
-                .evaluate_in_isolated_world(ISOLATED_WORLD, "document.body ? document.body.innerText : ''")
+                .evaluate_in_isolated_world(
+                    ISOLATED_WORLD,
+                    "document.body ? document.body.innerText : ''",
+                )
                 .await
                 .map_err(|e| BrowserError::new(ErrorCode::ExecutionError, e))?;
             let text = val.as_str().unwrap_or("");
             if text.trim().is_empty() {
-                return Err(BrowserError::new(ErrorCode::ExecutionError, "页面正文为空（可能还在加载或要求登录）"));
+                return Err(BrowserError::new(
+                    ErrorCode::ExecutionError,
+                    "页面正文为空（可能还在加载或要求登录）",
+                ));
             }
             Ok(truncate_str(text, max_chars))
         }
@@ -873,7 +1090,11 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
                 None => Ok("当前没有弹窗".into()),
             }
         }
-        BrowserCommand::HandleDialog { accept, prompt_text, .. } => {
+        BrowserCommand::HandleDialog {
+            accept,
+            prompt_text,
+            ..
+        } => {
             if tab.dialog.lock().await.is_none() {
                 return Err(BrowserError::new(
                     ErrorCode::CapabilityUnsupported,
@@ -884,7 +1105,10 @@ pub(crate) async fn dispatch(cmd: BrowserCommand, max_chars: usize) -> Result<St
             if let Some(t) = prompt_text {
                 params["promptText"] = json!(t);
             }
-            tab.cdp.call("Page.handleJavaScriptDialog", params).await.map_err(exec_err)?;
+            tab.cdp
+                .call("Page.handleJavaScriptDialog", params)
+                .await
+                .map_err(exec_err)?;
             *tab.dialog.lock().await = None;
             Ok(format!("已{}弹窗", if accept { "接受" } else { "取消" }))
         }
@@ -925,7 +1149,9 @@ pub(crate) async fn resolve_point(
         return Ok((p.x as i64, p.y as i64, format!("{what} 坐标")));
     }
     if let Some(r) = reference {
-        return locate(tab, r, "", "").await.map(|(x, y, d)| (x, y, format!("{what} {d}")));
+        return locate(tab, r, "", "")
+            .await
+            .map(|(x, y, d)| (x, y, format!("{what} {d}")));
     }
     Err(BrowserError::new(
         ErrorCode::CapabilityUnsupported,
@@ -981,7 +1207,9 @@ pub(crate) fn friendly_backend_error(e: &str) -> String {
     if e.contains("CDP 调用超时") {
         timeout_error_text(e, &probe_system_proxy())
     } else if e.contains("连接已断开") || e.contains("actor 已退出") {
-        format!("浏览器连接已断开：浏览器进程可能已被系统回收。重试 navigate 会自动重新拉起。（{e}）")
+        format!(
+            "浏览器连接已断开：浏览器进程可能已被系统回收。重试 navigate 会自动重新拉起。（{e}）"
+        )
     } else {
         format!("浏览器暂时不可用：重试 navigate 即可，仍不行就 close_browser 后重新打开。（{e}）")
     }
@@ -1022,13 +1250,20 @@ async fn chrome_error_detail(tab: &WebTab) -> String {
         return http_error_text(code);
     }
     let target = error_target_url(tab).await;
-    chrome_error_text(target.as_deref().unwrap_or("chrome-error://chromewebdata/"), &probe_system_proxy())
+    chrome_error_text(
+        target.as_deref().unwrap_or("chrome-error://chromewebdata/"),
+        &probe_system_proxy(),
+    )
 }
 
 /// 从导航历史里捞出错页**之前**的目标地址（失败诊断分流用：本地地址与外网的
 /// 人话完全不同）。历史里只有 chrome-error 一条时返回 None，走通用文案。
 async fn error_target_url(tab: &WebTab) -> Option<String> {
-    let hist = tab.cdp.call("Page.getNavigationHistory", json!({})).await.ok()?;
+    let hist = tab
+        .cdp
+        .call("Page.getNavigationHistory", json!({}))
+        .await
+        .ok()?;
     let entries = hist.get("entries")?.as_array()?;
     entries
         .iter()
@@ -1047,7 +1282,11 @@ pub(crate) fn is_local_url(url: &str) -> bool {
         return true;
     }
     let rest = match u.split_once("://") {
-        Some((scheme, r)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => r,
+        Some((scheme, r))
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            r
+        }
         _ => return false,
     };
     let host = rest.split('/').next().unwrap_or("");
@@ -1057,7 +1296,10 @@ pub(crate) fn is_local_url(url: &str) -> bool {
     } else {
         host.split(':').next().unwrap_or(host)
     };
-    matches!(bare.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1")
+    matches!(
+        bare.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
 }
 
 /// 读错误页正文里的 HTTP 状态码（Chromium 的 4xx/5xx 错误页正文含 "HTTP ERROR 404"，
@@ -1177,7 +1419,10 @@ pub(crate) enum ProxyDiagnosis {
 /// 读 HKCU 注册表 + 探本地代理端口，归入 [ProxyDiagnosis]。
 pub(crate) fn probe_system_proxy() -> ProxyDiagnosis {
     let Ok(out) = std::process::Command::new("reg")
-        .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"])
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ])
         .creation_flags(0x0800_0000)
         .output()
     else {
@@ -1197,7 +1442,8 @@ pub(crate) fn probe_system_proxy() -> ProxyDiagnosis {
 pub(crate) fn diagnosis_hint(diag: &ProxyDiagnosis) -> String {
     match diag {
         ProxyDiagnosis::EnabledButBlocked => {
-            "另外：系统代理当前已开启但仍不通——检查代理客户端的分流规则（该站点是否被分到了直连）。".to_string()
+            "另外：系统代理当前已开启但仍不通——检查代理客户端的分流规则（该站点是否被分到了直连）。"
+                .to_string()
         }
         ProxyDiagnosis::ClientAliveSwitchOff(server) => format!(
             "另外：检测到本机有代理客户端在运行（注册表里留着 {server} 这个地址），但系统代理开关是关闭的——\
@@ -1233,14 +1479,24 @@ pub(crate) fn local_proxy_alive(server: &str) -> bool {
         let s = s.trim();
         // http=host:port 形态取值部分；纯 host:port 直接用
         let hp = s.split_once('=').map(|(_, v)| v).unwrap_or(s);
-        let Some((host, port)) = hp.rsplit_once(':') else { return false };
-        let Ok(addr) = format!("{host}:{port}").parse::<std::net::SocketAddr>() else { return false };
+        let Some((host, port)) = hp.rsplit_once(':') else {
+            return false;
+        };
+        let Ok(addr) = format!("{host}:{port}").parse::<std::net::SocketAddr>() else {
+            return false;
+        };
         std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)).is_ok()
     })
 }
 
 /// 输入：聚焦（真实点击）→ 全选清空 → 插文本 → 可选回车。
-pub(crate) async fn input_into(tab: &WebTab, x: i64, y: i64, text: &str, submit: bool) -> Result<(), String> {
+pub(crate) async fn input_into(
+    tab: &WebTab,
+    x: i64,
+    y: i64,
+    text: &str,
+    submit: bool,
+) -> Result<(), String> {
     dispatch_click(tab, x, y, MouseButton::Left, 0).await?;
     // Ctrl+A 全选后输入即替换（真实用户习惯，比直接置 value 更贴站点行为）
     for t in ["rawKeyDown", "keyUp"] {
@@ -1253,7 +1509,9 @@ pub(crate) async fn input_into(tab: &WebTab, x: i64, y: i64, text: &str, submit:
             .await;
     }
     if !text.is_empty() {
-        tab.cdp.call("Input.insertText", json!({ "text": text })).await?;
+        tab.cdp
+            .call("Input.insertText", json!({ "text": text }))
+            .await?;
     }
     if submit {
         press_key(tab, "Enter", 0).await?;
@@ -1300,7 +1558,6 @@ pub(crate) fn virtual_key_code(key: &str) -> i64 {
 
 // —— 网页面板（自桌面壳落地起，帧流/驻留/dialog）——
 
-
 #[cfg(test)]
 mod shot_tests {
     use super::*;
@@ -1315,7 +1572,10 @@ mod shot_tests {
         let url = save_shot_to_workspace(b"\x89PNG\r\n\x1a\nfake").expect("应落盘成功");
         crate::tools::set_workspace_root(&old);
 
-        assert!(url.starts_with("/api/workspace/raw?path="), "URL 形态: {url}");
+        assert!(
+            url.starts_with("/api/workspace/raw?path="),
+            "URL 形态: {url}"
+        );
         assert!(url.contains(".agent"), "应落在 .agent 下: {url}");
         let dir = tmp.join(".agent").join("screenshots");
         let n = std::fs::read_dir(&dir)

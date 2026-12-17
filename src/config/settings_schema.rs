@@ -142,7 +142,9 @@ pub const SCHEMA: &[SchemaEntry] = &[
         path: "thinking",
         label: "思考档位",
         ty: "string",
-        enum_values: &["on", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
+        enum_values: &[
+            "on", "off", "minimal", "low", "medium", "high", "xhigh", "max",
+        ],
         default: Some("空串=清除"),
         risk: "normal",
         desc: "思考开关与档位；空串=清除走渠道默认",
@@ -587,9 +589,11 @@ pub(crate) fn apply_entry_value(s: &mut Settings, path: &str, v: &Value) -> Resu
                 "model" => upd.model = v.as_str().map(str::to_string),
                 "name" => upd.name = v.as_str().map(str::to_string),
                 "models" => {
-                    upd.models = v
-                        .as_array()
-                        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect());
+                    upd.models = v.as_array().map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    });
                     if upd.models.is_none() {
                         return Err(format!("{path} 需要字符串数组"));
                     }
@@ -655,7 +659,9 @@ pub(crate) fn apply_entry_value(s: &mut Settings, path: &str, v: &Value) -> Resu
                 return Err("features 需要 object".into());
             };
             for (k, val) in f {
-                let on = val.as_bool().ok_or_else(|| format!("features.{k} 需要 true/false"))?;
+                let on = val
+                    .as_bool()
+                    .ok_or_else(|| format!("features.{k} 需要 true/false"))?;
                 s.features.set(k, on)?;
             }
             Ok("features".into())
@@ -671,7 +677,8 @@ pub(crate) fn apply_entry_value(s: &mut Settings, path: &str, v: &Value) -> Resu
         p if p.starts_with("features.") => {
             let key = &p["features.".len()..];
             let on = v.as_bool().ok_or_else(|| format!("{p} 需要 true/false"))?;
-            s.features.set(key, on)
+            s.features
+                .set(key, on)
                 .map_err(|e| format!("{p} 写不进去: {e}"))?;
             Ok(p.to_string())
         }
@@ -761,7 +768,10 @@ pub(crate) fn apply_entry_value(s: &mut Settings, path: &str, v: &Value) -> Resu
             apply_android_field(&mut s.android, key, v)?;
             Ok(p.to_string())
         }
-        other => Err(format!("path「{other}」不在设置 schema 表内（{}）", legal_paths_hint())),
+        other => Err(format!(
+            "path「{other}」不在设置 schema 表内（{}）",
+            legal_paths_hint()
+        )),
     }
 }
 
@@ -794,11 +804,15 @@ fn apply_android_field(
         "sdk_path" => put_str(&mut a.sdk_path),
         "avd" => put_str(&mut a.avd),
         "no_window" => {
-            a.no_window = v.as_bool().ok_or_else(|| "android.no_window 需要 true/false".to_string())?;
+            a.no_window = v
+                .as_bool()
+                .ok_or_else(|| "android.no_window 需要 true/false".to_string())?;
             Ok(())
         }
         "grpc_port" => {
-            let n = v.as_u64().ok_or_else(|| "android.grpc_port 需要整数".to_string())?;
+            let n = v
+                .as_u64()
+                .ok_or_else(|| "android.grpc_port 需要整数".to_string())?;
             if n > u16::MAX as u64 {
                 return Err("android.grpc_port 超出 0–65535".into());
             }
@@ -849,7 +863,11 @@ fn apply_role_field(
                 // 空串 = 清除回落 parent；不认识的值也按 parent 处理（与读盘迁移同口径）
                 "" | "parent" => r.subagent_mode = None,
                 "custom" => r.subagent_mode = Some("custom".into()),
-                other => return Err(format!("roles.subagent_mode 只能是 parent / custom（现在是「{other}」）")),
+                other => {
+                    return Err(format!(
+                        "roles.subagent_mode 只能是 parent / custom（现在是「{other}」）"
+                    ));
+                }
             }
             Ok(())
         }
@@ -898,9 +916,22 @@ mod tests {
     #[test]
     fn types_and_risks_stay_in_vocabulary() {
         // 词表与前端/工具描述共用；新增类型必须同步改这里和应用逻辑
-        let types = ["bool", "string", "integer", "float", "string_array", "config_name", "object"];
+        let types = [
+            "bool",
+            "string",
+            "integer",
+            "float",
+            "string_array",
+            "config_name",
+            "object",
+        ];
         for e in SCHEMA {
-            assert!(types.contains(&e.ty), "未知类型 {}（路径 {}）", e.ty, e.path);
+            assert!(
+                types.contains(&e.ty),
+                "未知类型 {}（路径 {}）",
+                e.ty,
+                e.path
+            );
             assert!(
                 matches!(e.risk, "normal" | "red_line"),
                 "未知风险档 {}（路径 {}）",
@@ -926,7 +957,10 @@ mod tests {
         // 注释里的排序约定：切配置必须排在所有渠道字段之前，否则「切完再改参数」
         // 会落到切换前的配置。这里把它变成可执行断言。
         assert_eq!(SCHEMA.first().map(|e| e.path), Some("active_config_id"));
-        assert_eq!(application_order().next().map(|e| e.path), Some("active_config_id"));
+        assert_eq!(
+            application_order().next().map(|e| e.path),
+            Some("active_config_id")
+        );
     }
 
     #[test]
@@ -969,7 +1003,16 @@ mod tests {
             .iter()
             .filter_map(|e| e.path.strip_prefix("roles."))
             .collect();
-        for k in ["summary", "vision", "video", "audio", "embedding", "budget", "subagent", "fallbacks"] {
+        for k in [
+            "summary",
+            "vision",
+            "video",
+            "audio",
+            "embedding",
+            "budget",
+            "subagent",
+            "fallbacks",
+        ] {
             assert!(roles.contains(k), "roles.{k} 不在 schema 表内");
         }
         // 整表键要在表内（FeatureSettings::set 的键白名单由运行时兜底）。
@@ -981,16 +1024,34 @@ mod tests {
     #[test]
     fn compact_percent_roundtrip_and_bounds() {
         let mut s = crate::config::settings::Settings::default();
-        assert_eq!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(60)).unwrap(), "compact_percent");
+        assert_eq!(
+            apply_entry_value(&mut s, "compact_percent", &serde_json::json!(60)).unwrap(),
+            "compact_percent"
+        );
         assert_eq!(s.compact_percent, Some(60));
-        assert_eq!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(30)).unwrap(), "compact_percent");
+        assert_eq!(
+            apply_entry_value(&mut s, "compact_percent", &serde_json::json!(30)).unwrap(),
+            "compact_percent"
+        );
         assert_eq!(s.compact_percent, Some(30), "30 现在是合法阈值");
-        assert_eq!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(0)).unwrap(), "compact_percent");
+        assert_eq!(
+            apply_entry_value(&mut s, "compact_percent", &serde_json::json!(0)).unwrap(),
+            "compact_percent"
+        );
         assert_eq!(s.compact_percent, Some(0), "0 是合法阈值，不再清除回默认");
-        assert_eq!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(100)).unwrap(), "compact_percent");
+        assert_eq!(
+            apply_entry_value(&mut s, "compact_percent", &serde_json::json!(100)).unwrap(),
+            "compact_percent"
+        );
         assert_eq!(s.compact_percent, Some(100));
-        assert!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!(101)).is_err(), "高于 100 拒收");
-        assert!(apply_entry_value(&mut s, "compact_percent", &serde_json::json!("六十")).is_err(), "类型不对必须报错");
+        assert!(
+            apply_entry_value(&mut s, "compact_percent", &serde_json::json!(101)).is_err(),
+            "高于 100 拒收"
+        );
+        assert!(
+            apply_entry_value(&mut s, "compact_percent", &serde_json::json!("六十")).is_err(),
+            "类型不对必须报错"
+        );
     }
 
     #[test]
@@ -1002,11 +1063,32 @@ mod tests {
         );
         assert_eq!(s.browser_idle_reclaim, Some(true));
         assert_eq!(
-            apply_entry_value(&mut s, "browser_idle_reclaim_minutes", &serde_json::json!(30)).unwrap(),
+            apply_entry_value(
+                &mut s,
+                "browser_idle_reclaim_minutes",
+                &serde_json::json!(30)
+            )
+            .unwrap(),
             "browser_idle_reclaim_minutes"
         );
         assert_eq!(s.browser_idle_reclaim_minutes, Some(30));
-        assert!(apply_entry_value(&mut s, "browser_idle_reclaim_minutes", &serde_json::json!(0)).is_err(), "0 分钟拒收");
-        assert!(apply_entry_value(&mut s, "browser_idle_reclaim_minutes", &serde_json::json!(1441)).is_err(), "超过 1440 拒收");
+        assert!(
+            apply_entry_value(
+                &mut s,
+                "browser_idle_reclaim_minutes",
+                &serde_json::json!(0)
+            )
+            .is_err(),
+            "0 分钟拒收"
+        );
+        assert!(
+            apply_entry_value(
+                &mut s,
+                "browser_idle_reclaim_minutes",
+                &serde_json::json!(1441)
+            )
+            .is_err(),
+            "超过 1440 拒收"
+        );
     }
 }

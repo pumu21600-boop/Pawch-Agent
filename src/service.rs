@@ -27,7 +27,9 @@ fn exe_path() -> PathBuf {
 pub fn port_open(host: &str, port: u16) -> bool {
     let addr = format!("{host}:{port}");
     std::net::TcpStream::connect_timeout(
-        &addr.parse().unwrap_or(std::net::SocketAddr::from(([127, 0, 0, 1], port))),
+        &addr
+            .parse()
+            .unwrap_or(std::net::SocketAddr::from(([127, 0, 0, 1], port))),
         std::time::Duration::from_millis(200),
     )
     .is_ok()
@@ -125,7 +127,10 @@ fn service_processes() -> Option<Vec<(u32, String)>> {
     if !out.status.success() {
         return None;
     }
-    Some(parse_process_paths(&String::from_utf8_lossy(&out.stdout), std::process::id()))
+    Some(parse_process_paths(
+        &String::from_utf8_lossy(&out.stdout),
+        std::process::id(),
+    ))
 }
 
 /// 解析 `pid|exe路径` 行。纯函数（可单测）。
@@ -136,7 +141,9 @@ fn parse_process_paths(text: &str, me: u32) -> Vec<(u32, String)> {
         if line.is_empty() {
             continue;
         }
-        let Some((pid_s, path)) = line.split_once('|') else { continue };
+        let Some((pid_s, path)) = line.split_once('|') else {
+            continue;
+        };
         if let Ok(pid) = pid_s.trim().parse::<u32>()
             && pid != me
         {
@@ -166,10 +173,19 @@ fn sibling_pids_same_dir() -> Vec<u32> {
     let norm = |p: &str| -> String {
         std::path::Path::new(p)
             .parent()
-            .map(|d| d.display().to_string().trim_end_matches(['\\', '/']).to_lowercase())
+            .map(|d| {
+                d.display()
+                    .to_string()
+                    .trim_end_matches(['\\', '/'])
+                    .to_lowercase()
+            })
             .unwrap_or_default()
     };
-    let want = own_dir.display().to_string().trim_end_matches(['\\', '/']).to_lowercase();
+    let want = own_dir
+        .display()
+        .to_string()
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase();
     procs
         .into_iter()
         .filter(|(_, path)| {
@@ -185,10 +201,20 @@ fn open_browser(url: &str) {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let op: Vec<u16> = std::ffi::OsStr::new("open").encode_wide().chain([0]).collect();
+    let op: Vec<u16> = std::ffi::OsStr::new("open")
+        .encode_wide()
+        .chain([0])
+        .collect();
     let file: Vec<u16> = std::ffi::OsStr::new(url).encode_wide().chain([0]).collect();
     unsafe {
-        ShellExecuteW(0, op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+        ShellExecuteW(
+            0,
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
@@ -198,7 +224,10 @@ fn spawn_detached(extra_args: &[&str]) -> anyhow::Result<()> {
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     const DETACHED_PROCESS: u32 = 0x00000008;
     let exe = exe_path();
-    let workdir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let workdir = exe
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
     // 工作目录固定到 exe 所在目录：config.toml / web/dist / prompts 全是相对路径
     std::process::Command::new(&exe)
         .args(extra_args)
@@ -216,15 +245,29 @@ fn spawn_detached(extra_args: &[&str]) -> anyhow::Result<()> {
 /// 写入新项名的同时删掉改名迁移轮（2026-10-22）之前的旧项——旧项指向旧 exe 路径，
 /// 留着的话登录时两个 exe 都起、抢 5173。
 fn set_autostart(enable: bool) -> anyhow::Result<()> {
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW};
     use std::os::windows::ffi::OsStrExt;
-    let key_w: Vec<u16> = std::ffi::OsStr::new(RUN_KEY).encode_wide().chain([0]).collect();
-    let val_w: Vec<u16> = std::ffi::OsStr::new(RUN_VALUE).encode_wide().chain([0]).collect();
-    let legacy_w: Vec<u16> = std::ffi::OsStr::new(RUN_VALUE_LEGACY).encode_wide().chain([0]).collect();
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW,
+    };
+    let key_w: Vec<u16> = std::ffi::OsStr::new(RUN_KEY)
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let val_w: Vec<u16> = std::ffi::OsStr::new(RUN_VALUE)
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let legacy_w: Vec<u16> = std::ffi::OsStr::new(RUN_VALUE_LEGACY)
+        .encode_wide()
+        .chain([0])
+        .collect();
     unsafe {
         if enable {
             let cmd = format!("\"{}\" --minimized", exe_path().display());
-            let cmd_w: Vec<u16> = std::ffi::OsStr::new(&cmd).encode_wide().chain([0]).collect();
+            let cmd_w: Vec<u16> = std::ffi::OsStr::new(&cmd)
+                .encode_wide()
+                .chain([0])
+                .collect();
             let mut hkey = 0;
             let rc = RegCreateKeyExW(
                 HKEY_CURRENT_USER,
@@ -241,7 +284,14 @@ fn set_autostart(enable: bool) -> anyhow::Result<()> {
                 anyhow::bail!("写开机自启注册表失败: {rc}");
             }
             let bytes = (cmd_w.len() * 2) as u32;
-            let rc = RegSetValueExW(hkey, val_w.as_ptr(), 0, REG_SZ, cmd_w.as_ptr() as *const u8, bytes);
+            let rc = RegSetValueExW(
+                hkey,
+                val_w.as_ptr(),
+                0,
+                REG_SZ,
+                cmd_w.as_ptr() as *const u8,
+                bytes,
+            );
             // 旧项名一并删（改名迁移轮过渡）：指向旧 exe，留着登录时双起抢端口
             RegDeleteValueW(hkey, legacy_w.as_ptr());
             windows_sys::Win32::Foundation::CloseHandle(hkey as _);
@@ -284,7 +334,10 @@ pub fn handle(argv: &[String], host: &str, port: u16) -> bool {
             } else if pids.is_empty() {
                 println!("[agent] stopped: {url} no listener, no service process");
             } else {
-                println!("[agent] starting: {} service process alive but {url} not listening yet", pids.len());
+                println!(
+                    "[agent] starting: {} service process alive but {url} not listening yet",
+                    pids.len()
+                );
             }
             true
         }
@@ -299,13 +352,24 @@ pub fn handle(argv: &[String], host: &str, port: u16) -> bool {
             let mut killed = 0;
             for pid in pids {
                 use std::os::windows::process::CommandExt;
-                if std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).creation_flags(0x0800_0000).output().is_ok() {
+                if std::process::Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .creation_flags(0x0800_0000)
+                    .output()
+                    .is_ok()
+                {
                     killed += 1;
                 }
             }
             let data_root = crate::config::data_root();
-            crate::server::port::remove_port_file(&data_root, crate::server::port::SERVER_PORT_FILE);
-            crate::server::port::remove_port_file(&data_root, crate::server::port::SHELL_CTL_PORT_FILE);
+            crate::server::port::remove_port_file(
+                &data_root,
+                crate::server::port::SERVER_PORT_FILE,
+            );
+            crate::server::port::remove_port_file(
+                &data_root,
+                crate::server::port::SHELL_CTL_PORT_FILE,
+            );
             println!("[agent] stopped {killed} service process");
             true
         }
@@ -316,7 +380,8 @@ pub fn handle(argv: &[String], host: &str, port: u16) -> bool {
             } else {
                 match spawn_detached(&["--minimized"]) {
                     Ok(()) => {
-                        actual = wait_for_service_ready(host, port, std::time::Duration::from_secs(10));
+                        actual =
+                            wait_for_service_ready(host, port, std::time::Duration::from_secs(10));
                         println!("[agent] started in background: http://{host}:{actual}");
                     }
                     Err(e) => {
@@ -371,20 +436,24 @@ pub fn handle(argv: &[String], host: &str, port: u16) -> bool {
             } else if sibling_pids().is_empty() {
                 match spawn_detached(&["--minimized"]) {
                     Ok(()) => {
-                        let ready_port = wait_for_service_ready(host, port, std::time::Duration::from_secs(10));
+                        let ready_port =
+                            wait_for_service_ready(host, port, std::time::Duration::from_secs(10));
                         open_browser(&format!("http://{host}:{ready_port}"));
                     }
                     Err(e) => eprintln!("{e}"),
                 }
             } else {
                 // 有兄弟进程但端口未开：正在启动中，等一小会再开浏览器
-                let ready_port = wait_for_service_ready(host, port, std::time::Duration::from_secs(3));
+                let ready_port =
+                    wait_for_service_ready(host, port, std::time::Duration::from_secs(3));
                 open_browser(&format!("http://{host}:{ready_port}"));
             }
             true
         }
         _ => {
-            eprintln!("[agent] unknown arg: {arg1} (usage: start / stop / status / run <消息> / --install / --uninstall)");
+            eprintln!(
+                "[agent] unknown arg: {arg1} (usage: start / stop / status / run <消息> / --install / --uninstall)"
+            );
             true
         }
     }
@@ -448,7 +517,15 @@ pub(super) fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
     if message.is_empty() {
         return Err("缺少要唤醒的消息内容".into());
     }
-    Ok(RunArgs { message, session_id, model, approval_mode, timeout_secs, approve, json_out })
+    Ok(RunArgs {
+        message,
+        session_id,
+        model,
+        approval_mode,
+        timeout_secs,
+        approve,
+        json_out,
+    })
 }
 
 /// 无头会话 CLI 主体：打本地服务 `/api/headless/run`，打印最终回答。
@@ -467,7 +544,9 @@ fn run_cli(host: &str, port: u16, args: &[String]) -> ! {
     let (actual_port, alive) = resolve_service_port(host, port);
     let url = format!("http://{host}:{actual_port}/api/headless/run");
     if !alive {
-        eprintln!("[agent] 服务未在 http://{host}:{actual_port} 监听：先 pawch-agent.exe start（或双击 pawch-agent.exe）");
+        eprintln!(
+            "[agent] 服务未在 http://{host}:{actual_port} 监听：先 pawch-agent.exe start（或双击 pawch-agent.exe）"
+        );
         std::process::exit(1);
     }
     // 坑 17：reqwest 在 Windows 上会读系统代理注册表，环回请求被代理接走返 502——
@@ -489,7 +568,9 @@ fn run_cli(host: &str, port: u16, args: &[String]) -> ! {
         None => {
             eprintln!(
                 "[agent] 读不到访问令牌 {}（服务未启动或版本过旧）：先 pawch-agent.exe start",
-                crate::config::data_root().join(crate::server::auth::TOKEN_FILE).display()
+                crate::config::data_root()
+                    .join(crate::server::auth::TOKEN_FILE)
+                    .display()
             );
             std::process::exit(1);
         }
@@ -520,7 +601,10 @@ fn run_cli(host: &str, port: u16, args: &[String]) -> ! {
         }
     };
     if ra.json_out {
-        println!("{}", serde_json::to_string_pretty(&parsed).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&parsed).unwrap_or_default()
+        );
     } else {
         for n in parsed
             .get("notices")
@@ -610,7 +694,13 @@ mod tests {
         assert_eq!(parse_pids(text, 1234), vec![4321]);
         assert_eq!(parse_pids(text, 9999), vec![1234, 4321]);
         // tasklist 查无结果时的固定文案不产生 PID
-        assert!(parse_pids("INFO: No tasks are running which match the specified criteria.", 1).is_empty());
+        assert!(
+            parse_pids(
+                "INFO: No tasks are running which match the specified criteria.",
+                1
+            )
+            .is_empty()
+        );
         assert!(parse_pids("", 1).is_empty());
         // 只有一列（异常输出）不 panic、不产 PID
         assert!(parse_pids("\"pawch-agent.exe\"", 1).is_empty());
@@ -660,6 +750,10 @@ mod tests {
             })
             .map(|(pid, _)| *pid)
             .collect();
-        assert_eq!(hit, vec![101, 102], "只留同目录的 pid，103（别的目录）与空路径不入列");
+        assert_eq!(
+            hit,
+            vec![101, 102],
+            "只留同目录的 pid，103（别的目录）与空路径不入列"
+        );
     }
 }

@@ -3,6 +3,7 @@
   // 工作区文件树：文件夹按需展开一层、面包屑可点、单击选中、双击预览、右键复制/插入。
   // 数据直接取 /api/workspace/dir 与 /api/workspace/files（宿主同源，不再走桥）。
   import { onMount } from 'svelte';
+  import { apiGet } from '../api';
 
   export let workspace = '';
   export let onPreview = async () => {};
@@ -137,7 +138,7 @@
     const wsAt = workspace;
     childCache = new Map(childCache).set(rel, 'loading');
     try {
-      const r = await fetch(`/api/workspace/dir?path=${encodeURIComponent(rel)}`, { cache: 'no-store' }).then((x) => x.json());
+      const r = await apiGet(`/api/workspace/dir?path=${encodeURIComponent(rel)}`, { cache: 'no-store' });
       if (workspace !== wsAt) return; // 期间切了工作区：这份响应作废
       if (r && r.error) {
         childCache = new Map(childCache);
@@ -241,8 +242,7 @@
     root = '';
     selection = '';
     menu = null;
-    fetch('/api/workspace/files', { cache: 'no-store' })
-      .then((r) => r.json())
+    apiGet('/api/workspace/files', { cache: 'no-store' })
       .then((r) => {
         if (my === loadSeq) flat = (r && r.files) || [];
       })

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::observability::{try_event, EventType};
+use crate::observability::{EventType, try_event};
 
 /// 插件命名空间数据的根目录。
 pub fn plugin_root() -> PathBuf {
@@ -38,14 +38,21 @@ pub fn plugin_dir(root: &Path, name: &str) -> PathBuf {
 pub fn write_session(path: &Path, text: &str) -> anyhow::Result<()> {
     crate::fsx::write_atomic_str(path, text)
         .map_err(|e| anyhow::anyhow!("写会话文件失败（{}）: {e}", path.display()))?;
-    try_event(EventType::State, serde_json::json!({ "kind": "storage.write", "area": "session" }));
+    try_event(
+        EventType::State,
+        serde_json::json!({ "kind": "storage.write", "area": "session" }),
+    );
     Ok(())
 }
 
 /// 内核保留区写入口：settings.json。config/settings.rs 的唯一落盘路径。
 pub fn write_settings(path: &Path, text: &str) -> anyhow::Result<()> {
-    crate::fsx::write_atomic_str(path, text).map_err(|e| anyhow::anyhow!("写 settings.json 失败: {e}"))?;
-    try_event(EventType::State, serde_json::json!({ "kind": "storage.write", "area": "settings" }));
+    crate::fsx::write_atomic_str(path, text)
+        .map_err(|e| anyhow::anyhow!("写 settings.json 失败: {e}"))?;
+    try_event(
+        EventType::State,
+        serde_json::json!({ "kind": "storage.write", "area": "settings" }),
+    );
     Ok(())
 }
 
@@ -102,9 +109,15 @@ pub fn plugin_read_at(root: &Path, name: &str, key: &str) -> Result<Option<Value
         // （Windows sharing violation）时插件读到 None，误判无数据并随即
         // plugin_write 覆盖，旧数据被静默冲掉。NotFound 才是真的不存在。
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("读插件数据失败（{name}/{key}，可能被其它程序占用）: {e}")),
+        Err(e) => {
+            return Err(format!(
+                "读插件数据失败（{name}/{key}，可能被其它程序占用）: {e}"
+            ));
+        }
     };
-    serde_json::from_str(&text).map(Some).map_err(|e| format!("插件数据损坏（{name}/{key}）: {e}"))
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| format!("插件数据损坏（{name}/{key}）: {e}"))
 }
 
 /// 写插件命名空间数据（原子写）。返回写入字节数。
@@ -211,11 +224,20 @@ mod tests {
     #[test]
     fn dos_reserved_names_rejected() {
         // 审计 11：CON/NUL/COM1 等传统设备名（含带扩展名形态）在 Windows 触发设备重定向
-        for bad in ["CON", "con", "Nul", "AUX", "NUL", "COM1", "lpt9", "con.json", "COM8.any"] {
+        for bad in [
+            "CON", "con", "Nul", "AUX", "NUL", "COM1", "lpt9", "con.json", "COM8.any",
+        ] {
             assert!(!safe_plugin_name(bad), "{bad} 是保留设备名，必须拒绝");
             assert!(!safe_key(bad), "{bad} 是保留设备名，必须拒绝");
         }
-        for good in ["constant", "nulp", "com10", "auxiliary", "my.plugin", "key-1"] {
+        for good in [
+            "constant",
+            "nulp",
+            "com10",
+            "auxiliary",
+            "my.plugin",
+            "key-1",
+        ] {
             assert!(safe_plugin_name(good), "{good} 不该被误伤");
         }
         assert!(safe_key("constant") && safe_key("com10") && safe_key("auxiliary"));
@@ -244,7 +266,11 @@ mod tests {
         assert!(plugin_write_at(&root, "", "k", &json!(1)).is_err());
         assert!(plugin_read_at(&root, "board", "..\\settings").is_err());
         // 越权尝试没有产生任何文件
-        let entries: Vec<PathBuf> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.path()).collect();
+        let entries: Vec<PathBuf> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
         assert!(entries.is_empty(), "拒绝的写不应落任何文件: {entries:?}");
         let _ = std::fs::remove_dir_all(&root);
     }

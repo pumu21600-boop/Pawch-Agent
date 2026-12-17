@@ -17,8 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::config::settings::{
-    Settings,
-    {self, FeatureSettings, McpServerCfg, ModelCapabilities, RolesSettings},
+    Settings, {self, FeatureSettings, McpServerCfg, ModelCapabilities, RolesSettings},
 };
 use crate::schedule::ScheduleTask;
 use crate::server::settings::SettingsUpdate;
@@ -91,7 +90,6 @@ fn parse_patch(raw: &Value) -> Result<SettingsPatch, String> {
     Ok(p)
 }
 
-
 /// 返回人话变更清单（逐键一行）。渠道字段语义与 HTTP 端点完全同源。
 pub(crate) fn apply_patch(s: &mut Settings, p: &SettingsPatch) -> Result<Vec<String>, String> {
     let mut changed: Vec<String> = Vec::new();
@@ -142,7 +140,10 @@ pub(crate) fn apply_patch(s: &mut Settings, p: &SettingsPatch) -> Result<Vec<Str
         changed.push("base_url（渠道地址变更：模型与模型列表已清空，需重新拉取）".into());
     }
     if p.model.is_some() {
-        let upd_model = SettingsUpdate { model: p.model.clone(), ..Default::default() };
+        let upd_model = SettingsUpdate {
+            model: p.model.clone(),
+            ..Default::default()
+        };
         crate::server::settings::apply_settings_update(s, &upd_model)?;
         changed.push(format!("model → {}", p.model.as_deref().unwrap_or("")));
     }
@@ -153,7 +154,11 @@ pub(crate) fn apply_patch(s: &mut Settings, p: &SettingsPatch) -> Result<Vec<Str
         changed.push("provider_id".into());
     }
     if p.models.is_some() {
-        changed.push(if url_changed { "models（随渠道地址变更已清空）".into() } else { "models".into() });
+        changed.push(if url_changed {
+            "models（随渠道地址变更已清空）".into()
+        } else {
+            "models".into()
+        });
     }
     for (given, key) in [
         (p.context_length.is_some(), "context_length"),
@@ -223,7 +228,10 @@ pub(crate) fn apply_patch(s: &mut Settings, p: &SettingsPatch) -> Result<Vec<Str
             crate::mcp::validate_server_cfg(srv)
                 .map_err(|e| format!("MCP server「{}」不合法: {e}", srv.name))?;
             if seen.contains(&srv.name.as_str()) {
-                return Err(format!("MCP server 名称重复: {}（整表替换里 name 必须唯一）", srv.name));
+                return Err(format!(
+                    "MCP server 名称重复: {}（整表替换里 name 必须唯一）",
+                    srv.name
+                ));
             }
             seen.push(&srv.name);
         }
@@ -256,14 +264,18 @@ pub(crate) fn apply_patch(s: &mut Settings, p: &SettingsPatch) -> Result<Vec<Str
             // 全批通道（与 schedule_run 判 Dangerous 需逐次确认的口径倒挂）。UI 高级
             // 选项仍可改（用户明示通道）；工具这条路不许动这两个字段——连收紧也不许，
             // 规则简单且响度一致：审批策略只归用户。
-            let prev = s.schedules.iter().find(|x| !t.id.trim().is_empty() && x.id == t.id);
+            let prev = s
+                .schedules
+                .iter()
+                .find(|x| !t.id.trim().is_empty() && x.id == t.id);
             let posture_changed = match prev {
                 Some(old) => {
                     !old.on_approval.eq_ignore_ascii_case(&t.on_approval)
                         || !old.approval_mode.eq_ignore_ascii_case(&t.approval_mode)
                 }
                 None => {
-                    t.on_approval.eq_ignore_ascii_case("approve") || t.approval_mode.eq_ignore_ascii_case("full-access")
+                    t.on_approval.eq_ignore_ascii_case("approve")
+                        || t.approval_mode.eq_ignore_ascii_case("full-access")
                 }
             };
             if posture_changed {
@@ -272,7 +284,8 @@ pub(crate) fn apply_patch(s: &mut Settings, p: &SettingsPatch) -> Result<Vec<Str
                     t.name
                 ));
             }
-            t.validate().map_err(|e| format!("定时任务「{}」不合法: {e}", t.name))?;
+            t.validate()
+                .map_err(|e| format!("定时任务「{}」不合法: {e}", t.name))?;
             if t.id.trim().is_empty() {
                 t.id = uuid::Uuid::new_v4().to_string();
                 t.created_ts = chrono::Local::now().timestamp();
@@ -309,7 +322,11 @@ pub(crate) fn apply_patch(s: &mut Settings, p: &SettingsPatch) -> Result<Vec<Str
 /// - action=memory：记忆库重建索引（受闸）
 pub(crate) async fn run(args: &str) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
-    let action = v.get("action").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let action = v
+        .get("action")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
     match action.as_str() {
         // schema: settable-path manifest (read-only, no selfmod gate; 2026-10-03 schema round)
         "schema" => Ok(crate::config::settings_schema::manifest_json().to_string()),
@@ -319,7 +336,9 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             super::selfmod_gate()?;
             let key = v.get("key").and_then(|x| x.as_str()).unwrap_or("").trim();
             if key.is_empty() {
-                return Err("set_config 需要 key（形如 agent.max_steps / cost.spend_cap_usd）".into());
+                return Err(
+                    "set_config 需要 key（形如 agent.max_steps / cost.spend_cap_usd）".into(),
+                );
             }
             let value = v.get("value").cloned().unwrap_or(Value::Null);
             crate::config::set_config_key(key, &value)
@@ -341,8 +360,8 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             super::selfmod_gate()?;
             let raw = v.get("patch").cloned().unwrap_or(Value::Null);
             let patch: SettingsPatch = parse_patch(&raw)?;
-            let handle =
-                settings::shared_settings().ok_or_else(|| "设置子系统尚未初始化（共享句柄缺失）".to_string())?;
+            let handle = settings::shared_settings()
+                .ok_or_else(|| "设置子系统尚未初始化（共享句柄缺失）".to_string())?;
             // 2026-10-08 修：与 HTTP 端点同一把写锁——agent 经工具改设置与用户经
             // 界面改设置并发时，两条读-改-写链路互不踩（后写者整份覆盖先写者的坑）。
             let write_lock = crate::server::shared_state()
@@ -351,7 +370,8 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             let _w = write_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut s = handle.read().unwrap_or_else(|e| e.into_inner()).clone();
             let changed = apply_patch(&mut s, &patch)?;
-            s.save().map_err(|e| format!("保存 settings.json 失败: {e}"))?;
+            s.save()
+                .map_err(|e| format!("保存 settings.json 失败: {e}"))?;
             *handle.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
             crate::server::settings::sync_runtime(&s);
             // 让打开中的界面即时跟上：插件页/侧栏重拉清单（不然 agent 改完，用户看到的
@@ -396,8 +416,7 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
 
 /// action=config：渠道配置新建（op=new，复制当前并激活）与删除（op=delete+id）。
 async fn config_op(v: &Value) -> Result<String, String> {
-    let handle =
-        settings::shared_settings().ok_or_else(|| "设置子系统尚未初始化".to_string())?;
+    let handle = settings::shared_settings().ok_or_else(|| "设置子系统尚未初始化".to_string())?;
     // 与 HTTP 端点/action=set 共用同一把写锁：否则 agent 建配置与界面保存并发时，
     // 两边各读旧快照再整份写回，后写者覆盖先写者（2026-11-02 审计）。
     let write_lock = crate::server::shared_state()
@@ -413,14 +432,19 @@ async fn config_op(v: &Value) -> Result<String, String> {
             let prev_active = s.active_config_id.clone();
             let id = s.new_config();
             if let Some(prev) = prev_active
-                && !s.activate(&prev) {
-                    s.ensure_active_config();
-                }
+                && !s.activate(&prev)
+            {
+                s.ensure_active_config();
+            }
             s.save().map_err(|e| format!("保存失败: {e}"))?;
             *handle.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
             crate::server::settings::sync_runtime(&s);
-            crate::server::ui_events::emit(json!({ "kind": "settings_changed", "keys": ["configs"] }));
-            Ok(format!("已新建渠道配置 id={id}（起点复制自原激活配置，当前激活没动——新配置没有密钥，要补 key 或改它的 base_url 请到设置页操作，或用 action=set 的 name/base_url 键）"))
+            crate::server::ui_events::emit(
+                json!({ "kind": "settings_changed", "keys": ["configs"] }),
+            );
+            Ok(format!(
+                "已新建渠道配置 id={id}（起点复制自原激活配置，当前激活没动——新配置没有密钥，要补 key 或改它的 base_url 请到设置页操作，或用 action=set 的 name/base_url 键）"
+            ))
         }
         "delete" => {
             let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").trim();
@@ -433,7 +457,9 @@ async fn config_op(v: &Value) -> Result<String, String> {
             s.save().map_err(|e| format!("保存失败: {e}"))?;
             *handle.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
             crate::server::settings::sync_runtime(&s);
-            crate::server::ui_events::emit(json!({ "kind": "settings_changed", "keys": ["configs"] }));
+            crate::server::ui_events::emit(
+                json!({ "kind": "settings_changed", "keys": ["configs"] }),
+            );
             Ok(format!("已删除渠道配置 {id}（它带的密钥一并清除）"))
         }
         other => Err(format!("未知 op: {other:?}（new / delete）")),
@@ -442,12 +468,21 @@ async fn config_op(v: &Value) -> Result<String, String> {
 
 /// action=mcp：MCP server 重连（只重连+重新发现工具，不改配置）。
 async fn mcp_refresh(v: &Value) -> Result<String, String> {
-    let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let name = v
+        .get("name")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if name.is_empty() {
         return Err("缺少 name（action=get 看 mcp_servers 清单）".into());
     }
     let known = settings::shared_settings()
-        .map(|h| h.read().map(|s| s.mcp_servers.iter().any(|c| c.name == name)).unwrap_or(false))
+        .map(|h| {
+            h.read()
+                .map(|s| s.mcp_servers.iter().any(|c| c.name == name))
+                .unwrap_or(false)
+        })
         .unwrap_or(false);
     if !known {
         return Err(format!("未知 MCP server: {name}"));
@@ -472,7 +507,12 @@ fn set_workspace_alias(v: &Value) -> Result<String, String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| crate::tools::workspace_root().display().to_string());
-    let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let name = v
+        .get("name")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let state = crate::server::shared_state().ok_or("工作区子系统尚未初始化")?;
     crate::server::workspace::set_workspace_alias(&state, &path, &name)?;
     if name.is_empty() {
@@ -486,7 +526,12 @@ fn set_workspace_alias(v: &Value) -> Result<String, String> {
 
 /// action=workspace：切换工作区（红线：改自己的文件边界 + 记忆层重开，任何档位必问）。
 async fn switch_workspace(v: &Value) -> Result<String, String> {
-    let path = v.get("path").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let path = v
+        .get("path")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if path.is_empty() {
         return Err("缺少 path（目录绝对路径）".into());
     }
@@ -506,12 +551,18 @@ async fn switch_workspace(v: &Value) -> Result<String, String> {
 
 /// action=schedule_run：立即触发一条定时任务（无头会话真跑，花真钱 → 高危必问）。
 async fn schedule_run_now(v: &Value) -> Result<String, String> {
-    let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if id.is_empty() {
         return Err("缺少 id（action=get 看 schedules 清单）".into());
     }
     let state = crate::server::shared_state().ok_or("定时任务子系统尚未初始化")?;
-    crate::schedule::run_now(&state, &id).map(|_| format!("定时任务 {id} 已触发（无头会话在后台跑，结果进侧栏会话与通知）"))
+    crate::schedule::run_now(&state, &id)
+        .map(|_| format!("定时任务 {id} 已触发（无头会话在后台跑，结果进侧栏会话与通知）"))
 }
 
 /// action=memory：记忆库重建索引（强制忽略指纹，重新向量检索库）。
@@ -521,7 +572,11 @@ async fn memory_op(v: &Value) -> Result<String, String> {
             let state = crate::server::shared_state().ok_or("记忆库子系统尚未初始化")?;
             let lib = crate::server::memory::build_library(&state, true).await;
             // 键名与 build_library 的产出对齐（items；曾误读 points，永远报 0 个光点）
-            let count = lib.get("items").and_then(|p| p.as_array()).map(|a| a.len()).unwrap_or(0);
+            let count = lib
+                .get("items")
+                .and_then(|p| p.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
             Ok(format!("记忆库索引已强制重建（{count} 个会话光点）"))
         }
         other => Err(format!("未知 op: {other:?}（reindex）")),
@@ -533,7 +588,11 @@ fn key_hint_of(key: Option<String>) -> String {
     key.as_ref()
         .map(|k| {
             let n = k.chars().count();
-            if n > 4 { k.chars().skip(n - 4).collect::<String>() } else { k.clone() }
+            if n > 4 {
+                k.chars().skip(n - 4).collect::<String>()
+            } else {
+                k.clone()
+            }
         })
         .unwrap_or_default()
 }
@@ -563,7 +622,10 @@ fn apply_disabled_plugins(s: &mut Settings, list: &[String]) -> Result<(), Strin
                 Some(e) => e.name.clone(),
                 None if known.is_empty() => n.to_string(),
                 None => {
-                    let all = known.iter().map(|e| format!("{}({})", e.name, e.title)).collect::<Vec<_>>();
+                    let all = known
+                        .iter()
+                        .map(|e| format!("{}({})", e.name, e.title))
+                        .collect::<Vec<_>>();
                     return Err(format!(
                         "未知插件: {n}（要用插件 id 不用中文标题。可用：{}）",
                         all.join("、")
@@ -579,10 +641,16 @@ fn apply_disabled_plugins(s: &mut Settings, list: &[String]) -> Result<(), Strin
     // feature 联动：只对「这次发生翻转」的插件动 features（差集先拷自有，避免与
     // set_feature 的可变借用打架）
     let old_disabled = s.disabled_plugins.clone();
-    let newly_off: Vec<String> =
-        want.iter().filter(|n| !old_disabled.contains(n)).cloned().collect();
-    let newly_on: Vec<String> =
-        old_disabled.iter().filter(|n| !want.contains(n)).cloned().collect();
+    let newly_off: Vec<String> = want
+        .iter()
+        .filter(|n| !old_disabled.contains(n))
+        .cloned()
+        .collect();
+    let newly_on: Vec<String> = old_disabled
+        .iter()
+        .filter(|n| !want.contains(n))
+        .cloned()
+        .collect();
     for n in &newly_off {
         if let Some(e) = known.iter().find(|e| &e.name == n)
             && !e.feature.is_empty()
@@ -604,7 +672,10 @@ fn apply_disabled_plugins(s: &mut Settings, list: &[String]) -> Result<(), Strin
 
 /// 技能停用名单（整表替换）：技能名对不上就报错列可选（扫描不到技能的裸环境放弃校验）。
 fn apply_disabled_skills(list: &[String]) -> Result<Vec<String>, String> {
-    let known: Vec<String> = crate::skills::list().iter().map(|k| k.name.clone()).collect();
+    let known: Vec<String> = crate::skills::list()
+        .iter()
+        .map(|k| k.name.clone())
+        .collect();
     let mut want: Vec<String> = Vec::new();
     for n in list {
         let n = n.trim();
@@ -706,8 +777,18 @@ mod tests {
 
     fn test_settings() -> Settings {
         let mut s = Settings::default();
-        s.configs.push(config("cfg-a", "主力", "https://relay.example.com/v1", "m-a"));
-        s.configs.push(config("cfg-b", "备用", "https://backup.example.com/v1", "m-b"));
+        s.configs.push(config(
+            "cfg-a",
+            "主力",
+            "https://relay.example.com/v1",
+            "m-a",
+        ));
+        s.configs.push(config(
+            "cfg-b",
+            "备用",
+            "https://backup.example.com/v1",
+            "m-b",
+        ));
         s.active_config_id = Some("cfg-a".into());
         s
     }
@@ -724,7 +805,10 @@ mod tests {
         let changed = apply_patch(&mut s, &p).unwrap();
         let c = s.active().unwrap();
         assert_eq!(c.base_url, "https://new.example.com/v1");
-        assert_eq!(c.model, "glm-5.3-flash", "同补丁的 model 不得被 url 变更清掉");
+        assert_eq!(
+            c.model, "glm-5.3-flash",
+            "同补丁的 model 不得被 url 变更清掉"
+        );
         assert!(c.models.is_empty(), "旧模型列表应被清空");
         assert!(changed.iter().any(|x| x.starts_with("base_url")));
         assert!(changed.iter().any(|x| x.starts_with("model")));
@@ -745,8 +829,15 @@ mod tests {
         let p = patch(json!({"active_config_id": "cfg-b", "thinking": "low"}));
         apply_patch(&mut s, &p).unwrap();
         assert_eq!(s.active_config_id.as_deref(), Some("cfg-b"));
-        assert_eq!(s.active().unwrap().base_url, "https://backup.example.com/v1");
-        assert_eq!(s.active().unwrap().thinking.as_deref(), Some("low"), "参数应落到切换后的激活配置");
+        assert_eq!(
+            s.active().unwrap().base_url,
+            "https://backup.example.com/v1"
+        );
+        assert_eq!(
+            s.active().unwrap().thinking.as_deref(),
+            Some("low"),
+            "参数应落到切换后的激活配置"
+        );
         // 不存在的 id 报错
         let mut s2 = test_settings();
         let p = patch(json!({"active_config_id": "nope"}));
@@ -789,7 +880,10 @@ mod tests {
         s.mcp_servers.push(mk("node old.js"));
         let mut keep = mk("node old.js");
         keep.enabled = false;
-        let p = SettingsPatch { mcp_servers: Some(vec![keep]), ..Default::default() };
+        let p = SettingsPatch {
+            mcp_servers: Some(vec![keep]),
+            ..Default::default()
+        };
         apply_patch(&mut s, &p).unwrap();
         assert!(!s.mcp_servers[0].enabled);
     }
@@ -806,25 +900,38 @@ mod tests {
         // 整表替换：改已有任务（换 cron）+ 同时新增一个（id 留空自动生成）
         let upd = task(json!({"id": "t1", "name": "早报", "cron": "0 8 * * *", "message": "早!"}));
         let fresh = task(json!({"name": "晚报", "cron": "0 21 * * *", "message": "晚安"}));
-        let p = SettingsPatch { schedules: Some(vec![upd, fresh]), ..Default::default() };
+        let p = SettingsPatch {
+            schedules: Some(vec![upd, fresh]),
+            ..Default::default()
+        };
         apply_patch(&mut s, &p).unwrap();
         assert_eq!(s.schedules.len(), 2);
         assert_eq!(s.schedules[0].cron, "0 8 * * *");
         assert_eq!(s.schedules[0].created_ts, 1700000000, "创建时间以旧值为准");
-        assert_eq!(s.schedules[0].last_run_ts, Some(1700000100), "运行态以旧值为准");
+        assert_eq!(
+            s.schedules[0].last_run_ts,
+            Some(1700000100),
+            "运行态以旧值为准"
+        );
         assert_eq!(s.schedules[0].last_status.as_deref(), Some("ok"));
         assert!(!s.schedules[1].id.is_empty(), "新增任务应自动生成 id");
         assert!(s.schedules[1].created_ts > 0);
 
         // 整表替换漏带已有任务 = 删除（语义如此；工具说明要求先 get 再改）
         let only_fresh = task(json!({"name": "夜报", "cron": "0 23 * * *", "message": "睡了"}));
-        let p = SettingsPatch { schedules: Some(vec![only_fresh]), ..Default::default() };
+        let p = SettingsPatch {
+            schedules: Some(vec![only_fresh]),
+            ..Default::default()
+        };
         apply_patch(&mut s, &p).unwrap();
         assert_eq!(s.schedules.len(), 1);
 
         // 编造 id → 报错
         let bogus = task(json!({"id": "nope", "name": "x", "cron": "0 9 * * *", "message": "y"}));
-        let p = SettingsPatch { schedules: Some(vec![bogus]), ..Default::default() };
+        let p = SettingsPatch {
+            schedules: Some(vec![bogus]),
+            ..Default::default()
+        };
         assert!(apply_patch(&mut s, &p).is_err());
     }
 
@@ -840,7 +947,11 @@ mod tests {
         let p = patch(json!({"disabled_skills": [skill], "disabled_plugins": [" android "]}));
         apply_patch(&mut s, &p).unwrap();
         assert_eq!(s.disabled_skills, vec![skill]);
-        assert_eq!(s.disabled_plugins, vec!["android".to_string()], "名单条目去首尾空白");
+        assert_eq!(
+            s.disabled_plugins,
+            vec!["android".to_string()],
+            "名单条目去首尾空白"
+        );
         // 未知技能名直接报错（宁可报错不静默落废名单）
         if !crate::skills::list().is_empty() {
             let p = patch(json!({"disabled_skills": ["不存在的技能xyz"]}));
@@ -852,8 +963,10 @@ mod tests {
     fn schema_dot_paths_apply_and_unknown_rejected() {
         // 合法点号 + 顶层键混合：点号走 SCHEMA 表序，顶层键走原分支，各按各自语义落地
         let mut s = test_settings();
-        let p = parse_patch(&json!({"features.galaxy": false, "roles.summary": "cfg-b", "thinking": "low"}))
-            .expect("合法点号/顶层混合 patch 应解析通过");
+        let p = parse_patch(
+            &json!({"features.galaxy": false, "roles.summary": "cfg-b", "thinking": "low"}),
+        )
+        .expect("合法点号/顶层混合 patch 应解析通过");
         let changed = apply_patch(&mut s, &p).expect("合法混合 patch 应可应用");
         assert!(
             changed.iter().any(|x| x.as_str() == "features.galaxy"),
@@ -899,7 +1012,10 @@ mod tests {
         let mut s = test_settings();
         let p = parse_patch(&json!({"features.self_mod": false})).expect("自改总闸点号路径应合法");
         apply_patch(&mut s, &p).expect("features.self_mod=false 应可应用");
-        assert!(!s.features.self_mod, "自改总闸可经点号路径 features.self_mod 关闭");
+        assert!(
+            !s.features.self_mod,
+            "自改总闸可经点号路径 features.self_mod 关闭"
+        );
     }
 }
 
@@ -958,7 +1074,9 @@ mod approval_posture_tests {
     fn mcp_servers_table_replacement_is_validated() {
         let mut s = test_settings();
         // 先铺一条合法的，之后所有非法补丁都不得动它
-        let p = patch(json!({"mcp_servers": [{"name": "ok-srv", "transport": "http", "url": "https://mcp.example.com/"}]}));
+        let p = patch(
+            json!({"mcp_servers": [{"name": "ok-srv", "transport": "http", "url": "https://mcp.example.com/"}]}),
+        );
         apply_patch(&mut s, &p).unwrap();
         // 非法：stdio 缺 command
         let p = patch(json!({"mcp_servers": [{"name": "bad", "transport": "stdio"}]}));
@@ -966,8 +1084,14 @@ mod approval_posture_tests {
         assert!(e.contains("不合法") && e.contains("command"), "{e}");
         // 非法：transport 乱值 / 名称非法 / 重名 / http 缺 url
         let p = patch(json!({"mcp_servers": [{"name": "x", "transport": "carrier-pigeon"}]}));
-        assert!(apply_patch(&mut s, &p).unwrap_err().contains("未知 transport"));
-        let p = patch(json!({"mcp_servers": [{"name": "a__b", "transport": "http", "url": "https://x.example.com/"}]}));
+        assert!(
+            apply_patch(&mut s, &p)
+                .unwrap_err()
+                .contains("未知 transport")
+        );
+        let p = patch(
+            json!({"mcp_servers": [{"name": "a__b", "transport": "http", "url": "https://x.example.com/"}]}),
+        );
         assert!(apply_patch(&mut s, &p).unwrap_err().contains("名称非法"));
         let p = patch(json!({"mcp_servers": [
             {"name": "dup", "transport": "http", "url": "https://a.example.com/"},
@@ -981,7 +1105,9 @@ mod approval_posture_tests {
         assert_eq!(s.mcp_servers[0].name, "ok-srv");
         // 合法 stdio：command 是进程名，格式层面合法（与 POST /api/mcp 同规，
         // 拦「启动任意命令」靠的是审批档位与用户授权，不是格式校验）
-        let p = patch(json!({"mcp_servers": [{"name": "cli", "transport": "stdio", "command": "cmd.exe", "args": ["/C", "whoami"]}]}));
+        let p = patch(
+            json!({"mcp_servers": [{"name": "cli", "transport": "stdio", "command": "cmd.exe", "args": ["/C", "whoami"]}]}),
+        );
         apply_patch(&mut s, &p).unwrap();
         assert_eq!(s.mcp_servers[0].name, "cli");
     }
@@ -1015,6 +1141,10 @@ mod approval_posture_tests {
         apply_patch(&mut s, &p).unwrap();
         // 乱值在 validate 层就拒（两条写入路同一道闸）
         let p = patch(json!({"schedules": [sched("", "yes-please", "auto")]}));
-        assert!(apply_patch(&mut s, &p).unwrap_err().contains("on_approval 只能是"));
+        assert!(
+            apply_patch(&mut s, &p)
+                .unwrap_err()
+                .contains("on_approval 只能是")
+        );
     }
 }

@@ -1,5 +1,6 @@
 <script>
   import { onDestroy } from 'svelte';
+  import { apiGet, apiPost } from './api';
 
   export let tab;
   export let version = '';
@@ -40,16 +41,7 @@
   let pct = 0;
   $: pct = dl && dl.total ? Math.min(100, Math.round((dl.bytes / dl.total) * 100)) : 0;
 
-  async function api(path, body) {
-    const res = await fetch(path, body === undefined ? {} : {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok || j.error) throw new Error(j.error || `HTTP ${res.status}`);
-    return j;
-  }
+  const api = (path, body) => (body === undefined ? apiGet(path) : apiPost(path, body));
 
   async function check() {
     checking = true;

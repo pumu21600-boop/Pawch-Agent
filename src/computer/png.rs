@@ -16,7 +16,11 @@ fn crc32_table() -> [u32; 256] {
     for (i, slot) in t.iter_mut().enumerate() {
         let mut c = i as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
         *slot = c;
     }
@@ -46,7 +50,12 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 /// BGRA（每像素 4 字节，GDI GetDIBits 的 32bpp 输出）→ RGB PNG 字节。
 /// `stride` = 每行字节数（可能 > width*4，GDI 会对齐到 4 的倍数——32bpp 天然对齐，
 /// 但保守起见按传入 stride 走；行内多出来的字节跳过）。
-pub fn encode_png_from_bgra(bgra: &[u8], width: u32, height: u32, stride: usize) -> Result<Vec<u8>, String> {
+pub fn encode_png_from_bgra(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("截图尺寸为 0".into());
     }
@@ -75,8 +84,11 @@ pub fn encode_png_from_bgra(bgra: &[u8], width: u32, height: u32, stride: usize)
     out.extend_from_slice(&SIG);
     write_chunk(&mut out, b"IHDR", &ihdr);
     let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    enc.write_all(&raw).map_err(|e| format!("PNG zlib 压缩失败: {e}"))?;
-    let idat = enc.finish().map_err(|e| format!("PNG zlib 收尾失败: {e}"))?;
+    enc.write_all(&raw)
+        .map_err(|e| format!("PNG zlib 压缩失败: {e}"))?;
+    let idat = enc
+        .finish()
+        .map_err(|e| format!("PNG zlib 收尾失败: {e}"))?;
     write_chunk(&mut out, b"IDAT", &idat);
     write_chunk(&mut out, b"IEND", &[]);
     Ok(out)
@@ -154,7 +166,15 @@ pub fn crop_bgra(
 /// 连点三次几乎没挪窝（1013→1020→1006）。画个十字后「我点的」和「目标在哪」
 /// 变成图上两个可见的东西，不用再靠心算中心偏移。
 /// 中间留 gap 空档，避免十字糊住要看的小控件（开关圆点才二十来像素）。
-pub fn draw_crosshair(bgra: &mut [u8], width: u32, height: u32, stride: usize, at: (u32, u32), arm: u32, gap: u32) {
+pub fn draw_crosshair(
+    bgra: &mut [u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+    at: (u32, u32),
+    arm: u32,
+    gap: u32,
+) {
     let (cx, cy) = at;
     let thick = 2u32;
     let mut put = |x: u32, y: u32| {
@@ -222,7 +242,10 @@ mod tests {
         assert!(png.starts_with(&SIG), "签名必须在最前");
         assert!(png.windows(4).any(|w| w == b"IHDR"), "IHDR chunk 在");
         assert!(png.windows(4).any(|w| w == b"IDAT"), "IDAT chunk 在");
-        assert!(png.ends_with(b"IEND\xaeB`\x82") || png.windows(4).any(|w| w == b"IEND"), "IEND 收尾");
+        assert!(
+            png.ends_with(b"IEND\xaeB`\x82") || png.windows(4).any(|w| w == b"IEND"),
+            "IEND 收尾"
+        );
         // IHDR 里宽高正确（BE u32）
         assert_eq!(&png[16..20], &2u32.to_be_bytes());
         assert_eq!(&png[20..24], &1u32.to_be_bytes());
@@ -279,7 +302,11 @@ mod tests {
         let (w, h, out, _) = crop_bgra(&bgra, 4, 4, 16, (0, 0, 2, 2), 2).unwrap();
         assert_eq!((w, h), (4, 4));
         assert_eq!(&out[0..4], &out[4..8], "同一源像素横向摊成两格");
-        assert_eq!(&out[0..4], &out[16..20], "同一源像素纵向摊成两格（下一行起点）");
+        assert_eq!(
+            &out[0..4],
+            &out[16..20],
+            "同一源像素纵向摊成两格（下一行起点）"
+        );
         // 越界给空：报错不崩
         assert!(crop_bgra(&bgra, 4, 4, 16, (4, 0, 2, 2), 1).is_err());
     }
@@ -309,13 +336,20 @@ mod tests {
         assert_eq!(diff_ratio(&a, &b, 10, 10, 40), 0.0, "完全一样 = 0");
         // 轻微抖动（每个通道差 5，合计 15 < 30）不算变化
         b.fill(105);
-        assert_eq!(diff_ratio(&a, &b, 10, 10, 40), 0.0, "抗锯齿抖动不该算成有反应");
+        assert_eq!(
+            diff_ratio(&a, &b, 10, 10, 40),
+            0.0,
+            "抗锯齿抖动不该算成有反应"
+        );
         // 20 个像素真变了 → 20/100
         let mut c = a.clone();
         for i in 0..20 {
             let base = i * 4;
             c[base] = 255;
         }
-        assert!((diff_ratio(&a, &c, 10, 10, 40) - 0.2).abs() < 1e-9, "改了多少像素就报多少比例");
+        assert!(
+            (diff_ratio(&a, &c, 10, 10, 40) - 0.2).abs() < 1e-9,
+            "改了多少像素就报多少比例"
+        );
     }
 }

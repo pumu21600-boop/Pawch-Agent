@@ -39,7 +39,10 @@ pub fn is_anthropic_endpoint(provider_id: Option<&str>, base_url: Option<&str>) 
         let b = b.trim().to_lowercase();
         // 剥 scheme 后取主机段（到第一个 / ? # 为止），再判「等于官方域或以 .官方域 结尾」
         let after_scheme = b.split_once("://").map(|(_, r)| r).unwrap_or(&b);
-        let host_and_path = after_scheme.split(['?', '#']).next().unwrap_or(after_scheme);
+        let host_and_path = after_scheme
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(after_scheme);
         let mut segs = host_and_path.split('/');
         let host = segs
             .next()
@@ -105,7 +108,11 @@ fn string_content(m: &Value) -> Option<String> {
 /// 消息都把 thinking / redacted_thinking 块原样带回。历史会话（开启回放之前产出的）
 /// 没有可按来源回放的块，这时宁可不发 thinking 字段（模型照常答，只是这轮不思考），
 /// 也不要整轮 400。
-fn tool_rounds_have_signed_thinking(messages: &[Value], model: &str, current_source: Option<&str>) -> bool {
+fn tool_rounds_have_signed_thinking(
+    messages: &[Value],
+    model: &str,
+    current_source: Option<&str>,
+) -> bool {
     messages.iter().all(|m| {
         if m.get("role").and_then(Value::as_str) != Some("assistant") {
             return true;
@@ -139,7 +146,11 @@ fn replay_thinking_blocks(m: &Value, model: &str, current_source: Option<&str>) 
                     }
                 }
                 "redacted_thinking" => {
-                    if let Some(d) = b.get("data").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+                    if let Some(d) = b
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .filter(|d| !d.is_empty())
+                    {
                         out.push(json!({ "type": "redacted_thinking", "data": d }));
                     }
                 }
@@ -169,7 +180,8 @@ pub fn thinking_budget(max_tokens: u64, requested: &str) -> Option<u64> {
         "high" | "max" | "xhigh" => 0.80,
         _ => 0.50, // on / medium
     };
-    let budget = ((max_tokens as f64 * frac) as u64).clamp(THINKING_BUDGET_MIN, THINKING_BUDGET_MAX);
+    let budget =
+        ((max_tokens as f64 * frac) as u64).clamp(THINKING_BUDGET_MIN, THINKING_BUDGET_MAX);
     (budget < max_tokens).then_some(budget)
 }
 
@@ -189,7 +201,10 @@ fn convert_multimodal_content(content: &Value) -> Value {
         .iter()
         .map(|part| {
             if part.get("type").and_then(Value::as_str) == Some("image_url") {
-                let url = part.pointer("/image_url/url").and_then(Value::as_str).unwrap_or("");
+                let url = part
+                    .pointer("/image_url/url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 image_block(url).unwrap_or_else(|| part.clone())
             } else {
                 part.clone()
@@ -275,7 +290,9 @@ pub fn build_body(
     // 锚点（原实现锚到索引 0 的 system 时 drain 为空，后面的 assistant 全留着 → 400）。
     // 首个 user 之前的非 system 孤儿一律剥掉；整列没有 user 时只留 system（提顶层后为空）。
     let mut arr = arr;
-    let first_user = arr.iter().position(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+    let first_user = arr
+        .iter()
+        .position(|m| m.get("role").and_then(Value::as_str) == Some("user"));
     match first_user {
         Some(u) if u > 0 => {
             let mut kept = Vec::with_capacity(arr.len());
@@ -291,7 +308,10 @@ pub fn build_body(
         Some(_) => {}
         None => {
             arr.retain(|m| {
-                matches!(m.get("role").and_then(Value::as_str), Some("system") | Some("developer"))
+                matches!(
+                    m.get("role").and_then(Value::as_str),
+                    Some("system") | Some("developer")
+                )
             });
         }
     }
@@ -326,7 +346,8 @@ pub fn build_body(
                                     }
                                 }
                                 Some("image_url") => {
-                                    if let Some(u) = p.pointer("/image_url/url").and_then(Value::as_str)
+                                    if let Some(u) =
+                                        p.pointer("/image_url/url").and_then(Value::as_str)
                                         && let Some(b) = image_block(u)
                                     {
                                         blocks.push(b);
@@ -380,7 +401,10 @@ pub fn build_body(
                 }
                 if let Some(tcs) = m.get("tool_calls").and_then(Value::as_array) {
                     for tc in tcs {
-                        let args = tc.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("{}");
+                        let args = tc
+                            .pointer("/function/arguments")
+                            .and_then(Value::as_str)
+                            .unwrap_or("{}");
                         let input: Value = serde_json::from_str(args).unwrap_or(json!({}));
                         blocks.push(json!({
                             "type": "tool_use",
@@ -489,7 +513,11 @@ pub fn build_body(
     // 带工具结果不再一律关思考（2026-11-11 签名回放落地后）：只要每个带 tool_use 的
     // assistant 消息都有同模型签名，官方要求的「thinking 块原样带回」就满足；
     // 历史会话缺签名时退回不发，避免官方 400。档位→预算见 thinking_budget。
-    let requested = params.thinking.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let requested = params
+        .thinking
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if let Some(t) = requested
         && t != "off"
         && tool_rounds_have_signed_thinking(&arr, model, current_source.as_deref())
@@ -607,14 +635,18 @@ impl SseTranslator {
         match typ {
             "ping" => Ok(Translated::Ignore),
             "error" => {
-                let msg = data.pointer("/error/message").and_then(Value::as_str).unwrap_or("未知错误");
+                let msg = data
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("未知错误");
                 Err(msg.to_string())
             }
             "message_start" => {
                 let u = data.pointer("/message/usage").cloned().unwrap_or(json!({}));
                 self.acc_prompt = u.get("input_tokens").and_then(Value::as_u64);
                 self.acc_cached = u.get("cache_read_input_tokens").and_then(Value::as_u64);
-                self.acc_cache_creation = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
+                self.acc_cache_creation =
+                    u.get("cache_creation_input_tokens").and_then(Value::as_u64);
                 Ok(Translated::Chunk(self.chunk(json!({}), json!(null))))
             }
             "content_block_start" => {
@@ -632,7 +664,11 @@ impl SseTranslator {
                     }
                     // 安全拦截块：只有密文，没有 delta，原样存下来回放
                     "redacted_thinking" => {
-                        let data = cb.get("data").and_then(Value::as_str).unwrap_or("").to_string();
+                        let data = cb
+                            .get("data")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
                         self.cur_thinking = Some(ThinkingAcc {
                             index: block_idx,
                             kind: "redacted_thinking",
@@ -643,10 +679,19 @@ impl SseTranslator {
                     }
                     "tool_use" => {
                         self.cur_thinking = None;
-                        let id = cb.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                        let name = cb.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                        let id = cb
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let name = cb
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
                         let call_idx = self.tool_blocks.len();
-                        self.tool_blocks.insert(block_idx, (call_idx, id.clone(), name.clone()));
+                        self.tool_blocks
+                            .insert(block_idx, (call_idx, id.clone(), name.clone()));
                         Ok(Translated::Chunk(self.chunk(
                             json!({ "tool_calls": [{ "index": call_idx, "id": id, "type": "function", "function": { "name": name, "arguments": "" } }] }),
                             json!(null),
@@ -685,7 +730,10 @@ impl SseTranslator {
                     }
                     _ => return Ok(Translated::Ignore),
                 };
-                Ok(Translated::Chunk(self.chunk(json!({ "reasoning_blocks": [block] }), json!(null))))
+                Ok(Translated::Chunk(self.chunk(
+                    json!({ "reasoning_blocks": [block] }),
+                    json!(null),
+                )))
             }
             "content_block_delta" => {
                 let block_idx = data.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -696,7 +744,9 @@ impl SseTranslator {
                         if t.is_empty() {
                             return Ok(Translated::Ignore);
                         }
-                        Ok(Translated::Chunk(self.chunk(json!({ "content": t }), json!(null))))
+                        Ok(Translated::Chunk(
+                            self.chunk(json!({ "content": t }), json!(null)),
+                        ))
                     }
                     "thinking_delta" => {
                         let t = delta.get("thinking").and_then(Value::as_str).unwrap_or("");
@@ -709,10 +759,15 @@ impl SseTranslator {
                         {
                             acc.text.push_str(t);
                         }
-                        Ok(Translated::Chunk(self.chunk(json!({ "reasoning_content": t }), json!(null))))
+                        Ok(Translated::Chunk(
+                            self.chunk(json!({ "reasoning_content": t }), json!(null)),
+                        ))
                     }
                     "input_json_delta" => {
-                        let args = delta.get("partial_json").and_then(Value::as_str).unwrap_or("");
+                        let args = delta
+                            .get("partial_json")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
                         if args.is_empty() {
                             return Ok(Translated::Ignore);
                         }
@@ -747,7 +802,9 @@ impl SseTranslator {
                         {
                             acc.signature = Some(s.to_string());
                         }
-                        Ok(Translated::Chunk(self.chunk(json!({ "reasoning_signature": s }), json!(null))))
+                        Ok(Translated::Chunk(
+                            self.chunk(json!({ "reasoning_signature": s }), json!(null)),
+                        ))
                     }
                     // 其余 delta 类型不参与正文/思考通道
                     _ => Ok(Translated::Ignore),
@@ -780,11 +837,19 @@ mod tests {
     use serde_json::json;
 
     fn params() -> ChatParams {
-        ChatParams { provider_id: Some("anthropic".into()), ..Default::default() }
+        ChatParams {
+            provider_id: Some("anthropic".into()),
+            ..Default::default()
+        }
     }
 
     fn compat() -> super::super::compat::Compat {
-        super::super::compat::resolve(Some("anthropic"), Some("https://api.anthropic.com"), "claude-sonnet-4-5", None)
+        super::super::compat::resolve(
+            Some("anthropic"),
+            Some("https://api.anthropic.com"),
+            "claude-sonnet-4-5",
+            None,
+        )
     }
 
     #[test]
@@ -799,7 +864,11 @@ mod tests {
         ]);
         let body = build_body("claude-x", &msgs, false, &params(), None, &compat());
         let content = &body["messages"][0]["content"];
-        assert_eq!(content[0], json!({"type":"text","text":"这是什么"}), "text 块原样保留");
+        assert_eq!(
+            content[0],
+            json!({"type":"text","text":"这是什么"}),
+            "text 块原样保留"
+        );
         assert_eq!(
             content[1],
             json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGVsbG8="}}),
@@ -811,29 +880,71 @@ mod tests {
             "http 图片链接 → url source（末块另带缓存断点，见 cache_breakpoint_tests）"
         );
         // 非 image 的 data URL 与空 url 不硬转（原样保留，让渠道报明确的错）
-        let weird = json!([{"type":"image_url","image_url":{"url":"data:application/pdf;base64,AAAA"}}]);
-        let body = build_body("claude-x", &json!([{"role":"user","content":weird}]), false, &params(), None, &compat());
-        assert_eq!(body["messages"][0]["content"][0]["type"], "image_url", "非图片 data URL 原样保留");
+        let weird =
+            json!([{"type":"image_url","image_url":{"url":"data:application/pdf;base64,AAAA"}}]);
+        let body = build_body(
+            "claude-x",
+            &json!([{"role":"user","content":weird}]),
+            false,
+            &params(),
+            None,
+            &compat(),
+        );
+        assert_eq!(
+            body["messages"][0]["content"][0]["type"], "image_url",
+            "非图片 data URL 原样保留"
+        );
         // 纯文本消息：末条 user 的字符串内容会被包成带缓存断点的 text 块（见 cache_breakpoint_tests）
-        let body = build_body("claude-x", &json!([{"role":"user","content":"hi"}]), false, &params(), None, &compat());
+        let body = build_body(
+            "claude-x",
+            &json!([{"role":"user","content":"hi"}]),
+            false,
+            &params(),
+            None,
+            &compat(),
+        );
         assert_eq!(body["messages"][0]["content"][0]["text"], json!("hi"));
     }
 
     #[test]
     fn url_shapes() {
-        assert_eq!(messages_url("https://api.anthropic.com"), "https://api.anthropic.com/v1/messages");
-        assert_eq!(messages_url("https://api.anthropic.com/"), "https://api.anthropic.com/v1/messages");
-        assert_eq!(messages_url("https://api.anthropic.com/v1"), "https://api.anthropic.com/v1/messages");
-        assert_eq!(messages_url("https://relay.example.com/anthropic/v1/messages"), "https://relay.example.com/anthropic/v1/messages");
-        assert_eq!(models_url("https://api.anthropic.com"), "https://api.anthropic.com/v1/models");
-        assert_eq!(models_url("https://api.anthropic.com/v1"), "https://api.anthropic.com/v1/models");
+        assert_eq!(
+            messages_url("https://api.anthropic.com"),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            messages_url("https://api.anthropic.com/"),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            messages_url("https://api.anthropic.com/v1"),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            messages_url("https://relay.example.com/anthropic/v1/messages"),
+            "https://relay.example.com/anthropic/v1/messages"
+        );
+        assert_eq!(
+            models_url("https://api.anthropic.com"),
+            "https://api.anthropic.com/v1/models"
+        );
+        assert_eq!(
+            models_url("https://api.anthropic.com/v1"),
+            "https://api.anthropic.com/v1/models"
+        );
     }
 
     #[test]
     fn endpoint_detection() {
         assert!(is_anthropic_endpoint(Some("anthropic"), None));
-        assert!(is_anthropic_endpoint(Some("custom"), Some("https://api.anthropic.com/v1")));
-        assert!(!is_anthropic_endpoint(Some("zhipu"), Some("https://open.bigmodel.cn/api/paas/v4")));
+        assert!(is_anthropic_endpoint(
+            Some("custom"),
+            Some("https://api.anthropic.com/v1")
+        ));
+        assert!(!is_anthropic_endpoint(
+            Some("zhipu"),
+            Some("https://open.bigmodel.cn/api/paas/v4")
+        ));
         assert!(!is_anthropic_endpoint(None, None));
     }
 
@@ -881,9 +992,17 @@ mod tests {
         assert_eq!(b["system"][1]["text"], json!("规则B"));
         assert_eq!(b["system"][1]["cache_control"], json!({"type":"ephemeral"}));
         assert!(b.get("temperature").is_none() && b.get("top_p").is_none());
-        assert_eq!(b["messages"].as_array().unwrap().len(), 3, "system 消息不进 messages");
+        assert_eq!(
+            b["messages"].as_array().unwrap().len(),
+            3,
+            "system 消息不进 messages"
+        );
         assert_eq!(b["messages"][0]["role"], json!("user"));
-        assert_eq!(b["messages"][1]["content"][0], json!({"type":"text","text":"hello"}), "assistant 统一内容块数组");
+        assert_eq!(
+            b["messages"][1]["content"][0],
+            json!({"type":"text","text":"hello"}),
+            "assistant 统一内容块数组"
+        );
     }
 
     /// 2026-11-10 审查 P1：静默压缩的摘要消息（user）紧贴尾段首条 user，
@@ -918,14 +1037,27 @@ mod tests {
         ]);
         let b = build_body("deepseek-flash", &msgs, false, &params(), None, &compat());
         let arr = b["messages"].as_array().unwrap();
-        let asst = arr.iter().find(|m| m["role"] == json!("assistant")).unwrap();
-        assert_eq!(asst["content"][0], json!({"type":"thinking","thinking":"想一下","signature":"sig-1"}));
+        let asst = arr
+            .iter()
+            .find(|m| m["role"] == json!("assistant"))
+            .unwrap();
+        assert_eq!(
+            asst["content"][0],
+            json!({"type":"thinking","thinking":"想一下","signature":"sig-1"})
+        );
         assert_eq!(asst["content"][1], json!({"type":"text","text":"2"}));
 
         let b = build_body("other-model", &msgs, false, &params(), None, &compat());
         let arr = b["messages"].as_array().unwrap();
-        let asst = arr.iter().find(|m| m["role"] == json!("assistant")).unwrap();
-        assert_eq!(asst["content"][0], json!({"type":"text","text":"2"}), "换模型不回放思考");
+        let asst = arr
+            .iter()
+            .find(|m| m["role"] == json!("assistant"))
+            .unwrap();
+        assert_eq!(
+            asst["content"][0],
+            json!({"type":"text","text":"2"}),
+            "换模型不回放思考"
+        );
         // 没有签名（旧消息/不支持签名渠道）也不回放
         let msgs = json!([
             {"role":"user","content":"1+1?"},
@@ -934,8 +1066,15 @@ mod tests {
         ]);
         let b = build_body("deepseek-flash", &msgs, false, &params(), None, &compat());
         let arr = b["messages"].as_array().unwrap();
-        let asst = arr.iter().find(|m| m["role"] == json!("assistant")).unwrap();
-        assert_eq!(asst["content"][0], json!({"type":"text","text":"2"}), "无签名不回放");
+        let asst = arr
+            .iter()
+            .find(|m| m["role"] == json!("assistant"))
+            .unwrap();
+        assert_eq!(
+            asst["content"][0],
+            json!({"type":"text","text":"2"}),
+            "无签名不回放"
+        );
     }
 
     /// tool_result 之后紧跟正文 user 也要合并（tool 视同 user 组），
@@ -1041,9 +1180,15 @@ mod tests {
         p.thinking = Some("on".into());
         p.max_tokens = Some(8192);
         let b = build_body("claude-sonnet", &msgs, true, &p, None, &compat());
-        assert_eq!(b["thinking"], json!({"type":"enabled","budget_tokens":4096}));
+        assert_eq!(
+            b["thinking"],
+            json!({"type":"enabled","budget_tokens":4096})
+        );
         let asst = &b["messages"][1]["content"];
-        assert_eq!(asst[0], json!({"type":"thinking","thinking":"先读 a.txt","signature":"sig-1"}));
+        assert_eq!(
+            asst[0],
+            json!({"type":"thinking","thinking":"先读 a.txt","signature":"sig-1"})
+        );
         assert_eq!(asst[1]["type"], json!("tool_use"));
         // 换模型：签名对不上，退回不开思考
         let b = build_body("claude-opus", &msgs, true, &p, None, &compat());
@@ -1057,29 +1202,61 @@ mod tests {
         let mut blocks: Vec<Value> = Vec::new();
         let mut feed = |tr: &mut SseTranslator, v: Value| {
             if let Translated::Chunk(c) = tr.translate(&v).unwrap()
-                && let Some(arr) = c.pointer("/choices/0/delta/reasoning_blocks").and_then(Value::as_array)
+                && let Some(arr) = c
+                    .pointer("/choices/0/delta/reasoning_blocks")
+                    .and_then(Value::as_array)
             {
                 blocks.extend(arr.clone());
             }
         };
         // 思考块 1
-        feed(&mut tr, json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}));
-        feed(&mut tr, json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"第一段"}}));
-        feed(&mut tr, json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-1"}}));
+        feed(
+            &mut tr,
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+        );
+        feed(
+            &mut tr,
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"第一段"}}),
+        );
+        feed(
+            &mut tr,
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-1"}}),
+        );
         feed(&mut tr, json!({"type":"content_block_stop","index":0}));
         // redacted 块（只有密文）
-        feed(&mut tr, json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"enc-abc"}}));
+        feed(
+            &mut tr,
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"enc-abc"}}),
+        );
         feed(&mut tr, json!({"type":"content_block_stop","index":1}));
         // 思考块 2
-        feed(&mut tr, json!({"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":""}}));
-        feed(&mut tr, json!({"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"第二段"}}));
-        feed(&mut tr, json!({"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"sig-2"}}));
+        feed(
+            &mut tr,
+            json!({"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":""}}),
+        );
+        feed(
+            &mut tr,
+            json!({"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"第二段"}}),
+        );
+        feed(
+            &mut tr,
+            json!({"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"sig-2"}}),
+        );
         feed(&mut tr, json!({"type":"content_block_stop","index":2}));
 
         assert_eq!(blocks.len(), 3);
-        assert_eq!(blocks[0], json!({"type":"thinking","thinking":"第一段","signature":"sig-1"}));
-        assert_eq!(blocks[1], json!({"type":"redacted_thinking","data":"enc-abc"}));
-        assert_eq!(blocks[2], json!({"type":"thinking","thinking":"第二段","signature":"sig-2"}));
+        assert_eq!(
+            blocks[0],
+            json!({"type":"thinking","thinking":"第一段","signature":"sig-1"})
+        );
+        assert_eq!(
+            blocks[1],
+            json!({"type":"redacted_thinking","data":"enc-abc"})
+        );
+        assert_eq!(
+            blocks[2],
+            json!({"type":"thinking","thinking":"第二段","signature":"sig-2"})
+        );
     }
 
     /// 块序列回放：多块 + redacted 按原序插在正文/工具前；换端点（来源指纹不符）不回放。
@@ -1099,16 +1276,24 @@ mod tests {
         p.base_url = Some("https://api.anthropic.com/".into());
         let b = build_body("claude-sonnet", &msgs, true, &p, None, &compat());
         let content = b["messages"][1]["content"].as_array().unwrap();
-        assert_eq!(content[0], json!({"type":"thinking","thinking":"一","signature":"s1"}));
+        assert_eq!(
+            content[0],
+            json!({"type":"thinking","thinking":"一","signature":"s1"})
+        );
         assert_eq!(content[1], json!({"type":"redacted_thinking","data":"enc"}));
-        assert_eq!(content[2], json!({"type":"thinking","thinking":"二","signature":"s2"}));
+        assert_eq!(
+            content[2],
+            json!({"type":"thinking","thinking":"二","signature":"s2"})
+        );
         assert_eq!(content[3]["type"], json!("text"));
         // 换端点：来源指纹不符 → 全部不回放（签名跨端点无效）
         p.base_url = Some("https://relay.example.com".into());
         let b = build_body("claude-sonnet", &msgs, true, &p, None, &compat());
         let content = b["messages"][1]["content"].as_array().unwrap();
         assert!(
-            content.iter().all(|c| c["type"] != "thinking" && c["type"] != "redacted_thinking"),
+            content
+                .iter()
+                .all(|c| c["type"] != "thinking" && c["type"] != "redacted_thinking"),
             "{content:?}"
         );
         // 旧消息（无来源指纹）保持升级前行为：只按模型名回放
@@ -1140,7 +1325,10 @@ mod tests {
         p.base_url = Some("https://api.anthropic.com".into());
         let b = build_body("claude-sonnet", &msgs, true, &p, None, &compat());
         assert!(b.get("thinking").is_some(), "redacted 块也是合法回放块");
-        assert_eq!(b["messages"][1]["content"][0], json!({"type":"redacted_thinking","data":"enc"}));
+        assert_eq!(
+            b["messages"][1]["content"][0],
+            json!({"type":"redacted_thinking","data":"enc"})
+        );
     }
 
     #[test]
@@ -1150,7 +1338,11 @@ mod tests {
         p.thinking = Some("on".into());
         p.max_tokens = Some(8192);
         let b = build_body("claude-sonnet", &msgs, true, &p, None, &compat());
-        assert_eq!(b["thinking"], json!({"type":"enabled","budget_tokens":4096}), "on=预算取 max_tokens 一半");
+        assert_eq!(
+            b["thinking"],
+            json!({"type":"enabled","budget_tokens":4096}),
+            "on=预算取 max_tokens 一半"
+        );
         // 档位比例：低=20%、高=80%
         p.thinking = Some("low".into());
         let b = build_body("claude-sonnet", &msgs, true, &p, None, &compat());
@@ -1162,7 +1354,10 @@ mod tests {
         p.thinking = Some("on".into());
         p.max_tokens = Some(1024);
         let b = build_body("claude-sonnet", &msgs, true, &p, None, &compat());
-        assert!(b.get("thinking").is_none(), "budget 必须严格小于 max_tokens，放不下就不发");
+        assert!(
+            b.get("thinking").is_none(),
+            "budget 必须严格小于 max_tokens，放不下就不发"
+        );
         // off 不发
         p.max_tokens = Some(8192);
         p.thinking = Some("off".into());
@@ -1192,7 +1387,10 @@ mod tests {
         // input_tokens 不含 cache_read/cache_creation，而 OpenAI 形状的 prompt_tokens
         // 是含缓存的总输入，下游锚点按后者消费
         assert_eq!(c["usage"]["prompt_tokens"], json!(164));
-        assert_eq!(c["usage"]["prompt_tokens_details"]["cached_tokens"], json!(64));
+        assert_eq!(
+            c["usage"]["prompt_tokens_details"]["cached_tokens"],
+            json!(64)
+        );
         // 思考增量
         let c = feed(&mut tr, json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"我想"}})).unwrap();
         assert_eq!(c["choices"][0]["delta"]["reasoning_content"], json!("我想"));
@@ -1202,12 +1400,29 @@ mod tests {
         // 工具调用：块开始（登记 id/name）+ 参数增量——块序号 2（前面有思考/正文块），
         // OpenAI 工具序号必须重编号为 0（稀疏块序号直接透传会留空槽，真机踩过）
         let c = feed(&mut tr, json!({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tc_9","name":"read_file"}})).unwrap();
-        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["index"], json!(0), "工具调用独立重编号");
-        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["id"], json!("tc_9"));
-        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["function"]["name"], json!("read_file"));
+        assert_eq!(
+            c["choices"][0]["delta"]["tool_calls"][0]["index"],
+            json!(0),
+            "工具调用独立重编号"
+        );
+        assert_eq!(
+            c["choices"][0]["delta"]["tool_calls"][0]["id"],
+            json!("tc_9")
+        );
+        assert_eq!(
+            c["choices"][0]["delta"]["tool_calls"][0]["function"]["name"],
+            json!("read_file")
+        );
         let c = feed(&mut tr, json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"pa"}})).unwrap();
-        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["index"], json!(0), "参数增量跟随重编号");
-        assert_eq!(c["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"], json!("{\"pa"));
+        assert_eq!(
+            c["choices"][0]["delta"]["tool_calls"][0]["index"],
+            json!(0),
+            "参数增量跟随重编号"
+        );
+        assert_eq!(
+            c["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"],
+            json!("{\"pa")
+        );
         // signature_delta 忽略
         // signature_delta：思考签名要随分片带出（下一轮 thinking 块回放用）
         let c = match tr
@@ -1217,29 +1432,59 @@ mod tests {
             Translated::Chunk(c) => c,
             _ => panic!("预期签名分片"),
         };
-        assert_eq!(c["choices"][0]["delta"]["reasoning_signature"], json!("sig-1"));
+        assert_eq!(
+            c["choices"][0]["delta"]["reasoning_signature"],
+            json!("sig-1")
+        );
         // message_delta：stop_reason 映射 + output usage
         let c = feed(&mut tr, json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":55}})).unwrap();
         assert_eq!(c["choices"][0]["finish_reason"], json!("tool_calls"));
         assert_eq!(c["usage"]["completion_tokens"], json!(55));
-        assert_eq!(c["usage"]["prompt_tokens"], json!(164), "usage 累积：末尾分片带全量（100+64 缓存读）");
+        assert_eq!(
+            c["usage"]["prompt_tokens"],
+            json!(164),
+            "usage 累积：末尾分片带全量（100+64 缓存读）"
+        );
         // message_stop
-        assert!(matches!(tr.translate(&json!({"type":"message_stop"})), Ok(Translated::Done)));
+        assert!(matches!(
+            tr.translate(&json!({"type":"message_stop"})),
+            Ok(Translated::Done)
+        ));
         // 错误事件 → Err 人话
-        assert!(tr.translate(&json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}})).is_err());
+        assert!(
+            tr.translate(
+                &json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}})
+            )
+            .is_err()
+        );
         // ping 忽略
-        assert!(matches!(tr.translate(&json!({"type":"ping"})), Ok(Translated::Ignore)));
+        assert!(matches!(
+            tr.translate(&json!({"type":"ping"})),
+            Ok(Translated::Ignore)
+        ));
     }
 
     #[test]
     fn sse_stop_reason_mapping() {
         let mut tr = SseTranslator::default();
-        for (raw, want) in [("end_turn", "stop"), ("stop_sequence", "stop"), ("max_tokens", "length"), ("tool_use", "tool_calls")] {
-            let c = match tr.translate(&json!({"type":"message_delta","delta":{"stop_reason":raw}})).unwrap() {
+        for (raw, want) in [
+            ("end_turn", "stop"),
+            ("stop_sequence", "stop"),
+            ("max_tokens", "length"),
+            ("tool_use", "tool_calls"),
+        ] {
+            let c = match tr
+                .translate(&json!({"type":"message_delta","delta":{"stop_reason":raw}}))
+                .unwrap()
+            {
                 Translated::Chunk(c) => c,
                 _ => panic!("应为 Chunk"),
             };
-            assert_eq!(c["choices"][0]["finish_reason"], json!(want), "{raw} → {want}");
+            assert_eq!(
+                c["choices"][0]["finish_reason"],
+                json!(want),
+                "{raw} → {want}"
+            );
         }
     }
 }
@@ -1252,11 +1497,19 @@ mod cache_breakpoint_tests {
     use super::*;
 
     fn params() -> ChatParams {
-        ChatParams { provider_id: Some("anthropic".into()), ..Default::default() }
+        ChatParams {
+            provider_id: Some("anthropic".into()),
+            ..Default::default()
+        }
     }
 
     fn compat() -> super::super::compat::Compat {
-        super::super::compat::resolve(Some("anthropic"), Some("https://api.anthropic.com"), "claude-sonnet-4-5", None)
+        super::super::compat::resolve(
+            Some("anthropic"),
+            Some("https://api.anthropic.com"),
+            "claude-sonnet-4-5",
+            None,
+        )
     }
 
     #[test]
@@ -1271,12 +1524,23 @@ mod cache_breakpoint_tests {
             {"type":"function","function":{"name":"read_file","description":"读","parameters":{"type":"object","properties":{}}}},
             {"type":"function","function":{"name":"shell","description":"跑","parameters":{"type":"object","properties":{}}}}
         ]);
-        let b = build_body("claude-sonnet", &msgs, true, &params(), Some(&tools), &compat());
+        let b = build_body(
+            "claude-sonnet",
+            &msgs,
+            true,
+            &params(),
+            Some(&tools),
+            &compat(),
+        );
         // 断点一：system 升级为块数组，末块带断点（单字符串挂不了 cache_control）
         let sys = b["system"].as_array().unwrap();
         assert_eq!(sys.len(), 1);
         assert_eq!(sys[0]["type"], json!("text"));
-        assert_eq!(sys[0]["cache_control"], json!({"type":"ephemeral"}), "short 档=裸 ephemeral（5 分钟）");
+        assert_eq!(
+            sys[0]["cache_control"],
+            json!({"type":"ephemeral"}),
+            "short 档=裸 ephemeral（5 分钟）"
+        );
         // 断点二：只有最后一个工具带（Anthropic 上限 4 个，system+tools+末消息正好 3）
         assert!(b["tools"][0].get("cache_control").is_none(), "非末工具不打");
         assert_eq!(b["tools"][1]["cache_control"], json!({"type":"ephemeral"}));
@@ -1301,16 +1565,24 @@ mod cache_breakpoint_tests {
             {"role":"tool","tool_call_id":"tc_1","content":"文件内容"}
         ]);
         let b = build_body("claude-sonnet", &msgs, true, &params(), None, &compat());
-        let blocks = b["messages"].as_array().unwrap().last().unwrap()["content"].as_array().unwrap();
+        let blocks = b["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_array()
+            .unwrap();
         assert_eq!(blocks[0]["type"], json!("tool_result"));
-        assert_eq!(blocks[0]["cache_control"], json!({"type":"ephemeral"}), "tool_result 块可缓存");
+        assert_eq!(
+            blocks[0]["cache_control"],
+            json!({"type":"ephemeral"}),
+            "tool_result 块可缓存"
+        );
         // 内容数组（text+image）→ 末块（image）带断点
         let msgs = json!([{"role":"user","content":[
             {"type":"text","text":"看图"},
             {"type":"image_url","image_url":{"url":"https://example.com/cat.jpg"}}
         ]}]);
         let b = build_body("claude-sonnet", &msgs, true, &params(), None, &compat());
-        let blocks = b["messages"].as_array().unwrap().last().unwrap()["content"].as_array().unwrap();
+        let blocks = b["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_array()
+            .unwrap();
         assert_eq!(blocks[1]["type"], json!("image"));
         assert_eq!(blocks[1]["cache_control"], json!({"type":"ephemeral"}));
     }
@@ -1326,7 +1598,10 @@ mod cache_breakpoint_tests {
         assert!(b["system"][0].get("cache_control").is_none());
         assert!(b["tools"][0].get("cache_control").is_none());
         // 末消息保持纯字符串（不白包一层 text 块）
-        assert_eq!(b["messages"].as_array().unwrap().last().unwrap()["content"], json!("问"));
+        assert_eq!(
+            b["messages"].as_array().unwrap().last().unwrap()["content"],
+            json!("问")
+        );
     }
 
     #[test]
@@ -1336,7 +1611,10 @@ mod cache_breakpoint_tests {
         p.cache_retention = CacheRetention::Long;
         // 官方端点：ttl 1h
         let b = build_body("claude-sonnet", &msgs, true, &p, None, &compat());
-        assert_eq!(b["system"][0]["cache_control"], json!({"type":"ephemeral","ttl":"1h"}));
+        assert_eq!(
+            b["system"][0]["cache_control"],
+            json!({"type":"ephemeral","ttl":"1h"})
+        );
         assert_eq!(
             b["messages"].as_array().unwrap().last().unwrap()["content"][0]["cache_control"],
             json!({"type":"ephemeral","ttl":"1h"})
@@ -1345,13 +1623,24 @@ mod cache_breakpoint_tests {
         let mut relay = compat();
         relay.supports_long_cache_retention = false;
         let b = build_body("claude-sonnet", &msgs, true, &p, None, &relay);
-        assert_eq!(b["system"][0]["cache_control"], json!({"type":"ephemeral"}), "不支持的端点降级短保留");
+        assert_eq!(
+            b["system"][0]["cache_control"],
+            json!({"type":"ephemeral"}),
+            "不支持的端点降级短保留"
+        );
     }
 
     #[test]
     fn no_user_tail_no_message_breakpoint() {
         // 空消息：不崩、消息侧无从打起（system 也无——没有 system 消息就不造 system 参数）
-        let b = build_body("claude-sonnet", &json!([]), true, &params(), None, &compat());
+        let b = build_body(
+            "claude-sonnet",
+            &json!([]),
+            true,
+            &params(),
+            None,
+            &compat(),
+        );
         assert!(b["messages"].as_array().unwrap().is_empty());
         assert!(b.get("system").is_none());
         // 末条是 assistant：消息侧不打点，system 断点照打（稳定区不受尾部形态影响）
@@ -1362,7 +1651,10 @@ mod cache_breakpoint_tests {
         ]);
         let b = build_body("claude-sonnet", &msgs, true, &params(), None, &compat());
         let last = b["messages"].as_array().unwrap().last().unwrap();
-        assert!(last["content"][0].get("cache_control").is_none(), "assistant 尾部不打消息断点");
+        assert!(
+            last["content"][0].get("cache_control").is_none(),
+            "assistant 尾部不打消息断点"
+        );
         assert_eq!(b["system"][0]["cache_control"], json!({"type":"ephemeral"}));
     }
 
@@ -1377,8 +1669,15 @@ mod cache_breakpoint_tests {
         let b = build_body("claude-sonnet", &msgs, true, &params(), None, &compat());
         let blocks = b["messages"][0]["content"].as_array().unwrap();
         assert_eq!(blocks[1]["type"], json!("document"));
-        assert!(blocks[1].get("cache_control").is_none(), "document 块本身不可缓存");
-        assert_eq!(blocks[0]["cache_control"], json!({"type":"ephemeral"}), "断点退到前一个 text 块");
+        assert!(
+            blocks[1].get("cache_control").is_none(),
+            "document 块本身不可缓存"
+        );
+        assert_eq!(
+            blocks[0]["cache_control"],
+            json!({"type":"ephemeral"}),
+            "断点退到前一个 text 块"
+        );
         // 全是不可缓存块：一个标记都不打（不硬打，绝不把请求打挂）
         let msgs = json!([{"role":"user","content":[
             {"type":"document","source":{"type":"url","url":"https://example.com/a.pdf"}}
@@ -1403,7 +1702,9 @@ mod cache_breakpoint_tests {
             {"role":"user","content":""}
         ]);
         let b = build_body("claude-sonnet", &msgs, true, &params(), None, &compat());
-        let blocks = b["messages"].as_array().unwrap().last().unwrap()["content"].as_array().unwrap();
+        let blocks = b["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_array()
+            .unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0]["type"], json!("text"));
         assert_eq!(blocks[0]["text"], json!(""));
@@ -1441,12 +1742,30 @@ mod cache_breakpoint_tests {
             {"role":"user","content":"问题二"}
         ]);
         // 第 N 轮：到「问题二」为止（等模型答）
-        let turn_n = build_body("claude-sonnet", &head, true, &params(), Some(&tools), &compat());
+        let turn_n = build_body(
+            "claude-sonnet",
+            &head,
+            true,
+            &params(),
+            Some(&tools),
+            &compat(),
+        );
         // 第 N+1 轮：模型答完了，尾部多「答案二 + 问题三」
         let mut next = head.clone();
-        next.as_array_mut().unwrap().push(json!({"role":"assistant","content":"答案二"}));
-        next.as_array_mut().unwrap().push(json!({"role":"user","content":"问题三"}));
-        let turn_n1 = build_body("claude-sonnet", &next, true, &params(), Some(&tools), &compat());
+        next.as_array_mut()
+            .unwrap()
+            .push(json!({"role":"assistant","content":"答案二"}));
+        next.as_array_mut()
+            .unwrap()
+            .push(json!({"role":"user","content":"问题三"}));
+        let turn_n1 = build_body(
+            "claude-sonnet",
+            &next,
+            true,
+            &params(),
+            Some(&tools),
+            &compat(),
+        );
         // 注意：build_body 把 system 提为顶层参数，messages 里不含 system。
         // 前 2 条（问题一/答案一）逐字节一致——它们永不参与尾部包裹
         let m_n = turn_n["messages"].as_array().unwrap();
@@ -1458,16 +1777,28 @@ mod cache_breakpoint_tests {
         // 两轮的 system / tools 也一致（tools 断点都在末工具）
         assert_eq!(turn_n["system"], turn_n1["system"]);
         assert_eq!(turn_n["tools"], turn_n1["tools"]);
-        assert_eq!(turn_n1["tools"][1]["cache_control"], json!({"type":"ephemeral"}));
+        assert_eq!(
+            turn_n1["tools"][1]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
         // 各自尾部断点：第 N 轮在「问题二」，第 N+1 轮在「问题三」
-        assert_eq!(m_n.last().unwrap()["content"][0]["cache_control"], json!({"type":"ephemeral"}));
-        assert_eq!(m_n1.last().unwrap()["content"][0]["cache_control"], json!({"type":"ephemeral"}));
+        assert_eq!(
+            m_n.last().unwrap()["content"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+        assert_eq!(
+            m_n1.last().unwrap()["content"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
         assert_eq!(m_n1.last().unwrap()["content"][0]["text"], json!("问题三"));
         // 尾部包裹不对称性（已知且无害）：第 N 轮的「问题二」被包成带断点的 text 块，
         // 第 N+1 轮它退回流中、还原成纯字符串——断点只随尾部走。Anthropic 对
         // string/block 两种 content 形态走同一套归一化后再比前缀，cache_control 是
         // 缓存元数据不算内容，所以这一形态差不打倒命中率（实测 99.6%）。
-        assert_eq!(m_n[2]["content"][0]["cache_control"], json!({"type":"ephemeral"}));
+        assert_eq!(
+            m_n[2]["content"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
         assert_eq!(m_n1[2]["content"], json!("问题二"), "下一轮还原为纯字符串");
     }
 
@@ -1482,14 +1813,31 @@ mod cache_breakpoint_tests {
         ]);
         let mut turn2 = base.as_array().unwrap().clone();
         turn2.push(json!({"role":"user","content":"第二问"}));
-        let b1 = build_body("claude-sonnet", &json!(base), true, &params(), None, &compat());
-        let b2 = build_body("claude-sonnet", &json!(turn2), true, &params(), None, &compat());
+        let b1 = build_body(
+            "claude-sonnet",
+            &json!(base),
+            true,
+            &params(),
+            None,
+            &compat(),
+        );
+        let b2 = build_body(
+            "claude-sonnet",
+            &json!(turn2),
+            true,
+            &params(),
+            None,
+            &compat(),
+        );
         assert_eq!(b1["system"], b2["system"], "system 逐字节稳定");
         assert_eq!(b2["messages"][0], b1["messages"][0]);
         assert_eq!(b2["messages"][1], b1["messages"][1], "历史前半段不动");
         // 第 2 轮末条带断点——钉住的前缀比第 1 轮更长，增量只有新增的那条 user
         let last2 = b2["messages"].as_array().unwrap().last().unwrap();
-        assert_eq!(last2["content"][0]["cache_control"], json!({"type":"ephemeral"}));
+        assert_eq!(
+            last2["content"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
         // 第 1 轮末条是 assistant：不打消息断点（打了也无意义，前缀在它之前已经钉过）
         let last1 = b1["messages"].as_array().unwrap().last().unwrap();
         assert!(last1["content"][0].get("cache_control").is_none());
@@ -1501,11 +1849,19 @@ mod b20261008_tests {
     use super::*;
 
     fn params() -> ChatParams {
-        ChatParams { provider_id: Some("anthropic".into()), ..Default::default() }
+        ChatParams {
+            provider_id: Some("anthropic".into()),
+            ..Default::default()
+        }
     }
 
     fn compat() -> super::super::compat::Compat {
-        super::super::compat::resolve(Some("anthropic"), Some("https://api.anthropic.com"), "claude-sonnet-4-5", None)
+        super::super::compat::resolve(
+            Some("anthropic"),
+            Some("https://api.anthropic.com"),
+            "claude-sonnet-4-5",
+            None,
+        )
     }
 
     /// 2026-10-08 修：思考开启时 Anthropic 要求 temperature 不设或恰为 1——
@@ -1520,17 +1876,29 @@ mod b20261008_tests {
         p.max_tokens = Some(8192);
         let body = build_body("claude-x", &msgs, false, &p, None, &compat());
         assert!(body.get("thinking").is_some(), "思考应开启");
-        assert!(body.get("temperature").is_none(), "思考开启时不得发 temperature: {}", body);
+        assert!(
+            body.get("temperature").is_none(),
+            "思考开启时不得发 temperature: {}",
+            body
+        );
         // 温度恰为 1 时保留（官方允许）
         p.temperature = Some(1.0);
         let body = build_body("claude-x", &msgs, false, &p, None, &compat());
-        assert_eq!(body["temperature"], json!(1.0), "temperature=1 可随思考同发");
+        assert_eq!(
+            body["temperature"],
+            json!(1.0),
+            "temperature=1 可随思考同发"
+        );
         // 思考关时温度照发
         p.thinking = Some("off".into());
         p.temperature = Some(0.3);
         let body = build_body("claude-x", &msgs, false, &p, None, &compat());
         assert!(body.get("thinking").is_none(), "off 不发 thinking");
-        assert_eq!(body["temperature"], json!(0.3), "思考关闭时 temperature 照发");
+        assert_eq!(
+            body["temperature"],
+            json!(0.3),
+            "思考关闭时 temperature 照发"
+        );
     }
 
     /// 2026-10-08 修：Anthropic 的 input_tokens 不含 cache_read/cache_creation，
@@ -1544,9 +1912,15 @@ mod b20261008_tests {
                 "input_tokens":100,"cache_read_input_tokens":64,"cache_creation_input_tokens":32
             }}}))
             .unwrap();
-        let Translated::Chunk(v) = c else { panic!("应产出 chunk") };
+        let Translated::Chunk(v) = c else {
+            panic!("应产出 chunk")
+        };
         assert_eq!(v["usage"]["prompt_tokens"], json!(196), "100+64+32");
-        assert_eq!(v["usage"]["prompt_tokens_details"]["cached_tokens"], json!(64), "cached 只报 cache_read");
+        assert_eq!(
+            v["usage"]["prompt_tokens_details"]["cached_tokens"],
+            json!(64),
+            "cached 只报 cache_read"
+        );
     }
 
     /// 2026-10-08 修：端点判定原先是整串 URL 子串匹配——anthropic.com.example.com
@@ -1554,35 +1928,74 @@ mod b20261008_tests {
     #[test]
     fn endpoint_match_is_host_scoped() {
         assert!(is_anthropic_endpoint(Some("anthropic"), None));
-        assert!(is_anthropic_endpoint(None, Some("https://api.anthropic.com/v1")));
-        assert!(is_anthropic_endpoint(None, Some("https://api.anthropic.com")));
-        assert!(!is_anthropic_endpoint(None, Some("https://anthropic.com.example.com/v1")));
-        assert!(!is_anthropic_endpoint(None, Some("https://relay.example.com/anthropic.com/v1")));
-        assert!(!is_anthropic_endpoint(None, Some("https://evil.com/?x=anthropic.com")));
-        assert!(!is_anthropic_endpoint(None, Some("https://open.bigmodel.cn/api/paas/v4")));
+        assert!(is_anthropic_endpoint(
+            None,
+            Some("https://api.anthropic.com/v1")
+        ));
+        assert!(is_anthropic_endpoint(
+            None,
+            Some("https://api.anthropic.com")
+        ));
+        assert!(!is_anthropic_endpoint(
+            None,
+            Some("https://anthropic.com.example.com/v1")
+        ));
+        assert!(!is_anthropic_endpoint(
+            None,
+            Some("https://relay.example.com/anthropic.com/v1")
+        ));
+        assert!(!is_anthropic_endpoint(
+            None,
+            Some("https://evil.com/?x=anthropic.com")
+        ));
+        assert!(!is_anthropic_endpoint(
+            None,
+            Some("https://open.bigmodel.cn/api/paas/v4")
+        ));
     }
 
     /// 路径启发（2026-11-11）：首段 /anthropic = 兼容网关的 Anthropic 协议挂载点
     /// （DeepSeek/Moonshot 命名习惯）。只认首段精确等于，子串/深路径不误判。
     #[test]
     fn endpoint_match_recognizes_anthropic_path_mount() {
-        assert!(is_anthropic_endpoint(None, Some("https://api.deepseek.com/anthropic")));
+        assert!(is_anthropic_endpoint(
+            None,
+            Some("https://api.deepseek.com/anthropic")
+        ));
         assert!(is_anthropic_endpoint(
             None,
             Some("https://api.deepseek.com/anthropic/v1/messages")
         ));
-        assert!(is_anthropic_endpoint(None, Some("https://api.moonshot.ai/anthropic")));
-        assert!(is_anthropic_endpoint(None, Some("https://relay.example.com/anthropic")));
+        assert!(is_anthropic_endpoint(
+            None,
+            Some("https://api.moonshot.ai/anthropic")
+        ));
+        assert!(is_anthropic_endpoint(
+            None,
+            Some("https://relay.example.com/anthropic")
+        ));
         // 非首段/子串不误判：OpenAI 形状中继不能被重写成 Messages 协议
-        assert!(!is_anthropic_endpoint(None, Some("https://api.deepseek.com/v1")));
+        assert!(!is_anthropic_endpoint(
+            None,
+            Some("https://api.deepseek.com/v1")
+        ));
         assert!(!is_anthropic_endpoint(
             None,
             Some("https://relay.example.com/v1/anthropic-proxy")
         ));
-        assert!(!is_anthropic_endpoint(None, Some("https://relay.example.com/x/anthropic")));
-        assert!(!is_anthropic_endpoint(None, Some("https://host.example.com/anthropic2")));
+        assert!(!is_anthropic_endpoint(
+            None,
+            Some("https://relay.example.com/x/anthropic")
+        ));
+        assert!(!is_anthropic_endpoint(
+            None,
+            Some("https://host.example.com/anthropic2")
+        ));
         // 大小写不敏感（与既有 host 匹配同口径）
-        assert!(is_anthropic_endpoint(None, Some("https://api.deepseek.com/Anthropic")));
+        assert!(is_anthropic_endpoint(
+            None,
+            Some("https://api.deepseek.com/Anthropic")
+        ));
     }
 
     /// 后缀规则（2026-11-11「自动补后缀」勾选框的勾选态，默认勾）：
@@ -1643,16 +2056,20 @@ mod b20261008_tests {
         );
         // 正常路径不受影响：start 之后的 delta 照常产出
         let _ = tr
-            .translate(&json!({"type":"content_block_start","index":0,"content_block":{
-                "type":"tool_use","id":"call_1","name":"read_file"
-            }}))
+            .translate(
+                &json!({"type":"content_block_start","index":0,"content_block":{
+                    "type":"tool_use","id":"call_1","name":"read_file"
+                }}),
+            )
             .unwrap();
         let out = tr
             .translate(&json!({"type":"content_block_delta","index":0,"delta":{
                 "type":"input_json_delta","partial_json":"{\"a\":1}"
             }}))
             .unwrap();
-        let Translated::Chunk(v) = out else { panic!("应产出 chunk") };
+        let Translated::Chunk(v) = out else {
+            panic!("应产出 chunk")
+        };
         assert_eq!(v["choices"][0]["delta"]["tool_calls"][0]["index"], json!(0));
         assert_eq!(
             v["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"],

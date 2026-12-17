@@ -3,6 +3,7 @@
   // 三段：本次对话用量 / 各模型占比圆环 / 价格表（元/百万 token）。
   // 数据直接取 /api/usage 与 /api/usage/prices（宿主同源，不再走桥）。
   import { onMount } from 'svelte';
+  import { requestJson } from '../api';
   import { glideIndicator } from '../glide.js';
 
   export let sessionId = '';
@@ -33,12 +34,7 @@
     if (n >= 1e4) return (n / 1e4).toFixed(2) + '万';
     return num(n);
   }
-  async function api(url, opts) {
-    const r = await fetch(url, { cache: 'no-store', ...(opts || {}) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-    return j;
-  }
+  const api = (url, opts) => requestJson(url, { cache: 'no-store', ...(opts || {}) });
 
   async function refreshUsage() {
     try {

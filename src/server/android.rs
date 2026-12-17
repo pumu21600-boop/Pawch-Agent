@@ -5,8 +5,8 @@
 //! 帧流是变化驱动的 PNG：静止画面不推帧，前端拿 state 里 frame_seq 判断是否刷新。
 
 use super::*;
-use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::stream::Stream;
 
 fn bad(e: String) -> (StatusCode, Json<Value>) {
@@ -37,8 +37,14 @@ pub(super) async fn android_probe() -> Json<Value> {
 }
 
 /// POST /api/android/start —— 启动模拟器（body 可带 avd 名；等 boot 完成）。
-pub(super) async fn android_start(Json(req): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let avd = req.get("avd").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+pub(super) async fn android_start(
+    Json(req): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let avd = req
+        .get("avd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     match crate::android::start(avd, true).await {
         Ok(v) => Ok(Json(v)),
         Err(e) => Err(bad(e)),
@@ -56,10 +62,12 @@ pub(super) async fn android_stop() -> Result<Json<Value>, (StatusCode, Json<Valu
 /// GET /api/android/frames —— SSE 帧流：先补一帧 LATEST，再广播变化帧。
 /// 静止画面不推帧（模拟器变化驱动），前端不用做轮询。b64 按发送时才算
 /// （没有 SSE 订阅者时泵侧零编码）。
-pub(super) async fn android_frames() -> Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>> {
+pub(super) async fn android_frames()
+-> Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>> {
     use futures_util::StreamExt as _;
     let b64f = |f: &std::sync::Arc<crate::android::Frame>| {
-        json!({ "seq": f.seq, "png": crate::android::b64_frame(&f.png), "w": f.w, "h": f.h }).to_string()
+        json!({ "seq": f.seq, "png": crate::android::b64_frame(&f.png), "w": f.w, "h": f.h })
+            .to_string()
     };
     let first = crate::android::latest_frame().map(|f| Ok(Event::default().data(b64f(&f))));
     let rx = crate::android::subscribe_frames();
@@ -89,8 +97,12 @@ pub(super) async fn android_frame(
 ) -> Json<Value> {
     let client_seq = q.get("seq").and_then(|s| s.parse::<u32>().ok());
     match crate::android::latest_frame() {
-        Some(f) if client_seq == Some(f.seq) => Json(json!({ "seq": f.seq, "png": null, "w": f.w, "h": f.h })),
-        Some(f) => Json(json!({ "seq": f.seq, "png": crate::android::b64_frame(&f.png), "w": f.w, "h": f.h })),
+        Some(f) if client_seq == Some(f.seq) => {
+            Json(json!({ "seq": f.seq, "png": null, "w": f.w, "h": f.h }))
+        }
+        Some(f) => Json(
+            json!({ "seq": f.seq, "png": crate::android::b64_frame(&f.png), "w": f.w, "h": f.h }),
+        ),
         None => Json(json!({ "seq": null, "png": null, "w": null, "h": null })),
     }
 }
@@ -108,7 +120,9 @@ pub(super) async fn android_screenshot() -> Result<impl IntoResponse, (StatusCod
 }
 
 /// POST /api/android/touch —— 点击/滑动（设备像素坐标；x2,y2 给了就是滑动）。
-pub(super) async fn android_touch(Json(req): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+pub(super) async fn android_touch(
+    Json(req): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let mut args = json!({ "method": "touch" });
     for k in ["x", "y", "x2", "y2", "duration_ms"] {
         if let Some(v) = req.get(k) {
@@ -119,26 +133,46 @@ pub(super) async fn android_touch(Json(req): Json<Value>) -> Result<Json<Value>,
 }
 
 /// POST /api/android/key —— Android keycode（4=返回 3=HOME 187=最近任务）。
-pub(super) async fn android_key(Json(req): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let keycode = req.get("keycode").and_then(Value::as_i64).ok_or_else(|| bad("缺少 keycode".into()))?;
+pub(super) async fn android_key(
+    Json(req): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let keycode = req
+        .get("keycode")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("缺少 keycode".into()))?;
     via_tool(json!({ "method": "key", "keycode": keycode })).await
 }
 
 /// POST /api/android/text —— ASCII 文本直送。
-pub(super) async fn android_text(Json(req): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let text = req.get("text").and_then(Value::as_str).ok_or_else(|| bad("缺少 text".into()))?;
+pub(super) async fn android_text(
+    Json(req): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let text = req
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("缺少 text".into()))?;
     via_tool(json!({ "method": "text", "text": text })).await
 }
 
 /// POST /api/android/install —— 装 APK（path 相对工作区或绝对路径）。
-pub(super) async fn android_install(Json(req): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let path = req.get("path").and_then(Value::as_str).ok_or_else(|| bad("缺少 path".into()))?;
+pub(super) async fn android_install(
+    Json(req): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let path = req
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("缺少 path".into()))?;
     via_tool(json!({ "method": "install", "path": path })).await
 }
 
 /// POST /api/android/launch —— 启动应用（package 包名）。
-pub(super) async fn android_launch(Json(req): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let package = req.get("package").and_then(Value::as_str).ok_or_else(|| bad("缺少 package".into()))?;
+pub(super) async fn android_launch(
+    Json(req): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let package = req
+        .get("package")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad("缺少 package".into()))?;
     let mut args = json!({ "method": "launch", "package": package });
     if let Some(a) = req.get("activity").and_then(Value::as_str) {
         args["activity"] = json!(a);

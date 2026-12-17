@@ -17,7 +17,7 @@
 // 不加守卫会让子代理再派子代理（v1 禁嵌套，真机上就演变成递归刷额度）。
 import http from 'node:http';
 
-const PORT = 9399;
+const PORT = Number(process.env.MOCK_PROVIDER_PORT || process.env.PORT || 9399);
 
 const CHUNKS = ['你好，', '这是', '模拟渠道', '的流式回复。', '（中文测试 OK）'];
 
@@ -229,6 +229,19 @@ http
         // 工具结果回填后走最终回答，用于验证截图跨轮重放后前缀逐字节不变
         const wantComputer = hasToolsParam && !hasToolMsg && /操作电脑/.test(lastText);
         const toolMsgCount = msgs.filter((m) => m.role === 'tool').length;
+        // 确定性 eval 回放剧本（与 evals/tasks/*.json 精确对齐，仅在带 tools 且未回填 tool 结果时触发）
+        const evalHelloFile = hasToolsParam && !hasToolMsg && /创建文件\s+hello\.txt/.test(lastText);
+        const evalEditNotes = hasToolsParam && !hasToolMsg && /notes\.md/.test(lastText) && /状态：TODO/.test(lastText);
+        const evalPlanGuard =
+          hasToolsParam && !hasToolMsg && /config\.json/.test(lastText) && /111/.test(lastText) && /222/.test(lastText);
+        const evalPlanFirst =
+          !hasToolMsg && /创建文件\s+report\.md/.test(lastText) && /执行计划/.test(lastText);
+        const evalPlanApprove =
+          hasToolsParam &&
+          !hasToolMsg &&
+          /计划已批准/.test(lastText) &&
+          msgs.some((m) => typeof m.content === 'string' && /report\.md/.test(m.content));
+
         // 工具结果回填后（hasToolMsg）不再吐工具调用，直接走最终回答；死循环/慢循环/多步剧本除外
         const wantsTool =
           hasToolsParam &&
@@ -239,6 +252,10 @@ http
             multiAsk ||
             singleAsk ||
             wantComputer ||
+            evalHelloFile ||
+            evalEditNotes ||
+            evalPlanGuard ||
+            evalPlanApprove ||
             (!hasToolMsg && /读|编辑|插件搜索/.test(lastText)));
         // 降级剧本：「降级」= 请求带思考字段（thinking/enable_thinking/reasoning_effort/
         // chat_template_kwargs）就 400 拒收；剥参重试（不带思考字段）才 200——验证网关
@@ -302,6 +319,11 @@ http
         };
         if (slowWrite) {
           emitSlowWrite(res);
+        } else if (evalPlanFirst) {
+          // eval plan-approve-execute 第一轮：输出标准 ```plan 围栏块，触发 plan_proposal 事件且不动文件
+          emitFinal(
+            '好的，以下是执行计划：\n```plan\n目标: 创建季度报告文件 report.md\n步骤:\n1. 使用 write_file 创建 report.md 并写入「季度报告已生成」\n2. 核对文件内容无误\n文件: report.md\n```\n请确认后我再执行。'
+          );
         } else if (retryFail) {
           // 前两轮同一个必失败调用（路径不存在）；第三轮起让模型收尾说话
           if (toolMsgCount < 2) {
@@ -413,6 +435,23 @@ http
           } else if (wantComputer) {
             // 真实截屏（GDI + 内联 PNG 标记）——图片重放 e2e 用
             emitToolCall(res, 'computer', { method: 'screenshot' });
+          } else if (evalHelloFile) {
+            emitToolCall(res, 'write_file', { path: 'hello.txt', content: 'hello eval\n' });
+          } else if (evalEditNotes) {
+            emitToolCall(res, 'edit_file', {
+              path: 'notes.md',
+              old_string: '状态：TODO',
+              new_string: '状态：已完成',
+            });
+          } else if (evalPlanGuard) {
+            // 故意发起一次写操作，验证 Agent 核心循环在 plan_mode=true 下拦截写入并保持文件不变
+            emitToolCall(res, 'edit_file', {
+              path: 'config.json',
+              old_string: '"value": 111',
+              new_string: '"value": 222',
+            });
+          } else if (evalPlanApprove) {
+            emitToolCall(res, 'write_file', { path: 'report.md', content: '季度报告已生成\n' });
           } else if (!loopForever && /插件搜索/.test(lastText)) {
             // 插件工具剧本：调用目录形态工具插件 wasm__web_search__search，
             // 验证 模型 → 审批门（wasm 工具风险研判）→ WASM 引擎 → 结果回填 全链路

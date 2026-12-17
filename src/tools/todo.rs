@@ -8,7 +8,7 @@
 //! 状态不落服务端：清单本身作为 tool 调用参数进会话消息流（Snapshot 整卷落盘），
 //! 重启后前端按消息里的 tool part 重渲染——与审批记录同一套持久化思路，零额外存储。
 
-use serde_json::{Value};
+use serde_json::Value;
 
 pub async fn run(args: &str) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
@@ -33,14 +33,20 @@ pub async fn run(args: &str) -> Result<String, String> {
         if content.is_empty() {
             return Err(format!("第 {} 项缺 content（一句话描述）", i + 1));
         }
-        let status = it.get("status").and_then(Value::as_str).unwrap_or("pending");
+        let status = it
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("pending");
         if !matches!(status, "pending" | "in_progress" | "completed") {
             return Err(format!(
                 "第 {} 项 status 只能是 pending / in_progress / completed（给了 {status}）",
                 i + 1
             ));
         }
-        let priority = it.get("priority").and_then(Value::as_str).unwrap_or("medium");
+        let priority = it
+            .get("priority")
+            .and_then(Value::as_str)
+            .unwrap_or("medium");
         if !matches!(priority, "high" | "medium" | "low") {
             return Err(format!(
                 "第 {} 项 priority 只能是 high / medium / low（给了 {priority}）",
@@ -52,7 +58,10 @@ pub async fn run(args: &str) -> Result<String, String> {
             "completed" => done += 1,
             _ => pending += 1,
         }
-        lines.push(format!("{}. [{status}][{priority}] {content}", lines.len() + 1));
+        lines.push(format!(
+            "{}. [{status}][{priority}] {content}",
+            lines.len() + 1
+        ));
     }
     let warn = if doing > 1 {
         format!("（提示：同时进行中的有 {doing} 项，尽量保持一项进行中）")
@@ -75,13 +84,11 @@ mod tests {
 
     #[tokio::test]
     async fn replaces_whole_list_and_counts() {
-        let out = run(
-            r#"{"todos":[
+        let out = run(r#"{"todos":[
                 {"content":"先读代码","status":"completed","priority":"high"},
                 {"content":"写实现","status":"in_progress","priority":"high"},
                 {"content":"跑测试","status":"pending","priority":"medium"}
-            ]}"#,
-        )
+            ]}"#)
         .await
         .unwrap();
         assert!(out.contains("共 3 项"));
@@ -98,12 +105,10 @@ mod tests {
     #[tokio::test]
     async fn multiple_in_progress_warns_but_accepts() {
         // ZCode 同款：多 in_progress 只提醒不拒绝（并行子代理场景）
-        let out = run(
-            r#"{"todos":[
+        let out = run(r#"{"todos":[
                 {"content":"a","status":"in_progress","priority":"high"},
                 {"content":"b","status":"in_progress","priority":"low"}
-            ]}"#,
-        )
+            ]}"#)
         .await
         .unwrap();
         assert!(out.contains("同时进行中的有 2 项"));
@@ -111,10 +116,16 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_bad_status_and_missing_content() {
-        assert!(run(r#"[{"todos":[{"content":"a","status":"doing","priority":"low"}]}]"#)
-            .await
-            .is_err());
-        assert!(run(r#"[{"todos":[{"status":"pending","priority":"low"}]}]"#).await.is_err());
+        assert!(
+            run(r#"[{"todos":[{"content":"a","status":"doing","priority":"low"}]}]"#)
+                .await
+                .is_err()
+        );
+        assert!(
+            run(r#"[{"todos":[{"status":"pending","priority":"low"}]}]"#)
+                .await
+                .is_err()
+        );
         assert!(run(r#"{"todos":"x"}"#).await.is_err());
     }
 }

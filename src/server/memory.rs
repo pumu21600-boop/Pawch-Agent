@@ -1,7 +1,7 @@
 //! 系统约定读写 + 记忆库/语义检索端点（自 server.rs 按域拆出）
 
-use super::*;
 use super::chat::find_channel;
+use super::*;
 
 /// 系统约定（prompts/system.md）当前内容：每轮任务实时读盘，保存即生效；
 /// 文件缺失/读不到时回落到启动时载入的提示词。
@@ -26,7 +26,11 @@ pub(super) fn save_system_prompt(state: &AppState, content: &str) -> anyhow::Res
 /// （条目原文直接看 agents_profile 编辑器，命中/时间都在文件自己的元数据注释里，
 /// 2026-10-10 不再单列卡片）。
 pub(super) async fn get_memory(State(state): State<AppState>) -> Json<Value> {
-    let mem = state.memory.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let mem = state
+        .memory
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let projects_registered = mem.load_index().projects.len();
     let profile = mem.profile();
     Json(json!({
@@ -65,13 +69,20 @@ pub(super) async fn save_memory_agents(
     State(state): State<AppState>,
     Json(req): Json<SaveAgentsRequest>,
 ) -> (StatusCode, Json<Value>) {
-    if !matches!(req.scope.as_str(), "system" | "global" | "project" | "profile") {
+    if !matches!(
+        req.scope.as_str(),
+        "system" | "global" | "project" | "profile"
+    ) {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "scope 须为 system / global / project / profile" })),
         );
     }
-    let mem = state.memory.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let mem = state
+        .memory
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let saved = if req.scope == "system" {
         save_system_prompt(&state, &req.content)
     } else {
@@ -83,9 +94,15 @@ pub(super) async fn save_memory_agents(
                 EventType::State,
                 json!({ "kind": "memory.agents_saved", "scope": req.scope, "path": path.display().to_string() }),
             );
-            (StatusCode::OK, Json(json!({ "ok": true, "path": path.display().to_string() })))
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "path": path.display().to_string() })),
+            )
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -93,7 +110,10 @@ pub(super) async fn save_memory_agents(
 
 /// 解析 EMBEDDING 角色渠道（B3 顺序：settings.roles.embedding > config.toml [roles].embedding）。
 /// 嵌入**不走主渠道兜底**：主模型多半没有 /embeddings 端点，未配置时用本地哈希向量更可靠。
-fn resolve_embedder<'a>(state: &'a AppState, s: &Settings) -> Option<crate::memory::library::Embedder<'a>> {
+fn resolve_embedder<'a>(
+    state: &'a AppState,
+    s: &Settings,
+) -> Option<crate::memory::library::Embedder<'a>> {
     // features.roles=false（「功能桥接」关）= 不用专家嵌入渠道，直接本地哈希向量
     if !s.features.roles {
         return None;
@@ -118,7 +138,11 @@ fn resolve_embedder<'a>(state: &'a AppState, s: &Settings) -> Option<crate::memo
 /// 增量同步索引 → 记忆库 JSON（光点列表 + 项目聚合 + 索引状态）。
 pub(crate) async fn build_library(state: &AppState, force: bool) -> Value {
     use crate::memory::library as lb;
-    let settings = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let settings = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let embedder = resolve_embedder(state, &settings);
     let report = lb::sync(&state.session, &state.log_dir, embedder, force).await;
     let lib = lb::load(&state.log_dir);
@@ -141,9 +165,12 @@ pub(crate) async fn build_library(state: &AppState, force: bool) -> Value {
             })
         })
         .collect();
-    let mut proj: std::collections::BTreeMap<String, (String, usize)> = std::collections::BTreeMap::new();
+    let mut proj: std::collections::BTreeMap<String, (String, usize)> =
+        std::collections::BTreeMap::new();
     for e in &lib.entries {
-        let slot = proj.entry(e.project.clone()).or_insert_with(|| (e.workspace.clone(), 0));
+        let slot = proj
+            .entry(e.project.clone())
+            .or_insert_with(|| (e.workspace.clone(), 0));
         slot.1 += 1;
     }
     let projects: Vec<Value> = proj
@@ -151,7 +178,11 @@ pub(crate) async fn build_library(state: &AppState, force: bool) -> Value {
         .map(|(name, (ws, n))| json!({ "name": name, "workspace": ws, "count": n }))
         .collect();
     let indexed = lib.entries.iter().filter(|e| !e.vec.is_empty()).count();
-    let mem = state.memory.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let mem = state
+        .memory
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     // 自动记忆（profile.md 条目）：星图里单独一组「自动记忆」，一条一个星点。
     // 会话索引只覆盖会话，自动记忆是另一份数据源（按条读，不走向量索引）；
     // 条目 id 带序号，条目按文件顺序稳定（行级增删，顺序即用户看到的样子）。
@@ -194,9 +225,16 @@ pub(crate) async fn build_library(state: &AppState, force: bool) -> Value {
 /// 有界增量同步（面板 GET /library 与 memory 工具同一条路）：指纹未变的条目不重算、
 /// 不调嵌入渠道，新条目最多补 MAX_EMBED_PER_SYNC 条向量，其余留给下次。
 /// `force` = 忽略指纹全量重算（reindex 用）。
-pub(crate) async fn sync_index(state: &AppState, force: bool) -> crate::memory::library::SyncReport {
+pub(crate) async fn sync_index(
+    state: &AppState,
+    force: bool,
+) -> crate::memory::library::SyncReport {
     use crate::memory::library as lb;
-    let settings = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let settings = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let embedder = resolve_embedder(state, &settings);
     lb::sync(&state.session, &state.log_dir, embedder, force).await
 }
@@ -219,11 +257,20 @@ pub(crate) async fn search_hits(
     let qvec = if lib.model.is_empty() || lib.model == lb::LOCAL_MODEL {
         lb::local_vec(query)
     } else {
-        let settings = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let settings = state
+            .settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         match resolve_embedder(state, &settings) {
             Some(emb) => match emb
                 .gw
-                .embed(&emb.base_url, &emb.model, &emb.api_key, &[query.to_string()])
+                .embed(
+                    &emb.base_url,
+                    &emb.model,
+                    &emb.api_key,
+                    &[query.to_string()],
+                )
                 .await
             {
                 Ok(vs) if !vs.is_empty() => lb::norm_vec(&vs[0]),
@@ -260,7 +307,11 @@ pub(crate) async fn search_hits(
 }
 
 /// 「相似会话」：以某条会话自己的向量当查询（不调外部渠道）。
-pub(crate) fn similar_hits(state: &AppState, id: &str, top_k: usize) -> Vec<crate::memory::library::Hit> {
+pub(crate) fn similar_hits(
+    state: &AppState,
+    id: &str,
+    top_k: usize,
+) -> Vec<crate::memory::library::Hit> {
     use crate::memory::library as lb;
     let lib = lb::load(&state.log_dir);
     lb::similar(&lib, id, top_k.clamp(1, 50), 0.3)
@@ -281,7 +332,11 @@ pub(super) async fn get_memory_library(State(state): State<AppState>) -> Json<Va
 /// 定时任务「记忆提醒」到点前的记忆库同步（有界增量；配了嵌入渠道就走语义向量，
 /// 没配走本地词法——与记忆库面板同一路径，只是没人看着时也要保新鲜）。
 pub(crate) async fn sync_library_for_schedule(state: &AppState) {
-    let settings = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let settings = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let embedder = resolve_embedder(state, &settings);
     let _ = crate::memory::library::sync(&state.session, &state.log_dir, embedder, false).await;
 }
@@ -307,13 +362,24 @@ pub struct MemorySearchRequest {
 }
 
 /// POST /api/memory/search —— 向量检索（混合排序），返回命中的会话 id 供光点过滤。
-pub(super) async fn search_memory(State(state): State<AppState>, Json(req): Json<MemorySearchRequest>) -> Json<Value> {
+pub(super) async fn search_memory(
+    State(state): State<AppState>,
+    Json(req): Json<MemorySearchRequest>,
+) -> Json<Value> {
     use crate::memory::library as lb;
     let lib = lb::load(&state.log_dir);
     let top_k = req.top_k.unwrap_or(40).clamp(1, 200);
     if let Some(id) = req.like.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let results = lb::similar(&lib, id, top_k, req.min_score.unwrap_or(0.3).clamp(0.0, 1.0));
-        observability::event(EventType::State, json!({ "kind": "memory.similar", "id": id, "hits": results.len() }));
+        let results = lb::similar(
+            &lib,
+            id,
+            top_k,
+            req.min_score.unwrap_or(0.3).clamp(0.0, 1.0),
+        );
+        observability::event(
+            EventType::State,
+            json!({ "kind": "memory.similar", "id": id, "hits": results.len() }),
+        );
         return Json(json!({
             "results": results,
             "total": lib.entries.len(),
@@ -333,10 +399,23 @@ pub(super) async fn search_memory(State(state): State<AppState>, Json(req): Json
     let qvec = if lib.model.is_empty() || lib.model == lb::LOCAL_MODEL {
         lb::local_vec(&query)
     } else {
-        let settings = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let settings = state
+            .settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         match resolve_embedder(&state, &settings) {
             Some(emb) => {
-                match emb.gw.embed(&emb.base_url, &emb.model, &emb.api_key, std::slice::from_ref(&query)).await {
+                match emb
+                    .gw
+                    .embed(
+                        &emb.base_url,
+                        &emb.model,
+                        &emb.api_key,
+                        std::slice::from_ref(&query),
+                    )
+                    .await
+                {
                     Ok(vs) if !vs.is_empty() => lb::norm_vec(&vs[0]),
                     Ok(_) => {
                         notice = Some("嵌入渠道未返回向量，本次只用关键词匹配".into());

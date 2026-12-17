@@ -43,15 +43,31 @@ pub(super) async fn post_skills(
     match req.action.as_str() {
         "save" => {
             let name = req.name.clone().unwrap_or_default();
-            let original = req.original_name.clone().unwrap_or_default().trim().to_string();
-            let renamed = if original.is_empty() || original == name { None } else { Some(original) };
-            match crate::skills::save_as(&name, renamed.as_deref(), req.description.as_deref().unwrap_or(""), req.content.as_deref().unwrap_or(""))
-            {
+            let original = req
+                .original_name
+                .clone()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let renamed = if original.is_empty() || original == name {
+                None
+            } else {
+                Some(original)
+            };
+            match crate::skills::save_as(
+                &name,
+                renamed.as_deref(),
+                req.description.as_deref().unwrap_or(""),
+                req.content.as_deref().unwrap_or(""),
+            ) {
                 Ok(dir) => {
                     // 改名时把停用名单里的旧名换成新名（启用状态跟着技能走）
                     if let Some(old) = renamed {
                         let now = {
-                            let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
+                            let _w = state
+                                .settings_write
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
                             let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
                             let was_disabled = s.disabled_skills.iter().any(|n| n == &old);
                             s.disabled_skills.retain(|n| n != &old && n != &name);
@@ -99,7 +115,10 @@ pub(super) async fn post_skills(
             let now = {
                 // 2026-10-08 修：settings 写互斥（disabled_skills 读-改-写持锁，
                 // 锁序：settings_write → settings RwLock）
-                let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
+                let _w = state
+                    .settings_write
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
                 s.disabled_skills.retain(|n| n != &name);
                 if !enabled {
@@ -206,16 +225,27 @@ pub(super) async fn get_trace(
     Query(q): Query<TraceQuery>,
 ) -> (StatusCode, Json<Value>) {
     let Some(path) = observability::log_path() else {
-        return (StatusCode::OK, Json(json!({ "tasks": [], "scope": "session", "note": "logger 未初始化" })));
+        return (
+            StatusCode::OK,
+            Json(json!({ "tasks": [], "scope": "session", "note": "logger 未初始化" })),
+        );
     };
     let limit = q.limit.clamp(1, 50);
     // 严格当前会话范围；没有当前会话 = 新对话还没落 id → 空时间线（照实说，
     // 不漏别会话的任务进来）。标题查表顺带做：会话文件里拿标题给面板展示
     // （查不到 = 刚建还没落盘，面板显示「新会话」）。
-    let allowed: std::collections::HashSet<String> = match q.session.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let allowed: std::collections::HashSet<String> = match q
+        .session
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(sid) => std::iter::once(sid.to_string()).collect(),
         None => {
-            return (StatusCode::OK, Json(json!({ "tasks": [], "scope": "session", "note": "当前对话还没有任务记录" })));
+            return (
+                StatusCode::OK,
+                Json(json!({ "tasks": [], "scope": "session", "note": "当前对话还没有任务记录" })),
+            );
         }
     };
     let titles: std::collections::HashMap<String, String> = state
@@ -237,7 +267,11 @@ pub(super) async fn get_trace(
     }
     files.push(path.to_path_buf());
     let res = tokio::task::spawn_blocking(move || {
-        observability::read_tasks_scoped_multi(files.iter().map(|p| p.as_path()), limit, Some(&allowed))
+        observability::read_tasks_scoped_multi(
+            files.iter().map(|p| p.as_path()),
+            limit,
+            Some(&allowed),
+        )
     })
     .await;
     match res {
@@ -260,10 +294,19 @@ pub(super) async fn get_trace(
                     })
                 })
                 .collect();
-            (StatusCode::OK, Json(json!({ "tasks": list, "scope": "session" })))
+            (
+                StatusCode::OK,
+                Json(json!({ "tasks": list, "scope": "session" })),
+            )
         }
-        Ok(Err(e)) => (StatusCode::OK, Json(json!({ "tasks": [], "note": format!("读取失败: {e}") }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Ok(Err(e)) => (
+            StatusCode::OK,
+            Json(json!({ "tasks": [], "note": format!("读取失败: {e}") })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -274,17 +317,23 @@ pub(super) async fn sandbox_selftest(State(state): State<AppState>) -> Json<Valu
     // 2026-10-08 修：JoinError（探针任务 panic）时 unwrap_or_default 给出空 Vec，
     // 而 `iter().all()` 空真算出 ok=true——界面显示「自检通过」而一个探针都没跑。
     // 探针必须诚实：跑不起来就是失败，原因照实带回。
-    let results = match tokio::task::spawn_blocking(move || crate::sandbox::probes::run_fast_suite(&cfg)).await {
-        Ok(r) => r,
-        Err(e) => {
-            observability::event(EventType::Error, json!({ "kind": "sandbox.selftest_panicked", "error": e.to_string() }));
-            return Json(json!({
-                "ok": false,
-                "error": format!("自检任务崩溃（探针 panic）: {e}"),
-                "results": []
-            }));
-        }
-    };
+    let results =
+        match tokio::task::spawn_blocking(move || crate::sandbox::probes::run_fast_suite(&cfg))
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                observability::event(
+                    EventType::Error,
+                    json!({ "kind": "sandbox.selftest_panicked", "error": e.to_string() }),
+                );
+                return Json(json!({
+                    "ok": false,
+                    "error": format!("自检任务崩溃（探针 panic）: {e}"),
+                    "results": []
+                }));
+            }
+        };
     observability::event(
         EventType::State,
         json!({ "kind": "sandbox.selftest", "ok": results.iter().all(|r| r.ok), "count": results.len() }),

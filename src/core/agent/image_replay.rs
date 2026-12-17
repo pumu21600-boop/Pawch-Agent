@@ -37,7 +37,9 @@ struct ImageRef {
 /// 相同字节重复截图也只落一份。失败返回 None（调用方按旧行为只留文字，不阻断）。
 pub(crate) fn persist_tool_image(ws: &Path, call_id: &str, b64: &str) -> Option<String> {
     use base64::Engine as _;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .ok()?;
     // FNV-1a：一次性的落盘哈希，几 MB 的图也就几毫秒
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in &bytes {
@@ -46,10 +48,20 @@ pub(crate) fn persist_tool_image(ws: &Path, call_id: &str, b64: &str) -> Option<
     }
     let safe: String = call_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(40)
         .collect();
-    let safe = if safe.trim_matches('_').is_empty() { "shot".to_string() } else { safe };
+    let safe = if safe.trim_matches('_').is_empty() {
+        "shot".to_string()
+    } else {
+        safe
+    };
     let rel = format!(".attachments/tool-{safe}-{h:016x}.png");
     let full = ws.join(&rel);
     if !full.exists() {
@@ -73,7 +85,10 @@ fn image_refs(m: &Value) -> Vec<ImageRef> {
                         r.get("path").and_then(Value::as_str),
                         r.get("mime").and_then(Value::as_str),
                     ) {
-                        out.push(ImageRef { path: path.to_string(), mime: mime.to_string() });
+                        out.push(ImageRef {
+                            path: path.to_string(),
+                            mime: mime.to_string(),
+                        });
                     }
                 }
             }
@@ -82,9 +97,14 @@ fn image_refs(m: &Value) -> Vec<ImageRef> {
             if let Some(arr) = m.get("attachments").and_then(Value::as_array) {
                 for a in arr {
                     let mime = a.get("mime").and_then(Value::as_str).unwrap_or("");
-                    let Some(path) = a.get("path").and_then(Value::as_str) else { continue };
+                    let Some(path) = a.get("path").and_then(Value::as_str) else {
+                        continue;
+                    };
                     if mime.starts_with("image/") && !path.is_empty() {
-                        out.push(ImageRef { path: path.to_string(), mime: mime.to_string() });
+                        out.push(ImageRef {
+                            path: path.to_string(),
+                            mime: mime.to_string(),
+                        });
                     }
                 }
             }
@@ -157,7 +177,9 @@ pub(crate) fn hydrate_images(
     let mut cache: HashMap<String, String> = HashMap::new();
     for (mi, mut ris) in active {
         ris.sort_unstable();
-        let Some(text) = msgs[mi].get("content").and_then(Value::as_str) else { continue };
+        let Some(text) = msgs[mi].get("content").and_then(Value::as_str) else {
+            continue;
+        };
         let refs = image_refs(&msgs[mi]);
         let mut parts = vec![json!({ "type": "text", "text": text })];
         let mut added = 0usize;
@@ -205,7 +227,10 @@ mod tests {
         let raw = b"fake-png-bytes";
         let b64txt = b64(raw);
         let rel = persist_tool_image(&ws, "call/1", &b64txt).expect("应落盘");
-        assert!(rel.starts_with(".attachments/tool-call_1-"), "call id 要净化并带哈希: {rel}");
+        assert!(
+            rel.starts_with(".attachments/tool-call_1-"),
+            "call id 要净化并带哈希: {rel}"
+        );
         let mut msgs = vec![
             json!({"role":"system","content":"sys"}),
             json!({
@@ -234,7 +259,8 @@ mod tests {
         let ws = temp_ws("window");
         let mut msgs = vec![json!({"role":"system","content":"sys"})];
         for i in 0..3 {
-            let rel = persist_tool_image(&ws, &format!("c{i}"), &b64(format!("img{i}").as_bytes())).unwrap();
+            let rel = persist_tool_image(&ws, &format!("c{i}"), &b64(format!("img{i}").as_bytes()))
+                .unwrap();
             msgs.push(json!({
                 "role":"tool","tool_call_id":format!("c{i}"),"content":format!("图{i}"),
                 "tool_images":[{"path":rel,"mime":"image/png"}]
@@ -316,7 +342,11 @@ mod tests {
         ];
         let before = msgs[1]["content"].to_string();
         hydrate_images(&mut msgs, &ws, 8, true, 1);
-        assert_eq!(msgs[1]["content"].to_string(), before, "本轮刚生成的数组原样保留");
+        assert_eq!(
+            msgs[1]["content"].to_string(),
+            before,
+            "本轮刚生成的数组原样保留"
+        );
         let _ = std::fs::remove_dir_all(&ws);
     }
 }

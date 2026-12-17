@@ -27,17 +27,25 @@ pub(super) async fn post_mcp(
     // 临界区只包同步段（clone→改→save→换内存→同步）；refresh 的 spawn_blocking
     // await 在锁外（std 守卫跨 await 会让 handler 的 future 非 Send，axum 不收）。
     {
-        let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
-        let mut s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let _w = state
+            .settings_write
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut s = state
+            .settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         match req.action.as_str() {
             "save" => {
                 let Some(srv) = req.server.clone() else {
                     return err("缺少 server 配置".into());
                 };
-                let mut cfg: crate::config::settings::McpServerCfg = match serde_json::from_value(srv) {
-                    Ok(c) => c,
-                    Err(e) => return err(format!("server 配置不合法: {e}")),
-                };
+                let mut cfg: crate::config::settings::McpServerCfg =
+                    match serde_json::from_value(srv) {
+                        Ok(c) => c,
+                        Err(e) => return err(format!("server 配置不合法: {e}")),
+                    };
                 // 编辑时可以改名：req.name 是原始名称（新建为空），cfg.name 是新名称。
                 let old_name = {
                     let n = req.name.clone().unwrap_or_default();
@@ -92,21 +100,27 @@ pub(super) async fn post_mcp(
                 }
             }
             "remove" => {
-                let Some(name) = &req.name else { return err("缺少 name".into()) };
+                let Some(name) = &req.name else {
+                    return err("缺少 name".into());
+                };
                 s.mcp_servers.retain(|c| &c.name != name);
                 // 2026-11-10：删服务顺带撤销 OAuth token——否则 mcp_tokens.json 里
                 // 永久残留，日后新建同名服务会静默继承旧授权（可能指向别的服务）。
                 crate::mcp::oauth::revoke(name);
             }
             "toggle" => {
-                let Some(name) = &req.name else { return err("缺少 name".into()) };
+                let Some(name) = &req.name else {
+                    return err("缺少 name".into());
+                };
                 let Some(c) = s.mcp_servers.iter_mut().find(|c| &c.name == name) else {
                     return err(format!("未知 server: {name}"));
                 };
                 c.enabled = !c.enabled;
             }
             "refresh" => {
-                let Some(name) = &req.name else { return err("缺少 name".into()) };
+                let Some(name) = &req.name else {
+                    return err("缺少 name".into());
+                };
                 if !s.mcp_servers.iter().any(|c| &c.name == name) {
                     return err(format!("未知 server: {name}"));
                 }
@@ -114,7 +128,9 @@ pub(super) async fn post_mcp(
             }
             // OAuth：发起授权（后台线程跑 discovery→授权→换 token，立即返回快照）
             "oauth_authorize" => {
-                let Some(name) = &req.name else { return err("缺少 name".into()) };
+                let Some(name) = &req.name else {
+                    return err("缺少 name".into());
+                };
                 let Some(c) = s.mcp_servers.iter().find(|c| &c.name == name) else {
                     return err(format!("未知 server: {name}"));
                 };
@@ -125,7 +141,9 @@ pub(super) async fn post_mcp(
             }
             // OAuth：撤销授权（删 token + 强制下线；下次调用回「未授权」人话）
             "oauth_revoke" => {
-                let Some(name) = &req.name else { return err("缺少 name".into()) };
+                let Some(name) = &req.name else {
+                    return err("缺少 name".into());
+                };
                 if !s.mcp_servers.iter().any(|c| &c.name == name) {
                     return err(format!("未知 server: {name}"));
                 }
@@ -140,7 +158,10 @@ pub(super) async fn post_mcp(
         }
 
         if let Err(e) = s.save() {
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            );
         }
         *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
         // 存储一门/契约（027）：settings 变更即同步停用名单到工具插件（拒新调用）
@@ -156,13 +177,19 @@ pub(super) async fn post_mcp(
         let r = tokio::task::spawn_blocking(move || crate::mcp::ensure_online_by_name(&name)).await;
         match r {
             Ok(Ok(n)) => {
-                return (StatusCode::OK, Json(json!({ "ok": true, "tools_found": n })));
+                return (
+                    StatusCode::OK,
+                    Json(json!({ "ok": true, "tools_found": n })),
+                );
             }
             Ok(Err(e)) => {
                 return (StatusCode::OK, Json(json!({ "ok": false, "error": e })));
             }
             Err(e) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                );
             }
         }
     }
@@ -206,7 +233,11 @@ fn get_mcp_inner(state: &AppState) -> Json<Value> {
             })
         })
         .collect();
-    let s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let status: std::collections::HashMap<String, (bool, Vec<(String, String)>)> =
         crate::mcp::status()
             .into_iter()
@@ -275,7 +306,11 @@ pub(super) async fn list_plugins(State(state): State<AppState>) -> Json<Value> {
     // 插件目录可能刚被写入（插件制作器生成、用户手放）：先重扫一次工具注册表，
     // 让新工具插件在下一次 open/调用前就位；旧工作区插件也在这一步迁到数据目录。
     crate::plugin::wasm::rescan();
-    let s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let disabled = s.disabled_plugins.clone();
     // 二合一（027）：面板插件 + 工具插件（wasm 桥）+ 内存 draft，一份清单
     let mut extensions = crate::plugin::ui::scan_all(&disabled);
@@ -305,9 +340,17 @@ pub(super) async fn remove_plugin(
     State(state): State<AppState>,
     Json(req): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let name = req.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let name = req
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if name.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 name" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 name" })),
+        );
     }
     match crate::plugin::ui::remove(&name) {
         Ok(dir) => {
@@ -321,7 +364,10 @@ pub(super) async fn remove_plugin(
                 .disabled_plugins
                 .clone();
             let list = crate::plugin::ui::scan_all(&disabled);
-            (StatusCode::OK, Json(json!({ "ok": true, "dir": dir, "plugins": list })))
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "dir": dir, "plugins": list })),
+            )
         }
         Err((code, msg)) => (code, Json(json!({ "error": msg }))),
     }
@@ -332,14 +378,29 @@ pub(super) async fn toggle_plugin(
     State(state): State<AppState>,
     Json(req): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let name = req.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let name = req
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if name.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 name" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 name" })),
+        );
     }
     let enabled = req.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     // 2026-10-08 修：settings 写互斥（读-改-写整条链路持锁，防并发写者互覆盖）
-    let _w = state.settings_write.lock().unwrap_or_else(|e| e.into_inner());
-    let mut s = state.settings.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     s.disabled_plugins.retain(|d| d != &name);
     if !enabled {
         s.disabled_plugins.push(name.clone());
@@ -348,7 +409,9 @@ pub(super) async fn toggle_plugin(
     // 就是那个功能的总开关——host 同步写 settings.features，一个能力只留一个开关
     // （否则「插件停了但功能还在跑」或反过来，用户看到的和实际发生的对不上）。
     let mut synced_feature = String::new();
-    if let Some(e) = crate::plugin::ui::scan_all(&s.disabled_plugins).into_iter().find(|e| e.name == name)
+    if let Some(e) = crate::plugin::ui::scan_all(&s.disabled_plugins)
+        .into_iter()
+        .find(|e| e.name == name)
         && !e.feature.is_empty()
     {
         synced_feature = e.feature.clone();
@@ -357,7 +420,10 @@ pub(super) async fn toggle_plugin(
         }
     }
     if let Err(e) = s.save() {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        );
     }
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
     // 存储一门/契约（027）：settings 变更即同步停用名单到工具插件（拒新调用）
@@ -398,7 +464,12 @@ pub(super) async fn submit_draft(
     State(state): State<AppState>,
     Json(req): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let name = req.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let name = req
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let manifest = req.get("manifest").cloned().unwrap_or(json!({}));
     let mut files = std::collections::BTreeMap::new();
     if let Some(obj) = req.get("files").and_then(Value::as_object) {
@@ -428,7 +499,12 @@ pub(super) async fn promote_draft(
     State(state): State<AppState>,
     Json(req): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let name = req.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let name = req
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     match crate::plugin::draft::promote(&name) {
         Ok(paths) => {
             let disabled = state
@@ -438,7 +514,10 @@ pub(super) async fn promote_draft(
                 .disabled_plugins
                 .clone();
             let list = crate::plugin::ui::scan_all(&disabled);
-            (StatusCode::OK, Json(json!({ "ok": true, "written": paths, "plugins": list })))
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "written": paths, "plugins": list })),
+            )
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
     }
@@ -459,7 +538,10 @@ pub(super) async fn discard_draft(
         let list = crate::plugin::ui::scan_all(&disabled);
         (StatusCode::OK, Json(json!({ "ok": true, "plugins": list })))
     } else {
-        (StatusCode::NOT_FOUND, Json(json!({ "error": format!("没有名为 {} 的 draft", q.name) })))
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("没有名为 {} 的 draft", q.name) })),
+        )
     }
 }
 
@@ -480,7 +562,11 @@ pub(super) async fn read_plugin_data(Query(q): Query<PluginDataQuery>) -> Respon
         Ok(Some(v)) => (StatusCode::OK, Json(json!({ "ok": true, "value": v }))).into_response(),
         // 2026-10-08 修：404 原是纯文本「键不存在」——该端点其余分支与全部其它 API
         // 错误都是 JSON，插件前端对 404 直接 resp.json() 会抛异常而不是走到空值分支。
-        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "键不存在" }))).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "键不存在" })),
+        )
+            .into_response(),
         Err(e) => (StatusCode::FORBIDDEN, Json(json!({ "error": e }))).into_response(),
     }
 }
@@ -490,7 +576,10 @@ pub(super) async fn write_plugin_data(Json(req): Json<Value>) -> (StatusCode, Js
     let name = req.get("name").and_then(Value::as_str).unwrap_or("");
     let key = req.get("key").and_then(Value::as_str).unwrap_or("");
     let Some(value) = req.get("value") else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 value" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 value" })),
+        );
     };
     match crate::storage::plugin_write(name, key, value) {
         Ok(bytes) => (StatusCode::OK, Json(json!({ "ok": true, "bytes": bytes }))),
@@ -499,7 +588,9 @@ pub(super) async fn write_plugin_data(Json(req): Json<Value>) -> (StatusCode, Js
 }
 
 /// DELETE /api/plugin/data?name=&key= —— 插件命名空间删。
-pub(super) async fn delete_plugin_data(Query(q): Query<PluginDataQuery>) -> (StatusCode, Json<Value>) {
+pub(super) async fn delete_plugin_data(
+    Query(q): Query<PluginDataQuery>,
+) -> (StatusCode, Json<Value>) {
     match crate::storage::plugin_delete(&q.name, &q.key) {
         Ok(found) => (StatusCode::OK, Json(json!({ "ok": true, "found": found }))),
         Err(e) => (StatusCode::FORBIDDEN, Json(json!({ "error": e }))),
@@ -507,7 +598,10 @@ pub(super) async fn delete_plugin_data(Query(q): Query<PluginDataQuery>) -> (Sta
 }
 
 /// GET /plugins/{name} —— 插件静态资源；空路径取 manifest 的默认 UI 文件。
-pub(super) async fn plugin_entry(State(state): State<AppState>, AxumPath(name): AxumPath<String>) -> Response {
+pub(super) async fn plugin_entry(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
     serve_plugin(&state, &name, "")
 }
 
@@ -551,7 +645,10 @@ pub(super) async fn plugin_tool(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let tool = req.tool.trim().to_string();
     if tool.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": "缺少 tool" }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 tool" })),
+        ));
     }
     let args_json = match &req.args {
         Value::Null => "{}".to_string(),
@@ -565,7 +662,9 @@ pub(super) async fn plugin_tool(
         && !tool.starts_with(crate::mcp::PREFIX)
     {
         // 未知工具直接拒：执行层本来也会报「未知工具」，这里先把人话回给插件
-        return Ok(Json(json!({ "ok": false, "error": format!("未知工具：{tool}") })));
+        return Ok(Json(
+            json!({ "ok": false, "error": format!("未知工具：{tool}") }),
+        ));
     }
     let (risk, reason) = crate::core::rules::evaluate_risk(&tool, &args_val, &ws);
     let mode = {
@@ -663,7 +762,10 @@ fn serve_plugin(state: &AppState, name: &str, rel: &str) -> Response {
     {
         return (
             StatusCode::NOT_FOUND,
-            format!("插件未加载：{}", e.error.clone().unwrap_or_else(|| "清单不可用".into())),
+            format!(
+                "插件未加载：{}",
+                e.error.clone().unwrap_or_else(|| "清单不可用".into())
+            ),
         )
             .into_response();
     }
@@ -683,14 +785,22 @@ fn serve_plugin(state: &AppState, name: &str, rel: &str) -> Response {
     let rel = if rel.trim().is_empty() {
         list.iter()
             .find(|e| e.name == name)
-            .map(|e| if e.mount.is_empty() { e.install.clone() } else { e.mount.clone() })
+            .map(|e| {
+                if e.mount.is_empty() {
+                    e.install.clone()
+                } else {
+                    e.mount.clone()
+                }
+            })
             .unwrap_or_default()
     } else {
         rel.to_string()
     };
     match crate::plugin::ui::resolve_asset(name, &rel) {
         Ok(p) => match std::fs::read(&p) {
-            Ok(bytes) => ([(CONTENT_TYPE, crate::plugin::ui::content_type(&p))], bytes).into_response(),
+            Ok(bytes) => {
+                ([(CONTENT_TYPE, crate::plugin::ui::content_type(&p))], bytes).into_response()
+            }
             Err(e) => (StatusCode::NOT_FOUND, format!("读文件失败: {e}")).into_response(),
         },
         Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
@@ -746,9 +856,12 @@ mod tests {
                     Ok(v) => {
                         let keys = v.get("keys").and_then(Value::as_array);
                         let want = keys.is_some_and(|k| {
-                            k.iter().filter_map(Value::as_str).eq(["disabled_plugins", "galaxy"])
+                            k.iter()
+                                .filter_map(Value::as_str)
+                                .eq(["disabled_plugins", "galaxy"])
                         });
-                        if v.get("kind").and_then(Value::as_str) == Some("settings_changed") && want {
+                        if v.get("kind").and_then(Value::as_str) == Some("settings_changed") && want
+                        {
                             return Some(v);
                         }
                     }
@@ -760,7 +873,8 @@ mod tests {
 
         let mut rx = crate::server::ui_events::test_subscribe();
         emit_plugin_settings_changed("galaxy");
-        let ev = drain_for_galaxy(&mut rx).expect("必须推 settings_changed：前端靠它重拉 settings（侧栏入口看 features.galaxy）");
+        let ev = drain_for_galaxy(&mut rx)
+            .expect("必须推 settings_changed：前端靠它重拉 settings（侧栏入口看 features.galaxy）");
         assert_eq!(ev["kind"], "settings_changed");
         assert_eq!(
             ev["keys"].as_array().map(|a| a.len()).unwrap_or(0),
@@ -771,8 +885,14 @@ mod tests {
         // 没声明 feature 的普通插件也推（disabled_plugins 一直在变），只是 keys 只有一项
         let mut plain = crate::server::ui_events::test_subscribe();
         emit_plugin_settings_changed("");
-        let ev2 = plain.try_recv().expect("普通插件开关也要推 settings_changed");
-        assert_eq!(ev2["keys"].as_array().map(|a| a.len()).unwrap_or(0), 1, "无联动时 keys 只有 disabled_plugins: {ev2}");
+        let ev2 = plain
+            .try_recv()
+            .expect("普通插件开关也要推 settings_changed");
+        assert_eq!(
+            ev2["keys"].as_array().map(|a| a.len()).unwrap_or(0),
+            1,
+            "无联动时 keys 只有 disabled_plugins: {ev2}"
+        );
     }
 }
 
@@ -785,7 +905,10 @@ mod mask_tests {
     #[test]
     fn mcp_secret_maps_are_masked() {
         let mut m = std::collections::BTreeMap::new();
-        m.insert("API_KEY".to_string(), "sk-super-secret-token-1234".to_string());
+        m.insert(
+            "API_KEY".to_string(),
+            "sk-super-secret-token-1234".to_string(),
+        );
         m.insert("SHORT".to_string(), "ab".to_string());
         m.insert("EMPTY".to_string(), String::new());
         let v = mask_secret_map(&m);
@@ -793,7 +916,10 @@ mod mask_tests {
         let find = |k: &str| arr.iter().find(|e| e["key"] == k).unwrap().clone();
         let api = find("API_KEY");
         let hint = api["hint"].as_str().unwrap();
-        assert!(hint.starts_with("••••") && hint.ends_with("34"), "只留尾 2 位: {hint}");
+        assert!(
+            hint.starts_with("••••") && hint.ends_with("34"),
+            "只留尾 2 位: {hint}"
+        );
         assert!(!hint.contains("secret"), "正文不得泄露: {hint}");
         assert_eq!(find("SHORT")["hint"].as_str().unwrap(), "••••", "短值全遮");
         assert_eq!(find("EMPTY")["hint"].as_str().unwrap(), "", "空值留空");
