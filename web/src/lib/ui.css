@@ -133,8 +133,8 @@
   --g5: rgba(0, 0, 0, 0.47);
   --g6: rgba(0, 0, 0, 0.66);
   --settings-nav-line: rgba(0, 0, 0, 0.28);
-  /* 浅色壁纸下 --g2 退成 5% 半透明黑（供描边/微底用），但浮层/弹窗仍需 80% 浅灰玻璃底 */
-  --glass-float: color-mix(in srgb, #f2f2f2 80%, transparent);
+  /* 浅色壁纸下 --g2 退成 5% 半透明黑（供描边/微底用），但浮层/弹窗仍需使用全局透明度 + #FFFFFF 玻璃底 */
+  --glass-float: color-mix(in srgb, #ffffff var(--float-opacity), transparent);
 }
 
 /* 点击瞬间的灰蓝高亮是 WebView2 的 tap-highlight（默认 rgba(0,0,0,.18)），
@@ -172,14 +172,14 @@
    浮层（菜单/弹窗）比面板更实，避免背后的正文透上来压字。 */
 :root {
   /* 2026-12-06 用户：面板与浮层全部 80% 不透明；遮罩 55% */
+  --float-opacity: 80%;
   --glass-panel: color-mix(in srgb, var(--g0) 80%, transparent);
   --glass-chrome: color-mix(in srgb, var(--g1) 80%, transparent);
-  /* 浮层底子用 g2（凸起面）不用 g1：浅色下 g1 近纯白，开在玻璃弹窗/壁纸上
-     就是「旁边微橙、菜单白」的割裂感（2026-11-11 用户圈出）；g2 与弹窗同调。
-     2026-12-03 随全站统一到 80%。
-     2026-12-05：弹出菜单保持 80% 玻璃，不额外加滤层；同一份 80% 在不同容器后
-     观感不同是透明度叠加的物理结果（见菜单对齐记录）。 */
-  --glass-float: color-mix(in srgb, var(--g2) 80%, transparent);
+  /* 浮层底子在深色下用 g2，浅色下统一用 #ffffff；透明度由主题外观的「全局透明度」控制（默认 80%）。 */
+  --glass-float: color-mix(in srgb, var(--g2) var(--float-opacity), transparent);
+}
+:root[data-theme='light'] {
+  --glass-float: color-mix(in srgb, #ffffff var(--float-opacity), transparent);
 }
 
 /* —— 选中态统一（2026-11-12 用户拍板，2026-12-02 明确两态）：组件一律引用变量别写死 ——

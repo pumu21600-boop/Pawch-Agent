@@ -3,6 +3,7 @@
   // modal 对象由宿主持有（{ kind, value }），输入直接改 value（对象按引用共享）。
   export let modal = null;
   import { createEventDispatcher } from 'svelte';
+  import { backdropClose } from './dom.js';
   const dispatch = createEventDispatcher();
   function submit() {
     // 会话标题不允许空（项目例外：留空=恢复文件夹名）。这里拦一道，
@@ -16,7 +17,7 @@
 </script>
 
 {#if modal}
-  <div class="modal-backdrop" on:click={close}>
+  <div class="modal-backdrop" use:backdropClose={close}>
     <div class="modal rename-modal" on:click|stopPropagation>
       <div class="field">
         <input

@@ -532,13 +532,24 @@ export function turnChangedFiles(m) {
     if (!path || path.toLowerCase().startsWith('.agent/')) continue;
     const adds = Number.isFinite(p.adds) ? p.adds : 0;
     const dels = Number.isFinite(p.dels) ? p.dels : 0;
+    const op = {
+      name: p.name,
+      args: p.args,
+      adds,
+      dels,
+      diffId: p.diffId || null,
+    };
     const prev = byPath.get(path);
     if (prev) {
       prev.adds += adds;
       prev.dels += dels;
-      if (p.diffId) prev.diffId = p.diffId;
+      if (p.diffId) {
+        prev.diffId = p.diffId;
+        prev.diffIds.push(p.diffId);
+      }
       prev.name = p.name;
       prev.args = p.args;
+      prev.ops.push(op);
     } else {
       byPath.set(path, {
         path,
@@ -548,6 +559,8 @@ export function turnChangedFiles(m) {
         name: p.name,
         args: p.args,
         diffId: p.diffId || null,
+        diffIds: p.diffId ? [p.diffId] : [],
+        ops: [op],
       });
     }
   }

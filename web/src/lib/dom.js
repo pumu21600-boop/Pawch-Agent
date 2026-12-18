@@ -712,3 +712,30 @@ export function microCss(tweaks, inFrame = false) {
   }
   return out;
 }
+
+/**
+ * 弹窗遮罩安全点击关闭：只有当 pointerdown 与 click 都落在遮罩节点本身时才关闭，
+ * 避免在弹窗输入框内拖选文字、不小心在弹窗外松开鼠标时误关弹窗。
+ */
+export function backdropClose(node, onClose) {
+  let cb = onClose;
+  let downOnSelf = false;
+  const onDown = (e) => {
+    downOnSelf = e.target === node;
+  };
+  const onClick = (e) => {
+    if (downOnSelf && e.target === node && typeof cb === 'function') cb(e);
+    downOnSelf = false;
+  };
+  node.addEventListener('pointerdown', onDown);
+  node.addEventListener('click', onClick);
+  return {
+    update(next) {
+      cb = next;
+    },
+    destroy() {
+      node.removeEventListener('pointerdown', onDown);
+      node.removeEventListener('click', onClick);
+    },
+  };
+}

@@ -1,4 +1,5 @@
 <script>
+  import { backdropClose } from '../dom.js';
   // 输入栏工具条（2026-11-15 阶段 B，自 App.svelte 逐字平移）：左 = 加号/能力菜单、
   // 附件选择、审批档位胶囊；右 = 上下文圆环卡、模型快选、思考面板
   // （档位滑杆 + 粒子）、发送/停止。菜单开合与互斥（closeBarMenus）留根——全局点外关闭、
@@ -431,7 +432,7 @@
 {#if abilityMenuOpen}
   <!-- 添加能力弹窗（2026-12-06）：与「添加上下文」同款形态。分段页签只提亮文字/字重，
        不加底色；列表统一大框 + 行间分隔线。点行往输入框插 /引用后关闭。 -->
-  <div class="modal-backdrop ability-modal" on:click={() => dispatch('closeability')}>
+  <div class="modal-backdrop ability-modal" use:backdropClose={() => dispatch('closeability')}>
     <div class="modal ability-picker" on:click|stopPropagation>
       <div class="modal-tabs-bar">
         <div class="ability-tabs glide-tabs" use:glideIndicator>

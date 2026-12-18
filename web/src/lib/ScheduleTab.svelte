@@ -1,5 +1,6 @@
 <script>
   import Select from '../Select.svelte';
+  import { backdropClose } from './dom.js';
   import ScheduleCronPicker from '../ScheduleCronPicker.svelte';
   import { apiDelete, apiGet, apiPost } from './api';
 
@@ -653,7 +654,7 @@
       {/if}
 
       {#if confirmModal}
-        <div class="modal-backdrop" on:click={() => { const r = confirmModal.resolve; confirmModal = null; r(false); }}>
+        <div class="modal-backdrop" use:backdropClose={() => { const r = confirmModal.resolve; confirmModal = null; r(false); }}>
           <div class="modal confirm-modal" on:click|stopPropagation>
             <div class="confirm-text">{confirmModal.text}</div>
             <div class="confirm-actions">

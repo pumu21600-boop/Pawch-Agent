@@ -1,5 +1,6 @@
 <script>
   import { glideIndicator } from '../glide.js';
+  import { backdropClose } from '../dom.js';
 
   export let open = false;
   export let ctxTab = 'conv';
@@ -15,7 +16,7 @@
 </script>
 
 {#if open}
-  <div class="modal-backdrop" on:click={() => (open = false)}>
+  <div class="modal-backdrop" use:backdropClose={() => (open = false)}>
     <div class="modal ctx-modal" on:click|stopPropagation>
       <div class="modal-tabs-bar">
         <div class="ctx-tabs glide-tabs" use:glideIndicator>

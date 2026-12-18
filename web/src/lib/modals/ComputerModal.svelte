@@ -1,4 +1,5 @@
 <script>
+  import { backdropClose } from '../dom.js';
   export let open = false;
   export let computerLog = [];
   export let computerOpenShots = {};
@@ -10,7 +11,7 @@
 {#if open}
   <!-- 操作电脑面板（第 4 轮）：居中小弹窗。动作流水按会话存在前端（computerLog），
        只显示当前会话这一份；截图按条从 /api/workspace/raw 直出 -->
-  <div class="modal-backdrop" on:click={closeComputerPanel}>
+  <div class="modal-backdrop" use:backdropClose={closeComputerPanel}>
     <div class="modal computer-modal" on:click|stopPropagation>
       <div class="modal-tabs-bar">
         <span class="subagent-modal-count">{computerLog.length} 个动作</span>

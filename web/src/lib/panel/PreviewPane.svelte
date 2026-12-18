@@ -233,21 +233,28 @@
       {/if}
     {:else if entry.loading}
       <pre class="rp-preview">读取中…</pre>
-    {:else if entry.error}
-      <pre class="rp-preview fail">{`读取失败: ${entry.error}`}</pre>
     {:else}
-      {#if previewKind(path) === 'doc'}
-        <div class="rp-note">文档类预览：这里是抽取出来的文本（排版与图表不在其中），不提供编辑</div>
-      {:else if previewTruncated(entry.content)}
-        <div class="rp-note">文件较大，预览是头尾压缩过的（中间省略）——为避免把省略部分写没，不提供编辑</div>
-      {/if}
-      {#if entry.diffTool && previewKind(path) === 'text'}
-        {@const diffRows = entry.diffTool.unifiedDiff
-          ? parseUnifiedDiffRows(entry.diffTool.unifiedDiff)
-          : buildPreviewDiffRows(entry.content || '', entry.diffTool).rows}
-        <pre class="rp-preview rp-preview-diff" style:zoom={zoom} use:scrollFirstDiff={{ seq: entry.diffTool.seq, hasUnified: !!entry.diffTool.unifiedDiff, diffTool: entry.diffTool }}>{#each diffRows as l, i (i)}<span class="rp-dl rp-dl-{l.t}">{#if l.t === 'add' || l.t === 'del' || l.t === 'ctx'}<span class="rp-dno">{l.n || l.o}</span>{/if}<span class="rp-dtx">{l.t === 'add' ? '+ ' + clipDiffLine(l.s) : l.t === 'del' ? '- ' + clipDiffLine(l.s) : l.t === 'ctx' ? '  ' + clipDiffLine(l.s) : l.s}</span></span>{/each}</pre>
+      {@const hasToolDiff = !!(entry.diffTool && previewKind(path) === 'text')}
+      {@const diffRows = hasToolDiff
+        ? (entry.diffTool.unifiedDiff
+            ? parseUnifiedDiffRows(entry.diffTool.unifiedDiff)
+            : buildPreviewDiffRows(entry.error ? '' : (entry.content || ''), entry.diffTool).rows)
+        : []}
+      {#if entry.error && diffRows.length === 0}
+        <pre class="rp-preview fail">{`读取失败: ${entry.error}`}</pre>
       {:else}
-        <pre class="rp-preview" style:zoom={zoom}>{entry.content || '（空文件）'}</pre>
+        {#if entry.error}
+          <div class="rp-note">原文件已不在当前工作区，以下为该次操作记录的改动</div>
+        {:else if previewKind(path) === 'doc'}
+          <div class="rp-note">文档类预览：这里是抽取出来的文本（排版与图表不在其中），不提供编辑</div>
+        {:else if previewTruncated(entry.content)}
+          <div class="rp-note">文件较大，预览是头尾压缩过的（中间省略）——为避免把省略部分写没，不提供编辑</div>
+        {/if}
+        {#if hasToolDiff}
+          <pre class="rp-preview rp-preview-diff" style:zoom={zoom} use:scrollFirstDiff={{ seq: entry.diffTool.seq, hasUnified: !!entry.diffTool.unifiedDiff, diffTool: entry.diffTool }}>{#each diffRows as l, i (i)}<span class="rp-dl rp-dl-{l.t}">{#if l.t === 'add' || l.t === 'del' || l.t === 'ctx'}<span class="rp-dno">{l.n || l.o}</span>{/if}<span class="rp-dtx">{l.t === 'add' ? '+ ' + clipDiffLine(l.s) : l.t === 'del' ? '- ' + clipDiffLine(l.s) : l.t === 'ctx' ? '  ' + clipDiffLine(l.s) : l.s}</span></span>{/each}</pre>
+        {:else}
+          <pre class="rp-preview" style:zoom={zoom}>{entry.content || '（空文件）'}</pre>
+        {/if}
       {/if}
     {/if}
   </div>

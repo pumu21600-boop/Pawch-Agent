@@ -300,19 +300,47 @@ pub async fn panel_viewport(
     Ok(json!({ "ok": true, "w": w, "h": h }))
 }
 
-/// 用系统默认浏览器打开一个地址（explorer.exe 转发，URL 里的 & 不会被 cmd 吃掉）。
-/// 只放行 http(s)：页面可以把 location 改成 file:///自定义协议，交给 explorer 会
-/// 触发本地程序执行（2026-11-30 审计 H35）。
-pub(crate) fn open_url_in_system(url: &str) -> Result<Value, String> {
+/// 解析「在默认浏览器中打开」的目标参数：
+/// - `http` / `https` 原样交给 `explorer.exe`；
+/// - 本地 `file://` 放行存在的普通本地文件，并转成本地文件路径交给 `explorer.exe`
+///   （避免含 `#hash` 或中文百分号编码的 `file://` URL 被 explorer 吞掉）；
+///   拒绝远程 UNC 共享路径与非 http(s)/file 协议。
+fn resolve_external_open_target(url: &str) -> Result<std::ffi::OsString, String> {
     let parsed = reqwest::Url::parse(url).map_err(|e| format!("地址不合法: {e}"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(format!(
-            "只允许在系统浏览器打开 http(s) 地址（当前 {}）",
-            parsed.scheme()
-        ));
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed.as_str().into()),
+        "file" => {
+            if parsed
+                .host_str()
+                .is_some_and(|h| !h.is_empty() && !h.eq_ignore_ascii_case("localhost"))
+            {
+                return Err("拒绝打开远程 UNC 文件路径".into());
+            }
+            let path = parsed
+                .to_file_path()
+                .map_err(|_| "本地文件路径不合法".to_string())?;
+            if !path.is_file() {
+                return Err("本地文件不存在或不是普通文件".into());
+            }
+            Ok(path.into_os_string())
+        }
+        other => Err(format!(
+            "只允许在系统浏览器打开 http(s) 或本地文件（当前 {other}）"
+        )),
+    }
+}
+
+/// 用系统默认浏览器打开一个地址（优先经前台桌面壳转发以把目标浏览器带到前台，
+/// 壳不在时回退本进程直接调 explorer.exe）。
+pub(crate) fn open_url_in_system(url: &str) -> Result<Value, String> {
+    let target = resolve_external_open_target(url)?;
+    if let Some(s) = target.to_str()
+        && shell::open_external(s)
+    {
+        return Ok(json!({ "ok": true }));
     }
     Command::new("explorer")
-        .arg(parsed.as_str())
+        .arg(target)
         .creation_flags(0x0800_0000)
         .spawn()
         .map_err(|e| format!("打开系统浏览器失败: {e}"))?;
@@ -629,4 +657,46 @@ pub async fn panel_dialog(
     tab.cdp.call("Page.handleJavaScriptDialog", params).await?;
     *tab.dialog.lock().await = None;
     Ok(json!({ "ok": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_external_open_target;
+
+    #[test]
+    fn external_open_allows_http_and_safe_local_html_but_blocks_dangerous_targets() {
+        assert_eq!(
+            resolve_external_open_target("https://example.com/a?x=1&y=2").unwrap(),
+            "https://example.com/a?x=1&y=2"
+        );
+        assert!(resolve_external_open_target("javascript:alert(1)").is_err());
+        assert!(resolve_external_open_target("file://attacker/share/evil.html").is_err());
+
+        let dir = std::env::temp_dir().join(format!("pawch-open-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let html = dir.join("demo.html");
+        let exe = dir.join("evil.exe");
+        std::fs::write(&html, "<h1>ok</h1>").unwrap();
+        std::fs::write(&exe, b"MZ").unwrap();
+
+        let html_url = reqwest::Url::from_file_path(&html).unwrap();
+        let mut with_hash = html_url.clone();
+        with_hash.set_fragment(Some("pos=1,2"));
+        assert_eq!(
+            resolve_external_open_target(with_hash.as_str()).unwrap(),
+            html.as_os_str()
+        );
+
+        let exe_url = reqwest::Url::from_file_path(&exe).unwrap();
+        assert_eq!(
+            resolve_external_open_target(exe_url.as_str()).unwrap(),
+            exe.as_os_str()
+        );
+        let missing = dir.join("missing.txt");
+        let missing_url = reqwest::Url::from_file_path(&missing).unwrap();
+        assert!(resolve_external_open_target(missing_url.as_str()).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

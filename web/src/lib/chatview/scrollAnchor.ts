@@ -35,6 +35,7 @@ const JUMP_BOTTOM_STAY_MS = 3000;
 export function createScrollAnchorController(deps: ScrollAnchorDeps) {
   let jumpBottomTimer: ReturnType<typeof setTimeout> | null = null;
   let scrollSettleToken = 0;
+  let settlingBottom = false;
   let scrollFreezeAbort: (() => void) | null = null;
 
   function hideJumpBottom() {
@@ -57,6 +58,8 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
   function onChatScroll() {
     const { chatBody } = deps.getState();
     if (!chatBody) return;
+    // 正在对齐底部（如页面刚加载、content-visibility 撑高）时不因 scrollHeight 增大而误解除钉底
+    if (settlingBottom) return;
     const pinned = chatBody.scrollTop + chatBody.clientHeight >= chatBody.scrollHeight - 60;
     deps.setChatPinned(pinned);
     if (pinned) hideJumpBottom();
@@ -149,26 +152,63 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
     const start = performance.now();
     let lastH = -1;
     let stable = 0;
+    settlingBottom = a.bottom;
+    let ro: ResizeObserver | null = null;
+    const cleanup = () => {
+      if (ro) {
+        ro.disconnect();
+        ro = null;
+      }
+      if (token === scrollSettleToken) settlingBottom = false;
+    };
     const abort = () => {
-      if (token === scrollSettleToken) scrollSettleToken++;
+      if (token === scrollSettleToken) {
+        scrollSettleToken++;
+        cleanup();
+      }
     };
     const { chatBody } = deps.getState();
     if (chatBody) {
       chatBody.addEventListener('wheel', abort, { once: true, capture: true });
       chatBody.addEventListener('touchstart', abort, { once: true, capture: true });
       chatBody.addEventListener('mousedown', abort, { once: true, capture: true });
+      if (typeof ResizeObserver !== 'undefined') {
+        ro = new ResizeObserver(() => {
+          const curBody = deps.getState().chatBody;
+          if (token !== scrollSettleToken || key !== deps.curKey() || !curBody) {
+            cleanup();
+            return;
+          }
+          if (curBody.scrollHeight !== lastH) {
+            applyScrollAnchor(a);
+            lastH = curBody.scrollHeight;
+          }
+        });
+        for (const ch of chatBody.children) ro.observe(ch);
+      }
     }
     const step = () => {
       const curBody = deps.getState().chatBody;
-      if (token !== scrollSettleToken || key !== deps.curKey() || !curBody) return;
-      applyScrollAnchor(a);
-      if (!keep && curBody.scrollHeight === lastH) {
-        if (++stable >= 3) return;
-      } else {
-        stable = 0;
-        lastH = curBody.scrollHeight;
+      if (token !== scrollSettleToken || key !== deps.curKey() || !curBody) {
+        cleanup();
+        return;
       }
-      if (performance.now() - start < maxMs) requestAnimationFrame(step);
+      const curH = curBody.scrollHeight;
+      if (curH !== lastH) {
+        applyScrollAnchor(a);
+        stable = 0;
+        lastH = curH;
+      } else if (!keep) {
+        if (++stable >= 8 && !ro) {
+          cleanup();
+          return;
+        }
+      }
+      if (performance.now() - start < maxMs) {
+        requestAnimationFrame(step);
+      } else {
+        cleanup();
+      }
     };
     requestAnimationFrame(step);
   }

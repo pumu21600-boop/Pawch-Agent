@@ -153,6 +153,7 @@
   .af-row {
     position: relative;
     flex: none;
+    contain: layout style;
   }
   .af-row + .af-row::before {
     content: "";

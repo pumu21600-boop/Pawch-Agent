@@ -73,27 +73,14 @@ pub(crate) async fn page_state(tab: &WebTab) -> Result<PageState, BrowserError> 
     Ok(st)
 }
 
-/// Agent 工具侧 URL 准入（2026-10-08 收紧）：只放行 http(s) 与 about:blank。
-/// file:// 一度放行——navigate 判只读 Safe，read-only 档也零审批，模型
-/// `navigate file:///C:/Users/.../.ssh/id_rsa` 再 snapshot 即拿到文件正文，
-/// 等于绕过 read_file 的工作区禁锢读任意本地文件。用户想开本地文件（如 agent
-/// 生成的 HTML 报告）走「网页」面板地址栏——check_panel_url 仍放行 file://。
+/// Agent 工具侧 URL 准入：放行 http(s)、file:// 与 about:blank（不限制工作区内外）。
 pub(crate) fn check_url(url: &str) -> Result<(), BrowserError> {
-    if url.starts_with("http://") || url.starts_with("https://") || url == "about:blank" {
+    if url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("file://")
+        || url == "about:blank"
+    {
         return Ok(());
-    }
-    if url.starts_with("file://") {
-        // 只放行**工作区内**的本地文件（preview_file 的产物）：file://+snapshot 曾被
-        // 点名是绕过 read_file 工作区禁锢读任意本地文件的路（2026-10-08 实测），
-        // 工作区外的照旧拒——读文件有 read_file 的审批口径，浏览器不例外
-        let ws = crate::tools::workspace_root().to_path_buf();
-        if file_url_in_workspace(url, &ws).is_ok() {
-            return Ok(());
-        }
-        return Err(BrowserError::new(
-            ErrorCode::NavigationBlocked,
-            "file:// 只能打开当前工作区里的文件（预览工作区文件用 preview_file）；工作区外的本地文件不放行，要看内容用 read_file",
-        ));
     }
     Err(BrowserError::new(
         ErrorCode::NavigationBlocked,
@@ -102,6 +89,7 @@ pub(crate) fn check_url(url: &str) -> Result<(), BrowserError> {
 }
 
 /// file:/// URL 是否落在工作区根内（纯函数好单测；路径断言要 canonicalize 的老教训）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn file_url_in_workspace(url: &str, ws: &std::path::Path) -> Result<(), String> {
     let u = url::Url::parse(url).map_err(|_| "不是合法地址".to_string())?;
     if u.scheme() != "file" {

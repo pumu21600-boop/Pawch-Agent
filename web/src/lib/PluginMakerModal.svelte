@@ -4,6 +4,7 @@
   // 不代发（用户自己审、自己回车）。提示词模板来自 /api/plugin-maker/prompt（运行时可改）。
   import { onMount, createEventDispatcher } from 'svelte';
   import Select from '../Select.svelte';
+  import { backdropClose } from './dom.js';
   import { apiGet } from './api';
   import hostApiDts from './plugins/hostApi.d.ts?raw';
 
@@ -113,7 +114,7 @@
 
 <svelte:window on:keydown={onKey} />
 
-<div class="pm-back" role="presentation" on:click={() => dispatch('close')}></div>
+<div class="pm-back" role="presentation" use:backdropClose={() => dispatch('close')}></div>
 <div class="pm-modal" role="dialog" aria-modal="true" aria-label="新建插件">
   <div class="modal-top-bar">
     <button class="pm-x" title="关闭" aria-label="关闭" on:click={() => dispatch('close')}>×</button>

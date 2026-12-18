@@ -26,7 +26,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicIsize, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -53,6 +53,10 @@ static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static ACTIVE_SERVICE_PORT: AtomicU16 = AtomicU16::new(DEFAULT_SERVICE_PORT);
 /// 当前壳 WebView2 实际使用的 CDP 端口
 static ACTIVE_CDP_PORT: AtomicU16 = AtomicU16::new(DEFAULT_CDP_PORT);
+/// 主窗口是否处于后台隐藏降内存态（避免关闭标签页后的脉冲把隐藏态改回 NORMAL）
+static MAIN_IN_LOW_MEM: AtomicBool = AtomicBool::new(false);
+/// 内存回收防抖代数：连续关标签页或新建标签页时取消旧的延迟回收任务
+static RECLAIM_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn read_port_file(data_dir: &Path, filename: &str) -> Option<u16> {
     let text = std::fs::read_to_string(data_dir.join(filename)).ok()?;
@@ -702,9 +706,110 @@ fn set_main_webview_low_memory(app: &tauri::AppHandle, low: bool) {
     });
 }
 
+/// 裁剪当前壳进程后代中所有 `msedgewebview2.exe` 进程的工作集，
+/// 促使 Windows 立即回收已关闭网页残留的 GPU/渲染物理内存页。
+fn trim_child_webview2_working_sets() -> usize {
+    use std::collections::HashSet;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Memory::SetProcessWorkingSetSizeEx;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA};
+
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+
+    let mut entries: Vec<(u32, u32, String)> = Vec::new();
+    let mut pe: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    if unsafe { Process32FirstW(snap, &mut pe) } != 0 {
+        loop {
+            let len = pe
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(pe.szExeFile.len());
+            let name = String::from_utf16_lossy(&pe.szExeFile[..len]).to_ascii_lowercase();
+            entries.push((pe.th32ProcessID, pe.th32ParentProcessID, name));
+            if unsafe { Process32NextW(snap, &mut pe) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe { CloseHandle(snap) };
+
+    let mut tree: HashSet<u32> = HashSet::new();
+    tree.insert(std::process::id());
+    loop {
+        let mut added = false;
+        for &(pid, ppid, _) in &entries {
+            if tree.contains(&ppid) && tree.insert(pid) {
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+
+    let mut trimmed = 0usize;
+    for (pid, _, name) in entries {
+        if pid != std::process::id() && tree.contains(&pid) && name == "msedgewebview2.exe" {
+            let h = unsafe { OpenProcess(PROCESS_SET_QUOTA, 0, pid) };
+            if h != 0 {
+                // dwMinimumWorkingSetSize = -1, dwMaximumWorkingSetSize = -1 即 EmptyWorkingSet 语义
+                if unsafe { SetProcessWorkingSetSizeEx(h, usize::MAX, usize::MAX, 0) } != 0 {
+                    trimmed += 1;
+                }
+                unsafe { CloseHandle(h) };
+            }
+        }
+    }
+    trimmed
+}
+
+/// 关闭内置网页标签页后立即触发一次 WebView2 内存回收：
+/// 1) 若主窗口当前在前台，短暂脉冲 `MemoryUsageTargetLevel = LOW` 后恢复 `NORMAL`，
+///    促使 WebView2 内部主动释放 GPU 纹理/Skia/V8 闲置缓存；
+/// 2) 两次裁剪子进程 `msedgewebview2.exe` 工作集，避免 GPU 进程长期占着数百 MB 物理内存。
+fn schedule_webview_memory_reclaim(app: &tauri::AppHandle) {
+    let gen = RECLAIM_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let app_h = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        if RECLAIM_GEN.load(Ordering::Relaxed) != gen {
+            return;
+        }
+        if !MAIN_IN_LOW_MEM.load(Ordering::Relaxed) {
+            set_main_webview_low_memory(&app_h, true);
+            thread::sleep(Duration::from_millis(300));
+            if !MAIN_IN_LOW_MEM.load(Ordering::Relaxed) {
+                set_main_webview_low_memory(&app_h, false);
+            }
+        }
+        let n1 = trim_child_webview2_working_sets();
+        slog(&format!(
+            "memory reclaim(pass1): trimmed {n1} webview2 processes"
+        ));
+        thread::sleep(Duration::from_millis(800));
+        if RECLAIM_GEN.load(Ordering::Relaxed) != gen {
+            return;
+        }
+        let n2 = trim_child_webview2_working_sets();
+        slog(&format!(
+            "memory reclaim(pass2): trimmed {n2} webview2 processes"
+        ));
+    });
+}
+
 /// 显示并聚焦主窗口（托盘左键/菜单「打开主窗口」与「第二个壳敲守卫端口」共用）。
 fn show_main_window() {
     let Some(app) = APP_HANDLE.get() else { return };
+    MAIN_IN_LOW_MEM.store(false, Ordering::Relaxed);
     set_main_webview_low_memory(app, false);
     match app.get_webview_window("main") {
         Some(w) => {
@@ -1167,6 +1272,24 @@ fn open_path_foreground(path: &str) {
     }
 }
 
+/// 由前台壳进程拉起系统默认浏览器/关联程序打开目标 URL 或本地文件：
+/// 先调用 `AllowSetForegroundWindow(ASFW_ANY)` 授予目标浏览器抢占前台窗口权限。
+fn open_url_foreground(target: &str) {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+    unsafe {
+        AllowSetForegroundWindow(ASFW_ANY);
+    }
+    if Command::new("explorer.exe")
+        .arg(target)
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .is_err()
+    {
+        slog(&format!("open_url {target} 失败：explorer 起不来"));
+    }
+}
+
 /// 执行一条控制指令。create 由本（非主）线程发起：add_child 内部
 /// run_on_main_thread + recv，在主线程调用会死锁。
 fn dispatch(app: &tauri::AppHandle, op: &Value) {
@@ -1186,7 +1309,15 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
             }
             std::thread::spawn(move || open_path_foreground(&path));
         }
+        "open_url" => {
+            let target = op_str(op, "target", "").to_string();
+            if target.is_empty() {
+                return;
+            }
+            std::thread::spawn(move || open_url_foreground(&target));
+        }
         "create" => {
+            RECLAIM_GEN.fetch_add(1, Ordering::Relaxed);
             let url = op_str(op, "url", "about:blank");
             let (x, y) = (op_f64(op, "x", 0.0), op_f64(op, "y", 0.0));
             let (w, h) = op_size(op);
@@ -1279,11 +1410,15 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
             }
             slog(&format!("reset：关了 {n} 个残留 webview"));
             schedule_orphan_cleanup(app);
+            if n > 0 {
+                schedule_webview_memory_reclaim(app);
+            }
         }
         "close" => {
             if let Some(wv) = host.remove(&label) {
                 let _ = wv.close();
                 slog(&format!("close {label}"));
+                schedule_webview_memory_reclaim(app);
             }
             schedule_orphan_cleanup(app);
         }
@@ -1603,6 +1738,7 @@ fn main() {
                                     hidden_since = None;
                                     if low_mem {
                                         low_mem = false;
+                                        MAIN_IN_LOW_MEM.store(false, Ordering::Relaxed);
                                         set_main_webview_low_memory(&vis_app, false);
                                     }
                                     schedule_orphan_cleanup(&vis_app);
@@ -1615,6 +1751,7 @@ fn main() {
                                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
                             {
                                 low_mem = true;
+                                MAIN_IN_LOW_MEM.store(true, Ordering::Relaxed);
                                 set_main_webview_low_memory(&vis_app, true);
                             }
                             thread::sleep(Duration::from_millis(500));

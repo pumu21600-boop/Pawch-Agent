@@ -13,6 +13,7 @@
   export let applySelStyle = () => {};
   export let wallpaper = '';
   export let wallpaperOpacity = 30;
+  export let floatOpacity = 80;
   export let wallpaperEnabled = true;
   export let onToggleWallpaper = () => {};
   export let wallpaperMsg = '';
@@ -46,6 +47,10 @@
     const n = Math.round(Number(v));
     wallpaperOpacity = Math.max(0, Math.min(100, Number.isFinite(n) ? n : 0));
   }
+  function setFloatOpacity(v) {
+    const n = Math.round(Number(v));
+    floatOpacity = Math.max(0, Math.min(100, Number.isFinite(n) ? n : 80));
+  }
 </script>
 
 {#if tab === 'appearance'}
@@ -57,6 +62,24 @@
           <span class="g-label">主题颜色</span>
           <div class="g-ctrl" bind:this={themeCtrlEl}>
             <Select value={themeMode} options={THEME_OPTS} title="主题颜色" on:change={(e) => pickTheme(e.detail)} />
+          </div>
+        </div>
+        <div class="g-item">
+          <span class="g-label">全局透明度</span>
+          <div class="ws-slider">
+            <div class="slider" style={`--p:${floatOpacity / 100}`}>
+              <div class="track"><div class="fill"></div></div>
+              <div class="thumb"></div>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={floatOpacity}
+                aria-label="全局透明度"
+                on:input={(e) => setFloatOpacity(e.currentTarget.value)}
+              />
+            </div>
+            <b>{floatOpacity}%</b>
           </div>
         </div>
         <div class="g-item">

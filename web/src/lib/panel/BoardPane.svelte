@@ -339,7 +339,6 @@
     <div class="sep"></div>
     <button on:click={() => menuAct((p) => copy(p, '相对路径'))}>复制相对路径</button>
     <button on:click={() => menuAct((p) => copy(absPath(p), '绝对路径'))}>复制绝对路径</button>
-    <button on:click={() => menuAct((p) => copy(nameOf(p), '文件名'))}>复制文件名</button>
     <div class="sep"></div>
     <button on:click={() => menuAct((p) => insert(p))}>插入到输入框</button>
   </div>
@@ -588,12 +587,14 @@
   .menu {
     position: fixed;
     z-index: 61;
-    min-width: 160px;
+    min-width: 132px;
     background: var(--glass-float);
-    border: 1px solid var(--g4);
+    border: 1px solid var(--g3);
     border-radius: 8px;
     padding: 4px;
-    box-shadow: 0 8px 24px rgb(0 0 0 / 32%);
+    box-shadow: 0 10px 30px var(--overlay);
+    display: flex;
+    flex-direction: column;
   }
   .menu button {
     display: block;
@@ -601,10 +602,11 @@
     text-align: left;
     border: none;
     background: transparent;
-    padding: 6px 10px;
-    border-radius: 6px;
-    font-size: 12px;
-    color: var(--g6);
+    padding: 6px 9px;
+    border-radius: 5px;
+    font-size: 12.5px;
+    font-family: inherit;
+    color: var(--g7);
     cursor: pointer;
   }
   .menu button:hover {

@@ -4,6 +4,7 @@
   // 聚合渠道上名字与真实能力对不上，预测比没有更糟；能力以设置里手动勾选为准。
   export let open = false;
   export let models = [];
+  import { backdropClose } from './dom.js';
   export let saved = []; // 已加入配置的模型名（checked 判定）
   import { createEventDispatcher } from 'svelte';
   const dispatch = createEventDispatcher();
@@ -16,7 +17,7 @@
 </script>
 
 {#if open}
-  <div class="modal-backdrop" on:click={() => dispatch('close')}>
+  <div class="modal-backdrop" use:backdropClose={() => dispatch('close')}>
     <div class="modal model-picker-modal" on:click|stopPropagation>
       <div class="modal-top-bar">
         <div class="modal-actions">

@@ -20,6 +20,7 @@ export interface ThemeControllerState {
   wallpaper: string;
   wallpaperKind: string;
   wallpaperOpacity: number;
+  floatOpacity: number;
   wallpaperEnabled: boolean;
   wallpaperMsg: string;
   uiLanguage: UiLanguage;
@@ -44,6 +45,7 @@ export interface ThemeControllerDeps {
   setWallpaper: (v: string) => void;
   setWallpaperKind: (v: string) => void;
   setWallpaperOpacity: (v: number) => void;
+  setFloatOpacity: (v: number) => void;
   setWallpaperEnabledState: (v: boolean) => void;
   setWallpaperMsg: (v: string) => void;
   setUiLanguageState: (v: UiLanguage) => void;
@@ -128,6 +130,7 @@ export function createThemeController(deps: ThemeControllerDeps) {
               wallpaper: cur.wallpaper,
               wallpaperKind: cur.wallpaperKind,
               wallpaperOpacity: cur.wallpaperOpacity,
+              floatOpacity: cur.floatOpacity,
               wallpaperEnabled: cur.wallpaperEnabled,
               uiLanguage: cur.uiLanguage,
             }),
@@ -222,6 +225,10 @@ export function createThemeController(deps: ThemeControllerDeps) {
         }
         if (typeof p.wallpaperKind === 'string') deps.setWallpaperKind(p.wallpaperKind);
         if (typeof p.wallpaperOpacity === 'number') deps.setWallpaperOpacity(p.wallpaperOpacity);
+        if (typeof p.floatOpacity === 'number') {
+          const fo = Math.max(0, Math.min(100, Math.round(p.floatOpacity)));
+          deps.setFloatOpacity(fo);
+        }
         if (typeof p.wallpaperEnabled === 'boolean') {
           deps.setWallpaperEnabledState(p.wallpaperEnabled);
           try {

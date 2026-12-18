@@ -237,6 +237,17 @@ pub fn open_path(path: &std::path::Path) -> bool {
     }))
 }
 
+/// 让**壳**（前台进程）用系统默认程序/浏览器打开目标 URL 或本地文件，
+/// 由前台宿主授予 `AllowSetForegroundWindow(ASFW_ANY)` 权限，确保目标浏览器来到前台。
+/// 返回 false = 壳没连（调用方回退自己起 explorer）。
+pub fn open_external(target: &str) -> bool {
+    send_checked(&json!({
+        "op": "open_url",
+        "label": "open_url",
+        "target": target,
+    }))
+}
+
 /// 建 child webview。label 由服务端生成（tab 身份的一部分）；rect = (x, y, w, h)。
 /// bg = 画布底色 [r,g,b]（跟应用主题）：不设的话 WebView2 画布跟系统深浅色走，
 /// 系统深色时 about:blank 等空白页在浅色主题下就是一块黑（2026-11-07 实锤）。

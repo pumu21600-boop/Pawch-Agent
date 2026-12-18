@@ -34,6 +34,8 @@ export interface ToolDiffInfo {
   adds?: number;
   dels?: number;
   diffId?: string | null;
+  diffIds?: string[];
+  ops?: ToolDiffInfo[];
   seq?: number;
   unifiedDiff?: string;
   path?: string;
@@ -124,6 +126,7 @@ export function createGitReviewController(deps: GitReviewDeps) {
 
   function openGitPanel() {
     const { rpTabs } = deps.getState();
+    deps.setRvSource('work');
     if (!rpTabs.some((t) => t.kind === 'git')) {
       deps.setRpTabs([...rpTabs, { kind: 'git', key: 'git', title: 'git' }]);
     }
@@ -357,6 +360,12 @@ export function createGitReviewController(deps: GitReviewDeps) {
             adds: detail.adds,
             dels: detail.dels,
             diffId: detail.diffId || null,
+            diffIds: Array.isArray(detail.diffIds)
+              ? detail.diffIds.filter(Boolean)
+              : detail.diffId
+                ? [detail.diffId]
+                : [],
+            ops: Array.isArray(detail.ops) ? detail.ops : undefined,
             seq: Date.now(),
           }
         : null;
@@ -364,12 +373,24 @@ export function createGitReviewController(deps: GitReviewDeps) {
     deps.openPreviewTab(normPath, true);
     if (!diffTool) return;
 
-    if (diffTool.diffId) {
+    const ids = diffTool.diffIds && diffTool.diffIds.length
+      ? diffTool.diffIds
+      : diffTool.diffId
+        ? [diffTool.diffId]
+        : [];
+    if (ids.length > 0) {
       try {
-        const r = await apiGet<{ diff?: string }>(`/api/tool-diff?id=${encodeURIComponent(diffTool.diffId)}`);
+        const results = await Promise.all(
+          ids.map((id) =>
+            apiGet<{ diff?: string }>(`/api/tool-diff?id=${encodeURIComponent(id)}`).catch(() => null)
+          )
+        );
+        const diffs = results
+          .map((r) => (r && typeof r.diff === 'string' ? r.diff.trimEnd() : ''))
+          .filter(Boolean);
         const cache = deps.getState().rpPreviewCache;
-        if (r && r.diff && cache[normPath]?.diffTool?.seq === diffTool.seq) {
-          deps.rpSet(normPath, { diffTool: { ...diffTool, unifiedDiff: r.diff } });
+        if (diffs.length > 0 && cache[normPath]?.diffTool?.seq === diffTool.seq) {
+          deps.rpSet(normPath, { diffTool: { ...diffTool, unifiedDiff: diffs.join('\n') } });
           return;
         }
       } catch {}

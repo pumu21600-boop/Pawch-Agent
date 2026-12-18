@@ -1025,14 +1025,14 @@ mod tests {
 /// 2026-10-08 修：agent 工具侧不放行**工作区外**的 file://——navigate 判只读 Safe，
 /// read-only 档也零审批，`file:///C:/.../id_rsa` + snapshot 即绕过 read_file
 /// 的工作区禁锢读任意本地文件。面板地址栏（用户自主）仍放行。
-/// 2026-10-31 起**工作区内**的 file:// 放行（preview_file 的产物，区内文件 read_file
-/// 本就看得到，无权限升级）；区外照旧拒。
+/// Agent 侧与面板侧均放行 http(s)、file:// 与 about:blank，拦截其他协议。
 #[test]
 fn agent_side_navigate_blocks_file_url_but_panel_allows() {
     assert!(check_url("https://example.com/").is_ok());
     assert!(check_url("http://example.com/").is_ok());
     assert!(check_url("about:blank").is_ok());
-    let e = check_url("file:///C:/Users/test/.ssh/id_rsa").unwrap_err();
+    assert!(check_url("file:///C:/Users/test/.ssh/id_rsa").is_ok());
+    let e = check_url("javascript:alert(1)").unwrap_err();
     assert_eq!(e.code, ErrorCode::NavigationBlocked, "{e:?}");
     assert!(
         e.message.contains("preview_file"),

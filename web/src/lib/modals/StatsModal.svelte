@@ -1,5 +1,6 @@
 <script>
   import { glideIndicator } from '../glide.js';
+  import { backdropClose } from '../dom.js';
 
   export let statsModal = null;
   export let statsTab = 'source';
@@ -9,7 +10,7 @@
 
 {#if statsModal}
   <!-- 输出数据（2026-10-26）：这条回复从哪来、多快、多少 token -->
-  <div class="modal-backdrop" on:click={() => (statsModal = null)}>
+  <div class="modal-backdrop" use:backdropClose={() => (statsModal = null)}>
     <div class="modal stats-modal" on:click|stopPropagation>
       <div class="modal-tabs-bar">
         <div class="ctx-tabs glide-tabs" use:glideIndicator>

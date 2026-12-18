@@ -41,7 +41,7 @@ export interface LiveStashDeps {
   curKey: () => string;
   persistComposer: (key: string) => void;
   persistFileDrafts: () => void;
-  writeLiveStashRecord: (storage: Storage, record: LiveStashRecord) => void;
+  writeLiveStashRecord: (storage: Storage, record: LiveStashRecord) => boolean | void;
   readLiveStashRecord: (storage: Storage, id: string) => LiveStashRecord | null;
   clearLiveStashRecord: (storage: Storage) => void;
   outboxNotYetSent: (items: OutboxItem[], msgs: StashMsgItem[]) => OutboxItem[];
@@ -81,13 +81,20 @@ export function createLiveStashController(deps: LiveStashDeps) {
         abilities: it.abilities || [],
         ts: it.ts || Date.now(),
       }));
-      deps.writeLiveStashRecord(sessionStorage, {
+      const payload: LiveStashRecord = {
         sid: s.currentSessionId || '',
         ts: Date.now(),
         seq: s.chatSeq[key] || 0,
         msgs,
         outbox: queued,
-      });
+      };
+      if (deps.writeLiveStashRecord(sessionStorage, payload) === false) {
+        // 历史消息过大（如含截图附件）超 2MB 时，剥离旧消息的附件重试，避免整份快照丢失
+        const lightMsgs = msgs.map((m, idx) =>
+          idx < msgs.length - 2 && m.attachments ? { ...m, attachments: undefined } : m
+        );
+        deps.writeLiveStashRecord(sessionStorage, { ...payload, msgs: lightMsgs });
+      }
     } catch {}
   }
 

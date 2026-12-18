@@ -920,3 +920,21 @@ test('splitRefLine 还原末尾的 /能力 @文件 引用行', () => {
   assert.equal(plain.text, '普通文字 不含引用');
   assert.equal(plain.abilities.length + plain.files.length, 0);
 });
+
+import { turnChangedFiles as _turnChangedFiles } from '../src/lib/chat.js';
+test('turnChangedFiles 保留同一文件同一轮的全部 diffIds 与 ops', () => {
+  const m = {
+    role: 'assistant',
+    parts: [
+      { type: 'tool', name: 'write_file', args: JSON.stringify({ path: 'a.js' }), adds: 10, dels: 0, diffId: 'd1' },
+      { type: 'tool', name: 'edit_file', args: JSON.stringify({ path: 'a.js' }), adds: 3, dels: 1, diffId: 'd2' },
+      { type: 'tool', name: 'edit_file', args: JSON.stringify({ path: 'a.js' }), adds: 2, dels: 0, diffId: 'd3' },
+    ],
+  };
+  const r = _turnChangedFiles(m);
+  assert.equal(r.files.length, 1);
+  assert.equal(r.files[0].adds, 15);
+  assert.equal(r.files[0].dels, 1);
+  assert.deepEqual(r.files[0].diffIds, ['d1', 'd2', 'd3']);
+  assert.equal(r.files[0].ops.length, 3);
+});

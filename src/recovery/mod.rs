@@ -1902,8 +1902,8 @@ pub fn head_id(ws: &Path) -> anyhow::Result<Option<String>> {
     }
 }
 
-/// 未跟踪文本文件 → 合成的「全部新增」unified diff（≤256KB、无 NUL 字节）。
-/// 查不到/已跟踪/二进制/太大一律 None，调用方回退原说明行。
+/// 未跟踪文本文件 → 合成的「全部新增」unified diff（无 NUL 字节，不截断，保留完整内容）。
+/// 查不到/已跟踪/二进制/非 UTF-8 返回 None，调用方回退原说明行。
 fn untracked_text_diff(bin: &Path, gitdir: Option<&Path>, ws: &Path, rel: &str) -> Option<String> {
     if rel.is_empty() {
         return None;
@@ -1915,11 +1915,12 @@ fn untracked_text_diff(bin: &Path, gitdir: Option<&Path>, ws: &Path, rel: &str) 
     if tracked {
         return None;
     }
-    let meta = std::fs::metadata(ws.join(rel)).ok()?;
-    if !meta.is_file() || meta.len() > 256 * 1024 {
+    let path = ws.join(rel);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() {
         return None;
     }
-    let bytes = std::fs::read(ws.join(rel)).ok()?;
+    let bytes = std::fs::read(&path).ok()?;
     if bytes.contains(&0) {
         return None; // 二进制
     }
@@ -1936,8 +1937,7 @@ fn untracked_text_diff(bin: &Path, gitdir: Option<&Path>, ws: &Path, rel: &str) 
     ))
 }
 
-/// 工作树相对基线 commit 的统一 diff 文本（git 面板逐文件看改动用）。
-/// 上限 512KB，防长会话 diff 把面板撑爆；超限尾部标省略。
+/// 工作树相对基线 commit 的统一 diff 文本（git 面板逐文件看改动用，完整返回不截断）。
 /// `origin` 决定跑影子仓库还是工作区自己的真仓库（「未提交改动」档）。
 pub fn diff_text(
     ws: &Path,
@@ -1985,7 +1985,7 @@ pub fn diff_text(
     // 未跟踪文件没有 diff（git 只在跟踪文件上出 diff）。新建的源码展开时合成一整段
     // 「全部新增」，否则面板只能写「未跟踪新增」+0 -0，源码看起来像没改过
     // （2026-11-21 用户实锤：一整个 Android 项目在清单里点不开任何内容）。
-    // 只对文本、≤256KB、确实未跟踪的文件合成；二进制/大文件保持原来的说明行。
+    // 只对文本、确实未跟踪的文件合成完整 diff；二进制文件保持原来的说明行。
     if let Some(p) = path {
         let rel = p.trim().replace('\\', "/");
         if out.trim().is_empty()
@@ -1994,19 +1994,7 @@ pub fn diff_text(
             return Ok(text);
         }
     }
-    const MAX: usize = 512 * 1024;
-    // 2026-10-08 修：按字节下标切 String，第 524288 字节落在多字节字符中间即
-    // 「byte index is not a char boundary」panic（CJK diff 里约 2/3 的边界字节是
-    // 续字节）→ spawn_blocking 任务 panic、端点 500。按字符边界回退。
-    if out.len() > MAX {
-        let mut end = MAX;
-        while end > 0 && !out.is_char_boundary(end) {
-            end -= 1;
-        }
-        Ok(format!("{}…（diff 超过 512KB 已截断）", &out[..end]))
-    } else {
-        Ok(out)
-    }
+    Ok(out)
 }
 
 /// 两个检查点之间的 diff（已完成任务「本任务改动」展开用）：
@@ -2047,16 +2035,7 @@ pub fn diff_text_between(
         ws,
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
     )?;
-    const MAX: usize = 512 * 1024;
-    if out.len() > MAX {
-        let mut cut = MAX;
-        while cut > 0 && !out.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        Ok(format!("{}…（diff 超过 512KB 已截断）", &out[..cut]))
-    } else {
-        Ok(out)
-    }
+    Ok(out)
 }
 
 /// 改动统计（保留原样）：工作树相对基线 commit 的 (文件数, 增行, 删行)。
@@ -4112,5 +4091,36 @@ mod tests {
             "不存在的旧影子基线不应产生警告: {:?}",
             ov.warning
         );
+    }
+
+    #[test]
+    fn untracked_text_diff_returns_full_diff_for_large_text_file() {
+        if !git_have() {
+            return;
+        }
+        let ws = temp_ws("large-untracked-diff");
+        let w = ws.path();
+        ws.git(&["init", "--quiet"]);
+        std::fs::write(w.join("a.txt"), "a\n").unwrap();
+        ws.git(&["add", "a.txt"]);
+        ws.git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "--quiet",
+            "-m",
+            "init",
+        ]);
+        let line = "<div>hello rainy night mart</div>\n";
+        let mut big = line.repeat((300 * 1024) / line.len());
+        big.push_str("<div>TAIL_MARKER</div>\n");
+        std::fs::write(w.join("big.html"), &big).unwrap();
+
+        let diff = diff_text(w, RepoOrigin::Workspace, "HEAD", Some("big.html")).unwrap();
+        assert!(diff.contains("+<div>hello rainy night mart</div>"));
+        assert!(diff.contains("+<div>TAIL_MARKER</div>"));
+        assert!(!diff.contains("已截断"));
     }
 }

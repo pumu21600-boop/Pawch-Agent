@@ -70,9 +70,6 @@
         trees = [];
       } else {
         trees = res.trees || [];
-        if (trees.length > 0 && Object.keys(expandedTrees).length === 0) {
-          expandedTrees = { [trees[0].id]: true };
-        }
       }
     } catch (e) {
       if (my === loadSeq) {

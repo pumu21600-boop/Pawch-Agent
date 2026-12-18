@@ -207,9 +207,8 @@ fn line_change_stats(old: &str, new: &str) -> (usize, usize) {
     (b.len() - p - s, a.len() - p - s)
 }
 
-/// 落盘单步工具 diff 的上限（256KB）与最多保留份数。
+/// 落盘单步工具 diff 的单文件大小上限（256KB）；份数不设上限，长期保留。
 const MAX_SAVED_DIFF_BYTES: usize = 256 * 1024;
-const MAX_SAVED_DIFF_FILES: usize = 500;
 static DIFF_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// 纯内存构造标准 unified diff（零 git 依赖）：裁掉公共前后缀，保留前后各 3 行上下文。
@@ -304,29 +303,6 @@ fn save_tool_diff(diff: &str) -> Option<String> {
     let id = format!("d_{ms:x}_{seq}");
     let path = dir.join(format!("{id}.diff"));
     crate::fsx::write_atomic_str(&path, diff).ok()?;
-    // 定期轻清理：超过上限时删除最旧的一批，防止目录无限增长
-    if seq.is_multiple_of(32)
-        && let Ok(rd) = std::fs::read_dir(&dir)
-    {
-        let mut items: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
-            .flatten()
-            .filter_map(|e| {
-                let m = e.metadata().ok()?;
-                let t = m
-                    .modified()
-                    .ok()
-                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                Some((t, e.path()))
-            })
-            .collect();
-        if items.len() > MAX_SAVED_DIFF_FILES {
-            items.sort_by_key(|(t, _)| *t);
-            let drop_n = items.len().saturating_sub(MAX_SAVED_DIFF_FILES - 100);
-            for (_, p) in items.into_iter().take(drop_n) {
-                let _ = std::fs::remove_file(p);
-            }
-        }
-    }
     Some(id)
 }
 

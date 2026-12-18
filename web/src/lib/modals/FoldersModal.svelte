@@ -1,4 +1,5 @@
 <script>
+  import { backdropClose } from '../dom.js';
   export let foldersModal = false;
   export let foldersMsg = '';
   export let workspace = '';
@@ -10,7 +11,7 @@
 
 {#if foldersModal}
   <!-- 多文件夹项目管理（2026-11-04，对齐 ZCode）：主目录固定，额外根可增删 -->
-  <div class="modal-backdrop" on:click={() => (foldersModal = false)}>
+  <div class="modal-backdrop" use:backdropClose={() => (foldersModal = false)}>
     <div class="modal folders-modal" on:click|stopPropagation>
       {#if foldersMsg}<div class="hint">{foldersMsg}</div>{/if}
       <div class="folders-body">

@@ -6,6 +6,7 @@
   // modal 由宿主持有：{ text, okOnly, resolve }；resolve 由宿主在 answer 事件里调。
   export let modal = null;
   import { createEventDispatcher } from 'svelte';
+  import { backdropClose } from './dom.js';
   const dispatch = createEventDispatcher();
   function answer(ok) {
     dispatch('answer', ok);
@@ -26,7 +27,7 @@
 <svelte:window on:keydown={onKey} />
 
 {#if modal}
-  <div class="modal-backdrop" on:click={() => answer(modal.okOnly ? true : false)}>
+  <div class="modal-backdrop" use:backdropClose={() => answer(modal.okOnly ? true : false)}>
     <div class="modal confirm-modal" on:click|stopPropagation>
       <div class="confirm-text">{modal.text}</div>
       <div class="confirm-actions">

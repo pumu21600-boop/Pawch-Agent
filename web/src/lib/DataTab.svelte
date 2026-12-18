@@ -1,5 +1,6 @@
 <script>
   import { apiFetchOk, apiGet, apiPost } from './api';
+  import { backdropClose } from './dom.js';
   // 数据管理（2026-11-02，2026-11-03 改版）：
   // 安装目录 / 数据目录都是可编辑输入框（📂 选目录或直接填），改了才能点「迁移」；
   // 迁移只复制不删旧，完成后自动重启后端，再弹窗问旧目录「删除 / 我自己删」。
@@ -328,7 +329,7 @@
   {#if err}<div class="data-err">{err}</div>{/if}
 
   {#if migrateAsk}
-    <div class="modal-backdrop" on:click|self={() => (migrateAsk = null)}>
+    <div class="modal-backdrop" use:backdropClose={() => (migrateAsk = null)}>
       <div class="modal cleanup-modal" on:click|stopPropagation>
         <div class="cleanup-list">
           <div class="cleanup-row">
@@ -364,7 +365,7 @@
   {/if}
 
   {#if cleanup}
-    <div class="modal-backdrop" on:click|self={() => finishCleanup(false)}>
+    <div class="modal-backdrop" use:backdropClose={() => finishCleanup(false)}>
       <div class="modal cleanup-modal" on:click|stopPropagation>
         <div class="cleanup-text">
           {cleanup.kind === 'import' ? '旧数据已备份到以下位置。' : '旧目录已不再使用。'}

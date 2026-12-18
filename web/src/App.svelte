@@ -136,7 +136,7 @@
   import TerminalPanel from './lib/TerminalPanel.svelte';
   import Select from './Select.svelte'; // git 面板范围选择器（自绘下拉：选中态可走统一口径，原生 select 弹层画不了）
   import { fmtBytes, relTime, fmtTok, norm, configLabel, cfgMediaBadge, normPath, relShort, contentText, webNormalizeUrl, riskLabelFor } from './lib/format.js';
-  import { parseCssColor, parsedToHex, rgbToHex, rgbAlpha, hexWithAlpha, gradientFirstColor, rebuildGradient, resolveCssVars, findBgSource, structuralSelector, pathOf, findByPath, makeUid, ELEMENT_ALIASES, escalateCss, microCss, parseInsetRing } from './lib/dom.js';
+  import { parseCssColor, parsedToHex, rgbToHex, rgbAlpha, hexWithAlpha, gradientFirstColor, rebuildGradient, resolveCssVars, findBgSource, structuralSelector, pathOf, findByPath, makeUid, ELEMENT_ALIASES, escalateCss, microCss, parseInsetRing, backdropClose } from './lib/dom.js';
 
   // —— 配置（改动即自动保存即时生效）——
   let providers = [];
@@ -362,8 +362,11 @@
   // 刷新「当前会话」的三个镜像变量（切会话、流开始/结束时调用）
   function syncCur() {
     const k = curKey();
-    // 换了会话：渲染完成后强制到最底（见 pendingJumpBottom 注释）
-    if (k !== lastRenderedKey) pendingJumpBottom = true;
+    const nextMsgs = sessionMsgs[k] || [];
+    // 换了会话，或从「空占位」首次填充进历史消息：渲染完成后强制到最底
+    if (k !== lastRenderedKey || (lastRenderedEmpty && nextMsgs.length > 0)) {
+      pendingJumpBottom = true;
+    }
     const wasStreaming = streaming;
     const nowStreaming = !!streams[k];
     streaming = nowStreaming;
@@ -631,7 +634,10 @@
     void loadUiPrefs(); // 微调规则/自定义 CSS 以数据目录为准（localStorage 只作兜底）
     // 手风琴启动归一（同时只展开一个工作区）：老配置里可能存着
     // 多个展开态（改版前的行为），启动收敛成只展开当前项目
-    expandedFlags = workspace ? { [workspace]: true } : { __ungrouped__: true };
+    expandedFlags = {
+      ...expandedFlags,
+      ...(workspace ? { [workspace]: true } : { __ungrouped__: true }),
+    };
     localStorage.setItem('projExpanded', JSON.stringify(expandedFlags));
     refreshGit(); // 顶条显示当前分支/未提交数（非仓库时自动隐藏）
     loadVersion(); // 版本号（插件页信息行用；侧栏不再显示版本）
@@ -769,11 +775,11 @@
       pendingJumpBottom = false;
       chatPinned = true;
       chatBody.scrollTop = chatBody.scrollHeight;
-      // 估位→真实高度的爬升能持续数秒（探针实测 1.4s 还在长），窗口要给足且
-      // 中途不许「稳定 3 帧」提前收手（keep=true）；用户滚轮/触摸/按下立即让位
-      settleScrollAnchor({ bottom: true, ids: [] }, curKey(), 6000, true);
+      // 只在 scrollHeight 实际变化时补齐底部（不每帧强写造成 reflow 卡顿）
+      settleScrollAnchor({ bottom: true, ids: [] }, curKey(), 3500, false);
     }
     lastRenderedKey = curKey();
+    lastRenderedEmpty = messages.length === 0;
     // 结构更新（压缩重建/回滚/编辑）的视口锚定：在 DOM 更新后、绘制前把
     // 更新前那条可见消息放回同一位置。这比「整表重建后按高度差猜、再钉底」稳：
     // 高度差会被 content-visibility 的估位和图片加载打乱，猜不准就会弹。
@@ -797,6 +803,7 @@
   let jumpBottomVisible = false;
   let pendingScrollAnchor = null;
   let lastRenderedKey = null;
+  let lastRenderedEmpty = true;
   let pendingJumpBottom = false;
   let scrollSpacerPx = 0;
   let scrollFreeze = null;
@@ -1593,6 +1600,7 @@
     normRelPath: (p) => normRelPath(p),
     setRvSource: (v) => (rvSource = v),
     setRvBaseline: (v) => (rvBaseline = v),
+    setRvSource: (v) => (rvSource = v),
     setRvTaskEnd: (v) => (rvTaskEnd = v),
     setRvFiles: (v) => (rvFiles = v),
     setRvLoading: (v) => (rvLoading = v),
@@ -2302,6 +2310,7 @@
     setWebViewportKey: (v) => (webViewportKey = v),
     webSyncViewport: (imm, force) => webSyncViewport(imm, force),
     setRvBaseline: (v) => (rvBaseline = v),
+    setRvSource: (v) => (rvSource = v),
     setRvTaskEnd: (v) => (rvTaskEnd = v),
     setRvOverview: (v) => (rvOverview = v),
     setRvCumBase: (v) => (rvCumBase = v),
@@ -2442,6 +2451,8 @@
   let wallpaperKind = localStorage.getItem('wallpaperKind') || 'image';
   let wallpaperEnabled = localStorage.getItem('wallpaperEnabled') !== '0';
   let wallpaperOpacity = Number(localStorage.getItem('wallpaperOpacity') ?? 30);
+  const rawFloatOpacity = Number(localStorage.getItem('floatOpacity') ?? 80);
+  let floatOpacity = Math.max(0, Math.min(100, Number.isFinite(rawFloatOpacity) ? Math.round(rawFloatOpacity) : 80));
   let wallpaperMsg = '';
   let cssImportInput;
 
@@ -2455,6 +2466,7 @@
       wallpaper,
       wallpaperKind,
       wallpaperOpacity,
+      floatOpacity,
       wallpaperEnabled,
       wallpaperMsg,
       uiLanguage,
@@ -2467,6 +2479,7 @@
     setWallpaper: (v) => (wallpaper = v),
     setWallpaperKind: (v) => (wallpaperKind = v),
     setWallpaperOpacity: (v) => (wallpaperOpacity = v),
+    setFloatOpacity: (v) => (floatOpacity = v),
     setWallpaperEnabledState: (v) => (wallpaperEnabled = v),
     setWallpaperMsg: (v) => (wallpaperMsg = v),
     setUiLanguageState: (v) => (uiLanguage = v),
@@ -2811,6 +2824,7 @@
       ctxWindow,
       ctxUsage,
       rpTabs,
+      expandedFlags,
       chatPinned,
       scrollFreeze,
       chatBody,
@@ -2947,6 +2961,14 @@
   let workspaceAliases = {}; // 工作区路径 → 项目显示名（重命名项目）
   let sidebarView = localStorage.getItem('sidebarView') === 'list' ? 'list' : 'workspace'; // 按工作区 | 单列表
   let expandedFlags = { __ungrouped__: true, ...(JSON.parse(localStorage.getItem('projExpanded') || '{}') || {}) }; // path → 展开？
+  let projectOrder = (() => {
+    try {
+      const arr = JSON.parse(localStorage.getItem('projectOrder') || '[]');
+      return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  })();
   let showAllFlags = {}; // path → 展开全部会话（默认每项目先显 5 条）
   let searchQuery = '';
   let manageMode = false;
@@ -2999,36 +3021,72 @@
   }
   const CONV_PREVIEW = 5; // 项目收起态先显 5 条，其余走「展开其余 N 个会话」
 
-  // 当前工作区**变化**时独占展开它的分组（切项目/外部改工作区）：手风琴语义下
-  // 一次只展开一个组，新工作区上线、其余工作区的对话列表一并收起。
-  // 只在 workspace 真的变了时展开——早先的版本是「当前工作区不在展开集里就补上」，
-  // 用户手风琴点开别的组时会把它立刻加回来，两个组同时展开（实测过）。
+  // 当前工作区变化时确保该工作区展开，但不自动收起其他工作区
   let lastExpandedWs = workspace;
   $: if (workspace && workspace !== lastExpandedWs) {
     lastExpandedWs = workspace;
-    expandedFlags = { [workspace]: true };
+    expandedFlags = { ...expandedFlags, [workspace]: true };
+    localStorage.setItem('projExpanded', JSON.stringify(expandedFlags));
   }
 
-
-  // 项目列表 = 当前工作区 + 最近工作区（去重，按新→旧）
+  // 项目列表顺序独立于当前会话/工作区，按用户自定义 projectOrder 排列（新增项目追加末尾）
   $: projectList = (() => {
-    const list = [];
-    const seen = new Set();
-    if (workspace) {
-      list.push({ path: workspace, active: true });
-      seen.add(normPath(workspace).toLowerCase());
-    }
-    for (const w of recentWorkspaces) {
-      if (!seen.has(normPath(w).toLowerCase())) {
-        list.push({ path: w, active: false });
-        seen.add(normPath(w).toLowerCase());
+    const byKey = new Map();
+    const activeKey = workspace ? normPath(workspace).toLowerCase() : '';
+    const addWs = (p) => {
+      if (!p) return;
+      const k = normPath(p).toLowerCase();
+      if (!byKey.has(k)) byKey.set(k, { path: p, active: k === activeKey });
+    };
+    addWs(workspace);
+    for (const w of recentWorkspaces) addWs(w);
+
+    const ordered = [];
+    const used = new Set();
+    for (const saved of projectOrder) {
+      const k = normPath(saved).toLowerCase();
+      const hit = byKey.get(k);
+      if (hit && !used.has(k)) {
+        ordered.push(hit);
+        used.add(k);
       }
     }
-    return list.map((p) => ({
+    for (const [k, item] of byKey) {
+      if (!used.has(k)) {
+        ordered.push(item);
+        used.add(k);
+      }
+    }
+    const nextOrder = ordered.map((p) => p.path);
+    const sameOrder =
+      nextOrder.length === projectOrder.length &&
+      nextOrder.every((p, idx) => normPath(p).toLowerCase() === normPath(projectOrder[idx]).toLowerCase());
+    if (!sameOrder && nextOrder.length > 0) {
+      queueMicrotask(() => {
+        projectOrder = nextOrder;
+        localStorage.setItem('projectOrder', JSON.stringify(nextOrder));
+      });
+    }
+    return ordered.map((p) => ({
       ...p,
       name: workspaceAliases[p.path] || p.path.split(/[\\/]/).filter(Boolean).pop() || p.path,
     }));
   })();
+
+  function reorderProjects({ from, to, pos }) {
+    const paths = projectList.map((p) => p.path);
+    const fi = paths.indexOf(from);
+    const ti = paths.indexOf(to);
+    if (fi < 0 || ti < 0 || fi === ti) return;
+    const next = [...paths];
+    const [moved] = next.splice(fi, 1);
+    let insertAt = next.indexOf(to);
+    if (insertAt < 0) return;
+    if (pos === 'after') insertAt += 1;
+    next.splice(insertAt, 0, moved);
+    projectOrder = next;
+    localStorage.setItem('projectOrder', JSON.stringify(projectOrder));
+  }
 
   $: searchQ = searchQuery.trim().toLowerCase();
   $: visibleSessions = sessions;
@@ -3190,6 +3248,12 @@
   }
   $: {
     localStorage.setItem('wallpaperOpacity', String(wallpaperOpacity));
+    saveUiPrefs();
+  }
+  $: {
+    const clampedFloat = Math.max(0, Math.min(100, Number.isFinite(Number(floatOpacity)) ? Math.round(Number(floatOpacity)) : 80));
+    document.documentElement.style.setProperty('--float-opacity', `${clampedFloat}%`);
+    localStorage.setItem('floatOpacity', String(clampedFloat));
     saveUiPrefs();
   }
 
@@ -3988,6 +4052,7 @@
     on:newchat={startNewSession}
     on:collapse={() => (sidebarCollapsed = true)}
     on:toggle-project={(e) => toggleProjectRow(e.detail)}
+    on:reorder-projects={(e) => reorderProjects(e.detail)}
     on:pick-view={(e) => pickView(e.detail)}
     on:enter-manage={enterManage}
     on:exit-manage={exitManage}
@@ -4363,14 +4428,9 @@
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div class="rv-menu" style="left:{artMenu.x}px; top:{artMenu.y}px" on:click|stopPropagation role="menu">
       <button title="在右侧栏新标签页预览" on:click={() => { openPreviewTab(artMenu.path); artMenu = null; }}>在新标签页预览</button>
-      {#if gitInfo && gitInfo.is_repo && !gitMissing}
-        <!-- 不是 git 仓库 / 没装 git 时没有 diff 可审，菜单里不该出现这一项（2026-11-12 用户质问） -->
-        <button title="打开 git 面板并展开这个文件的 diff" on:click={() => { openReviewDiff(artMenu.path, dockCp ? dockCp.id : ''); artMenu = null; }}>审查改动</button>
-      {/if}
       <div class="rv-menu-sep"></div>
       <button title="复制工作区相对路径" on:click={() => { putClipboard(artMenu.path); artMenu = null; }}>复制相对路径</button>
       <button title="复制绝对路径" on:click={() => { putClipboard(wsAbs(artMenu.path)); artMenu = null; }}>复制绝对路径</button>
-      <button title="复制文件名" on:click={() => { putClipboard(String(artMenu.path).split('/').pop() || artMenu.path); artMenu = null; }}>复制文件名</button>
       <div class="rv-menu-sep"></div>
       <button title="以 @路径 插入输入框（模型自行读取）" on:click={() => { artInsert(artMenu.path); artMenu = null; }}>插入到输入框</button>
     </div>
@@ -4649,7 +4709,7 @@
 {/if}
 
 {#if settingsOpen}
-  <div class="modal-backdrop" on:click={() => (settingsOpen = false)}>
+  <div class="modal-backdrop" use:backdropClose={() => (settingsOpen = false)}>
     <div class="modal settings-modal" on:click|stopPropagation>
       <div class="modal-top-bar">
         <span class="hint">{settingsMsg}</span>
@@ -4715,6 +4775,7 @@
         {applySelStyle}
         {wallpaper}
         bind:wallpaperOpacity
+        bind:floatOpacity
         {wallpaperMsg}
         {wallpaperEnabled}
         onToggleWallpaper={setWallpaperEnabled}
@@ -5351,6 +5412,7 @@
     min-height: 0;
     min-width: 0;
     overflow-y: auto;
+    overflow-anchor: none;
     /* 横向滚动只留给预览里的内容容器（xlsx/pptx 等），外层不再出第二条横滑杆 */
     overflow-x: hidden;
   }
@@ -5442,6 +5504,7 @@
     min-height: 0;
     min-width: 0;
     overflow-y: auto;
+    overflow-anchor: none;
     overflow-x: hidden;
     padding: 8px;
     display: flex;
@@ -5476,6 +5539,7 @@
   .chat-body {
     flex: 1;
     overflow-y: auto;
+    overflow-anchor: none;
     /* 右侧让出 4px，避开无边框窗口右缘拉伸热区 (.win-rz-e) 与右面板左缘，保证 6px 滚动条可直接拖动 */
     margin-right: 4px;
     /* 2026-12-04 用户：输入框与正文左边界对齐——滚动条槽常驻，消息列宽永远扣 15px，
@@ -6013,6 +6077,7 @@
   .settings-content {
     flex: 1;
     overflow-y: auto;
+    overflow-anchor: none;
     padding: 0 6px 6px 4px;
     min-width: 0;
     /* 各分区之间留白，避免标题/说明/控件挤成一团 */

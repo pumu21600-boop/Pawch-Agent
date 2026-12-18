@@ -65,6 +65,7 @@ export interface RightPanelDeps {
   setWebViewportKey: (v: string) => void;
   webSyncViewport: (immediate?: boolean, force?: boolean) => void;
   setRvBaseline: (v: string) => void;
+  setRvSource?: (v: string) => void;
   setRvTaskEnd: (v: string) => void;
   setRvOverview: (v: null) => void;
   setRvCumBase: (v: string) => void;
@@ -228,6 +229,7 @@ export function createRightPanelController(deps: RightPanelDeps) {
 
   function addRpTab(p: { key: string; kind: string; name?: string; title?: string }) {
     const { rpTabs } = deps.getState();
+    if (p.kind === 'git') deps.setRvSource?.('work');
     if (!rpTabs.some((t) => t.key === p.key)) {
       deps.setRpTabs([...rpTabs, { key: p.key, kind: p.kind, name: p.name, title: p.title }]);
     }

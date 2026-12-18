@@ -5,6 +5,7 @@ import {
   extTip,
   sandboxProbeTip,
   extInitPayloadOf,
+  createHostBridge,
 } from '../src/lib/plugins/hostBridge.js';
 
 test('pluginAssetUrl encodes plugin name and nested path segments', () => {
@@ -61,4 +62,48 @@ test('extInitPayloadOf returns normalized host state with optional ext descripto
     ext: { name: 'foo', title: 'Foo' },
   });
   assert.equal(extInitPayloadOf({ theme: 'light' }, null).ext, null);
+});
+
+test('syncHostExtInstalls retries cleanly when re-entered during async import (Issue #2)', async () => {
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    body: {},
+    documentElement: { dataset: { theme: 'dark' } },
+    head: { appendChild() {} },
+    createElement() { return { style: {}, remove() {} }; },
+    querySelector() { return null; },
+  };
+  try {
+    let installCount = 0;
+    let releaseFirst;
+    let importCalls = 0;
+    const bridge = createHostBridge({
+      getState: () => ({
+        extList: [{ name: 'demo', ok: true, enabled: true, install: 'install.js' }],
+        currentSessionId: 's1',
+        workspace: 'w1',
+      }),
+      setState: () => {},
+      importModule: () => {
+        importCalls += 1;
+        if (importCalls === 1) {
+          return new Promise((resolve) => {
+            releaseFirst = () => resolve({ install: () => { installCount += 1; } });
+          });
+        }
+        return Promise.resolve({ install: () => { installCount += 1; } });
+      },
+    });
+
+    const p1 = bridge.syncHostExtInstalls();
+    const p2 = bridge.syncHostExtInstalls();
+    await p2;
+    releaseFirst();
+    await p1;
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(installCount, 1);
+    assert.equal(bridge.hostExtInstalls.has('demo'), true);
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });

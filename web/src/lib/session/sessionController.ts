@@ -136,6 +136,7 @@ export interface SessionControllerState {
   ctxWindow: number;
   ctxUsage: CtxUsageState;
   rpTabs: { key: string; kind?: string; [k: string]: unknown }[];
+  expandedFlags: Record<string, boolean>;
   chatPinned: boolean;
   scrollFreeze: ScrollFreezeState | null;
   chatBody: HTMLElement | null;
@@ -552,45 +553,85 @@ export function createSessionController(deps: SessionControllerDeps) {
         deps.setServerUsage({ ...deps.getState().serverUsage, [id]: usageFromServer(r.usage) });
       }
       const curMsgs = deps.getState().sessionMsgs;
+      const rebuilt = rebuildFromSession(r.messages || []);
       if (!curMsgs[id] || !curMsgs[id].length) {
-        deps.setSessionMsgs({ ...curMsgs, [id]: rebuildFromSession(r.messages || []) });
+        deps.setSessionMsgs({ ...curMsgs, [id]: rebuilt });
       }
-      apiGet<{ running?: boolean; pending_steers?: string[] }>(`/api/cancel?session=${encodeURIComponent(id)}`)
-        .then((c) => {
-          const stashed = deps.readLiveStash(id);
-          const cur = deps.getState();
-          if (c.running && !cur.streams[id]) {
-            if (!cur.guided[id] && Array.isArray(c.pending_steers) && c.pending_steers.length) {
-              deps.setGuided({ ...cur.guided, [id]: c.pending_steers.map((t) => ({ text: t })) });
+      const c = await apiGet<{ running?: boolean; pending_steers?: string[] }>(
+        `/api/cancel?session=${encodeURIComponent(id)}`
+      ).catch(() => null);
+      if (seq !== loadSessionSeq) return;
+      if (c) {
+        const stashed = deps.readLiveStash(id);
+        const cur = deps.getState();
+        if (c.running && !cur.streams[id]) {
+          if (!cur.guided[id] && Array.isArray(c.pending_steers) && c.pending_steers.length) {
+            deps.setGuided({ ...cur.guided, [id]: c.pending_steers.map((t) => ({ text: t })) });
+          }
+          if (stashed && Array.isArray(stashed.msgs) && stashed.msgs.length) {
+            const msgs = stashed.msgs.map((m) => (m.streaming ? { ...m, streaming: false } : m));
+            let lastUser = -1;
+            let li = -1;
+            for (let j = msgs.length - 1; j >= 0; j--) {
+              if (lastUser < 0 && msgs[j].role === 'user') lastUser = j;
+              if (li < 0 && msgs[j].role === 'assistant') li = j;
+              if (lastUser >= 0 && li >= 0) break;
             }
-            if (stashed && Array.isArray(stashed.msgs) && stashed.msgs.length) {
-              const msgs = stashed.msgs.map((m) => (m.streaming ? { ...m, streaming: false } : m));
-              let li = -1;
-              for (let j = msgs.length - 1; j >= 0; j--) {
-                if (msgs[j].role === 'assistant') {
-                  li = j;
-                  break;
-                }
-              }
-              if (li >= 0) msgs[li] = { ...msgs[li], streaming: true };
-              deps.setSessionMsgs({ ...deps.getState().sessionMsgs, [id]: msgs });
-              deps.setChatSeq((prev) => ({ ...prev, [id]: stashed.seq || 0 }));
-              if (deps.getState().currentSessionId === id) deps.syncCur();
-              if (li >= 0 && (stashed.seq || 0) > 0) deps.attachLiveSession(id);
-              else deps.reconcileServerQueued(id);
+            if (li >= 0 && li > lastUser) {
+              msgs[li] = { ...msgs[li], streaming: true };
             } else {
-              deps.reconcileServerQueued(id);
+              msgs.push({
+                id: deps.nextId(),
+                role: 'assistant',
+                content: '',
+                thinking: '',
+                tools: [],
+                parts: [],
+                streaming: true,
+                workStartedAt: Date.now(),
+                ts: Date.now(),
+              });
             }
-          }
-          if (stashed && Array.isArray(stashed.outbox) && stashed.outbox.length) {
-            deps.restoreQueuedOutbox(id, stashed.outbox);
-            if (!c.running) {
-              deps.clearLiveStash();
-              deps.drainOutbox(id);
+            deps.setSessionMsgs({ ...deps.getState().sessionMsgs, [id]: msgs });
+            deps.setChatSeq((prev) => ({ ...prev, [id]: stashed.seq || 0 }));
+            deps.attachLiveSession(id);
+          } else {
+            // 无快照（如超 2MB 限额或新开页）：以最后一个 user 消息为界，挂载流式占位气泡并从 after=0 重放事件流
+            let lastUser = -1;
+            for (let j = rebuilt.length - 1; j >= 0; j--) {
+              if (rebuilt[j].role === 'user') {
+                lastUser = j;
+                break;
+              }
             }
+            const baseMsgs = lastUser >= 0 ? rebuilt.slice(0, lastUser + 1) : rebuilt;
+            const liveMsgs: UiMsg[] = [
+              ...baseMsgs,
+              {
+                id: deps.nextId(),
+                role: 'assistant',
+                content: '',
+                thinking: '',
+                tools: [],
+                parts: [],
+                streaming: true,
+                workStartedAt: Date.now(),
+                ts: Date.now(),
+              },
+            ];
+            deps.setSessionMsgs({ ...deps.getState().sessionMsgs, [id]: liveMsgs });
+            deps.setChatSeq((prev) => ({ ...prev, [id]: 0 }));
+            deps.attachLiveSession(id);
           }
-        })
-        .catch(() => {});
+        }
+        if (stashed && Array.isArray(stashed.outbox) && stashed.outbox.length) {
+          deps.restoreQueuedOutbox(id, stashed.outbox);
+          if (!c.running) {
+            deps.clearLiveStash();
+            deps.drainOutbox(id);
+          }
+        }
+      }
 
       deps.syncCur();
       restoreUsage(id);
@@ -640,7 +681,7 @@ export function createSessionController(deps: SessionControllerDeps) {
         deps.setCurrentTitle(r.title || '');
         const ws = deps.getState().workspace;
         if (ws) {
-          const flags = { [ws]: true };
+          const flags = { ...deps.getState().expandedFlags, [ws]: true };
           deps.setExpandedFlags(flags);
           localStorage.setItem('projExpanded', JSON.stringify(flags));
         }
@@ -812,7 +853,9 @@ export function createSessionController(deps: SessionControllerDeps) {
       await loadSessions(true);
 
       const ws = deps.getState().workspace;
-      const flags = ws ? { [ws]: true } : {};
+      const flags = ws
+        ? { ...deps.getState().expandedFlags, [ws]: true }
+        : deps.getState().expandedFlags;
       deps.setExpandedFlags(flags);
       localStorage.setItem('projExpanded', JSON.stringify(flags));
 

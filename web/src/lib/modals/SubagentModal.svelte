@@ -1,4 +1,5 @@
 <script>
+  import { backdropClose } from '../dom.js';
   export let open = false;
   export let rows = [];
   export let subagentStatusText = (s) => s || '';
@@ -11,7 +12,7 @@
 {#if open}
   <!-- 子代理回看面板：居中小弹窗（与插件制作器同款形态，不落侧边栏）。
        行内信息 = 实时事件（本页）+ GET /api/subagents 历史（跑完的/刷新前的） -->
-  <div class="modal-backdrop" on:click={() => (open = false)}>
+  <div class="modal-backdrop" use:backdropClose={() => (open = false)}>
     <div class="modal subagent-modal" on:click|stopPropagation>
       <div class="modal-tabs-bar">
         <span class="subagent-modal-count">{rows.length} 次派发</span>

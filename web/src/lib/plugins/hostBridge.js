@@ -42,6 +42,7 @@ export function createHostBridge({
   closeRpTab,
   loadExt,
   hostExtCall,
+  importModule = (url) => import(/* @vite-ignore */ url),
 }) {
   const hostExtInstalls = new Map(); // name -> { key, dispose }
   let hostExtSyncSeq = 0;
@@ -190,8 +191,17 @@ export function createHostBridge({
           document.head.appendChild(link);
           links.push(link);
         }
-        const mod = await import(/* @vite-ignore */ base(e.install));
-        if (my !== hostExtSyncSeq) return;
+        const mod = await importModule(base(e.install));
+        if (my !== hostExtSyncSeq) {
+          for (const l of links) l.remove();
+          if (hostExtInstalls.get(name) === rec) {
+            hostExtInstalls.delete(name);
+          }
+          queueMicrotask(() => {
+            void syncHostExtInstalls();
+          });
+          return;
+        }
         if (mod.install) {
           const disposers = [];
           const makeEntry = (item = {}, cls = 'plugin-entry') => {
@@ -417,6 +427,9 @@ export function createHostBridge({
           for (const l of links) l.remove();
         }
       } catch (err) {
+        if (hostExtInstalls.get(name) === rec) {
+          hostExtInstalls.delete(name);
+        }
         console.error(`[plugin:${name}] install 失败`, err);
         setState({ extMsg: `插件 ${name} 安装脚本失败：${err && err.message ? err.message : err}` });
       }

@@ -80,6 +80,103 @@
     if (!searchOpen) searchQuery = '';
   }
 
+  // 工作区项目拖拽排序（Pointer Events：移动 > 5px 才起拖，单击照常展开/收起）
+  let dragProj = '';
+  let dragProjName = '';
+  let dragGhostX = 0;
+  let dragGhostY = 0;
+  let dropProj = '';
+  let dropPos = 'before';
+  let justDraggedProj = false;
+
+  function onProjPointerDown(e, path, name) {
+    if (e.button !== 0 || searchQ || manageMode) return;
+    if (path === '__ungrouped__' || path === '__legacy__') return;
+    if (e.target && e.target.closest('.row-btn, .proj-toggle, .side-menu')) return;
+    const rowEl = e.currentTarget;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragging = false;
+
+    const move = (ev) => {
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
+        dragging = true;
+        dragProj = path;
+        dragProjName = name || path;
+        document.body.style.userSelect = 'none';
+        document.body.style.cursor = 'grabbing';
+        try { rowEl.setPointerCapture(e.pointerId); } catch {}
+      }
+      dragGhostX = ev.clientX;
+      dragGhostY = ev.clientY;
+      if (!sideScrollEl) return;
+      const projEls = [...sideScrollEl.querySelectorAll('.proj[data-proj]')];
+      let hitPath = '';
+      let hitPos = 'before';
+      for (const el of projEls) {
+        const p = el.getAttribute('data-proj') || '';
+        if (!p || p === '__ungrouped__' || p === '__legacy__') continue;
+        const r = el.getBoundingClientRect();
+        if (ev.clientY >= r.top && ev.clientY <= r.bottom) {
+          hitPath = p;
+          hitPos = ev.clientY < r.top + r.height / 2 ? 'before' : 'after';
+          break;
+        }
+      }
+      if (!hitPath && projEls.length) {
+        const real = projEls.filter((el) => {
+          const p = el.getAttribute('data-proj') || '';
+          return p && p !== '__ungrouped__' && p !== '__legacy__';
+        });
+        if (real.length) {
+          const first = real[0].getBoundingClientRect();
+          const last = real[real.length - 1].getBoundingClientRect();
+          if (ev.clientY < first.top) {
+            hitPath = real[0].getAttribute('data-proj') || '';
+            hitPos = 'before';
+          } else if (ev.clientY > last.bottom) {
+            hitPath = real[real.length - 1].getAttribute('data-proj') || '';
+            hitPos = 'after';
+          }
+        }
+      }
+      if (hitPath && hitPath !== path) {
+        dropProj = hitPath;
+        dropPos = hitPos;
+      } else {
+        dropProj = '';
+      }
+    };
+
+    const finish = () => {
+      rowEl.removeEventListener('pointermove', move);
+      rowEl.removeEventListener('pointerup', finish);
+      rowEl.removeEventListener('pointercancel', finish);
+      if (dragging) {
+        document.body.style.userSelect = '';
+        document.body.style.cursor = '';
+        if (dropProj && dropProj !== path) {
+          dispatch('reorder-projects', { from: path, to: dropProj, pos: dropPos });
+        }
+        justDraggedProj = true;
+        setTimeout(() => { justDraggedProj = false; }, 60);
+      }
+      dragProj = '';
+      dragProjName = '';
+      dropProj = '';
+    };
+
+    rowEl.addEventListener('pointermove', move);
+    rowEl.addEventListener('pointerup', finish);
+    rowEl.addEventListener('pointercancel', finish);
+  }
+
+  function handleProjClick(path) {
+    if (justDraggedProj) return;
+    dispatch('toggle-project', path);
+  }
+
   // 侧栏右缘拖拽调宽：按住手柄移动鼠标，松手持久化（256–720）。
   // 指针事件 + setPointerCapture：捕获后所有 pointermove/pointerup/pointercancel
   // 都路由到手柄元素——光标挪到 iframe 上、窗口外、别的元素上都不会丢事件。
@@ -316,12 +413,17 @@
       {#if row.type === 'proj'}
         <div
           class="proj"
+          data-proj={row.path}
           class:expanded={!!searchQ || !!expandedFlags[row.path]}
           class:active={row.active}
+          class:dragging-proj={dragProj === row.path}
+          class:drop-before={dropProj === row.path && dropPos === 'before'}
+          class:drop-after={dropProj === row.path && dropPos === 'after'}
           role="button"
           tabindex="0"
-          title={row.path === '__ungrouped__' ? '无工作区记录的历史会话' : row.path === '__legacy__' ? '以前同名文件夹留下的旧会话（文件夹删掉重建后归到这里）' : `${row.path}（点击展开/收起会话列表）`}
-          on:click={() => dispatch('toggle-project', row.path)}
+          title={row.path === '__ungrouped__' ? '无工作区记录的历史会话' : row.path === '__legacy__' ? '以前同名文件夹留下的旧会话（文件夹删掉重建后归到这里）' : `${row.path}（点击展开/收起，拖拽可调整顺序）`}
+          on:pointerdown={(e) => onProjPointerDown(e, row.path, row.name)}
+          on:click={() => handleProjClick(row.path)}
           on:keydown={(e) => e.key === 'Enter' && dispatch('toggle-project', row.path)}
         >
           <!-- 展开/收起：独立按钮，任何项目都能点开看会话（点行本身仍是切换项目） -->
@@ -441,6 +543,12 @@
     </button>
   </div>
   <div class="resize-handle" on:pointerdown={startResize}></div>
+  {#if dragProj}
+    <div class="proj-drag-ghost" style="left:{dragGhostX + 12}px; top:{dragGhostY - 14}px">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><path d="m9 6 6 6-6 6"/></svg>
+      <span>{dragProjName}</span>
+    </div>
+  {/if}
 </aside>
 
 <style>
@@ -857,6 +965,50 @@
   .proj:hover,
   .proj.expanded {
     color: var(--g7);
+  }
+  .proj.dragging-proj {
+    opacity: 0.38;
+  }
+  .proj.drop-before,
+  .proj.drop-after {
+    color: var(--g7);
+  }
+  .proj.drop-before::before,
+  .proj.drop-after::after {
+    content: '';
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    height: 3px;
+    border-radius: 999px;
+    background: var(--brand-text);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--brand-text) 75%, transparent);
+    pointer-events: none;
+    z-index: 5;
+  }
+  .proj.drop-before::before {
+    top: -2px;
+  }
+  .proj.drop-after::after {
+    bottom: -2px;
+  }
+  .proj-drag-ghost {
+    position: fixed;
+    z-index: 120;
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px;
+    background: transparent;
+    border: none;
+    color: var(--g7);
+    font-size: 13.5px;
+    font-weight: 560;
+    max-width: 240px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   /* 展开/收起的独立热区（在项目行内部，点它不切项目） */
   .proj-toggle {
