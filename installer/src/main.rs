@@ -194,34 +194,98 @@ fn is_valid_payload_magic(bytes: &[u8]) -> bool {
     bytes.len() >= 4 && (bytes[..4] == *b"PK\x03\x04" || bytes[..4] == ZSTD_MAGIC)
 }
 
-/// 读自身文件尾部的内嵌 payload；没有（或尾部损坏）返回 None。
-/// 单文件分发用：Setup.exe 自带安装内容，不再依赖旁边的 payload 文件。
-fn embedded_payload() -> Option<Vec<u8>> {
-    let me = std::env::current_exe().ok()?;
-    let data = std::fs::read(&me).ok()?;
+/// 读取 PE 可选头中的 Security Directory（Authenticode 证书表）起始文件偏移。
+/// Authenticode 签名会在 PE 末尾追加 WIN_CERTIFICATE 并写入 DataDirectory[4]；
+/// 启用代码签名后，内嵌 payload 位于证书表之前（而非物理 EOF）。
+fn pe_security_dir_offset(data: &[u8]) -> Option<usize> {
+    if data.len() < 0x40 || &data[0..2] != b"MZ" {
+        return None;
+    }
+    let pe_off = u32::from_le_bytes(data[0x3c..0x40].try_into().ok()?) as usize;
+    if pe_off.checked_add(24)? > data.len() || &data[pe_off..pe_off + 4] != b"PE\0\0" {
+        return None;
+    }
+    let opt_off = pe_off + 24;
+    if opt_off.checked_add(2)? > data.len() {
+        return None;
+    }
+    let opt_magic = u16::from_le_bytes(data[opt_off..opt_off + 2].try_into().ok()?);
+    // PE32 (0x10b): DataDirectory 起始偏移 96；PE32+ (0x20b): 起始偏移 112
+    // 第 4 项（索引 4）为 Certificate Table，每项 8 字节：VirtualAddress(文件偏移) + Size
+    let dd_rel = match opt_magic {
+        0x10b => 96usize,
+        0x20b => 112usize,
+        _ => return None,
+    };
+    let num_rva_off = opt_off + dd_rel - 4;
+    if num_rva_off.checked_add(4)? > data.len() {
+        return None;
+    }
+    let num_rva = u32::from_le_bytes(data[num_rva_off..num_rva_off + 4].try_into().ok()?);
+    if num_rva <= 4 {
+        return None;
+    }
+    let sec_entry = opt_off + dd_rel + 4 * 8;
+    if sec_entry.checked_add(8)? > data.len() {
+        return None;
+    }
+    let cert_off = u32::from_le_bytes(data[sec_entry..sec_entry + 4].try_into().ok()?) as usize;
+    let cert_size =
+        u32::from_le_bytes(data[sec_entry + 4..sec_entry + 8].try_into().ok()?) as usize;
+    if cert_off == 0 || cert_size == 0 || cert_off.checked_add(cert_size)? > data.len() {
+        return None;
+    }
+    Some(cert_off)
+}
+
+fn extract_payload_from_slice(slice: &[u8]) -> Option<Vec<u8>> {
     let magic_len = EMBED_MAGIC.len();
-    if data.len() < (EMBED_TRAILER as usize) + magic_len {
+    if slice.len() < (EMBED_TRAILER as usize) + magic_len {
         return None;
     }
-    let tail = data.len() - magic_len;
-    if &data[tail..] != EMBED_MAGIC {
+    let tail = slice.len() - magic_len;
+    if &slice[tail..] != EMBED_MAGIC {
         return None;
     }
-    // 长度字段距文件尾 = 魔数(6) + 长度(8) = EMBED_TRAILER,不再额外减魔数
-    let len_off = data.len() - (EMBED_TRAILER as usize);
+    // 长度字段距逻辑文件尾 = 魔数(6) + 长度(8) = EMBED_TRAILER
+    let len_off = slice.len() - (EMBED_TRAILER as usize);
     let mut len_bytes = [0u8; 8];
-    len_bytes.copy_from_slice(&data[len_off..len_off + 8]);
+    len_bytes.copy_from_slice(&slice[len_off..len_off + 8]);
     let zip_len = u64::from_le_bytes(len_bytes) as usize;
     let zip_off = len_off.checked_sub(zip_len)?;
     // 长度必须恰好落在文件头之后（防尾部损坏）
     if zip_len < 22 || zip_off == 0 {
         return None;
     }
-    let payload_slice = &data[zip_off..len_off];
+    let payload_slice = &slice[zip_off..len_off];
     if !is_valid_payload_magic(payload_slice) {
         return None;
     }
     Some(payload_slice.to_vec())
+}
+
+/// 从可执行文件字节中提取内嵌 payload：兼容未签名（位于物理 EOF）与 Authenticode 签名
+/// （位于 PE Security Directory 证书表之前，含 8 字节对齐填充回退探测）。
+fn extract_embedded_payload(data: &[u8]) -> Option<Vec<u8>> {
+    if let Some(cert_off) = pe_security_dir_offset(data) {
+        // signtool 追加证书前可能会把 overlay 按 8 字节补零对齐，最多回退 7 字节探测 PAWCH1
+        for pad in 0..8usize {
+            if let Some(end) = cert_off.checked_sub(pad) {
+                if let Some(p) = extract_payload_from_slice(&data[..end]) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    extract_payload_from_slice(data)
+}
+
+/// 读自身文件尾部的内嵌 payload；没有（或尾部损坏）返回 None。
+/// 单文件分发用：Setup.exe 自带安装内容，不再依赖旁边的 payload 文件。
+fn embedded_payload() -> Option<Vec<u8>> {
+    let me = std::env::current_exe().ok()?;
+    let data = std::fs::read(&me).ok()?;
+    extract_embedded_payload(&data)
 }
 
 /// 把内嵌 payload 写到临时目录供安装器读取。
@@ -1295,5 +1359,43 @@ mod tests {
             b"<h1>ok</h1>"
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_embedded_payload_handles_unsigned_and_authenticode_signed_pe() {
+        // 构造最小合法 PE32+ 头（e_lfanew = 0x80，DataDirectory[4] 为 Security Directory）
+        let mut pe = vec![0u8; 0x200];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        let opt_off = 0x80 + 24;
+        pe[opt_off..opt_off + 2].copy_from_slice(&0x20bu16.to_le_bytes()); // PE32+
+        pe[opt_off + 108..opt_off + 112].copy_from_slice(&16u32.to_le_bytes()); // NumberOfRvaAndSizes
+
+        let mut payload = vec![0x28, 0xB5, 0x2F, 0xFD];
+        payload.extend_from_slice(&[0x42; 32]);
+        pe.extend_from_slice(&payload);
+        pe.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        pe.extend_from_slice(EMBED_MAGIC);
+
+        // 1) 未签名状态
+        assert_eq!(extract_embedded_payload(&pe).as_deref(), Some(&payload[..]));
+
+        // 2) 模拟 signtool：补零对齐到 8 字节边界，再追加 WIN_CERTIFICATE 并写 Security Directory
+        while !pe.len().is_multiple_of(8) {
+            pe.push(0);
+        }
+        let cert_off = pe.len() as u32;
+        let fake_cert = vec![0xAA; 128];
+        pe.extend_from_slice(&fake_cert);
+        let sec_entry = opt_off + 112 + 4 * 8;
+        pe[sec_entry..sec_entry + 4].copy_from_slice(&cert_off.to_le_bytes());
+        pe[sec_entry + 4..sec_entry + 8].copy_from_slice(&(fake_cert.len() as u32).to_le_bytes());
+
+        assert_eq!(
+            extract_embedded_payload(&pe).as_deref(),
+            Some(&payload[..]),
+            "Authenticode 签名追加证书表后仍必须能准确提取内嵌载荷"
+        );
     }
 }

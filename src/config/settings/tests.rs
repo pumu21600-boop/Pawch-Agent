@@ -462,3 +462,66 @@ fn model_params_override_config_defaults() {
         "未覆盖的字段回落配置级"
     );
 }
+
+#[test]
+fn mcp_secrets_encrypt_on_disk_and_decrypt_on_load() {
+    let mut s = Settings::default();
+    let mut env = BTreeMap::new();
+    env.insert("API_TOKEN".into(), "tok-secret-123".into());
+    let mut headers = BTreeMap::new();
+    headers.insert("Authorization".into(), "Bearer hdr-secret-456".into());
+    s.mcp_servers.push(McpServerCfg {
+        name: "demo".into(),
+        transport: "http".into(),
+        command: String::new(),
+        args: Vec::new(),
+        env,
+        url: "https://example.com/mcp".into(),
+        headers,
+        oauth: Some(McpOAuthCfg {
+            r#type: "client_credentials".into(),
+            client_id: "cid".into(),
+            client_secret: "oauth-secret-789".into(),
+            scope: String::new(),
+            redirect_path: String::new(),
+        }),
+        enabled: true,
+    });
+
+    let mut disk = s.clone();
+    disk.encrypt_mcp_secrets();
+    let json = serde_json::to_string(&disk).unwrap();
+    assert!(!json.contains("tok-secret-123"), "env 密文不得含明文");
+    assert!(!json.contains("hdr-secret-456"), "headers 密文不得含明文");
+    assert!(
+        !json.contains("oauth-secret-789"),
+        "client_secret 密文不得含明文"
+    );
+    assert!(json.contains("dpapi:"), "落盘应带 dpapi: 前缀");
+
+    let loaded = settings_from_text(&json).unwrap();
+    let srv = &loaded.mcp_servers[0];
+    assert_eq!(
+        srv.env.get("API_TOKEN").map(String::as_str),
+        Some("tok-secret-123")
+    );
+    assert_eq!(
+        srv.headers.get("Authorization").map(String::as_str),
+        Some("Bearer hdr-secret-456")
+    );
+    assert_eq!(
+        srv.oauth.as_ref().map(|o| o.client_secret.as_str()),
+        Some("oauth-secret-789")
+    );
+
+    // 旧版明文 settings.json 照常兼容
+    let legacy_json = serde_json::to_string(&s).unwrap();
+    let loaded_legacy = settings_from_text(&legacy_json).unwrap();
+    assert_eq!(
+        loaded_legacy.mcp_servers[0]
+            .env
+            .get("API_TOKEN")
+            .map(String::as_str),
+        Some("tok-secret-123")
+    );
+}

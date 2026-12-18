@@ -44,6 +44,7 @@ pub(crate) fn host_of(base_url: &str) -> String {
 pub(crate) struct UsageOutcome {
     pub(crate) status: &'static str,
     pub(crate) tokens: (u64, u64, u64),
+    pub(crate) cache_creation_tokens: u64,
     pub(crate) error: Option<String>,
     /// 流式计时 (首包延迟 ms, 正文耗时 ms, 生成窗口 ms)；非流式/无计时为 None
     /// （使用统计面板用）。生成窗口 = 首包→流结束，是输出速度的分母。
@@ -55,6 +56,7 @@ impl UsageOutcome {
         Self {
             status: "ok",
             tokens,
+            cache_creation_tokens: 0,
             error: None,
             timing: None,
         }
@@ -63,6 +65,7 @@ impl UsageOutcome {
         Self {
             status,
             tokens: (0, 0, 0),
+            cache_creation_tokens: 0,
             error: Some(error),
             timing: None,
         }
@@ -73,9 +76,14 @@ impl UsageOutcome {
         Self {
             status,
             tokens,
+            cache_creation_tokens: 0,
             error: Some(error),
             timing: None,
         }
+    }
+    pub(crate) fn with_cache_creation(mut self, tokens: u64) -> Self {
+        self.cache_creation_tokens = tokens;
+        self
     }
     /// 带流式计时（turn 的 ttft/gen/decode 毫秒）：只有拿得到 AssistantTurn 的调用点能填。
     pub(crate) fn timed(
@@ -112,6 +120,7 @@ pub(crate) fn record_usage(
     rec.prompt_tokens = outcome.tokens.0;
     rec.completion_tokens = outcome.tokens.1;
     rec.cached_tokens = outcome.tokens.2;
+    rec.cache_creation_tokens = outcome.cache_creation_tokens;
     rec.status = outcome.status.to_string();
     rec.latency_ms = latency_ms;
     if let Some((ttft, gen_ms, decode_ms)) = outcome.timing {
@@ -159,4 +168,15 @@ pub(crate) fn usage_triple(data: &Value) -> (u64, u64, u64) {
         .or_else(|| u.get("output_tokens").and_then(Value::as_u64))
         .unwrap_or(0);
     (p, c, cache_read)
+}
+
+/// 从非流式响应里取 Anthropic 缓存写入 token（cache_creation_input_tokens）。
+pub(crate) fn cache_creation_tokens_of(data: &Value) -> u64 {
+    data.get("usage")
+        .and_then(|u| {
+            u.get("cache_creation_input_tokens")
+                .and_then(Value::as_u64)
+                .or_else(|| u.get("cache_creation_tokens").and_then(Value::as_u64))
+        })
+        .unwrap_or(0)
 }

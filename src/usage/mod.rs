@@ -64,6 +64,9 @@ pub struct UsageRecord {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cached_tokens: u64,
+    /// Anthropic 缓存写入 token（已含于 prompt_tokens，记账按 1.25x 计费）
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_creation_tokens: u64,
     /// ok（成功）| error（失败）| cancelled（取消）
     pub status: String,
     pub latency_ms: u64,
@@ -105,6 +108,7 @@ impl UsageRecord {
             prompt_tokens: 0,
             completion_tokens: 0,
             cached_tokens: 0,
+            cache_creation_tokens: 0,
             status: "ok".to_string(),
             latency_ms: 0,
             ttft_ms: None,
@@ -293,12 +297,21 @@ pub fn install_prices(prices: &[ModelPrice]) {
     }
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 /// 算一条记录的费用（用**当前**价格表；None = 未计价）。
 fn cost_now(rec: &UsageRecord) -> Option<f64> {
     let t = PRICES.read().ok()?;
-    prices::cost(
+    prices::cost_with_cache_creation(
         &t,
-        (rec.prompt_tokens, rec.completion_tokens, rec.cached_tokens),
+        (
+            rec.prompt_tokens,
+            rec.completion_tokens,
+            rec.cached_tokens,
+            rec.cache_creation_tokens,
+        ),
         &rec.provider,
         &rec.model,
     )

@@ -240,14 +240,29 @@ fn storage_set(stem: &str, key: &str, val: &str) -> String {
 /// fs_read 可读上限（字节）：宿主函数结果整段进模型上下文，收得比 web_fetch 紧。
 const HOST_FS_MAX_BYTES: usize = 256 * 1024;
 
+/// 检查路径是否带绝对/根相对（`\outside`、`/etc`）或 Windows 盘符相对（`C:foo`）前缀。
+/// Windows 上 `Path::new("\\outside").is_absolute()` 与 `Path::new("C:foo").is_absolute()`
+/// 均为 false，直接 `ws.join(rel)` 会丢掉工作区前缀跳出沙箱边界。
+fn has_disallowed_root_or_prefix(rel: &str, rel_path: &Path) -> bool {
+    rel_path.is_absolute()
+        || rel.starts_with('/')
+        || rel.starts_with('\\')
+        || rel_path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::Prefix(_) | std::path::Component::RootDir
+            )
+        })
+}
+
 /// fs_read：读工作区内文本文件。判界用 canonicalize 后的包含关系——绝对路径、
-/// `..` 穿越出工作区、junction 指向工作区外、二进制（非 UTF-8）一律拒。
+/// 根相对/盘符相对路径、`..` 穿越出工作区、junction 指向工作区外、二进制（非 UTF-8）一律拒。
 fn fs_read_ws(ws: &Path, rel: &str) -> String {
     let rel_path = Path::new(rel);
     if rel.trim().is_empty() {
         return err_json("路径为空");
     }
-    if rel_path.is_absolute() {
+    if has_disallowed_root_or_prefix(rel, rel_path) {
         return err_json("只接受工作区内的相对路径（绝对路径拒绝）");
     }
     if rel.contains('\0') {
@@ -305,7 +320,7 @@ fn fs_write_ws(ws: &Path, rel: &str, content: &str) -> String {
         return err_json("路径含非法字符");
     }
     let rel_path = Path::new(rel);
-    if rel_path.is_absolute() {
+    if has_disallowed_root_or_prefix(rel, rel_path) {
         return err_json("只接受工作区内的相对路径（绝对路径拒绝）");
     }
     if rel_path
@@ -326,6 +341,22 @@ fn fs_write_ws(ws: &Path, rel: &str, content: &str) -> String {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| ws_canon.clone());
+    // 在 create_dir_all 之前先对最近的已存在祖先做 canonicalize 校验，
+    // 防止经由 junction/符号链接或异常前缀在工作区外建目录。
+    let mut existing_ancestor = parent.as_path();
+    while !existing_ancestor.exists() {
+        match existing_ancestor.parent() {
+            Some(p) if !p.as_os_str().is_empty() => existing_ancestor = p,
+            _ => return err_json("越界：无法解析工作区内的父目录"),
+        }
+    }
+    let ancestor_canon = match existing_ancestor.canonicalize() {
+        Ok(p) => p,
+        Err(e) => return err_json(&format!("目录解析失败: {e}")),
+    };
+    if !ancestor_canon.starts_with(&ws_canon) {
+        return err_json("越界：只能写工作区内的文件");
+    }
     if let Err(e) = std::fs::create_dir_all(&parent) {
         return err_json(&format!("创建目录失败: {e}"));
     }
@@ -675,5 +706,44 @@ mod tests {
         let s = err_json("带 \"引号\" 的消息");
         let v: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(v["error"], "带 \"引号\" 的消息");
+    }
+
+    #[test]
+    fn fs_write_ws_blocks_windows_root_and_drive_relative_without_creating_dirs() {
+        let ws = std::env::temp_dir().join(format!("agent-host-fsw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let root_rel = fs_write_ws(&ws, "\\pawch-should-not-exist-dir\\a.txt", "x");
+        assert!(
+            root_rel.contains("相对路径"),
+            "根相对路径应被拒: {root_rel}"
+        );
+        assert!(
+            !Path::new("\\pawch-should-not-exist-dir").exists(),
+            "不得在根目录建越界目录"
+        );
+
+        let drive_rel = fs_write_ws(&ws, "C:pawch-drive-rel\\a.txt", "x");
+        assert!(
+            drive_rel.contains("相对路径"),
+            "盘符相对路径应被拒: {drive_rel}"
+        );
+
+        let parent_esc = fs_write_ws(&ws, "..\\pawch-parent-esc\\a.txt", "x");
+        assert!(parent_esc.contains(".."), "父目录穿越应被拒: {parent_esc}");
+        assert!(
+            !ws.parent().unwrap().join("pawch-parent-esc").exists(),
+            "不得在父目录建越界目录"
+        );
+
+        let ok = fs_write_ws(&ws, "nested/ok.txt", "正常内容");
+        assert!(ok.contains("\"ok\":true"), "正常相对路径应写入成功: {ok}");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("nested/ok.txt")).unwrap(),
+            "正常内容"
+        );
+
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }

@@ -42,7 +42,7 @@ if (-not (Test-Path (Join-Path $install 'pawch-agent.exe'))) {
   exit 1
 }
 $target = $env:PAWCH_TARGET_DIR
-if (-not $target) { $target = 'D:\pawch-build\target' }
+if (-not $target) { $target = if (Test-Path 'D:\pawch-build') { 'D:\pawch-build\target' } else { Join-Path $repo 'target' } }
 $cargoHead = Get-Content (Join-Path $root 'Cargo.toml') -TotalCount 6
 $ver = ($cargoHead | Select-String -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
 

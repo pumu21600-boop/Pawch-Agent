@@ -221,8 +221,9 @@ fn open_browser(url: &str) {
 /// 以隐藏窗口方式再起一个自己（后台常驻，关终端不影响）。
 fn spawn_detached(extra_args: &[&str]) -> anyhow::Result<()> {
     use std::os::windows::process::CommandExt;
+    // Win32 文档规定 CREATE_NO_WINDOW 与 DETACHED_PROCESS 互斥，不能混用；
+    // 后台无控制台窗口启动仅设 CREATE_NO_WINDOW。
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    const DETACHED_PROCESS: u32 = 0x00000008;
     let exe = exe_path();
     let workdir = exe
         .parent()
@@ -232,7 +233,7 @@ fn spawn_detached(extra_args: &[&str]) -> anyhow::Result<()> {
     std::process::Command::new(&exe)
         .args(extra_args)
         .current_dir(&workdir)
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .creation_flags(CREATE_NO_WINDOW)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

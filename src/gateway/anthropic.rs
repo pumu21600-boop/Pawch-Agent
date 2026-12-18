@@ -623,6 +623,7 @@ impl SseTranslator {
                 "prompt_tokens": input + cache_read + cache_creation,
                 "completion_tokens": self.acc_completion,
                 "prompt_tokens_details": { "cached_tokens": cache_read },
+                "cache_creation_tokens": cache_creation,
             });
         }
         chunk

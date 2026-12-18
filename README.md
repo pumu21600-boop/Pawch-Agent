@@ -153,7 +153,7 @@ pawch-agent.exe run "总结 docs 目录里今天改过的文件" --json
 | 中转站 / 自建网关 | 选 OpenAI 兼容或 Anthropic 协议，填 Base URL + Key |
 | Ollama / vLLM 等本地端点 | 走 OpenAI 兼容协议，Base URL 指到本地端口 |
 
-- 三种协议（OpenAI 兼容 / Anthropic / Responses）自动适配，工具调用与思考回放走同一套处理
+- 四种协议（OpenAI 兼容 / Anthropic / Responses / GoogleGemini）自动适配，工具调用与思考回放走同一套处理
 - 模型能力标记（工具 / 视觉 / 音频 / 视频）手动勾选优先于按名推导
 
 ---

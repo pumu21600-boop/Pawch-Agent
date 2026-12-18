@@ -15,7 +15,13 @@ if not exist "%VCVARS%" (
 )
 call "%VCVARS%" >nul
 cd /d %~dp0..
-if not defined PAWCH_TARGET_DIR set "PAWCH_TARGET_DIR=D:\pawch-build\target"
+if not defined PAWCH_TARGET_DIR (
+  if exist "D:\pawch-build" (
+    set "PAWCH_TARGET_DIR=D:\pawch-build\target"
+  ) else (
+    set "PAWCH_TARGET_DIR=%~dp0..\target"
+  )
+)
 set "CARGO_TARGET_DIR=%PAWCH_TARGET_DIR%"
 set "OUT=%CARGO_TARGET_DIR%\release\Pawch Agent.exe"
 if exist "%OUT%" del "%OUT%"

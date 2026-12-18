@@ -23,18 +23,34 @@ pub fn lookup<'a>(prices: &'a [ModelPrice], provider: &str, model: &str) -> Opti
 
 /// 算费用（美元）；没有命中任何价格行返回 None = 未计价（不静默当 0 元）。
 /// 缓存 token 是 prompt_tokens 的子集（OpenAI/DeepSeek 语义）：未命中部分按 prompt 单价。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn cost(
     prices: &[ModelPrice],
     tokens: (u64, u64, u64),
     provider: &str,
     model: &str,
 ) -> Option<f64> {
-    let p = lookup(prices, provider, model)?;
     let (prompt, completion, cached) = tokens;
+    cost_with_cache_creation(prices, (prompt, completion, cached, 0), provider, model)
+}
+
+/// 算费用（美元，含 Anthropic 缓存写入 1.25x 溢价）：
+/// `cached` 与 `cache_creation` 均为 `prompt` 的子集，夹紧防坏数据出负价。
+pub fn cost_with_cache_creation(
+    prices: &[ModelPrice],
+    tokens: (u64, u64, u64, u64),
+    provider: &str,
+    model: &str,
+) -> Option<f64> {
+    let p = lookup(prices, provider, model)?;
+    let (prompt, completion, cached, cache_creation) = tokens;
     let cached = cached.min(prompt);
-    let billable_prompt = prompt - cached;
+    let remaining = prompt - cached;
+    let cache_creation = cache_creation.min(remaining);
+    let regular_prompt = remaining - cache_creation;
     Some(
-        (billable_prompt as f64 * p.prompt
+        (regular_prompt as f64 * p.prompt
+            + cache_creation as f64 * p.prompt * 1.25
             + cached as f64 * p.cached
             + completion as f64 * p.completion)
             / 1_000_000.0,
@@ -114,6 +130,10 @@ mod tests {
         // 坏数据：缓存数大于 prompt → 夹紧，不出负价
         let c = cost(&prices, (100, 0, 9999), "h", "m").unwrap();
         assert!((c - 0.00001).abs() < 1e-12, "{c}");
+        // Anthropic 缓存写入 1.25x 溢价：1000 prompt（200 读缓存 + 400 写缓存 + 400 普通）
+        // = (400*1 + 400*1.25 + 200*0.1) / 1M = 0.00092
+        let c = cost_with_cache_creation(&prices, (1000, 0, 200, 400), "h", "m").unwrap();
+        assert!((c - 0.00092).abs() < 1e-12, "{c}");
     }
 
     #[test]

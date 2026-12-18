@@ -42,7 +42,7 @@ Set-Location $root
 
 # Compile artifacts default to D: so C: does not fill up; override with PAWCH_TARGET_DIR.
 $targetDir = $env:PAWCH_TARGET_DIR
-if (-not $targetDir) { $targetDir = "D:\pawch-build\target" }
+if (-not $targetDir) { $targetDir = if (Test-Path "D:\pawch-build") { "D:\pawch-build\target" } else { Join-Path $root "target" } }
 $env:CARGO_TARGET_DIR = $targetDir
 
 function Info($m) { Write-Host "[package] $m" -ForegroundColor Cyan }

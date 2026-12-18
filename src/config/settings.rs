@@ -858,10 +858,43 @@ impl Settings {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
-        let json = serde_json::to_string_pretty(self)?;
+        let mut to_save = self.clone();
+        to_save.encrypt_mcp_secrets();
+        let json = serde_json::to_string_pretty(&to_save)?;
         // 存储一门：settings.json 落盘只走 `storage::write_settings`（原子写 + 审计
         // 都在那里面）；这里是仓内唯一调用点。
         crate::storage::write_settings(&Self::path(), &json)
+    }
+
+    /// 落盘前用 DPAPI 加密 MCP 敏感字段（env / headers / oauth.client_secret），
+    /// 内存对象保持明文不变，避免明文凭据写入 settings.json。
+    fn encrypt_mcp_secrets(&mut self) {
+        for srv in &mut self.mcp_servers {
+            for val in srv.env.values_mut() {
+                *val = encrypt_mcp_secret(val);
+            }
+            for val in srv.headers.values_mut() {
+                *val = encrypt_mcp_secret(val);
+            }
+            if let Some(oauth) = &mut srv.oauth {
+                oauth.client_secret = encrypt_mcp_secret(&oauth.client_secret);
+            }
+        }
+    }
+
+    /// 读盘后还原 MCP 敏感字段：带 `dpapi:` 前缀的密文走 DPAPI 解密，旧版明文原样兼容。
+    fn decrypt_mcp_secrets(&mut self) {
+        for srv in &mut self.mcp_servers {
+            for val in srv.env.values_mut() {
+                *val = decrypt_mcp_secret(val);
+            }
+            for val in srv.headers.values_mut() {
+                *val = decrypt_mcp_secret(val);
+            }
+            if let Some(oauth) = &mut srv.oauth {
+                oauth.client_secret = decrypt_mcp_secret(&oauth.client_secret);
+            }
+        }
     }
 
     /// settings.json 路径（外部监听与 load 共用；暴露成 pub(crate) 供 server 的
@@ -1308,9 +1341,31 @@ pub(crate) fn settings_from_text(text: &str) -> Result<Settings, serde_json::Err
     s.migrate_retired_plugins();
     // 2026-11-07：子代理「派发前询问」档下线，旧 ask 设置归回跟随主渠道
     s.migrate_subagent_ask_mode();
+    // 还原 DPAPI 加密落盘的 MCP 敏感字段（兼容旧版明文配置）
+    s.decrypt_mcp_secrets();
     // 确保存在有效激活配置
     s.ensure_active_config();
     Ok(s)
+}
+
+const MCP_DPAPI_PREFIX: &str = "dpapi:";
+
+fn encrypt_mcp_secret(raw: &str) -> String {
+    if raw.is_empty() || raw.starts_with(MCP_DPAPI_PREFIX) {
+        return raw.to_string();
+    }
+    match Settings::protect(raw) {
+        Ok(cipher) => format!("{MCP_DPAPI_PREFIX}{cipher}"),
+        Err(_) => raw.to_string(),
+    }
+}
+
+fn decrypt_mcp_secret(stored: &str) -> String {
+    if let Some(cipher) = stored.strip_prefix(MCP_DPAPI_PREFIX) {
+        Settings::decrypt(cipher).unwrap_or_default()
+    } else {
+        stored.to_string()
+    }
 }
 
 fn new_config_id() -> String {

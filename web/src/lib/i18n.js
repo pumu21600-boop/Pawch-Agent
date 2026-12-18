@@ -436,6 +436,7 @@ const EN = {
   '全部对话': 'All chats',
   '未计价': 'Unpriced',
   '价格单位：元 / 百万 token': 'Price unit: CNY / million tokens',
+  'USD / 百万 token': 'USD / 1M tokens',
   '+ 添加一行': '+ Add row',
   '渠道 · 模型': 'Channel · model',
   '输入': 'Input',
@@ -1105,6 +1106,7 @@ const EN = {
 
 // 动态句子：数字、会话名、路径等。顺序敏感，先具体后宽泛。
 const RULES = [
+  [/^连续 (\d+) 次请求完全相同的工具调用（(.+)），已触发防死循环熔断终止本轮$/, 'Stopped turn: loop breaker triggered after $1 identical tool calls ($2)'],
   [/^解析预览（(\d+) 个）$/, 'Preview ($1)'],
   [/^导入 (\d+) 个$/, 'Import $1'],
   [/^已导入 (\d+) 个 MCP 服务$/, 'Imported $1 MCP server(s)'],

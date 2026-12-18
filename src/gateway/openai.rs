@@ -388,6 +388,13 @@ impl StreamAgg {
                 .pointer("/prompt_tokens_details/cached_tokens")
                 .and_then(Value::as_u64)
                 .or_else(|| u.get("prompt_cache_hit_tokens").and_then(Value::as_u64));
+            let cc = u
+                .get("cache_creation_tokens")
+                .and_then(Value::as_u64)
+                .or_else(|| u.get("cache_creation_input_tokens").and_then(Value::as_u64));
+            if cc.unwrap_or(0) > 0 {
+                self.turn.cache_creation_tokens = cc;
+            }
         }
         let mut delta = extract_delta(chunk);
         // 反代思考标签剥离：标签内文字改道思考通道；

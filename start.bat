@@ -6,8 +6,14 @@ rem exe is not built; the browser panel then tells the user the shell is require
 rem NOTE: keep this file ASCII-only - cmd reads .bat in the OEM codepage and UTF-8
 rem Chinese turns into garbage that gets executed as a command.
 cd /d "%~dp0"
-rem 编译器产物默认落 D:\pawch-build\target（PAWCH_TARGET_DIR 可覆盖），C 盘不再堆 target。
-if not defined PAWCH_TARGET_DIR set "PAWCH_TARGET_DIR=D:\pawch-build\target"
+rem 编译器产物默认优先 D:\pawch-build\target（存在时复用），否则落仓库 target（PAWCH_TARGET_DIR 可覆盖）。
+if not defined PAWCH_TARGET_DIR (
+  if exist "D:\pawch-build" (
+    set "PAWCH_TARGET_DIR=D:\pawch-build\target"
+  ) else (
+    set "PAWCH_TARGET_DIR=%~dp0target"
+  )
+)
 set "BIN=%PAWCH_TARGET_DIR%"
 rem 壳的对外名字是 "Pawch Agent.exe"。cargo 的 crate 名不能带空格（rustc 限制），
 rem 构建产物叫 pawch-agent-desktop.exe；scripts\build-desktop.bat 构建完会改名。

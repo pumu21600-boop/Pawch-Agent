@@ -214,16 +214,16 @@ jobs:
         working-directory: desktop
         run: cargo build
 
-  # 安装器独立 crate 最小编译与格式门禁
+  # 安装器独立 crate 完整门禁（fmt + clippy + 单测）
   installer:
-    name: 安装器（fmt + check）
+    name: 安装器（fmt + clippy + 测试）
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -233,6 +233,10 @@ jobs:
         working-directory: installer
         run: cargo fmt --all -- --check
 
-      - name: 编译检查
+      - name: clippy（告警即失败）
         working-directory: installer
-        run: cargo check --all-targets
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 测试（全量）
+        working-directory: installer
+        run: cargo test --no-fail-fast

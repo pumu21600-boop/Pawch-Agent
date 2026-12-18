@@ -577,6 +577,8 @@ pub struct AssistantTurn {
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub cached_tokens: Option<u64>,
+    /// Anthropic 缓存写入 token（1.25x 计费溢价用；已包含在 prompt_tokens 中）
+    pub cache_creation_tokens: Option<u64>,
     /// 结束原因（："length"=输出被 max_tokens 截断，核心循环据此提示用户）
     pub finish_reason: Option<String>,
     /// 思考流的时间跨度：首个 reasoning 分片与最后一个分片的到达时刻（「思考 · 持续了 N 秒」用）
@@ -1342,13 +1344,14 @@ impl Gateway {
         };
         // 台账：usage 三路分计量（渠道不回 usage 时记 0，请求与延迟照记）
         let (p, c, k) = usage_triple(&data);
+        let cc = cache_creation_tokens_of(&data);
         record_usage(
             ctx,
             base_url,
             params.provider_id.as_deref(),
             model,
             started.elapsed().as_millis() as u64,
-            UsageOutcome::ok((p, c, k)),
+            UsageOutcome::ok((p, c, k)).with_cache_creation(cc),
         );
         // aux 响应一行摘要（2026-11-08）：以前请求有日志、响应全盲——「摘要为空」只能
         // 干猜上游回了什么。finish_reason + 计量落一条，一眼定位「截断/空回/拒答」。
@@ -2249,6 +2252,7 @@ impl Gateway {
                 turn.completion_tokens.unwrap_or(0),
                 turn.cached_tokens.unwrap_or(0),
             ))
+            .with_cache_creation(turn.cache_creation_tokens.unwrap_or(0))
             .timed(&turn, started),
         );
         observability::event(
