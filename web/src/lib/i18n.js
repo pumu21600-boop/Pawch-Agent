@@ -436,7 +436,6 @@ const EN = {
   '全部对话': 'All chats',
   '未计价': 'Unpriced',
   '价格单位：元 / 百万 token': 'Price unit: CNY / million tokens',
-  'USD / 百万 token': 'USD / 1M tokens',
   '+ 添加一行': '+ Add row',
   '渠道 · 模型': 'Channel · model',
   '输入': 'Input',

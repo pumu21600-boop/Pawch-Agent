@@ -1,6 +1,6 @@
 <script>
   // 使用统计面板（2026-12-05 从 plugins/usage 的 iframe 页迁成宿主 Svelte 组件）。
-  // 三段：本次对话用量 / 各模型占比圆环 / 价格表（USD / 百万 token）。
+  // 三段：本次对话用量 / 各模型占比圆环 / 价格表（元 / 百万 token）。
   // 数据直接取 /api/usage 与 /api/usage/prices（宿主同源，不再走桥）。
   import { onMount } from 'svelte';
   import { requestJson } from '../api';
@@ -28,7 +28,7 @@
   const RING_COLORS = ['#4f8be6', '#93c6f7', '#9aa86f', '#6f97a8', '#a97ea8', '#3f5bb8', '#8d8bb0', '#7f9b86', '#5fc6e0', '#7c8fa6', '#8f9cf0', '#93a38b'];
 
   const num = (n) => (n ?? 0).toLocaleString('zh-CN');
-  const money = (v) => '$' + (v ?? 0).toFixed(4);
+  const money = (v) => '¥' + (v ?? 0).toFixed(4);
   function shortNum(n) {
     if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
     if (n >= 1e4) return (n / 1e4).toFixed(2) + '万';
@@ -306,7 +306,7 @@
   <div class="usage-sec">
     <div class="sec-title">
       价格设置
-      <span class="sec-hint">USD / 百万 token</span>
+      <span class="sec-hint">元 / 百万 token</span>
       <span class="sec-actions">
         {#if priceDirty}
           <button class="save" on:click={savePrices}>保存</button>

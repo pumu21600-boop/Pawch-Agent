@@ -428,7 +428,7 @@ pub fn cap_block() -> Option<String> {
     let total = spend_total();
     if total >= cap {
         return Some(format!(
-            "已触发全局花费上限：累计花费 ${} 已达到上限 ${}（config.toml [cost] spend_cap_usd）。调高上限后才能继续调用模型。",
+            "已触发全局花费上限：累计花费 ¥{} 已达到上限 ¥{}（config.toml [cost] spend_cap_usd）。调高上限后才能继续调用模型。",
             fmt_usd(total),
             fmt_usd(cap)
         ));
@@ -895,8 +895,8 @@ mod tests {
         set_cap(0.000001);
         let msg = cap_block().expect("已达上限");
         assert!(
-            msg.contains("上限 $0.000001（"),
-            "小额要留得出量级、不许显示成 $0.00: {msg}"
+            msg.contains("上限 ¥0.000001（"),
+            "小额要留得出量级、不许显示成 ¥0.00: {msg}"
         );
         set_cap(0.0);
         // 格式化本身：大额去尾零、小额留精度、整数给两位
