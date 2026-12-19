@@ -469,11 +469,19 @@ export function createSessionController(deps: SessionControllerDeps) {
         if (!restored) {
           const mine = list.filter(
             (x) =>
+              !x.archived &&
               x.workspace &&
               deps.normPath(x.workspace).toLowerCase() === deps.normPath(workspace).toLowerCase() &&
               !deps.isLegacySession(x)
           );
-          const pick = mine.find((x) => (x.count || 0) > 0) || mine[0];
+          // 列表默认按 pinned 置顶排序；重启兜底选中应按最近活动时间 updated_at 降序，避免总落到置顶会话
+          const tsOf = (x: SessionListItem) => {
+            const raw = x.updated_at || x.created_at || '';
+            const t = Date.parse(raw);
+            return Number.isFinite(t) ? t : 0;
+          };
+          const byRecent = [...mine].sort((a, b) => tsOf(b) - tsOf(a));
+          const pick = byRecent.find((x) => (x.count || 0) > 0) || byRecent[0];
           if (pick) await loadSession(pick.id);
         }
       }
