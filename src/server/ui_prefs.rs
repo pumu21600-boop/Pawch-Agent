@@ -25,11 +25,12 @@ fn validate(v: &Value) -> Result<Vec<u8>, String> {
             "wallpaper" if val.is_string() => {}
             "wallpaperKind" if val.is_string() => {}
             "wallpaperOpacity" if val.is_number() => {}
+            "floatOpacity" if val.is_number() => {}
             "wallpaperEnabled" if val.is_boolean() => {}
             // 2026-12-05：界面语言选择（目前只持久化，英文文案后续接入）
             "uiLanguage" if val.is_string() => {}
             "microTweaks" | "customCss" | "wallpaper" | "wallpaperKind" | "wallpaperOpacity"
-            | "wallpaperEnabled" | "uiLanguage" => {
+            | "floatOpacity" | "wallpaperEnabled" | "uiLanguage" => {
                 return Err(format!("{k} 类型不对"));
             }
             other => return Err(format!("未知字段: {other}")),
@@ -119,7 +120,9 @@ mod tests {
             "customCss": ".x{color:red}",
             "wallpaper": "/api/wallpaper/file",
             "wallpaperKind": "image",
-            "wallpaperOpacity": 30
+            "wallpaperOpacity": 30,
+            "floatOpacity": 80,
+            "wallpaperEnabled": true
         });
         assert!(validate(&v).is_ok());
     }
@@ -129,6 +132,7 @@ mod tests {
         assert!(validate(&json!({ "other": 1 })).is_err());
         assert!(validate(&json!({ "microTweaks": "x" })).is_err());
         assert!(validate(&json!({ "customCss": 1 })).is_err());
+        assert!(validate(&json!({ "floatOpacity": "80" })).is_err());
         assert!(validate(&json!([1, 2])).is_err());
     }
 
