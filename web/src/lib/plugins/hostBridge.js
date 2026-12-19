@@ -46,6 +46,16 @@ export function createHostBridge({
 }) {
   const hostExtInstalls = new Map(); // name -> { key, dispose }
   let hostExtSyncSeq = 0;
+  let hostExtRetryQueued = false;
+
+  function scheduleHostExtRetry() {
+    if (hostExtRetryQueued) return;
+    hostExtRetryQueued = true;
+    queueMicrotask(() => {
+      hostExtRetryQueued = false;
+      void syncHostExtInstalls();
+    });
+  }
 
   async function createPluginSession({ workspace: ws, text }) {
     try {
@@ -174,7 +184,13 @@ export function createHostBridge({
       const e = wanted.get(name);
       if (!e || e.install !== rec.key) {
         try { await rec.dispose?.(); } catch {}
-        hostExtInstalls.delete(name);
+        if (hostExtInstalls.get(name) === rec) {
+          hostExtInstalls.delete(name);
+        }
+        if (my !== hostExtSyncSeq) {
+          scheduleHostExtRetry();
+          return;
+        }
       }
     }
     for (const [name, e] of wanted) {
@@ -197,9 +213,7 @@ export function createHostBridge({
           if (hostExtInstalls.get(name) === rec) {
             hostExtInstalls.delete(name);
           }
-          queueMicrotask(() => {
-            void syncHostExtInstalls();
-          });
+          scheduleHostExtRetry();
           return;
         }
         if (mod.install) {
@@ -234,6 +248,7 @@ export function createHostBridge({
               if (item.draggable !== false) {
                 let sx = 0, sy = 0, ox = 0, oy = 0, drag = false;
                 b.addEventListener('pointerdown', (ev) => {
+                  if (ev.button !== 0) return;
                   drag = true; sx = ev.clientX; sy = ev.clientY; ox = b.offsetLeft; oy = b.offsetTop;
                   b.setPointerCapture(ev.pointerId);
                 });
@@ -355,7 +370,9 @@ export function createHostBridge({
               xbtn.type = 'button';
               xbtn.className = 'plugin-float-x';
               xbtn.textContent = '×';
-              xbtn.onclick = () => box.remove();
+              let ro = null;
+              const close = () => { try { ro?.disconnect(); } catch {} box.remove(); };
+              xbtn.onclick = close;
               bar.appendChild(xbtn);
               const body = document.createElement('div');
               body.className = 'plugin-float-body';
@@ -365,7 +382,7 @@ export function createHostBridge({
               if (item.draggable !== false) {
                 let sx = 0, sy = 0, ox = 0, oy = 0, drag = false;
                 bar.addEventListener('pointerdown', (ev) => {
-                  if (ev.target === xbtn) return;
+                  if (ev.button !== 0 || ev.target === xbtn) return;
                   drag = true; sx = ev.clientX; sy = ev.clientY; ox = box.offsetLeft; oy = box.offsetTop;
                   bar.setPointerCapture(ev.pointerId);
                 });
@@ -382,14 +399,12 @@ export function createHostBridge({
                 bar.addEventListener('pointerup', end);
                 bar.addEventListener('pointercancel', end);
               }
-              let ro = null;
               if (item.resizable !== false && typeof ResizeObserver !== 'undefined') {
                 ro = new ResizeObserver(() => {
                   try { localStorage.setItem(key, JSON.stringify({ x: box.offsetLeft, y: box.offsetTop, w: box.offsetWidth, h: box.offsetHeight })); } catch {}
                 });
                 ro.observe(box);
               }
-              const close = () => { try { ro?.disconnect(); } catch {} box.remove(); };
               return { root: body, box, close, dispose: close };
             },
             addStyle: (href) => {
@@ -405,7 +420,10 @@ export function createHostBridge({
                 return el ? cb(el) : null;
               };
               const hit = run();
-              if (hit) return hit;
+              if (hit) {
+                if (typeof hit === 'function') disposers.push(hit);
+                return hit;
+              }
               const mo = new MutationObserver(() => {
                 const r = run();
                 if (r) { mo.disconnect(); if (typeof r === 'function') disposers.push(r); }
@@ -419,10 +437,19 @@ export function createHostBridge({
           const ret = await mod.install(ctx);
           if (typeof ret === 'function') disposers.push(ret);
           for (const l of links) disposers.push(() => l.remove());
-          rec.dispose = async () => {
+          const disposeFn = async () => {
             try { await mod.uninstall?.(); } catch {}
             for (const d of disposers.reverse()) { try { await d(); } catch {} }
           };
+          if (my !== hostExtSyncSeq) {
+            await disposeFn();
+            if (hostExtInstalls.get(name) === rec) {
+              hostExtInstalls.delete(name);
+            }
+            scheduleHostExtRetry();
+            return;
+          }
+          rec.dispose = disposeFn;
         } else {
           for (const l of links) l.remove();
         }

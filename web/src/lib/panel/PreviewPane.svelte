@@ -173,6 +173,7 @@
       <textarea
         class="rp-edit"
         spellcheck="false"
+        disabled={!!entry.saving}
         value={entry.draft || ''}
         on:input={(e) => dispatch('draft', e.currentTarget.value)}
       ></textarea>

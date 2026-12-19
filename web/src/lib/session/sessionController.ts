@@ -192,7 +192,7 @@ export interface SessionControllerDeps {
   syncCur: () => void;
   loadSettings: () => Promise<void>;
   refreshDock: () => void;
-  resetScopedPanels: () => void;
+  resetScopedPanels: (clearPreviewCache?: boolean) => void;
   normPath: (p: string) => string;
   isLegacySession: (s: SessionListItem) => boolean;
   confirmAsk: (msg: string, okOnly?: boolean) => Promise<boolean>;
@@ -227,14 +227,16 @@ export function createSessionController(deps: SessionControllerDeps) {
   /**
    * 统一清理会话/工作区作用域内的瞬态 UI 状态（防止切会话或切项目遗留脏弹窗/脏面板）。
    */
-  function resetSessionScopedUi(opts: { clearEdit?: boolean; resetPanels?: boolean } = {}) {
+  function resetSessionScopedUi(
+    opts: { clearEdit?: boolean; resetPanels?: boolean; clearPreviewCache?: boolean } = {}
+  ) {
     deps.setSubagentPanelOpen(false);
     const { rpTabs } = deps.getState();
     if (rpTabs.some((t) => t.kind === 'subagent')) {
       deps.setRpTabs(rpTabs.filter((t) => t.kind !== 'subagent'));
     }
     if (opts.clearEdit) deps.setEditTarget(null);
-    if (opts.resetPanels) deps.resetScopedPanels();
+    if (opts.resetPanels) deps.resetScopedPanels(opts.clearPreviewCache);
   }
 
   function setCurSession(id: string | null, skipComposer = false) {
@@ -413,6 +415,13 @@ export function createSessionController(deps: SessionControllerDeps) {
     }
     moveMapKey(s.usageBySession, from, to, deps.setUsageBySession);
     moveMapKey(s.approvalBySession, from, to, deps.setApprovalBySession);
+    moveMapKey(s.guided, from, to, deps.setGuided);
+    deps.setChatSeq((prev) => {
+      if (!(from in prev)) return prev;
+      const next = { ...prev, [to]: prev[from] };
+      delete next[from];
+      return next;
+    });
 
     if (isCur) {
       setCurSession(to, true);
@@ -475,11 +484,13 @@ export function createSessionController(deps: SessionControllerDeps) {
   }
 
   async function refreshSessionsAndDropStale() {
+    const seq = loadSessionSeq;
     const beforeList = deps.getState().sessions;
     const before = new Map<string, number>(
       beforeList.map((s) => [s.id, s.count === undefined ? -1 : s.count])
     );
     await loadSessions();
+    if (seq !== loadSessionSeq) return;
     if (!before.size) return;
     const s = deps.getState();
     const changed: string[] = [];
@@ -503,6 +514,7 @@ export function createSessionController(deps: SessionControllerDeps) {
         const r = await apiGet<{
           messages?: StoredMsg[];
         }>(`/api/session?id=${encodeURIComponent(cur)}`);
+        if (seq !== loadSessionSeq || deps.getState().currentSessionId !== cur) return;
         if (Array.isArray(r.messages) && r.messages.length) {
           await deps.swapMsgsKeepScroll(cur, deps.withRunningCompacts(cur, rebuildFromSession(r.messages)));
           deps.syncCur();
@@ -660,7 +672,7 @@ export function createSessionController(deps: SessionControllerDeps) {
   }
 
   async function startNewSession() {
-    ++loadSessionSeq;
+    const seq = ++loadSessionSeq;
     if (deps.getState().streams['@new']) return;
     setCurSession(null);
     deps.setCurrentTitle('');
@@ -675,9 +687,10 @@ export function createSessionController(deps: SessionControllerDeps) {
         title?: string;
         error?: string;
       }>('/api/sessions/new');
+      if (seq !== loadSessionSeq) return;
       if (r.ok && r.id) {
         rekey('@new', r.id);
-        resetSessionScopedUi({ resetPanels: true });
+        resetSessionScopedUi({ resetPanels: true, clearPreviewCache: true });
         deps.setCurrentTitle(r.title || '');
         const ws = deps.getState().workspace;
         if (ws) {
@@ -859,7 +872,7 @@ export function createSessionController(deps: SessionControllerDeps) {
       deps.setExpandedFlags(flags);
       localStorage.setItem('projExpanded', JSON.stringify(flags));
 
-      resetSessionScopedUi({ resetPanels: true });
+      resetSessionScopedUi({ resetPanels: true, clearPreviewCache: true });
     } catch (e: unknown) {
       await deps.confirmAsk(`切换项目失败：${e instanceof Error ? e.message : String(e)}`, true);
     }

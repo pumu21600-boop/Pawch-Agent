@@ -101,17 +101,10 @@ pub(super) async fn open_attachment(Json(req): Json<Value>) -> (StatusCode, Json
     if bytes.len() > 40 * 1024 * 1024 {
         return err("附件超过 40MB，无法打开".into());
     }
-    // 内容 hash 命名：同一附件重复点开复用同一文件，内容不同不互相覆盖
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    bytes.len().hash(&mut h);
-    if let Some(first) = bytes.first() {
-        first.hash(&mut h);
-    }
-    if let Some(last) = bytes.last() {
-        last.hash(&mut h);
-    }
-    let tag = format!("{:016x}", h.finish());
+    // 内容 SHA-256 命名：同一附件重复点开复用同一文件，内容不同不互相覆盖
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(&bytes);
+    let tag = format!("{:x}", digest)[..16].to_string();
     let dir = crate::config::data_root()
         .join("cache")
         .join("attachment-preview");

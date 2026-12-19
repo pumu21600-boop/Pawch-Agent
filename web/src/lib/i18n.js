@@ -1103,11 +1103,26 @@ const EN = {
   '清除此配置保存的全部 API Key': 'Clear all saved API keys for this config',
   '未设置（作主对话模型时建议填写）': 'Unset (recommended for main chat models)',
   '上下文长度必须为大于 0 的整数': 'Context length must be an integer greater than 0',
+  '转到 git': 'Open in Git',
+  '切换到 git 面板查看该文件的最终汇总改动': 'Switch to the Git panel to view the combined changes for this file',
+  '回滚到起点': 'Revert to start',
+  '把本任务的全部文件改动回滚到任务起点（之后新建的已跟踪文件会被删除；shell 副作用不可回滚）': 'Revert all file changes from this task to its start point (newly created tracked files will be deleted; shell side effects cannot be reverted)',
+  '当前列表文件的归属统计': 'Ownership summary of files in the current list',
+  '撤销此文件的改动': 'Revert this file',
+  '只把这一个文件恢复到任务开始前，其它文件不动': 'Restore only this file to its state before the task started; leave other files untouched',
+  '展开工作区': 'Expand workspace',
+  '收起工作区': 'Collapse workspace',
+  '无工作区记录的历史会话': 'Legacy sessions without a recorded workspace',
+  '以前同名文件夹留下的旧会话（文件夹删掉重建后归到这里）': 'Older sessions from a previously deleted folder with the same name',
+  '————压缩跳过：边界消息已变动————': '---- Compaction skipped: boundary message changed ----',
 };
 
 // 动态句子：数字、会话名、路径等。顺序敏感，先具体后宽泛。
 const RULES = [
   [/^连续 (\d+) 次请求完全相同的工具调用（(.+)），已触发防死循环熔断终止本轮$/, 'Stopped turn: loop breaker triggered after $1 identical tool calls ($2)'],
+  [/^已保存 (.+)$/, 'Saved $1'],
+  [/^提交这个文件（(.+)）$/, 'Commit this file ($1)'],
+  [/^([\s\S]+)\n右键：预览 \/ 复制路径$/, '$1\nRight-click: preview / copy path'],
   [/^解析预览（(\d+) 个）$/, 'Preview ($1)'],
   [/^导入 (\d+) 个$/, 'Import $1'],
   [/^已导入 (\d+) 个 MCP 服务$/, 'Imported $1 MCP server(s)'],

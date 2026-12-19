@@ -1607,8 +1607,10 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                     } => {
                         let emit_cb: crate::server::compact::SseEmit = {
                             let tx = tx.clone();
+                            let live_turn = live_turn.clone();
                             Arc::new(move |v: Value| {
-                                let _ = tx.send(Ok(crate::server::json_event(v)));
+                                let payload = live::publish(&live_turn, v);
+                                let _ = tx.send(Ok(crate::server::json_event(payload)));
                             })
                         };
                         crate::server::compact::commit_from_agent(

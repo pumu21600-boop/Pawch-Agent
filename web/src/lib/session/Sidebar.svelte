@@ -96,9 +96,15 @@
     const rowEl = e.currentTarget;
     const startX = e.clientX;
     const startY = e.clientY;
+    const pointerId = e.pointerId;
     let dragging = false;
 
     const move = (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      if ((ev.buttons & 1) === 0) {
+        finish(true);
+        return;
+      }
       if (!dragging) {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
         dragging = true;
@@ -106,7 +112,7 @@
         dragProjName = name || path;
         document.body.style.userSelect = 'none';
         document.body.style.cursor = 'grabbing';
-        try { rowEl.setPointerCapture(e.pointerId); } catch {}
+        try { rowEl.setPointerCapture(pointerId); } catch {}
       }
       dragGhostX = ev.clientX;
       dragGhostY = ev.clientY;
@@ -149,14 +155,18 @@
       }
     };
 
-    const finish = () => {
-      rowEl.removeEventListener('pointermove', move);
-      rowEl.removeEventListener('pointerup', finish);
-      rowEl.removeEventListener('pointercancel', finish);
+    const finish = (cancelled) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onBlur);
+      try {
+        if (rowEl.hasPointerCapture?.(pointerId)) rowEl.releasePointerCapture(pointerId);
+      } catch {}
       if (dragging) {
         document.body.style.userSelect = '';
         document.body.style.cursor = '';
-        if (dropProj && dropProj !== path) {
+        if (!cancelled && dropProj && dropProj !== path) {
           dispatch('reorder-projects', { from: path, to: dropProj, pos: dropPos });
         }
         justDraggedProj = true;
@@ -166,10 +176,20 @@
       dragProjName = '';
       dropProj = '';
     };
+    const onUp = (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      finish(false);
+    };
+    const onCancel = (ev) => {
+      if (ev.pointerId !== pointerId) return;
+      finish(true);
+    };
+    const onBlur = () => finish(true);
 
-    rowEl.addEventListener('pointermove', move);
-    rowEl.addEventListener('pointerup', finish);
-    rowEl.addEventListener('pointercancel', finish);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onBlur);
   }
 
   function handleProjClick(path) {

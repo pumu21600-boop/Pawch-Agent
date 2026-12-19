@@ -276,20 +276,20 @@
       </button>
     </div>
     <div class="mp" id="mp">
-      <div class="mp-title">微调<span class="mp-sel" id="mp-sel"></span></div>
-      <div class="row"><label>状态</label><div class="seg"><button id="mp-normal" class="on">常态</button><button id="mp-hover">悬停</button></div></div>
-      <div class="row"><label>文字色</label><input type="color" id="mp-color" /><span class="val" id="mp-color-v"></span></div>
-      <div class="row"><label>背景色</label><input type="color" id="mp-bg" /><span class="val" id="mp-bg-v"></span></div>
-      <div class="row"><label>背景透明</label><input type="range" id="mp-op" min="0" max="100" /><span class="val" id="mp-op-v"></span></div>
-      <div class="row"><label>模糊</label><input type="range" id="mp-blur" min="0" max="30" /><span class="val" id="mp-blur-v"></span></div>
-      <div class="row"><label>圆角</label><input type="range" id="mp-radius" min="0" max="24" /><span class="val" id="mp-radius-v"></span></div>
-      <div class="row"><label>描边</label><input type="range" id="mp-border" min="0" max="4" /><span class="val" id="mp-border-v"></span></div>
-      <div class="row"><label>描边色</label><input type="color" id="mp-bcolor" /><span class="val" id="mp-bcolor-v"></span></div>
-      <div class="row"><label>字号</label><input type="number" id="mp-font" min="9" max="20" /><span class="val">px</span></div>
+      <div class="mp-title"><span data-i18n="mpTitle">微调</span><span class="mp-sel" id="mp-sel"></span></div>
+      <div class="row"><label data-i18n="mpState">状态</label><div class="seg"><button id="mp-normal" class="on" data-i18n="mpNormal">常态</button><button id="mp-hover" data-i18n="mpHover">悬停</button></div></div>
+      <div class="row"><label data-i18n="mpColor">文字色</label><input type="color" id="mp-color" /><span class="val" id="mp-color-v"></span></div>
+      <div class="row"><label data-i18n="mpBg">背景色</label><input type="color" id="mp-bg" /><span class="val" id="mp-bg-v"></span></div>
+      <div class="row"><label data-i18n="mpOp">背景透明</label><input type="range" id="mp-op" min="0" max="100" /><span class="val" id="mp-op-v"></span></div>
+      <div class="row"><label data-i18n="mpBlur">模糊</label><input type="range" id="mp-blur" min="0" max="30" /><span class="val" id="mp-blur-v"></span></div>
+      <div class="row"><label data-i18n="mpRadius">圆角</label><input type="range" id="mp-radius" min="0" max="24" /><span class="val" id="mp-radius-v"></span></div>
+      <div class="row"><label data-i18n="mpBorder">描边</label><input type="range" id="mp-border" min="0" max="4" /><span class="val" id="mp-border-v"></span></div>
+      <div class="row"><label data-i18n="mpBcolor">描边色</label><input type="color" id="mp-bcolor" /><span class="val" id="mp-bcolor-v"></span></div>
+      <div class="row"><label data-i18n="mpFont">字号</label><input type="number" id="mp-font" min="9" max="20" /><span class="val">px</span></div>
       <div class="mp-acts">
-        <button class="primary" id="mp-apply">应用</button>
-        <button id="mp-reset">重置</button>
-        <button id="mp-cancel">取消</button>
+        <button class="primary" id="mp-apply" data-i18n="mpApply">应用</button>
+        <button id="mp-reset" data-i18n="mpReset">重置</button>
+        <button id="mp-cancel" data-i18n="mpCancel">取消</button>
       </div>
     </div>
     <script>
@@ -312,12 +312,42 @@
           devtools: 'Developer tools',
           closeOthers: 'Close other tabs',
           closeAll: 'Close all tabs',
+          mpTitle: 'Tweak',
+          mpState: 'State',
+          mpNormal: 'Normal',
+          mpHover: 'Hover',
+          mpColor: 'Text color',
+          mpBg: 'Background',
+          mpOp: 'Bg opacity',
+          mpBlur: 'Blur',
+          mpRadius: 'Radius',
+          mpBorder: 'Border',
+          mpBcolor: 'Border color',
+          mpFont: 'Font size',
+          mpApply: 'Apply',
+          mpReset: 'Reset',
+          mpCancel: 'Cancel',
         },
         zh: {
           external: '在默认浏览器中打开',
           devtools: '开发者工具',
           closeOthers: '关闭其他标签页',
           closeAll: '关闭全部标签页',
+          mpTitle: '微调',
+          mpState: '状态',
+          mpNormal: '常态',
+          mpHover: '悬停',
+          mpColor: '文字色',
+          mpBg: '背景色',
+          mpOp: '背景透明',
+          mpBlur: '模糊',
+          mpRadius: '圆角',
+          mpBorder: '描边',
+          mpBcolor: '描边色',
+          mpFont: '字号',
+          mpApply: '应用',
+          mpReset: '重置',
+          mpCancel: '取消',
         },
       };
       function applyMenuLang() {

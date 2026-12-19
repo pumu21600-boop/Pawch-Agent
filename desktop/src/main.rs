@@ -442,12 +442,25 @@ fn probe_pawch_health(port: u16) -> bool {
     if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }
-    let mut buf = [0u8; 1024];
-    let n = match stream.read(&mut buf) {
-        Ok(n) if n > 0 => n,
-        _ => return false,
-    };
-    let raw = String::from_utf8_lossy(&buf[..n]);
+    let mut raw_buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    while raw_buf.len() < 4096 {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let take = n.min(4096 - raw_buf.len());
+                raw_buf.extend_from_slice(&chunk[..take]);
+                if raw_buf.windows(4).any(|w| w == b"\r\n\r\n") && raw_buf.len() >= 16 {
+                    // May already have body; read once more or check if complete
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if raw_buf.is_empty() {
+        return false;
+    }
+    let raw = String::from_utf8_lossy(&raw_buf);
     let Some(status) = raw.lines().next() else {
         return false;
     };
@@ -787,9 +800,15 @@ fn schedule_webview_memory_reclaim(app: &tauri::AppHandle) {
         if !MAIN_IN_LOW_MEM.load(Ordering::Relaxed) {
             set_main_webview_low_memory(&app_h, true);
             thread::sleep(Duration::from_millis(300));
+            if RECLAIM_GEN.load(Ordering::Relaxed) != gen {
+                return;
+            }
             if !MAIN_IN_LOW_MEM.load(Ordering::Relaxed) {
                 set_main_webview_low_memory(&app_h, false);
             }
+        }
+        if RECLAIM_GEN.load(Ordering::Relaxed) != gen {
+            return;
         }
         let n1 = trim_child_webview2_working_sets();
         slog(&format!(
@@ -809,6 +828,7 @@ fn schedule_webview_memory_reclaim(app: &tauri::AppHandle) {
 /// 显示并聚焦主窗口（托盘左键/菜单「打开主窗口」与「第二个壳敲守卫端口」共用）。
 fn show_main_window() {
     let Some(app) = APP_HANDLE.get() else { return };
+    RECLAIM_GEN.fetch_add(1, Ordering::Relaxed);
     MAIN_IN_LOW_MEM.store(false, Ordering::Relaxed);
     set_main_webview_low_memory(app, false);
     match app.get_webview_window("main") {
@@ -1133,15 +1153,26 @@ fn spawn_ctl_client(app: tauri::AppHandle) {
                 }
                 // 上行写端（focus）：同一个套接字的独立克隆
                 if let Ok(mut g) = CTL_WRITER.lock() {
-                    *g = sock.try_clone().ok();
+                    let cloned = sock.try_clone().ok();
+                    if let Some(ref w) = cloned {
+                        let _ = w.set_write_timeout(Some(Duration::from_millis(500)));
+                    }
+                    *g = cloned;
                 }
                 let mut r = BufReader::new(sock);
                 let mut line = String::new();
                 loop {
                     line.clear();
-                    match r.read_line(&mut line) {
+                    match std::io::Read::by_ref(&mut r)
+                        .take(64 * 1024)
+                        .read_line(&mut line)
+                    {
                         Ok(0) => break, // 服务端关了通道
                         Ok(_) => {
+                            if !line.ends_with('\n') && line.len() >= 64 * 1024 {
+                                slog("控制通道指令超长（>64KiB），断开重连");
+                                break;
+                            }
                             let t = line.trim();
                             if t.is_empty() {
                                 continue;
@@ -1272,11 +1303,26 @@ fn open_path_foreground(path: &str) {
     }
 }
 
+fn is_valid_open_target(target: &str) -> bool {
+    if target.is_empty() || target.starts_with('/') {
+        return false;
+    }
+    let lower = target.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return !target.chars().any(|c| c.is_whitespace() || c.is_control());
+    }
+    Path::new(target).is_file()
+}
+
 /// 由前台壳进程拉起系统默认浏览器/关联程序打开目标 URL 或本地文件：
-/// 先调用 `AllowSetForegroundWindow(ASFW_ANY)` 授予目标浏览器抢占前台窗口权限。
+/// 先校验目标合法性，再调用 `AllowSetForegroundWindow(ASFW_ANY)` 授予目标浏览器抢占前台窗口权限。
 fn open_url_foreground(target: &str) {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+    if !is_valid_open_target(target) {
+        slog(&format!("open_url 拒绝非法目标: {target}"));
+        return;
+    }
     unsafe {
         AllowSetForegroundWindow(ASFW_ANY);
     }
@@ -1304,7 +1350,7 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
             // 服务进程是后台进程，它拉起的资源管理器窗口会落在应用后面；改由壳
             // （前台进程，有 SetForegroundWindow 权限）来开，并主动顶到前台。
             let path = op_str(op, "path", "").to_string();
-            if path.is_empty() {
+            if path.is_empty() || path.starts_with('/') || !Path::new(&path).is_dir() {
                 return;
             }
             std::thread::spawn(move || open_path_foreground(&path));
@@ -1728,7 +1774,6 @@ fn main() {
                     std::thread::spawn(move || {
                         let mut last: Option<bool> = None;
                         let mut hidden_since: Option<std::time::Instant> = None;
-                        let mut low_mem = false;
                         loop {
                             let visible = main_window_on_screen(main);
                             if last != Some(visible) {
@@ -1736,9 +1781,8 @@ fn main() {
                                 notify_focus(visible);
                                 if visible {
                                     hidden_since = None;
-                                    if low_mem {
-                                        low_mem = false;
-                                        MAIN_IN_LOW_MEM.store(false, Ordering::Relaxed);
+                                    RECLAIM_GEN.fetch_add(1, Ordering::Relaxed);
+                                    if MAIN_IN_LOW_MEM.swap(false, Ordering::Relaxed) {
                                         set_main_webview_low_memory(&vis_app, false);
                                     }
                                     schedule_orphan_cleanup(&vis_app);
@@ -1746,11 +1790,10 @@ fn main() {
                                     hidden_since = Some(std::time::Instant::now());
                                 }
                             } else if !visible
-                                && !low_mem
+                                && !MAIN_IN_LOW_MEM.load(Ordering::Relaxed)
                                 && hidden_since
                                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
                             {
-                                low_mem = true;
                                 MAIN_IN_LOW_MEM.store(true, Ordering::Relaxed);
                                 set_main_webview_low_memory(&vis_app, true);
                             }

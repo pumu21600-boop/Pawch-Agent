@@ -33,6 +33,10 @@ fn normalize_for_snapshot(m: &Value) -> Value {
                 "tool_call_id": m.get("tool_call_id").cloned().unwrap_or(json!("")),
                 "content": text_parts(m),
             });
+            // 保留 id：轮中压缩以最后一条消息 id 为 after_id，丢了会被 ensure_ids 重派导致 apply_compaction 失配
+            if let Some(id) = m.get("id") {
+                out["id"] = id.clone();
+            }
             // 稳定引用随消息落盘：下一轮请求期重放要找得到文件
             if let Some(imgs) = m.get(TOOL_IMAGES) {
                 out[TOOL_IMAGES] = imgs.clone();
@@ -114,5 +118,24 @@ mod tests {
             snap[0]["attachments"][0]["path"],
             json!(".attachments/cat.png")
         );
+    }
+
+    #[test]
+    fn snapshot_preserves_tool_message_id() {
+        let msgs = vec![
+            json!({ "role": "system", "content": "sys" }),
+            json!({
+                "role": "tool",
+                "id": "tool-msg-123",
+                "tool_call_id": "c1",
+                "content": [
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } },
+                    { "type": "text", "text": "截图已保存" },
+                ],
+            }),
+        ];
+        let snap = snapshot_msgs(&msgs);
+        assert_eq!(snap[0]["id"], json!("tool-msg-123"));
+        assert_eq!(snap[0]["content"], json!("截图已保存"));
     }
 }

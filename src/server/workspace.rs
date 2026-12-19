@@ -641,6 +641,25 @@ pub(super) fn same_workspace(a: &str, b: &str) -> bool {
 /// 切换工作区（/api/workspace 与「打开会话」共用）：改全局根 → 记忆层热重开
 /// → settings 持久化 + 最近列表 → MCP 同步 → 事件。调用方负责校验目录存在。
 pub(crate) fn apply_workspace(state: &AppState, canon: &std::path::Path) -> Result<(), String> {
+    // 持久化 + 最近列表（去重、新→旧、最多 8）：先落盘再改全局/内存状态，
+    // 避免 save() 失败时内存与磁盘不一致。
+    let cur = canon.display().to_string();
+    // 2026-10-08 修：settings 写互斥（读-改-写整条链路持锁，防并发写者互覆盖）
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    s.workspace = Some(cur.clone());
+    s.recent_workspaces.retain(|w| *w != cur);
+    s.recent_workspaces.insert(0, cur.clone());
+    s.recent_workspaces.truncate(8);
+    s.save().map_err(|e| e.to_string())?;
+    *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
     let old = crate::tools::set_workspace_root(canon);
     // 后台异步预热新工作区代码索引（不阻塞切换响应，首次查询零等待）
     crate::db::code_index::spawn_warmup(canon.to_path_buf());
@@ -655,24 +674,6 @@ pub(crate) fn apply_workspace(state: &AppState, canon: &std::path::Path) -> Resu
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(canon.to_path_buf(), new_mem);
-    // 持久化 + 最近列表（去重、新→旧、最多 8）
-    let cur = canon.display().to_string();
-    // 2026-10-08 修：settings 写互斥（读-改-写整条链路持锁，防并发写者互覆盖）
-    let _w = state
-        .settings_write
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mut s = state
-        .settings
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    s.workspace = Some(cur.clone());
-    s.recent_workspaces.retain(|w| *w != cur);
-    s.recent_workspaces.insert(0, cur.clone());
-    s.recent_workspaces.truncate(8);
-    s.save().map_err(|e| e.to_string())?;
-    *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
     // 多文件夹项目（2026-11-04）：切到新项目，额外根跟着换（workspace_root 已在上面切换）
     crate::tools::sync_workspace_extra_from_settings(&s);
     // 存储一门/契约（027）：settings 变更即同步停用名单到工具插件（拒新调用）

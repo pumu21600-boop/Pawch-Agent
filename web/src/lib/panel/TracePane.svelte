@@ -228,7 +228,7 @@
     color: var(--g7);
   }
   .idx {
-    color: var(--t-orange-fg);
+    color: var(--g7);
     font-weight: 600;
     flex: none;
   }

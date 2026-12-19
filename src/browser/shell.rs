@@ -25,7 +25,7 @@
 //!   不影响其他任何功能。
 
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -61,8 +61,11 @@ pub fn ctl_port() -> u16 {
 }
 
 struct Conn {
+    id: u64,
     tx: mpsc::UnboundedSender<String>,
 }
+
+static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
 static CONN: OnceLock<Mutex<Option<Conn>>> = OnceLock::new();
 
@@ -130,12 +133,13 @@ pub fn start_listener() {
             };
             let (tx, mut rx) = mpsc::unbounded_channel::<String>();
             let ctl_tx = tx.clone();
+            let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
             {
                 let mut g = slot().lock().unwrap_or_else(|e| e.into_inner());
                 if g.is_some() {
                     continue; // 已有一个壳连着，放掉新的（防互相顶替）
                 }
-                *g = Some(Conn { tx });
+                *g = Some(Conn { id: conn_id, tx });
             }
             crate::observability::debug("[shell] 壳已接入控制通道");
             // 服务（重）启动后壳第一次接入：本进程还没有浏览器会话，壳里挂着的 child
@@ -203,7 +207,11 @@ pub fn start_listener() {
                         Err(_) => break,
                     }
                 }
-                disable();
+                if let Ok(mut g) = slot().lock()
+                    && g.as_ref().is_some_and(|c| c.id == conn_id)
+                {
+                    *g = None;
+                }
                 crate::observability::debug("[shell] 壳断开控制通道");
             });
         }

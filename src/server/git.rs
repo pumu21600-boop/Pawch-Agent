@@ -56,8 +56,17 @@ fn normalize_tool_path(raw: &str, ws: &std::path::Path) -> Option<String> {
     let p = std::path::PathBuf::from(raw);
     let rel = if p.is_absolute() {
         p.strip_prefix(ws).ok()?.to_path_buf()
-    } else if raw.contains(':') {
-        // 非本机的盘符/URL/备用流路径（如 win32 上非绝对形态的 C:xxx）一律不收
+    } else if raw.starts_with('/')
+        || raw.starts_with('\\')
+        || raw.contains(':')
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::Prefix(_) | std::path::Component::RootDir
+            )
+        })
+    {
+        // 非本机的盘符/URL/备用流/Windows 根相对路径（如 \Windows\win.ini）一律不收
         return None;
     } else {
         p
@@ -672,15 +681,21 @@ pub(super) async fn list_checkpoints(
             let task = mine_all.iter().find(|c| c.reason == "任务起点").cloned();
             // 任务结束快照：任务收尾时拍的全量快照，和起点组成「本任务」的闭区间。
             // 传 start 时按该基线的 ts 找它后面最早的一条结束快照；没传就按最新任务起点算。
+            let start_id = if start.is_empty() {
+                task.as_ref().map(|t| t.id.as_str())
+            } else {
+                Some(start.as_str())
+            };
             let start_ts = if start.is_empty() {
                 task.as_ref().map(|t| t.ts.clone())
             } else {
                 list.iter().find(|c| c.id == start).map(|c| c.ts.clone())
             };
             let task_end = start_ts.and_then(|t| {
+                let resolved = start_id.unwrap_or(start.as_str());
                 mine_all
                     .iter()
-                    .take_while(|c| start.is_empty() || c.id != start)
+                    .take_while(|c| start.is_empty() || c.id != resolved)
                     .find(|c| c.reason == "任务结束快照" && c.ts > t)
                     .cloned()
                     .or_else(|| {
@@ -689,8 +704,8 @@ pub(super) async fn list_checkpoints(
                         // 点之后的最新检查点作为闭区间终点，避免刷新后退回 [start..start] 归零。
                         mine_all
                             .iter()
-                            .take_while(|c| start.is_empty() || c.id != start)
-                            .find(|c| c.ts >= t && c.id != start)
+                            .take_while(|c| start.is_empty() || c.id != resolved)
+                            .find(|c| c.ts >= t && c.id != resolved)
                             .cloned()
                     })
             });

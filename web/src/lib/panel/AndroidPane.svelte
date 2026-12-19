@@ -208,7 +208,7 @@
     flex: none;
   }
   .msg.err {
-    color: var(--t-red-fg);
+    color: var(--tint-red-fg);
   }
   .screen {
     display: flex;

@@ -419,6 +419,7 @@ fn drop_oldest_for_summary_retry(req: &mut Vec<Value>) -> bool {
         }
         !req.is_empty()
     } else {
+        let before = req.len();
         if req
             .get(1)
             .and_then(|m| m.get("role"))
@@ -435,7 +436,7 @@ fn drop_oldest_for_summary_retry(req: &mut Vec<Value>) -> bool {
         {
             req.remove(1);
         }
-        true
+        req.len() < before && !req.is_empty()
     }
 }
 
@@ -709,6 +710,16 @@ mod tests {
             msgs,
             "锚点不在 = 记录作废"
         );
+    }
+
+    #[test]
+    fn drop_oldest_for_summary_retry_stops_when_only_system_messages_remain() {
+        let mut req = vec![
+            json!({"role":"system","content":"sys"}),
+            json!({"role":"developer","content":"dev"}),
+        ];
+        assert!(!drop_oldest_for_summary_retry(&mut req));
+        assert_eq!(req.len(), 2);
     }
 
     #[test]

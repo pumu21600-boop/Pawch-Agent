@@ -453,8 +453,39 @@ pub(super) fn commit_from_agent(
             breakdown,
             emit,
         ),
-        Ok(false) => observability::debug("轮中压缩落盘跳过：边界消息不在"),
-        Err(e) => observability::debug(&format!("轮中压缩落盘失败: {e}")),
+        Ok(false) => {
+            observability::debug("轮中压缩落盘跳过：边界消息不在");
+            let text = "————压缩跳过：边界消息已变动————";
+            if let Some(send) = emit {
+                send(json!({
+                    "compact_failed": { "id": job_id, "text": text, "reason": "边界消息不在" }
+                }));
+            }
+            crate::server::ui_events::emit(json!({
+                "kind": "compact_failed",
+                "session": session_id,
+                "id": job_id,
+                "text": text,
+                "reason": "边界消息不在",
+            }));
+        }
+        Err(e) => {
+            let reason = e.to_string();
+            observability::debug(&format!("轮中压缩落盘失败: {reason}"));
+            let text = "————压缩失败，下轮结束后重试————";
+            if let Some(send) = emit {
+                send(json!({
+                    "compact_failed": { "id": job_id, "text": text, "reason": reason }
+                }));
+            }
+            crate::server::ui_events::emit(json!({
+                "kind": "compact_failed",
+                "session": session_id,
+                "id": job_id,
+                "text": text,
+                "reason": reason,
+            }));
+        }
     }
 }
 

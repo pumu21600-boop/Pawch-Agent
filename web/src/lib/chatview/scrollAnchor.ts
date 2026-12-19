@@ -37,6 +37,7 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
   let scrollSettleToken = 0;
   let settlingBottom = false;
   let scrollFreezeAbort: (() => void) | null = null;
+  let scrollFreezeToken = 0;
 
   function hideJumpBottom() {
     deps.setJumpBottomVisible(false);
@@ -75,19 +76,25 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
   function beginScrollFreeze(key: string) {
     const { chatPinned, chatBody } = deps.getState();
     if (chatPinned || !chatBody) return;
+    const fToken = ++scrollFreezeToken;
     deps.setScrollFreeze({ top: chatBody.scrollTop, key, armed: true, truncated: false });
     if (scrollFreezeAbort) {
       chatBody.removeEventListener('wheel', scrollFreezeAbort, true);
       chatBody.removeEventListener('touchstart', scrollFreezeAbort, true);
       chatBody.removeEventListener('mousedown', scrollFreezeAbort, true);
     }
-    scrollFreezeAbort = () => {
+    const abortFn = () => {
+      chatBody.removeEventListener('wheel', abortFn, true);
+      chatBody.removeEventListener('touchstart', abortFn, true);
+      chatBody.removeEventListener('mousedown', abortFn, true);
+      if (fToken !== scrollFreezeToken) return;
       deps.setScrollFreeze(null);
       deps.setScrollSpacerPx(0);
     };
-    chatBody.addEventListener('wheel', scrollFreezeAbort, { once: true, capture: true });
-    chatBody.addEventListener('touchstart', scrollFreezeAbort, { once: true, capture: true });
-    chatBody.addEventListener('mousedown', scrollFreezeAbort, { once: true, capture: true });
+    scrollFreezeAbort = abortFn;
+    chatBody.addEventListener('wheel', abortFn, { once: true, capture: true });
+    chatBody.addEventListener('touchstart', abortFn, { once: true, capture: true });
+    chatBody.addEventListener('mousedown', abortFn, { once: true, capture: true });
   }
 
   function syncScrollFreeze() {
@@ -154,7 +161,29 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
     let stable = 0;
     settlingBottom = a.bottom;
     let ro: ResizeObserver | null = null;
+    const boundBody = deps.getState().chatBody;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (
+        ev.key === 'PageUp' ||
+        ev.key === 'PageDown' ||
+        ev.key === 'ArrowUp' ||
+        ev.key === 'ArrowDown' ||
+        ev.key === 'Home' ||
+        ev.key === 'End' ||
+        ev.key === ' '
+      ) {
+        const t = ev.target as HTMLElement | null;
+        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+        abort();
+      }
+    };
     const cleanup = () => {
+      if (boundBody) {
+        boundBody.removeEventListener('wheel', abort, true);
+        boundBody.removeEventListener('touchstart', abort, true);
+        boundBody.removeEventListener('mousedown', abort, true);
+      }
+      window.removeEventListener('keydown', onKeyDown, true);
       if (ro) {
         ro.disconnect();
         ro = null;
@@ -167,11 +196,11 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
         cleanup();
       }
     };
-    const { chatBody } = deps.getState();
-    if (chatBody) {
-      chatBody.addEventListener('wheel', abort, { once: true, capture: true });
-      chatBody.addEventListener('touchstart', abort, { once: true, capture: true });
-      chatBody.addEventListener('mousedown', abort, { once: true, capture: true });
+    if (boundBody) {
+      boundBody.addEventListener('wheel', abort, { once: true, capture: true });
+      boundBody.addEventListener('touchstart', abort, { once: true, capture: true });
+      boundBody.addEventListener('mousedown', abort, { once: true, capture: true });
+      window.addEventListener('keydown', onKeyDown, { capture: true });
       if (typeof ResizeObserver !== 'undefined') {
         ro = new ResizeObserver(() => {
           const curBody = deps.getState().chatBody;
@@ -184,7 +213,7 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
             lastH = curBody.scrollHeight;
           }
         });
-        for (const ch of chatBody.children) ro.observe(ch);
+        for (const ch of boundBody.children) ro.observe(ch);
       }
     }
     const step = () => {
@@ -199,7 +228,7 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
         stable = 0;
         lastH = curH;
       } else if (!keep) {
-        if (++stable >= 8 && !ro) {
+        if (++stable >= (ro ? 36 : 8)) {
           cleanup();
           return;
         }

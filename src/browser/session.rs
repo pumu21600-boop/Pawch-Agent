@@ -235,16 +235,20 @@ async fn create_tab_locked(
         .push(tab.clone());
     if url != "about:blank" && !url.is_empty() {
         if let Err(nav_err) = navigate_tab(&tab, url).await {
-            if nav_err.contains("连接已断开") {
-                return Err(friendly_backend_error(&nav_err));
-            }
-            // 导航失败（CDP 超时/事件超时）：等错误页落地，落点诊断比原始错误有用
-            return Err(chrome_error_note_wait(&tab, 12_000)
-                .await
-                .unwrap_or_else(|| friendly_backend_error(&nav_err)));
+            let msg = if nav_err.contains("连接已断开") {
+                friendly_backend_error(&nav_err)
+            } else {
+                // 导航失败（CDP 超时/事件超时）：等错误页落地，落点诊断比原始错误有用
+                chrome_error_note_wait(&tab, 12_000)
+                    .await
+                    .unwrap_or_else(|| friendly_backend_error(&nav_err))
+            };
+            close_tab(session, &tab.id).await;
+            return Err(msg);
         }
         // 成功路径也查：错误页同样会触发 load 事件
         if let Some(msg) = chrome_error_note(&tab).await {
+            close_tab(session, &tab.id).await;
             return Err(msg);
         }
     }
@@ -495,10 +499,10 @@ pub(crate) fn host_of(url: &str) -> String {
 /// 两个 URL 是否同站点（host 等价，www 显式前缀不算差异；file:// 同路径不同 query/hash 算同站点）。
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn same_site(a: &str, b: &str) -> bool {
-    if a.len() >= 7
-        && b.len() >= 7
-        && a[..7].eq_ignore_ascii_case("file://")
-        && b[..7].eq_ignore_ascii_case("file://")
+    if a.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
+        && b.get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
     {
         let pa = a.split(['?', '#']).next().unwrap_or("");
         let pb = b.split(['?', '#']).next().unwrap_or("");
@@ -752,26 +756,63 @@ pub(crate) async fn shell_launch() -> Result<Arc<BrowserSession>, String> {
     Ok(session)
 }
 
+/// 串行化浏览器的清理与重启，避免并发 `ensure_session` 重复拉起进程，
+/// 同时不把慢 I/O 锁死在全局 `SESSION` 上。
+static LAUNCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// 确保有一个活的浏览器会话（死会话清理后重新拉起）。
 pub(crate) async fn ensure_session() -> Result<Arc<BrowserSession>, String> {
-    let mut guard = SESSION.lock().await;
-    if let Some(s) = guard.as_ref() {
+    if let Some(existing) = { SESSION.lock().await.clone() } {
+        existing.touch();
+        if browser_alive(existing.port).await {
+            let mut tmp = Some(existing.clone());
+            if !reap_dead_tabs(&mut tmp).await? {
+                return Ok(existing);
+            }
+            if let Some(refreshed) = tmp {
+                let mut g = SESSION.lock().await;
+                if g.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &existing)) {
+                    *g = Some(refreshed.clone());
+                    return Ok(refreshed);
+                } else {
+                    kill_child(&refreshed);
+                    if let Some(cur) = g.as_ref() {
+                        return Ok(cur.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let _launch_guard = LAUNCH_LOCK.lock().await;
+    let existing = { SESSION.lock().await.clone() };
+    if let Some(s) = existing {
         s.touch();
         if browser_alive(s.port).await {
-            // 端口活着不代表会话里的 tab 还活着：壳重启后 9223 复生，但旧连接的
-            // actor 早退了（僵尸 tab，title/url 全空）。摘掉死 tab；全死就重建会话。
-            if reap_dead_tabs(&mut guard).await? {
-                return Ok(guard.as_ref().unwrap().clone());
+            let mut tmp = Some(s.clone());
+            if reap_dead_tabs(&mut tmp).await?
+                && let Some(refreshed) = tmp
+            {
+                *SESSION.lock().await = Some(refreshed.clone());
+                return Ok(refreshed);
             }
-            return Ok(guard.as_ref().unwrap().clone());
+            return Ok(s);
         }
         log("browser.stale", json!({}));
-        if let Some(dead) = guard.take() {
+        let old = {
+            let mut g = SESSION.lock().await;
+            if g.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &s)) {
+                g.take()
+            } else {
+                None
+            }
+        };
+        if let Some(dead) = old {
             kill_child(&dead);
         }
     }
     let s = launch().await?;
-    *guard = Some(s.clone());
+    *SESSION.lock().await = Some(s.clone());
     Ok(s)
 }
 
@@ -974,7 +1015,7 @@ pub(crate) async fn sync_shell_visibility(
         .last_rect
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .map(|(_, y, w, h)| y >= 100 && w >= 200 && h >= 200)
+        .map(|(_, y, w, h)| y >= 0 && w >= 200 && h >= 200)
         .unwrap_or(false);
     // 抑制中（前端有全屏弹层）：壳里 webview 是原生窗口浮在 DOM 之上，弹窗盖不住它
     //（2026-10-31 真机实测；ZCode 的网页画在 DOM 里所以弹窗能盖）。处理不是藏——

@@ -104,6 +104,7 @@ export interface GitReviewDeps {
 
 export function createGitReviewController(deps: GitReviewDeps) {
   let rvLoadSeq = 0;
+  let dockSeq = 0;
   let gitPaneTimer: ReturnType<typeof setTimeout> | undefined;
   let gitPaneLastAt = 0;
   let gitPaneBusy = false;
@@ -160,6 +161,23 @@ export function createGitReviewController(deps: GitReviewDeps) {
     const s = deps.getState();
     const hit = s.rvDiff[f.path] || {};
     if (hit.loading || (hit.text !== undefined && !hit.error)) return;
+    const scope = {
+      src: s.rvSource,
+      base: s.rvBaseline,
+      end: s.rvTaskEnd,
+      cumBase: s.rvCumBase,
+      sid: s.currentSessionId,
+    };
+    const isStaleScope = () => {
+      const cur = deps.getState();
+      return (
+        cur.rvSource !== scope.src ||
+        cur.rvBaseline !== scope.base ||
+        cur.rvTaskEnd !== scope.end ||
+        cur.rvCumBase !== scope.cumBase ||
+        cur.currentSessionId !== scope.sid
+      );
+    };
     deps.setRvDiff({ ...s.rvDiff, [f.path]: { loading: true } });
     const url =
       s.rvSource === 'cum'
@@ -171,6 +189,7 @@ export function createGitReviewController(deps: GitReviewDeps) {
           : `/api/review/diff?baseline=${encodeURIComponent(s.rvBaseline)}${s.currentSessionId ? `&session_id=${encodeURIComponent(s.currentSessionId)}` : ''}${deps.taskRunning() ? '' : `&end=${encodeURIComponent(s.rvTaskEnd || s.rvBaseline)}`}&path=${encodeURIComponent(f.path)}`;
     try {
       const r = await gitFetchJson<{ ok?: boolean; diff?: string; error?: string }>(url, 30000);
+      if (isStaleScope()) return;
       const curDiff = deps.getState().rvDiff;
       deps.setRvDiff({
         ...curDiff,
@@ -179,6 +198,7 @@ export function createGitReviewController(deps: GitReviewDeps) {
           : { loading: false, text: '', error: r.error || '读取失败' },
       });
     } catch (e: unknown) {
+      if (isStaleScope()) return;
       const msg = e instanceof Error ? e.message : String(e);
       const curDiff = deps.getState().rvDiff;
       deps.setRvDiff({ ...curDiff, [f.path]: { loading: false, text: '', error: msg } });
@@ -201,7 +221,8 @@ export function createGitReviewController(deps: GitReviewDeps) {
 
   async function loadReview(keepBaseline = false, presolvedBase = '') {
     const seq = ++rvLoadSeq;
-    const stale = () => seq !== rvLoadSeq;
+    const sidAt = deps.getState().currentSessionId;
+    const stale = () => seq !== rvLoadSeq || deps.getState().currentSessionId !== sidAt;
     deps.setRvLoading(!deps.getState().rvFiles.length);
     deps.setRvError('');
     deps.setRvWarn('');
@@ -240,7 +261,9 @@ export function createGitReviewController(deps: GitReviewDeps) {
         if (!keepBaseline) {
           if (presolvedBase) {
             deps.setRvBaseline(presolvedBase);
-            deps.setRvTaskEnd(await deps.resolveTaskEnd(presolvedBase));
+            const end = await deps.resolveTaskEnd(presolvedBase);
+            if (stale()) return;
+            deps.setRvTaskEnd(end);
           } else {
             const rb = await deps.resolveBaseline();
             if (stale()) return;
@@ -311,6 +334,7 @@ export function createGitReviewController(deps: GitReviewDeps) {
       const end = await deps.resolveTaskEnd(baseline);
       deps.setRvTaskEnd(end);
       deps.setRvFiles([]);
+      deps.setRvDiff({});
       deps.setRvOpen({ [path]: true });
       const reqEnd = deps.taskRunning() ? '' : end || baseline;
       void loadGitOverview(baseline, reqEnd);
@@ -324,6 +348,7 @@ export function createGitReviewController(deps: GitReviewDeps) {
         if (deps.getState().rvSource === nextSrc) continue;
         deps.setRvSource(nextSrc);
         deps.setRvFiles([]);
+        deps.setRvDiff({});
         await loadReview(true);
         if (matchFile()) break;
       }
@@ -508,6 +533,8 @@ export function createGitReviewController(deps: GitReviewDeps) {
   }
 
   async function refreshDock() {
+    const seq = ++dockSeq;
+    const sidAt = deps.getState().currentSessionId;
     deps.refreshGit();
     const inStream = deps.currentBaseline();
     if (inStream) {
@@ -515,6 +542,7 @@ export function createGitReviewController(deps: GitReviewDeps) {
       return;
     }
     const { id: baseline, end } = await deps.resolveBaseline();
+    if (seq !== dockSeq || deps.getState().currentSessionId !== sidAt) return;
     if (!baseline) {
       deps.setDockCp(null);
       return;
@@ -527,8 +555,10 @@ export function createGitReviewController(deps: GitReviewDeps) {
       const c = await apiGet<{ files?: unknown[] }>(
         `/api/changes?baseline=${encodeURIComponent(baseline)}${sidQ}${endQ}`
       );
+      if (seq !== dockSeq || deps.getState().currentSessionId !== sidAt) return;
       deps.setDockCp({ id: baseline, end, files: (c.files || []).length, additions: null, deletions: null });
     } catch {
+      if (seq !== dockSeq || deps.getState().currentSessionId !== sidAt) return;
       deps.setDockCp(null);
     }
   }

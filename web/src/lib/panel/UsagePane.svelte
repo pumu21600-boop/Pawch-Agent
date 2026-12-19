@@ -517,7 +517,7 @@
     white-space: nowrap;
   }
   .err {
-    color: var(--t-red-fg);
+    color: var(--tint-red-fg);
     font-size: 12px;
     padding: 8px 12px;
   }
@@ -832,10 +832,10 @@
     padding: 0 2px;
   }
   .price-msg.ok {
-    color: var(--t-green-fg);
+    color: var(--tint-green-fg);
   }
   .price-msg.err {
-    color: var(--t-red-fg);
+    color: var(--tint-red-fg);
   }
 
   /* 渠道·模型选择菜单：沿用原玻璃浮层 */

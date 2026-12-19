@@ -114,6 +114,8 @@ export function createRightPanelController(deps: RightPanelDeps) {
     const kind = deps.previewKind(path);
     const hit = deps.getState().rpPreviewCache[path];
     if (hit && !hit.loading && !hit.error && hit.content !== undefined && !force) return;
+    const prevRev = hit?.rev || 0;
+    const rev = Date.now() > prevRev ? Date.now() : prevRev + 1;
     rpSet(path, {
       loading: true,
       error: '',
@@ -122,7 +124,7 @@ export function createRightPanelController(deps: RightPanelDeps) {
       base: '',
       editNote: '',
       savedAt: '',
-      rev: Date.now(),
+      rev,
     });
     if (kind === 'image' || kind === 'pdf') {
       rpSet(path, { loading: false, content: '', error: '' });
@@ -133,7 +135,9 @@ export function createRightPanelController(deps: RightPanelDeps) {
         await apiFetchOk(`/api/workspace/raw?path=${encodeURIComponent(path)}`, {
           headers: { Range: 'bytes=0-0' },
         });
+        if (deps.getState().rpPreviewCache[path]?.rev !== rev) return;
       } catch (e: unknown) {
+        if (deps.getState().rpPreviewCache[path]?.rev !== rev) return;
         const msg =
           e instanceof ApiError
             ? e.message
@@ -159,12 +163,14 @@ export function createRightPanelController(deps: RightPanelDeps) {
         content?: string;
         error?: string;
       }>(url);
+      if (deps.getState().rpPreviewCache[path]?.rev !== rev) return;
       const content = r.ok ? (kind === 'doc' ? r.text || '' : r.content || '') : '';
       rpSet(path, { loading: false, content, error: r.ok ? '' : r.error || '读取失败' });
       if (r.ok && kind === 'text' && content && !deps.previewTruncated(content)) {
         deps.restorePreviewDraft(path, content);
       }
     } catch (e: unknown) {
+      if (deps.getState().rpPreviewCache[path]?.rev !== rev) return;
       rpSet(path, { loading: false, content: '', error: e instanceof Error ? e.message : String(e) });
     }
   }
@@ -302,7 +308,10 @@ export function createRightPanelController(deps: RightPanelDeps) {
     else void closeRpTab('ext:' + name);
   }
 
-  function resetScopedPanels() {
+  function resetScopedPanels(clearPreviewCache = false) {
+    if (clearPreviewCache) {
+      deps.setRpPreviewCache({});
+    }
     deps.setRvBaseline('');
     deps.setRvTaskEnd('');
     deps.setRvOverview(null);

@@ -1665,6 +1665,13 @@
       path,
     };
   }
+  function openRvMenu(detail) {
+    rvMenu = {
+      x: Math.max(4, Math.min(detail.x, window.innerWidth - 160)),
+      y: Math.max(4, Math.min(detail.y, window.innerHeight - 200)),
+      path: detail.path,
+    };
+  }
   async function artInsert(path) {
     try {
       // 与「添加上下文」一致：挂文件 chip，不再往正文插 @路径
@@ -2880,7 +2887,7 @@
     syncCur: () => syncCur(),
     loadSettings: () => loadSettings(),
     refreshDock: () => refreshDock(),
-    resetScopedPanels: () => resetScopedPanels(),
+    resetScopedPanels: (clearPreviewCache) => resetScopedPanels(clearPreviewCache),
     normPath: (p) => normPath(p),
     isLegacySession: (s) => isLegacySession(s),
     confirmAsk: (m, okOnly) => confirmAsk(m, okOnly),
@@ -3057,14 +3064,22 @@
         used.add(k);
       }
     }
-    const nextOrder = ordered.map((p) => p.path);
+    const fullOrder = [...projectOrder];
+    const seen = new Set(fullOrder.map((p) => normPath(p).toLowerCase()));
+    for (const item of ordered) {
+      const k = normPath(item.path).toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        fullOrder.push(item.path);
+      }
+    }
     const sameOrder =
-      nextOrder.length === projectOrder.length &&
-      nextOrder.every((p, idx) => normPath(p).toLowerCase() === normPath(projectOrder[idx]).toLowerCase());
-    if (!sameOrder && nextOrder.length > 0) {
+      fullOrder.length === projectOrder.length &&
+      fullOrder.every((p, idx) => normPath(p).toLowerCase() === normPath(projectOrder[idx]).toLowerCase());
+    if (!sameOrder && fullOrder.length > 0) {
       queueMicrotask(() => {
-        projectOrder = nextOrder;
-        localStorage.setItem('projectOrder', JSON.stringify(nextOrder));
+        projectOrder = fullOrder;
+        localStorage.setItem('projectOrder', JSON.stringify(fullOrder));
       });
     }
     return ordered.map((p) => ({
@@ -3246,15 +3261,27 @@
       }
     } else bindMicroFrames();
   }
+  let lastWallpaperOpacity = wallpaperOpacity;
   $: {
     localStorage.setItem('wallpaperOpacity', String(wallpaperOpacity));
-    saveUiPrefs();
+    if (uiPrefsLoaded && wallpaperOpacity !== lastWallpaperOpacity) {
+      lastWallpaperOpacity = wallpaperOpacity;
+      saveUiPrefs();
+    } else if (!uiPrefsLoaded) {
+      lastWallpaperOpacity = wallpaperOpacity;
+    }
   }
+  let lastFloatOpacity = floatOpacity;
   $: {
     const clampedFloat = Math.max(0, Math.min(100, Number.isFinite(Number(floatOpacity)) ? Math.round(Number(floatOpacity)) : 80));
     document.documentElement.style.setProperty('--float-opacity', `${clampedFloat}%`);
     localStorage.setItem('floatOpacity', String(clampedFloat));
-    saveUiPrefs();
+    if (uiPrefsLoaded && clampedFloat !== lastFloatOpacity) {
+      lastFloatOpacity = clampedFloat;
+      saveUiPrefs();
+    } else if (!uiPrefsLoaded) {
+      lastFloatOpacity = clampedFloat;
+    }
   }
 
   // —— 设置分区（左侧导航）——
@@ -4406,18 +4433,32 @@
   </main>
 
   {#if rvMenu}
-    <!-- git 面板行的右键菜单（预览 / 复制路径；行点击就地展开 diff） -->
+    <!-- git 面板行的右键菜单（新标签页预览 / 复制路径 / 插入到输入框；行点击就地展开 diff） -->
     <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
     <div class="rv-menu-back" on:click={() => (rvMenu = null)} role="presentation"></div>
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div class="rv-menu" style="left:{rvMenu.x}px; top:{rvMenu.y}px" on:click|stopPropagation role="menu">
-      <button title="在右侧栏预览这个文件" on:click={() => { openPreviewTab(rvMenu.path); rvMenu = null; }}>预览文件</button>
+      <button title="在右侧栏新标签页预览" on:click={() => { openPreviewTab(rvMenu.path); rvMenu = null; }}>在新标签页预览</button>
+      <div class="rv-menu-sep"></div>
       <button
         title="复制工作区相对路径"
         on:click={() => {
           putClipboard(rvMenu.path);
           rvMenu = null;
         }}>复制相对路径</button>
+      <button
+        title="复制绝对路径"
+        on:click={() => {
+          putClipboard(wsAbs(rvMenu.path));
+          rvMenu = null;
+        }}>复制绝对路径</button>
+      <div class="rv-menu-sep"></div>
+      <button
+        title="以 @路径 插入输入框（模型自行读取）"
+        on:click={() => {
+          artInsert(rvMenu.path);
+          rvMenu = null;
+        }}>插入到输入框</button>
     </div>
   {/if}
 
@@ -4597,7 +4638,7 @@
                   on:commit={doCommit}
                   on:togglefile={(e) => toggleCommitFile(e.detail)}
                   on:togglerow={(e) => toggleRv(e.detail)}
-                  on:menu={(e) => (rvMenu = e.detail)}
+                  on:menu={(e) => openRvMenu(e.detail)}
                 />
               {:else if t.kind === 'file'}
                 <!-- 2026-11-14 阶段 A-2：文件预览抽成组件（rpPreviewCache 留根，动作事件上行） -->

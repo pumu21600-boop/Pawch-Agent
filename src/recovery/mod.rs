@@ -1902,10 +1902,28 @@ pub fn head_id(ws: &Path) -> anyhow::Result<Option<String>> {
     }
 }
 
-/// 未跟踪文本文件 → 合成的「全部新增」unified diff（无 NUL 字节，不截断，保留完整内容）。
-/// 查不到/已跟踪/二进制/非 UTF-8 返回 None，调用方回退原说明行。
+/// 拒绝盘符、绝对路径或根相对路径（Windows `\foo` / `/foo` 下 `Path::is_absolute()` 为 false）。
+fn has_disallowed_path_root(rel: &str) -> bool {
+    let p = Path::new(rel);
+    p.is_absolute()
+        || rel.starts_with('/')
+        || rel.starts_with('\\')
+        || rel.contains(':')
+        || rel.split(['/', '\\']).any(|s| s == "..")
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::Prefix(_) | std::path::Component::RootDir
+            )
+        })
+}
+
+/// 未跟踪文本文件 → 合成的「全部新增」unified diff（无 NUL 字节，默认完整输出，超过 32MB 安全上限按完整行截断）。
+/// 查不到/越界/已跟踪/二进制/非 UTF-8 返回 None，调用方回退原说明行。
 fn untracked_text_diff(bin: &Path, gitdir: Option<&Path>, ws: &Path, rel: &str) -> Option<String> {
-    if rel.is_empty() {
+    use std::io::Read;
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+    if rel.is_empty() || has_disallowed_path_root(rel) {
         return None;
     }
     // 已跟踪 = 空 diff 代表「没改动」，不能把整文件冒充成本次新增
@@ -1915,22 +1933,41 @@ fn untracked_text_diff(bin: &Path, gitdir: Option<&Path>, ws: &Path, rel: &str) 
     if tracked {
         return None;
     }
-    let path = ws.join(rel);
-    let meta = std::fs::metadata(&path).ok()?;
+    let ws_canon = ws.canonicalize().ok()?;
+    let canon = ws.join(rel).canonicalize().ok()?;
+    if !canon.starts_with(&ws_canon) {
+        return None;
+    }
+    let meta = std::fs::metadata(&canon).ok()?;
     if !meta.is_file() {
         return None;
     }
-    let bytes = std::fs::read(&path).ok()?;
+    let file = std::fs::File::open(&canon).ok()?;
+    let mut bytes = Vec::new();
+    file.take((MAX_BYTES + 4) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
     if bytes.contains(&0) {
         return None; // 二进制
     }
-    let text = String::from_utf8(bytes).ok()?;
-    let n = text.lines().count();
-    let mut body = String::with_capacity(text.len() + n);
-    for ln in text.lines() {
+    let truncated = meta.len() > MAX_BYTES as u64 || bytes.len() > MAX_BYTES;
+    let mut cut = bytes.len().min(MAX_BYTES);
+    while cut > 0 && std::str::from_utf8(&bytes[..cut]).is_err() {
+        cut -= 1;
+    }
+    let mut slice = std::str::from_utf8(&bytes[..cut]).ok()?;
+    if truncated && let Some(nl) = slice.rfind('\n') {
+        slice = &slice[..nl];
+    }
+    let n = slice.lines().count();
+    let mut body = String::with_capacity(slice.len() + n + 64);
+    for ln in slice.lines() {
         body.push('+');
         body.push_str(ln);
         body.push('\n');
+    }
+    if truncated {
+        body.push_str("…（文件超过 32MB 已截断）\n");
     }
     Some(format!(
         "diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1,{n} @@\n{body}"
@@ -1966,11 +2003,7 @@ pub fn diff_text(
         // 工作树里已不存在，但 diff 照样要能出「删除」段（真机实测：os error 3）。
         // 禁止绝对路径/盘符/.. 穿越。
         let p = p.trim();
-        if p.is_empty()
-            || Path::new(p).is_absolute()
-            || p.contains(':')
-            || p.split(['/', '\\']).any(|s| s == "..")
-        {
+        if p.is_empty() || has_disallowed_path_root(p) {
             bail!("非法路径: {p}");
         }
         args.push("--".to_string());
@@ -1986,7 +2019,9 @@ pub fn diff_text(
     // 「全部新增」，否则面板只能写「未跟踪新增」+0 -0，源码看起来像没改过
     // （2026-11-21 用户实锤：一整个 Android 项目在清单里点不开任何内容）。
     // 只对文本、确实未跟踪的文件合成完整 diff；二进制文件保持原来的说明行。
-    if let Some(p) = path {
+    if origin != RepoOrigin::Branch
+        && let Some(p) = path
+    {
         let rel = p.trim().replace('\\', "/");
         if out.trim().is_empty()
             && let Some(text) = untracked_text_diff(&bin, gitdir.as_deref(), ws, &rel)
@@ -2019,11 +2054,7 @@ pub fn diff_text_between(
     ];
     if let Some(p) = path {
         let p = p.trim();
-        if p.is_empty()
-            || Path::new(p).is_absolute()
-            || p.contains(':')
-            || p.split(['/', '\\']).any(|s| s == "..")
-        {
+        if p.is_empty() || has_disallowed_path_root(p) {
             bail!("非法路径: {p}");
         }
         args.push("--".to_string());
@@ -4122,5 +4153,29 @@ mod tests {
         assert!(diff.contains("+<div>hello rainy night mart</div>"));
         assert!(diff.contains("+<div>TAIL_MARKER</div>"));
         assert!(!diff.contains("已截断"));
+    }
+
+    #[test]
+    fn diff_text_rejects_windows_root_relative_paths() {
+        if !git_have() {
+            return;
+        }
+        let ws = temp_ws("win-root-rel-diff");
+        let w = ws.path();
+        ws.git(&["init", "--quiet"]);
+        std::fs::write(w.join("a.txt"), "a\n").unwrap();
+        ws.git(&["add", "a.txt"]);
+        ws.git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "--quiet",
+            "-m",
+            "init",
+        ]);
+        assert!(diff_text(w, RepoOrigin::Workspace, "HEAD", Some(r"\Windows\win.ini")).is_err());
+        assert!(diff_text(w, RepoOrigin::Workspace, "HEAD", Some("/Windows/win.ini")).is_err());
     }
 }

@@ -1362,7 +1362,13 @@ fn encrypt_mcp_secret(raw: &str) -> String {
 
 fn decrypt_mcp_secret(stored: &str) -> String {
     if let Some(cipher) = stored.strip_prefix(MCP_DPAPI_PREFIX) {
-        Settings::decrypt(cipher).unwrap_or_default()
+        match Settings::decrypt(cipher) {
+            Some(plain) => plain,
+            None => {
+                crate::observability::debug("[settings] MCP DPAPI 解密失败（保留原密文以防覆盖）");
+                stored.to_string()
+            }
+        }
     } else {
         stored.to_string()
     }

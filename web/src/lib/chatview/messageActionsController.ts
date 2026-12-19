@@ -281,8 +281,14 @@ export function createMessageActionsController(deps: MessageActionsDeps) {
       (m) => m.kind === 'compact_marker' && m.state === 'running'
     );
     if (!running.length) return arr;
-    const lastRow = arr[arr.length - 1];
-    if (lastRow && lastRow.kind === 'compact_marker' && lastRow.state !== 'running') return arr;
+    const hasSettled = arr.some(
+      (m) =>
+        (m.kind === 'compact_marker' && m.state !== 'running') ||
+        (m.role === 'assistant' &&
+          Array.isArray(m.parts) &&
+          m.parts.some((p) => p.type === 'compact' && p.state !== 'running'))
+    );
+    if (hasSettled) return arr;
     return [...arr, ...running];
   }
 

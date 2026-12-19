@@ -286,7 +286,7 @@ pub(crate) const ELEMENT_INFO_JS: &str = r#"((x, y) => {
 
 /// select：对 <select> 按 value 或可见文本选择。
 pub(crate) const SELECT_JS: &str = r#"((sel, values) => {
-  const el = document.querySelector('[data-agent-ref="' + sel + '"]');
+  const el = Array.from(document.querySelectorAll('[data-agent-ref]')).find((n) => n.getAttribute('data-agent-ref') === sel);
   if (!el || el.tagName !== 'SELECT') return { ok: false, why: 'ref 不是 select' };
   const want = new Set(values);
   let hit = 0;
@@ -302,7 +302,7 @@ pub(crate) const SELECT_JS: &str = r#"((sel, values) => {
 
 /// check：设置 checkbox/radio 勾选态。
 pub(crate) const CHECK_JS: &str = r#"((sel, checked) => {
-  const el = document.querySelector('[data-agent-ref="' + sel + '"]');
+  const el = Array.from(document.querySelectorAll('[data-agent-ref]')).find((n) => n.getAttribute('data-agent-ref') === sel);
   if (!el) return { ok: false, why: 'ref 不存在' };
   if (el.type !== 'checkbox' && el.type !== 'radio') return { ok: false, why: 'ref 不是 checkbox/radio' };
   el.checked = checked;
@@ -1372,7 +1372,8 @@ pub(crate) fn chrome_error_text(url: &str, diag: &ProxyDiagnosis) -> String {
 /// 只有页面自己报的 href 才是 chrome-error://，2026-09-27 实测漏检；
 /// 求值不可用时退回导航历史）。失败返回 None，不阻塞主流程。
 pub(crate) async fn current_page_url(tab: &WebTab) -> Option<String> {
-    if tab.dialog.lock().await.is_none()
+    let no_dialog = tab.dialog.lock().await.is_none();
+    if no_dialog
         && let Ok(v) = tab
             .cdp
             .evaluate_in_isolated_world(ISOLATED_WORLD, "location.href")
@@ -1445,7 +1446,7 @@ pub(crate) fn diagnosis_hint(diag: &ProxyDiagnosis) -> String {
 /// 解析 `reg query` 输出里的 ProxyEnable/ProxyServer。纯函数（可单测）。
 /// ProxyServer 可能是 `host:port` 或 `http=…;https=…` 分号形式。
 pub(crate) fn parse_proxy_state(text: &str) -> (bool, Option<String>) {
-    let mut enabled = true;
+    let mut enabled = false;
     let mut server: Option<String> = None;
     for line in text.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();

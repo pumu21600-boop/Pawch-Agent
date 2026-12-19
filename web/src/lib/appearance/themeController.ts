@@ -255,7 +255,7 @@ export function createThemeController(deps: ThemeControllerDeps) {
       saveUiPrefs(true);
       if (deps.getState().wallpaper.startsWith('data:')) await migrateLegacyImageWallpaper();
     } catch {
-      deps.setUiPrefsLoaded(true);
+      // 拉取失败时不置位 uiPrefsLoaded，避免后续 $:/自动保存 把本地默认值覆盖回服务端
     }
   }
 

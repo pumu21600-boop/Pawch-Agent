@@ -225,7 +225,7 @@
     word-break: break-all;
   }
   .pm-msg.err {
-    color: var(--t-red-fg);
+    color: var(--tint-red-fg);
   }
   .pm-foot {
     display: flex;

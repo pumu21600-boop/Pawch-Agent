@@ -154,6 +154,7 @@
         if (r && r.truncated) setStatus('条目较多，只列了每个类型的前 500 个', true);
       }
     } catch (e) {
+      if (workspace !== wsAt) return;
       childCache = new Map(childCache);
       childCache.delete(rel);
       setStatus('读取目录失败: ' + (e.message || e), true);
@@ -562,7 +563,7 @@
     min-height: 24px;
     padding: 4px 12px;
     font-size: 12px;
-    color: var(--t-green-fg);
+    color: var(--tint-green-fg);
     /* 2026-12-06 用户：面板底部不要留边界线 */
     border-top: none;
     white-space: nowrap;
@@ -570,7 +571,7 @@
     text-overflow: ellipsis;
   }
   .status.err {
-    color: var(--t-red-fg);
+    color: var(--tint-red-fg);
   }
   .empty {
     padding: 24px 12px;

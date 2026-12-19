@@ -284,15 +284,18 @@ pub fn dismiss_notice(state: &AppState, key: &str) -> Result<(), String> {
             .settings_write
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
-        s.schedule_dismissed.retain(|k| k != &key);
-        s.schedule_dismissed.push(key);
-        trim_dismissed(&mut s.schedule_dismissed, &live);
-        let snapshot = s.clone();
-        drop(s);
+        let mut snapshot = state
+            .settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        snapshot.schedule_dismissed.retain(|k| k != &key);
+        snapshot.schedule_dismissed.push(key);
+        trim_dismissed(&mut snapshot.schedule_dismissed, &live);
         if let Err(e) = snapshot.save() {
             return Err(format!("保存失败: {e}"));
         }
+        *state.settings.write().unwrap_or_else(|e| e.into_inner()) = snapshot;
     }
     Ok(())
 }
@@ -595,8 +598,12 @@ fn write_back(
         .settings_write
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let mut s = state.settings.write().unwrap_or_else(|e| e.into_inner());
-    if let Some(t) = s.schedules.iter_mut().find(|x| x.id == task_id) {
+    let mut snapshot = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(t) = snapshot.schedules.iter_mut().find(|x| x.id == task_id) {
         if auto {
             t.last_run_ts = Some(now);
         } else {
@@ -614,14 +621,14 @@ fn write_back(
             t.last_session_id = Some(sid.to_string());
         }
     }
-    let snapshot = s.clone();
-    drop(s);
     if let Err(e) = snapshot.save() {
         crate::observability::event(
             crate::observability::EventType::Error,
             serde_json::json!({ "message": format!("定时任务状态落盘失败: {e}") }),
         );
+        return;
     }
+    *state.settings.write().unwrap_or_else(|e| e.into_inner()) = snapshot;
 }
 
 /// 计算某任务的下次触发时间（unix 秒；解析失败/无下一次返回 None）。
