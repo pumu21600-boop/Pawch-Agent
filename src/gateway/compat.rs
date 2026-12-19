@@ -52,8 +52,8 @@ impl ThinkingFormat {
     }
 }
 
-/// 传输协议维度：同一渠道走 OpenAI Chat Completions 还是 Anthropic Messages。
-/// 与 ThinkingFormat 正交——Anthropic 协议的思考参数在 anthropic.rs 里按 Messages 规范组装。
+/// 传输协议维度：OpenAI Chat Completions / Anthropic Messages / OpenAI Responses / Google Gemini。
+/// 与 ThinkingFormat 正交——各非 OpenAI 协议的思考参数在对应适配器里按自身规范组装。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Protocol {
     /// OpenAI 兼容 /chat/completions（含全部国产官方网关、中转、本地推理服务）
@@ -91,7 +91,7 @@ impl Protocol {
 /// 端点兼容性档（请求组装与响应解析都按它走）。
 #[derive(Debug, Clone)]
 pub struct Compat {
-    /// 传输协议：Anthropic 端点走 Messages 适配器，其余走 OpenAI Completions
+    /// 传输协议：四套适配器（OpenAI Completions / Anthropic Messages / OpenAI Responses / Google Gemini）
     pub protocol: Protocol,
     pub thinking_format: ThinkingFormat,
     /// "max_tokens" 或 "max_completion_tokens"（OpenAI 新系模型要求后者）
@@ -163,7 +163,8 @@ fn is_openai_official(provider_id: Option<&str>, base_url: Option<&str>) -> bool
     }
 }
 
-/// 缓存能力两件套：prompt_cache_key（OpenAI 官方）与长保留（OpenAI 官方 / Anthropic）。
+/// 缓存能力两件套：返回 `(supports_prompt_cache_key, supports_long_cache_retention)`；
+/// `prompt_cache_key` 仅 OpenAI 官方启用，长保留对 OpenAI 官方与 Anthropic Messages 启用。
 fn cache_capabilities(
     provider_id: Option<&str>,
     base_url: Option<&str>,
@@ -246,7 +247,7 @@ pub fn resolve(
 }
 
 /// 同 resolve，但接受配置里的**显式协议锁定**（`protocol` 字段）：Some 时探测让位。
-/// auto/None = 端点探测（provider_id、官方域、`/anthropic` 路径段启发）。
+/// auto/None = 端点探测（provider_id、官方域、`/anthropic` 路径段启发；`generativelanguage.googleapis.com` 且不含 `/openai` → GoogleGemini）。
 pub fn resolve_with_protocol(
     provider_id: Option<&str>,
     base_url: Option<&str>,

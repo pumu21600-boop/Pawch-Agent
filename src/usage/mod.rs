@@ -15,8 +15,8 @@
 //! 4. **币种**：单价与花费一律以**美元**为规范存储/计算；人民币只是展示层
 //!    （settings.cost.currency + usd_cny_rate，前端折算），切币种不动任何账。
 //!
-//! 衔接：`parent_session` 字段 v1 恒为 None（子代理落地后）；子会话填父任务 id 后
-//! 报表按父任务聚合即可，无需数据迁移（docs/subagent-draft.md 第 4 节）。
+//! 衔接：`parent_session` 已接线（`gateway/accounting.rs` 与 `server/headless.rs`）；
+//! 子会话填父任务 id 后报表按父任务聚合即可，无需数据迁移（docs/subagent-draft.md 第 4 节）。
 
 use std::{
     collections::{HashMap, HashSet},

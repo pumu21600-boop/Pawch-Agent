@@ -1,4 +1,4 @@
-//! 文件类工具:read_file / read_page / write_file / edit_file(替换引擎 apply_edit + 512KB 体积上限)。
+//! 文件类工具:read_file / read_page / write_file / edit_file(替换引擎 apply_edit_detailed：三级容错 + 原子批量 edits + 预览 + 写后快检；read_file 上限 2MB，写与编辑上限 512KB)。
 
 use super::*;
 

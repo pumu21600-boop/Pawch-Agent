@@ -62,7 +62,7 @@ mod sessions;
 pub(crate) mod settings; // settings 工具（tools/settings.rs）复用 apply_settings_update / sync_runtime
 mod subagent;
 mod system;
-pub(crate) mod ui_events; // 2026-10-03：服务端→前端 UI 事件流（ui 工具开面板 / settings 变更刷新）
+pub(crate) mod ui_events; // 2026-10-03：服务端→前端 UI 事件流（auto 工具开面板 / settings 变更刷新）
 mod ui_prefs; // UI 偏好（微调规则/自定义 CSS）落数据目录，迁移/清缓存不丢
 mod update; // 版本更新：检查 Release / 下载（镜像回退 + SHA256）/ 静默安装
 mod usage;
@@ -315,7 +315,7 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         // 插件桥 tool.run 的服务端：插件调宿主工具，审批/沙箱/审计与 agent 同一套
         .route("/api/plugins/tool", post(plugin_tool))
         // 用户插件能力授权：首次使用受控能力前展示能力清单并确认
-        // 2026-10-03：服务端→前端 UI 事件流（ui 工具开/关侧栏面板、settings 变更即时刷新）
+        // 2026-10-03：服务端→前端 UI 事件流（auto 工具开/关侧栏面板、settings 变更即时刷新）
         .route(
             "/api/ui/events",
             get(crate::server::ui_events::ui_events_stream),
@@ -376,7 +376,7 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/wallpaper/file", get(data_admin::wallpaper_file))
         // 操作电脑（第 4 轮）：最近截图路径 + 动作流水（UI 面板数据源；重开也能回看）
         .route("/api/computer/state", get(computer_state))
-        // 反向：前端上报界面状态（ui 工具 state 方法读它；open/close 识别 no-op）
+        // 反向：前端上报界面状态（auto 工具 state 方法读它；open/close 识别 no-op）
         .route(
             "/api/ui/state",
             post(crate::server::ui_events::ui_state_post),

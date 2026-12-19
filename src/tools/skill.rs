@@ -4,7 +4,7 @@
 //! 真机实测：模型被要求「创建一个技能」时，索引里混着的插件自带技能让它以为技能是
 //! 磁盘上某处的 SKILL.md，dir 翻遍用户目录空转。本工具 + 索引改口
 //! （skills::index_prompt 只列自建技能）一起堵：建技能有了正门，模型不再需要找文件。
-//! save 落全局技能根（app_root/skills，2026-10-02 定稿的唯一技能根）；插件自带技能
+//! save 落全局技能根（`data_root()/skills`，非 `app_root/skills`）；插件自带技能
 //! 不可删（skills::delete 已拒，想覆盖走同名 save）。
 //! save/delete 受「允许Pawch调整自身界面和设置」开关闸（list 只读不受）；闸在 run() 层，内层函数供测试直达。
 

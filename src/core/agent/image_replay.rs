@@ -7,7 +7,7 @@
 //!
 //! 现在分两步：
 //! 1. **落盘留引用**：工具截图在回填那一刻把「发给模型的那一份字节」写入
-//!    `<ws>/.attachments/tool-<call_id>.png`，消息上挂 `tool_images:[{path,mime}]`；
+//!    `<ws>/.attachments/tool-<safe>-<16位十六进制哈希>.png`（`safe` 截断 40 字符），消息上挂 `tool_images:[{path,mime}]`；
 //!    用户图片附件本来就有 `attachments:[{name,mime,size,path}]`，直接复用。
 //! 2. **请求期重放**：每轮组装请求时，把**最近 N 张**（`[context] replay_images`）
 //!    图片按原顺序重新内联成同样的 data URI，更早的保持文字。这样「已发送过的
@@ -22,7 +22,7 @@ use std::path::Path;
 use super::*;
 
 /// 消息上的工具截图引用字段（只在内存/会话文件里，网关发送前按协议白名单剥掉，
-/// OpenAI/Responses/Anthropic 三套适配器都不会把它发给端点）。
+/// OpenAI/Responses/Anthropic/Gemini 四套适配器都不会把它发给端点）。
 pub(crate) const TOOL_IMAGES: &str = "tool_images";
 
 /// 一张图片引用（会话文件里只存路径，不存字节）。
@@ -143,7 +143,7 @@ fn data_uri(ws: &Path, r: &ImageRef, cache: &mut HashMap<String, String>) -> Opt
 ///
 /// - 只处理 content 还是**字符串**的消息（数组 = 本轮刚生成/已水合，原样保留）。
 /// - 窗口按「从最新往回数」计算，每轮独立；图片文件缺失或路径不合法就跳过该张。
-/// - 用户消息只在主模型勾了「图片解析」时才重放（看不到图的模型不白占上下文）。
+/// - `vision=false` 时关闭全部图片重放（工具截图与用户图片都不重放，看不到图的模型不白占上下文）。
 pub(crate) fn hydrate_images(
     msgs: &mut [Value],
     ws: &Path,

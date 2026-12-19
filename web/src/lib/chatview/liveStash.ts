@@ -1,5 +1,5 @@
 // 页面刷新/重开前的运行态快照（live stash）与排队恢复控制器（从 App.svelte 拆出）。
-// 遵循 Svelte 4 混写安全规则：所有响应式状态变更均通过 deps setter 回到 App.svelte 顶层赋值。
+// 遵循 Svelte 5 legacy 混写安全规则：所有响应式状态变更均通过 deps setter 回到 App.svelte 顶层赋值。
 
 export interface OutboxItem {
   id: string;

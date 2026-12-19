@@ -1,7 +1,7 @@
 <script>
   // 输入栏上方「附件 chips + 引用对话 chips + 已引导行」（2026-11-15 阶段 B，自 App.svelte 逐字平移）。
   // 附件数据（pendingAttachments/pendingConvs）与预览/移除落点留根，这里只渲染 + 上行事件。
-  // .att-ico 是聊天区消息附件共用类，双侧保留（根上原件还在）；fmtBytes 走 lib/format.js。
+  // .att-ico 样式现由 ComposerBar.svelte / ComposerChips.svelte / ui.css 维护；fmtBytes 走 lib/format.js。
   import { createEventDispatcher } from 'svelte';
   import { fmtBytes } from '../format.js';
   const dispatch = createEventDispatcher();

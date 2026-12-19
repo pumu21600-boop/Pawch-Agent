@@ -82,7 +82,7 @@ pub struct UiExt {
     pub install: String,
     /// 制作时由 ask 问出来的位置声明（原样透传给 install.js；宿主不强制渲染）
     pub placements: Vec<Value>,
-    /// 位置："app"（应用根）| "workspace"（当前工作区）| "draft"（内存草稿）
+    /// 位置："app"（安装目录）| "data"（数据目录）| "draft"（内存草稿）；当前仅剩安装目录与数据目录两个磁盘来源（旧工作区插件已自动迁移）
     pub source: String,
     /// 契约 v1：来源 built_in / user / model_generated（manifest `source` 声明，
     /// 未声明按位置默认）

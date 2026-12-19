@@ -177,7 +177,7 @@ web/          Svelte 前端：聊天界面、设置、记忆星图、右侧面�
 desktop/      Tauri 桌面壳：窗口、托盘、内置浏览器
 installer/    单文件 Windows 安装器
 plugins/      随包插件（安卓模拟器）
-skills/       内置技能（docx / xlsx / pptx / pdf / git / github / browser-use）
+skills/       内置技能（docx / xlsx / pptx / pdf / git-commit / github / browser-use / builtin-capabilities）
 prompts/      系统提示词
 scripts/      构建、打包、门禁脚本
 tests/        集成测试

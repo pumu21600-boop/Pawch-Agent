@@ -1,5 +1,5 @@
 // 主题外观、壁纸、自定义 CSS、UI 偏好与 CSS 规则导入/导出控制器（从 App.svelte 拆出）。
-// 遵循 Svelte 4 混写安全规则：所有响应式状态变更均通过 deps setter 回到 App.svelte 顶层赋值。
+// 遵循 Svelte 5 legacy 混写安全规则：所有响应式状态变更均通过 deps setter 回到 App.svelte 顶层赋值。
 
 import { apiDelete, apiPost, requestJson } from '../api';
 

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 pub const SUMMARY_MAX_TOKENS: u64 = 4000;
 /// 单次压缩调用的硬超时。
 pub const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-/// 连续失败熔断：渠道挂了别每轮收尾都白打一次大请求。
+/// 连续失败熔断上限：渠道挂了别每轮收尾都白打一次大请求（注：`server/compact.rs` 在失败 1 次后即置为 `MAX_FAIL_STREAK` 暂停自动重试）。
 pub const MAX_FAIL_STREAK: u32 = 3;
 
 /// 一条压缩记录：请求视图 = 摘要消息 + tail_start_id 起的历史。
@@ -440,8 +440,8 @@ fn drop_oldest_for_summary_retry(req: &mut Vec<Value>) -> bool {
     }
 }
 
-/// 调用摘要模型生成摘要；若摘要请求本身命中 400 上下文超窗且临时副本条数 > 1，
-/// 从最老的消息开始逐条丢弃并重试，直到成功或只剩 1 条仍超窗报错。
+/// 调用摘要模型生成摘要；若摘要请求本身命中 400 上下文超窗且临时副本仍可缩减，
+/// 通过 `drop_oldest_for_summary_retry` 按轮次或 `assistant+tool(s)` 组从最老开始丢弃并重试，直到成功或无法再缩减仍超窗报错。
 pub async fn ask_summary_with_overflow_drop(
     gateway: &crate::gateway::Gateway,
     session_id: &str,

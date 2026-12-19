@@ -1,8 +1,8 @@
 //! 核心循环 v1
 //!
 //! 任务消息 → 模型（带 tools）→ 若返回 tool_calls 则执行回填继续；纯文本则终止。
-//! 步数上限 cfg.max_steps：0 = 不限；失控由取消标志/花费硬闸
-//! 两道缰绳管。每步开始与每个流式分片前查取消标志。
+//! 步数上限 cfg.max_steps：0 = 不限；失控由取消标志 / 连续相同工具调用熔断 / 花费硬闸
+//! 三道缰绳管，纯文本收尾前还过硬验收门。每步开始与每个流式分片前查取消标志。
 //! thought / tool_call / tool_result 全量落 JSONL；on_event 把结构化事件转给前端。
 
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -438,7 +438,7 @@ async fn run_chain(
     // 换渠道重试时前端要按这个数把半截内容丢掉——否则界面会出现「半截 + 完整」叠着显示。
     let streamed_content = std::sync::atomic::AtomicUsize::new(0);
     let streamed_reasoning = std::sync::atomic::AtomicUsize::new(0);
-    // 每个渠道在本步内已原地重试的次数（流中断自动重试一次；换渠道即清零语义由索引绑定）
+    // 每个渠道在本步内已原地重试的次数（上限由 `current_max_retries()` 决定，默认 5，0–20；换渠道即清零语义由索引绑定）
     let attempts_in_channel: Vec<std::sync::atomic::AtomicU32> = (0..chain.len())
         .map(|_| std::sync::atomic::AtomicU32::new(0))
         .collect();
@@ -625,7 +625,7 @@ async fn run_chain(
                     // 结束标记前中断都是「上下文没变、从头重发同一请求」的瞬态故障——
                     // 同渠道自动重试：前端半截内容由 StepReset 回滚（换渠道重试的现成
                     // 机制），用户无感续跑。
-                    // 2026-11-14 对齐 ZCode 口径：重试 1→3 次、500ms 固定等待改指数退避
+                    // 重试上限按 `current_max_retries()` 动态读取（默认 5，0–20），指数退避
                     // +抖动（连发容易撞同一个故障窗口）；「结束标记前中断」是网关 11-02
                     // 新增的报错，原名单漏了它（报错注释声称会重试，实际直接换渠道——
                     // 真机 11-14 被掐 34 秒后用户只能手动发「继续」）；「未返回响应头」
@@ -1593,7 +1593,7 @@ pub async fn run_task(
             );
         }
 
-        // 没有工具调用 → 纯文本即最终回答（已流式转发），终止
+        // 没有工具调用 → 纯文本即最终回答（过硬验收门后已流式转发），终止
         if turn.tool_calls.is_empty() {
             // 硬验收门：本轮改动过源码文件，且最后一次改动后未执行构建/测试/预览验证 →
             // 自动拦截一次，提醒模型补验证再收尾（最多 1 次，防死循环；plan_mode/截断/取消不拦）。
@@ -1900,7 +1900,7 @@ pub async fn run_task(
             &on_event,
         );
 
-        // —— 018：工具执行两阶段（判定串行 → 只读组并行 / 写类串行独占）——
+        // —— 018：工具执行两阶段（判定串行 → 已批准且无冲突/串行标记的全量并行，否则串行独占）——
         // fs_unconfined / unsandboxed 每步现读 gate：运行中切档，从下一步起按新档位执行
         let exec_cfg = ExecConfig {
             sandbox: sandbox_cfg.clone(),
@@ -2047,7 +2047,7 @@ pub async fn run_task(
         // 原来只让 risk==0 的只读调用进并行组、写/执行串行独占；ZCode 的 executeTools
         // 是 `Promise.all(toolCalls.map(...))`——不按读/写分组，model 一条消息里发几个
         // 就同时跑几个。用户在那边用久了，认为这个节奏刚好。照搬。
-        // 仍不进并行组的只有三种：没批的、被计划拦截的、同轮写同一路径被跳过的。
+        // 仍不进并行组的只有：未批、被计划拦截、被钩子拦截、同轮写同一路径冲突（跳过或强制串行）、以及 `is_serial_tool`。
         // tool_images：本步工具结果里剥出的截图（computer 工具）——按 tool_calls
         // 下标存，回填时升级成多模态 tool 消息；只活在本次任务的请求上下文里。
         let mut tool_images: std::collections::HashMap<usize, String> =
@@ -2539,7 +2539,7 @@ async fn describe_screenshot(
 
 /// 本步哪些调用进并行组。「和 ZCode 一样」：ZCode 的
 /// executeTools 是 `Promise.all(toolCalls.map(...))`——已批准的全量并发，不按读/写
-/// 分组。四种情况仍不进：没批准、被计划拦截、同轮写同一路径被跳过、同路径多写要串行。
+/// 分组。不进并行组的包括：没批准、被计划拦截、被钩子拦截、同轮写同一路径冲突（跳过/强制串行）、以及 `is_serial_tool`。
 /// 同一轮里必须串行执行的工具：
 /// - `ask`：阻塞式提问，前端一条消息只有一个提问槽，并发会互相顶掉；
 /// - `computer` / `browser` / `android`：共享桌面键鼠、单浏览器页或单模拟器，

@@ -27,11 +27,11 @@ const ROTATE_CHECK_EVERY: u64 = 500;
 /// 事件类型 6 类（schema 见 docs/jsonl-schema.md）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventType {
-    /// 模型思考 / 推理内容（核心循环接入后使用，本单预留）
+    /// 模型思考 / 推理内容（已正式启用）
     Thought,
-    /// 工具调用（本单未实现，预留）
+    /// 工具调用（已正式启用）
     ToolCall,
-    /// 工具结果（本单未实现，预留）
+    /// 工具结果（已正式启用）
     ToolResult,
     /// 模型流式分片
     ModelChunk,
@@ -106,7 +106,7 @@ impl Logger {
         &self.session_id
     }
 
-    /// 当前 JSONL 文件路径（未初始化时 None）。
+    /// 当前 JSONL 文件路径（返回 `&Path`，非 `Option`）。
     pub fn path(&self) -> &Path {
         &self.path
     }

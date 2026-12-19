@@ -1,4 +1,4 @@
-//! 网关 —— OpenAI 兼容 /chat/completions 单实现+ 模型列表获取。
+//! 网关 —— 四协议适配（OpenAiCompletions / AnthropicMessages / OpenAiResponses / GoogleGemini）+ 模型列表获取。
 //!
 //! base_url / model / api_key 全部由调用方（设置系统）动态传入，不再写死。
 //! api_key 只出现在内存中的 Authorization 头，绝不写日志/文件。
@@ -66,7 +66,7 @@ pub struct Gateway {
     /// （注释里写了多年的「ProxyOverride 环回绕代理」其实从未实现），2026-10-08
     /// 补上：base_url 是环回主机时 send() 换这个客户端。
     loopback_client: reqwest::Client,
-    /// 本地限流：Some=请求间最小间隔（60/max_rpm 秒，向上取整），None=不限。
+    /// 本地限流：Some=请求间最小间隔（`ceil(60_000 / max_rpm.max(1))` 毫秒），None=不限。
     throttle: Option<Throttle>,
     /// 思考参数自适应降级登记：渠道 400 拒收思考字段后剥参重试成功，
     /// 这里记下「base_url|model」，后续请求直接不发思考字段（每轮渠道组装时出人话提示）。
@@ -282,7 +282,7 @@ pub struct ChatParams {
     /// 提示缓存保留档（[cost] cache_retention）：决定是否发 cache_control 断点 /
     /// prompt_cache_key / 长保留 TTL。默认 Short（对齐 pi-ai 的 cacheRetention 默认档）。
     pub cache_retention: CacheRetention,
-    /// 传输协议锁定（配置 `protocol` 字段，2026-11-11「API 格式」三选）：
+    /// 传输协议锁定（配置 `protocol` 字段，「API 格式」四选，含 `GoogleGemini` / `"gemini"`）：
     /// None=端点探测（旧行为，未走配置组装的路径照旧）；Some=显式锁定，探测让位。
     /// 只有 build_chat_params（配置组装）会置值——预设不背协议的账。
     pub protocol: Option<Protocol>,
@@ -720,7 +720,7 @@ impl Gateway {
         format!("{}|{}", base_url.trim(), model.trim())
     }
 
-    /// 请求体是否携带思考字段（两协议：thinking 对象 / enable_thinking / reasoning_effort / 聊天模板）。
+    /// 请求体是否携带思考字段（thinking 对象 / enable_thinking / reasoning_effort / reasoning（Responses）/ 聊天模板）。
     fn body_has_thinking_params(body: &Value) -> bool {
         [
             "thinking",
@@ -936,7 +936,7 @@ impl Gateway {
         }
     }
 
-    /// 按协议取对话端点 URL：OpenAI /chat/completions；Anthropic /v1/messages。
+    /// 按协议取对话端点 URL：OpenAI /chat/completions；Anthropic /v1/messages；OpenAiResponses /responses；GoogleGemini :generateContent。
     fn request_url(base_url: &str, protocol: Protocol) -> String {
         match protocol {
             Protocol::OpenAiCompletions => Self::chat_url(base_url),
@@ -987,7 +987,7 @@ impl Gateway {
         }
     }
 
-    /// 按协议挂鉴权：OpenAI Authorization Bearer；Anthropic x-api-key + anthropic-version。
+    /// 按协议挂鉴权：OpenAiCompletions / OpenAiResponses 为 Authorization Bearer；Anthropic 为 x-api-key + anthropic-version；GoogleGemini 为 x-goog-api-key。
     fn auth(
         rb: reqwest::RequestBuilder,
         api_key: &str,
@@ -1123,7 +1123,7 @@ impl Gateway {
             }
 
             let text = response.text().await.unwrap_or_default();
-            // 404 = 这个地址没有清单接口：试下一个候选；401/403/5xx 是确定性结果，直接报
+            // 404 = 这个地址没有清单接口：试下一个候选；401/403 也会 continue 试剩余候选（仅记录首个 auth_fail，详见下方注释）；5xx 等其它状态直接报
             if status.as_u16() == 404 {
                 observability::debug(&format!("[gateway] models 404 → 换下一个候选: {url}"));
                 last_fail = Some((status.as_u16(), text));
@@ -1366,7 +1366,7 @@ impl Gateway {
                 "completion_tokens": c,
             }),
         );
-        // 取正文：Anthropic content[] 拼 text 块（思考走独立块不混正文）；OpenAI choices[0].message.content
+        // 取正文：Anthropic content[] 拼 text 块（思考走独立块不混正文）；OpenAI / Responses choices[0].message.content；GoogleGemini 经 gemini::extract_response_text
         let raw = match compat.protocol {
             Protocol::AnthropicMessages => data
                 .get("content")
@@ -1399,8 +1399,8 @@ impl Gateway {
         Ok(clean)
     }
 
-    /// 向量嵌入（EMBEDDING 角色预留，OpenAI 兼容 /embeddings）。
-    /// 记忆 v1 不消费；语义检索需求真实出现后由上层接线。
+    /// 向量嵌入（EMBEDDING 角色，OpenAI 兼容 /embeddings）。
+    /// 已在 `memory/library.rs` 与 `server/memory.rs` 接线。
     pub async fn embed(
         &self,
         base_url: &str,
@@ -1849,7 +1849,7 @@ impl Gateway {
                 json!({ "kind": "gateway.error", "status": status.as_u16(), "body": log_body(&text) }),
             );
             if status.is_server_error() {
-                // 5xx 已重试 5 次仍失败：把耗时与响应头落下来（server/cf-ray 判断是边缘还是
+                // 5xx 按 `current_max_retries()`（0–20）动态重试后仍失败：把耗时与响应头落下来（server/cf-ray 判断是边缘还是
                 // 上游），用户也能从错误文案看出「试过了」。
                 observability::event(
                     EventType::State,
@@ -1927,7 +1927,7 @@ impl Gateway {
         // 说明关键分片（典型是携带 tool_calls 的那个）被吞了——必须报错而不是
         // 当「模型给了空回答」静默结束（2026-10-08 修）。
         let mut parse_failures = 0usize;
-        // Anthropic / Responses 协议：事件流经各自 SseTranslator 合成回 OpenAI delta 分片再进同一聚合器
+        // Anthropic / Responses / Gemini 协议：事件流经各自 SseTranslator（含 gemini_translator）合成回 OpenAI delta 分片再进同一聚合器
         let mut translator = anthropic::SseTranslator::default();
         let mut responses_translator = responses::SseTranslator::default();
         let mut gemini_translator = gemini::SseTranslator::default();
@@ -2059,7 +2059,7 @@ impl Gateway {
                     continue;
                 }
                 let data = std::mem::take(&mut event_data);
-                // [DONE] 两种协议都认（2026-10-08 修：Anthropic 官方不发，但 OpenAI
+                // [DONE] 四种协议都认（2026-10-08 修：Anthropic 官方不发，但 OpenAI
                 // 形状的中继/代理会补发；原先 !is_anthropic 才特判，导致 Anthropic 渠道
                 // 收到 [DONE] 进解析失败计数，整条流只有它时还触发误导性报错）
                 if data == "[DONE]" {

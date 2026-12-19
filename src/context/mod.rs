@@ -2,9 +2,7 @@
 //!
 //! 1. token 启发式估算：CJK ≈1 token/字，ASCII ≈1 token/4 字符，其余 ≈1/2——无 tokenizer 依赖。
 //! 2. 工具结果头尾压缩：头部 60% + 尾部 40%，中间插省略标记（替代旧的单向硬截断）。
-//! 3. 历史裁剪：每轮调模型前估算；超预算先归档旧工具结果（保留最近 N 个），
-//!    仍超则按「轮」（user 开头的一组）从旧到新整组折叠成占位——保持 tool_calls/tool 配对完整。
-//!    system、最后一条 user、最近 N 个工具结果永不裁。
+//! 3. 卫生处理：重复工具结果去重 + 大结果截断（见下方单测与相关函数）。
 
 use serde_json::{Value, json};
 
@@ -184,7 +182,7 @@ pub fn estimate_messages(messages: &[Value], count_reasoning: impl Into<Reasonin
     messages.iter().map(|m| estimate_message(m, mode)).sum()
 }
 
-/// 分类占比（前端「上下文容量」卡片用）：各分类之和 == estimate_messages。
+/// 分类占比（前端「上下文容量」卡片用）：各分类之和（不含调用方填入的 `tools_schema`）== estimate_messages。
 #[derive(Debug, Clone, Copy, Default, ts_rs::TS)]
 pub struct Breakdown {
     /// user + assistant 正文
@@ -597,7 +595,7 @@ mod protected_start_tests {
         json!({ "role": "assistant", "content": "好的" })
     }
 
-    /// 2026-11-01 卫生三件套：重复去重 / 大结果截断（阈值无关，预算线以下也生效）。
+    /// 2026-11-01 卫生二件套：重复去重 / 大结果截断（阈值无关，预算线以下也生效）。
     /// 病理样本：step-5-preview 死循环轮——同一 8k 整页回读 12 遍、同一条 363 字
     /// 错误重发 40 遍，总量不到预算线，旧机制一次都不动手，模型被肥上下文喂退化。
     #[test]

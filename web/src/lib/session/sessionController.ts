@@ -1,7 +1,7 @@
 // 会话与工作区生命周期控制器（从 App.svelte 拆出）：
 // - 统一切换/新建/删除/分叉/回滚会话、工作区切换、会话列表刷新与静默重拉、用量快照恢复与消息视图重建
 // - 统一收口 resetSessionScopedUi()，避免切会话/切工作区遗留脏状态
-// 遵循 Svelte 4 混写安全规则：所有响应式状态变更均通过 deps setter 回到 App.svelte 顶层赋值。
+// 遵循 Svelte 5 legacy 混写安全规则：所有响应式状态变更均通过 deps setter 回到 App.svelte 顶层赋值。
 
 import { apiDelete, apiGet, apiPost } from '../api';
 

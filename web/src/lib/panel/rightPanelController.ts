@@ -1,5 +1,5 @@
 // 右侧面板拖拽调宽、标签页增删切换、文件预览缓存/编辑/保存、作用域重置与基线重拍控制器（从 App.svelte 拆出）。
-// 遵循 Svelte 4 混写安全规则：所有响应式状态变更均通过 deps setter 回到 App.svelte 顶层赋值。
+// 遵循 Svelte 5 legacy 混写安全规则：所有响应式状态变更均通过 deps setter 回到 App.svelte 顶层赋值。
 
 import { ApiError, apiFetchOk, apiGet, apiPost } from '../api';
 

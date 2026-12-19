@@ -5,9 +5,8 @@
 //! x-api-key 鉴权）；响应侧把 Anthropic SSE 事件流**合成回 OpenAI delta 形状分片**——
 //! 下游核心循环、会话回填、思考标签剥离、usage 台账全部零改动复用。
 //!
-//! 已知边界（v1 确定性规避）：思考开启时官方要求带签名的 thinking 块回放（我们只有
-//! reasoning_content 文本，签名不可伪造），因此**本次请求携带工具结果时不开思考**——
-//! 工具循环轮思考关闭、最终回答轮正常开启，行为确定可解释，等真渠道验证后再放宽。
+//! 思考回放：已支持带签名的 thinking / redacted_thinking 块原样回放，
+//! 因此工具循环轮可保持思考开启；仅无签名时按端点要求降级。
 
 use std::collections::HashMap;
 
@@ -20,7 +19,7 @@ pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// 思考预算下限（官方要求 budget_tokens ≥ 1024 且 < max_tokens）。
 const THINKING_BUDGET_MIN: u64 = 1024;
-/// 思考预算上限：预算取 max_tokens 一半，封顶 32k，防止大 max_tokens 时思考吃满一半。
+/// 思考预算上限：按档位取 max_tokens 的 20% / 50% / 80%，并夹在 [1024, 32000] 区间内。
 const THINKING_BUDGET_MAX: u64 = 32000;
 
 /// 是否 Anthropic 端点：provider_id=anthropic、base_url 的**主机名**是官方域，
@@ -454,7 +453,7 @@ pub fn build_body(
     // 合并后最后一条 user 仍能正常挂断点；正常交替序列此函数是 no-op（字节不变）。
     merge_same_role(&mut out);
 
-    // 提示缓存：本请求的三个断点标记（system / 工具尾 / 末消息），None=用户关缓存
+    // 提示缓存：本请求最多 4 个断点标记（system 稳定段/易变尾段双断点 + tools 尾 + messages 末块），None=用户关缓存
     let cache_cc = cache_control(params, compat);
 
     // 提示缓存断点三：最后一条 user 消息的最后一个内容块（对话增量）。

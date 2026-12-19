@@ -54,9 +54,10 @@ fn shadow_gitdir(ws: &Path) -> PathBuf {
     ws.join(".agent").join("shadow").join(".git")
 }
 
-/// git 面板的数据源（scope 选择器：未暂存 / 上一轮…）。
+/// git 面板的数据源（scope 选择器：未暂存 / 上一轮 / 全部分支…）。
 /// - `Shadow`：影子仓库相对某个检查点 = 「本任务改动」（默认，产物/git 一直用这条）
 /// - `Workspace`：工作区自己的真仓库相对 HEAD = 「未提交改动」
+/// - `Branch`：工作区真仓库当前分支相对上游的已提交改动（`git diff <上游>...HEAD`）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepoOrigin {
     Shadow,

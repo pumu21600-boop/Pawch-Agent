@@ -48,7 +48,7 @@ pub fn check_api_version(manifest: &Value) -> Result<u32, String> {
 /// 自装目录）一律 `user`。来源仍决定三件事：删除保护（内置拒删）、draft 隔离区
 /// 归属、界面上的来源标注。
 /// （`model_generated` 的 manifest 只存在于内存草稿区，从不落盘；落盘的转正
-/// 插件在 draft.rs:180 被强制改写成 `user`，所以此约束不影响正常流转。）
+/// 插件在 draft.rs:255 被强制改写成 `user`，所以此约束不影响正常流转。）
 pub fn origin_of(manifest: &Value, location: &str) -> String {
     match manifest.get("source").and_then(Value::as_str) {
         Some(ORIGIN_BUILT_IN) if location == "app" => ORIGIN_BUILT_IN.to_string(),

@@ -1,7 +1,7 @@
 <script>
   // 右侧面板「git」标签（2026-11-15 阶段 A-3，自 App.svelte 逐字平移）。
-  // 审查清单/提交盒/就地 diff；数据（rv* 簇、gitInfo、dockCp）与动作（loadReview/
-  // doCommit/undoCheckpoint…）留根——SSE 钩子与提交流程都在根上——这里只渲染 + 上行。
+  // 审查清单/提交盒/就地 diff；数据（rv* 簇、gitInfo、dockCp）与动作（loadReview/doCommit 在
+  // gitReviewController.ts，undoCheckpoint 在 messageActionsController.ts）——这里只渲染 + 上行。
   // 2026-11-23 内容改版：摘要/状态计数/两张汇总卡/逐行归属标签/时间线。
   import { createEventDispatcher, tick } from 'svelte';
   import { gitStatusLabel, ownBadge } from '../format.js';
@@ -101,7 +101,7 @@
 
   // 归属标签的路径集合与逐行判定（未提交 > stash > 回滚 > 已提交）。
   // 在 $: 里直接引用集合，overview 更新后行才会重算——把集合藏进函数体不行
-  // （Svelte 4 的依赖分析看不到函数内部）。
+  // （Svelte 5 legacy 的依赖分析看不到函数内部）。
   $: ownSets = {
     dirty: new Set((overview && overview.dirty) || []),
     untracked: new Set((overview && overview.untracked_paths) || []),
@@ -475,8 +475,8 @@
 </div>
 
 <style>
-  /* git 面板样式：自 App.svelte 逐字平移（原件已删，.rv-warn 死样式与 .rv-menu 弹窗
-     留在根）。.trace-empty/.rp-empty 为共享类，App 原件仍在，此处副本。 */
+  /* git 面板样式：自 App.svelte 逐字平移（.rv-warn 与 .rv-menu 弹窗留在根）。
+     .rp-empty 在 App.svelte 仍有原件；.trace-empty 原件已迁出。 */
   .trace-empty {
     margin: auto;
     text-align: center;

@@ -141,7 +141,7 @@ pub fn reasoning_source_matches(m: &Value, model: &str, current: Option<&str>) -
 /// 3) developer 角色改写（上游 supportsDeveloperRole：OpenAI 新系）；
 /// 4) 空消息过滤（上游 requiresNonEmptyUserOrAssistantMessage：ModelStudio/Qwen）；
 /// 5) display_only 消息剔除：通知/错误等前端气泡随会话落盘只为重启后界面还在，
-///    这里统一剥离——两条协议的请求体组装都在本净化之后，一处过滤即全渠道生效。
+///    这里统一剥离——四套协议的请求体组装都在本净化之后，一处过滤即全渠道生效。
 pub fn apply_outgoing_transforms(messages: &mut Value, model_id: &str, compat: &Compat) {
     let arr = match messages.as_array_mut() {
         Some(a) => a,

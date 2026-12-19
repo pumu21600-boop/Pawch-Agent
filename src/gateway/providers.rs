@@ -2,9 +2,9 @@
 //!
 //! 预设清单在仓库根目录 `providers.json`，启动时加载。
 //! 每个预设带默认 base_url 与默认模型（不带模型清单，模型靠渠道 GET /models 实时获取），
-//! 以及可选的 `thinking_format` 覆盖（五态词表见下）。
-//! 思考参数的组装不再按预设字段逐个开关：端点探测（compat::resolve）给出主判定，
-//! 预设的 thinking_format 只在端点域名认不出时兜底——端点归属探测优先于配置覆盖。
+//! 以及可选的 `thinking_format` 覆盖（六态词表，含 None，见 `compat::ThinkingFormat`）。
+//! 思考参数的组装不再按预设字段逐个开关：`format_override` 优先级最高，
+//! 默认分支下 `provider_id` 优先于域名探测（详见 `compat::resolve_with_protocol`）。
 
 use std::{path::Path, sync::OnceLock};
 
@@ -19,8 +19,8 @@ pub struct ProviderPreset {
     pub name: String,
     pub default_base_url: String,
     pub default_model: String,
-    /// 思考参数形态覆盖（词表：openai/deepseek/zai/qwen/qwen-chat-template）。
-    /// None=完全交给端点探测（官方域名都能认出；custom 中转认不出时按 openai 格式）。
+    /// 思考参数形态覆盖（词表：none/openai/deepseek/zai/qwen/qwen-chat-template）。
+    /// None=交给端点探测（官方域名都能认出；custom 中转认不出时按 openai 格式）。
     #[serde(default)]
     pub thinking_format: Option<ThinkingFormat>,
     /// 本渠道 key 可空（本地推理服务：Ollama/LM Studio/MNN/llama.cpp/自定义）
@@ -70,10 +70,10 @@ mod tests {
     #[test]
     fn presets_parse_with_thinking_format() {
         let ps = load_test();
-        // 预设收敛：自定义（openai_compat）/ DeepSeek / StepFun / GLM 四个（2026-11-11：
-        // 「OpenAI 兼容」与「Anthropic 兼容」合并为「自定义供应商」，协议交给「API 格式」三选）。
+        // 预设共 5 个：自定义（openai_compat）/ DeepSeek / StepFun / GLM / Google Gemini（2026-11-11：
+        // 「OpenAI 兼容」与「Anthropic 兼容」合并为「自定义供应商」，协议交给「API 格式」四选）。
         // 被移除的旧预设 id（anthropic 等）的契约知识保留在 compat 端点探测里，老渠道照常工作。
-        // 协议不再由预设决定：配置里另有显式 protocol 字段（openai/anthropic/responses）。
+        // 协议不再由预设决定：配置里另有显式 protocol 字段（openai/anthropic/responses/gemini）。
         assert_eq!(ps.len(), 5, "预设应是五个，实际 {}", ps.len());
         for id in [
             "openai_compat",

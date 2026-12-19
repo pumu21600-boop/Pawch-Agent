@@ -58,7 +58,7 @@
   function wsLabel(w) {
     return String(w).split(/[\\/]/).filter(Boolean).pop() || w;
   }
-  // 2026-10-08 修：options={fn()} 在模板里不建依赖（Svelte4 只跟踪表达式直接引用
+  // 2026-10-08 修：options={fn()} 在模板里不建依赖（Svelte 5 legacy 只跟踪表达式直接引用
   // 的变量，函数体里读的 schedConfigs/workspace/recentWorkspaces 换了不重算）——
   // 真机实测：列表还在加载时开编辑器，供应商下拉永远只有「跟随当前激活配置」一项。
   // 改走响应式声明：$: 语句跟踪函数体依赖，源数据一换选项就重算。

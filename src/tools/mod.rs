@@ -1,8 +1,6 @@
-//! 工具系统（总架构 §5）—— 注册表 + 内置工具。
+//! 工具系统（总架构 §5）—— 注册表 + 内置工具（已扩展至 25 个内置工具）。
 //!
-//! 第一批：read_file / search / web_fetch（只读，danger 0）、write_file（写，danger 1）、
-//! shell / git（执行，danger 2，走沙箱）。审批策略（suggest/auto-edit/full-auto）在核心循环
-//! 按 danger_level 判定，工具层只管执行。
+//! 审批策略（suggest/auto-edit/full-auto）在核心循环按 danger_level 判定，工具层只管执行。
 //! shell / git 是阻塞的沙箱调用，包在 spawn_blocking 里。
 
 use std::{
@@ -278,7 +276,7 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_page",
-            description: "按页读取工作目录内的大文本文件（默认 200 行/页）。大文件优先用本工具翻页，不要一次读全。自动/完全访问档下也接受绝对路径。",
+            description: "按页读取工作目录内的大文本文件（默认 200 行/页，输出带真实文件行号 `行号| 内容`）。大文件优先用本工具翻页，不要一次读全。自动/完全访问档下也接受绝对路径。",
             parameters: json!({
                 "type": "object",
                 "properties": {

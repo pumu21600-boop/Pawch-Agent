@@ -2,7 +2,7 @@
 //!
 //! 一个沙箱实例 = 一个 Job Object，包住整棵进程树：
 //! - KILL_ON_JOB_CLOSE：句柄一关整树必死，孤儿零残留（配合 Drop 双保险）
-//! - PROCESS_MEMORY / ACTIVE_PROCESS / PROCESS_TIME 资源上限
+//! - PROCESS_MEMORY / ACTIVE_PROCESS 资源上限
 //! - UI 限制（JobObjectBasicUIRestrictions）：剪贴板、全局原子、桌面、退出系统、外部句柄
 //! - 不设 BREAKAWAY_OK：子进程不许逃逸出 Job
 
@@ -94,8 +94,8 @@ impl JobGuard {
                         GetLastError()
                     );
                 }
-                // CPU 硬上限（可选，cpu_percent>0 才设）：整树压到单核的 N%——
-                // 防超时窗口内吃满一颗核拖卡宿主；默认 0 = 不限（构建/装依赖类活儿不限速）
+                // CPU 硬上限（cpu_percent>0 才设）：整树压到单核的 N%——
+                // 防超时窗口内吃满一颗核拖卡宿主；默认值固定为 SANDBOX_CPU_PERCENT（80）
                 if limits.cpu_percent > 0 {
                     let mut rate: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION = mem::zeroed();
                     rate.ControlFlags =

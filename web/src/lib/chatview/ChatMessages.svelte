@@ -4,7 +4,7 @@
   // （视频无帧降级）、多选、编辑态、详情弹窗入口。滚动壳（chat-body）与「回到底部」留根——
   // 钉底/估位/滚动锚定是根上的滚动状态机；折叠开合/跟随态/滚动容器 els/视频降级是组件私有
   // 随之走。动作事件上行。
-  // 样式：本轮聊天样式留在 App 以 :global 命中本组件（类名全 app 唯一），后续轮机械下沉。
+  // 样式：聊天样式已下沉至 web/src/lib/chatview/chat.css（由 App.svelte 引入）。
   import { createEventDispatcher } from 'svelte';
   import { md, highlightText } from '../md.js';
   import { fmtDurCn, messageParts, buildMessageBlocks, completedHasProcess, processSummary, processIsLive, toolMeta, parseArgs, prettyArgs, userMsgHtml, finalAnswerText, bubbleConvTags, turnChangedFiles } from '../chat.js';

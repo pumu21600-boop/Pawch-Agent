@@ -1,7 +1,7 @@
 //! 服务端 → 前端 UI 事件流（2026-10-03 agent 自改设置轮补全）。
 //!
 //! GET /api/ui/events：单向 SSE。两个用途：
-//! 1. agent 的 ui 工具开/关侧栏面板（open_panel/close_panel）——侧栏标签是纯前端
+//! 1. agent 的 auto 工具开/关侧栏面板（open_panel/close_panel）——侧栏标签是纯前端
 //!    状态（rpTabs），后端没有别的路子驱动它；
 //! 2. settings 工具改完设置推 settings_changed——打开中的插件页/侧栏即时重拉清单，
 //!    别让「用户看到的」和「实际发生的」对不上（真机实测过的坑：agent 停用用量插件
@@ -12,13 +12,13 @@
 //! 反向还有一个 POST /api/ui/state（前端上报界面状态）：侧栏开合是纯前端态，agent
 //! 看不见也猜不准（「打开」=展开还是按一下开关，中文本就两义，模型按切换语义猜错过
 //! ——真机实测）。页面把自己的边栏/面板状态报上来（内存态，仅最近一次页面有效），
-//! ui 工具的 state 方法读它，open/close 也靠它识别 no-op，不再凭空报「已完成」。
+//! auto 工具的 state 方法读它，open/close 也靠它识别 no-op，不再凭空报「已完成」。
 //!
 //! 2026-10-03 重构轮：上报体新增 `ops` 字段——前端 UI_OPS 注册表序列化出的
-//! 「界面能干什么」自描述清单（kind/title/risk/args 数组）。用途二：① ui 工具的
+//! 「界面能干什么」自描述清单（kind/title/risk/args 数组）。用途二：① auto 工具的
 //! fire_event 通用通道准入参考（白名单之外、清单里登记且非破坏类的 kind 放行）；
-//! ② rules 按清单 risk 分级。**清单是广告不是闸**——/api/ui/state 是无鉴权本地端点，
-//! 任何本地进程可投毒，所以破坏类（见 core::rules 的破坏 denylist）由后端硬编码
+//! ② rules 按清单 risk 分级。**清单是广告不是闸**——即使 `/api/ui/state` 现已有本地令牌鉴权（auth.rs），
+//! 仍不放松纵深防御，所以破坏类（见 core::rules 的破坏 denylist）由后端硬编码
 //! 永远把守，未登记 kind 默认高危。
 
 use super::*;
@@ -61,7 +61,7 @@ pub(crate) fn last_state() -> Option<Value> {
 }
 
 /// 前端自报的 ops 动作清单（kind/title/risk/args 数组）；没有页面报过返回 None。
-/// **不可信**：本地无鉴权端点可投毒——只作广告与准入参考，破坏类另由 denylist 把守。
+/// **不可信**：即使 `/api/ui/state` 已有本地令牌鉴权（auth.rs），清单仍只作广告与准入参考，破坏类另由 denylist 把守。
 pub(crate) fn ops_manifest() -> Option<Vec<Value>> {
     last_state()?
         .get("ops")?

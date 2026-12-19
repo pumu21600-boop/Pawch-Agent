@@ -1,11 +1,8 @@
 //! 记忆系统 v1 —— 总架构 §9 /
 //!
-//! 双全局根（2026-10-09 回滚 v0.32.32 搬根后定稿，各管各的文件）：
+//! 全局根已合并为 `data_root()`（`.pawch-agent`）：
 //!
-//! - 用户约定根 `~/.agent/`（按 Windows 用户，永久生效）：只有用户手写的全局约定
-//!   AGENTS.md，agent 绝不写它；
-//! - 安装状态根 `<app_root>/.agent/`（按安装，一份安装一份）：index.json 项目登记
-//!   + profile.md 自动记忆（读写层见 memory/profile.rs）。
+//! - 全局约定 AGENTS.md、index.json 项目登记、profile.md 自动记忆均落在此根下。
 //!
 //! 项目层 `<workspace>/.agent/memory/`（与影子仓库同根）：
 //!
@@ -26,7 +23,7 @@ use serde_json::{Value, json};
 
 use crate::config::MemoryConfig;
 
-/// 安装状态根：应用自己目录下的 `.pawch-agent`（按安装算，一份安装一份）。
+/// 全局数据根（现已与用户约定根合并为 `crate::config::data_root()`，即 `.pawch-agent`）。
 ///
 /// 管 index.json（项目登记）与 profile.md（自动记忆）。v0.32.32 曾把全局约定
 /// AGENTS.md 也放这里，导致用户改 `~/.agent/AGENTS.md` 没有任何效果（线上活

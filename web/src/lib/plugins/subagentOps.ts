@@ -1,7 +1,7 @@
 import { apiPost } from '../api';
 
 // 子代理流补丁、安卓模拟器桥接与电脑操作实时事件表（从 App.svelte UI_OPS 拆出）。
-// 遵循 Svelte 4 混写安全规则：所有响应式状态变更均通过 deps 回调回到 App.svelte 顶层赋值。
+// 遵循 Svelte 5 legacy 混写安全规则：所有响应式状态变更均通过 deps 回调回到 App.svelte 顶层赋值。
 
 export interface SubagentStreamTool {
   id: string;

@@ -116,7 +116,7 @@ pub fn clamp_prompt_cache_key(session_id: &str) -> String {
 /// 没有单独思考预算参数；GLM/DeepSeek/Qwen 同构——共用一个输出上限）。
 /// 用户配的「最大输出长度」本意是正文额度，被思考吃掉半截正文就莫名截断
 /// （2026-09-29 真机实测：step-5-preview + high 档思考，SVG 写到一半被切）。
-/// 发送值 = 配置值 + max(配置值, 8192)，给思考留出与正文同量级的余量；
+/// 配置 `>= 131_072` 不扩容；否则发送值 = `mt + mt.clamp(8192, 65_536)`，给思考留出余量；
 /// 端点硬上限拒收（400）时由 stream_chat 回退配置原值重试，不影响可用性。
 /// 思考关闭 / 未配 max_tokens → 原样返回（此时上限本就只约束正文，语义正确）。
 ///
@@ -140,8 +140,6 @@ pub fn effective_max_tokens(params: &ChatParams) -> Option<u64> {
     Some(mt.saturating_add(mt.clamp(8192, 65_536)))
 }
 
-/// 带 compat 的组装（供网关在发送前先做历史净化时复用同一次探测）。
-/// `session_id`：本次调用归属的会话 id——OpenAI 官方的 prompt_cache_key 用它做
 /// 剥掉首个 user 消息之前的 assistant/tool 悬空消息（多选精确删除 user 后的配套，
 /// Anthropic 协议首条必须 user；OpenAI 侧统一处理更稳）。system/developer 消息在句首
 /// 合法（GPT-5/o 系 replay 会把 system 改写成 developer），与 user 一起当锚点。
@@ -203,7 +201,7 @@ pub fn build_body_with_compat(
     compat: &Compat,
     session_id: &str,
 ) -> Value {
-    // Anthropic Messages / OpenAI Responses 协议：请求体形状完全不同，交给专用适配器；
+    // Anthropic Messages / OpenAI Responses / Google Gemini 协议：请求体形状完全不同，交给专用适配器；
     // 响应侧同样由适配器合成为 OpenAI 分片，下游零感知
     if compat.protocol == Protocol::AnthropicMessages {
         return anthropic::build_body(model, messages, stream, params, tools, compat);

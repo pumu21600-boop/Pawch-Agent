@@ -524,8 +524,7 @@ pub fn save_as(
             renamed_from = Some(global_old);
         }
     }
-    // 2026-10-02（第四轮实测）：技能落**agent 应用目录** skills/（app_root，
-    // 与 plugins/prompts 同级；「不是整个电脑的」）。项目级旧副本写完全局后顺手搬走
+    // save 实际落 `data_root()/skills`（非 `app_root/skills`）。项目级旧副本写完全局后顺手搬走
     // ——否则 list() 的项目级覆盖规则会让它继续顶着全局版，chip 还显示项目级。
     // 2026-10-08 修：搬是**整体并入**（连 references/scripts 资产一起），不是
     // remove_dir_all 一把删——旧代码编辑一个项目级技能的描述就会静默毁掉它的

@@ -26,10 +26,10 @@
 //! v1 用一次 alloc 申请 `action+payload` 连续区（action 在前），四个参数各指其位；
 //! 读第 3/4 个参数的旧插件行为不变。
 //!
-//! 隔离模型：**每次调用新建实例**（无共享状态、无并发问题）。宿主函数按 manifest
-//! 权限声明有选择地链接（2026-10-22 当前批次条目 5，见 wasm_host.rs：storage /
-//! fs_read / http 三个口子）——未声明权限的插件、裸 .wasm/.wat 与模型自产 draft
-//! 仍是纯计算沙箱。trap 一律捕获为 Err，绝不连坐宿主。
+//! 隔离模型：**每次调用新建实例**（无共享状态、无并发问题）。已撤权限闸：磁盘插件
+//! 统一授予 `HostPerms::full()`（5 组权限 / 7 个宿主函数，见 wasm_host.rs），
+//! 未声明 manifest 的裸 .wasm/.wat 同样拿满；只有模型自产 draft 仍是纯计算沙箱。
+//! 导入 `fs_write`/`exec` 的插件整体按 Dangerous 审批；trap 一律捕获为 Err，绝不连坐宿主。
 //!
 //! 信任模型：plugins/ 目录文件由用户主动放置（本地可信），工具默认 Normal 档；
 //! 未知/加载失败 → Dangerous（与 MCP 防线对齐）。

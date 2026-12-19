@@ -95,7 +95,7 @@ pub fn encode_png_from_bgra(
 }
 
 /// 最近邻降采样 BGRA（截图内联给模型前压尺寸用，纯指针算术无依赖）。
-/// 返回 (新宽, 新高, 新 stride, 新缓冲)。超过上限才需要调；不超时原样返回 None。
+/// 返回 (新宽, 新高, 新缓冲)。超过上限才需要调；不超时原样返回 None。
 pub fn downscale_bgra(
     bgra: &[u8],
     width: u32,

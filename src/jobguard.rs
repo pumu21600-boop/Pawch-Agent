@@ -8,7 +8,7 @@
 //! 与沙箱的 `sandbox::job::JobGuard` 是两回事：那个是"权限笼"（限内存/进程数/UI），
 //! 这个只要生命周期保险丝，不碰任何资源上限。
 //!
-//! 使用方：browser（无头浏览器）、mcp（stdio server 的 node 进程树，审计 09）。
+//! 使用方：browser（无头浏览器）、mcp（stdio server 的 node 进程树，审计 09）、hooks.rs、android。
 
 use std::ptr;
 use windows_sys::Win32::{

@@ -369,7 +369,7 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
                 // 准入与工具层 event_kind_allowed 同源复核（同一批常量，不各抄一份）：
                 // 破坏 denylist → Dangerous；静态白名单 → Safe；前端 UI_OPS 清单登记的
                 // → 按清单 risk 映射；查无此 kind → Dangerous（未登记默认高危；清单是
-                // 广告不是闸——/api/ui/state 无鉴权可投毒，规则不因它放松）。
+                // 广告不是闸——即使 `/api/ui/state` 现已有本地令牌鉴权（auth.rs），规则仍不因它放松）。
                 let kind = args
                     .get("event")
                     .and_then(|e| e.get("kind"))

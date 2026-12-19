@@ -1,7 +1,7 @@
 //! 配置加载 —— config.toml + 环境变量覆盖
 //!
 //! 硬约束一：base_url 从 config.toml 读，可用环境变量 DEEPSEEK_BASE_URL 覆盖（商汤中转）。
-//! 硬约束二：API key 不在这里，只走环境变量 DEEPSEEK_API_KEY。
+//! 硬约束二：API key 主路径走 `settings.json` 多配置 DPAPI 加密保存（无密钥配置时兼容环境变量 DEEPSEEK_API_KEY）。
 
 use std::path::Path;
 use std::sync::OnceLock;

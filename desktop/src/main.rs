@@ -10,14 +10,16 @@
 //!
 //! 内置浏览器改造：浏览器不再由服务另起一个无头 Edge 进程，而是**把网页变成
 //! 壳窗口里的 child webview**（真页面、真交互、复用 App 自己的 WebView2 运行时）。
-//! - 主窗口 WebView2 环境带 `--remote-debugging-port`（tauri.conf.json 的
-//!   additionalBrowserArguments），child webview 带同一份 args 以复用同一环境——
+//! - 主窗口由 `WebviewWindowBuilder` 动态创建并带 `--remote-debugging-port`
+//!   （见 `browser_args()`），child webview 带同一份 args 以复用同一环境——
 //!   服务端据此用页面级 CDP 驱动这些 webview（快照/点击/输入/截图协议不变）。
-//! - 壳**不决策**标签页生命周期：服务是唯一 owner，通过 127.0.0.1:9225 的
-//!   控制通道（换行分隔 JSON）下发 create/close/rect/visible/devtools 五类指令；
+//! - 壳**不决策**标签页生命周期：服务是唯一 owner，通过控制通道（读
+//!   `<data_dir>/shell.ctl.port`，回退 9225，换行分隔 JSON）下发指令
+//!   （`open`/`open_url`/`create`/`reset`/`close`/`rect`/`visible`/`devtools`/`menu`/`menu_close`/`hello`）；
 //!   壳只负责执行（create 从控制线程发起——add_child 内部 run_on_main_thread +
 //!   recv，主线程调用会死锁）。
-//! - 单实例守卫：两个壳会抢 9223 的 CDP 端口，第二个壳的 webview 将不可见。
+//! - 单实例守卫：命名互斥体 `Local\Pawch-Agent-Shell`；两个壳会抢 CDP 端口与
+//!   同一份 WebView2 数据目录，第二个壳会唤醒已有窗口后退出。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -347,7 +349,7 @@ fn open_external(url: String) {
     slog(&format!("open_external: {url} -> {:?}", r.map(|_| ())));
 }
 
-/// 无边框窗边缘拉伸（Windows 没有原生 resize 边框，边缘热区按下时从这里起拖）。
+/// 设置内置浏览器 child webview 的逻辑坐标与尺寸。
 #[tauri::command]
 fn set_web_rect(
     host: tauri::State<'_, WebviewHost>,
@@ -370,6 +372,7 @@ fn set_web_rect(
     }
 }
 
+/// 无边框窗边缘拉伸（Windows 没有原生 resize 边框，边缘热区按下时从这里起拖）。
 #[tauri::command]
 fn win_start_resize(win: tauri::Window, dir: String) {
     use ResizeDirection::*;
@@ -610,12 +613,6 @@ fn install_logger() {
     log::set_max_level(log::LevelFilter::Warn);
 }
 
-/// 单实例守卫：命名互斥体，进程退出由内核自动释放。
-/// 不用 TCP 端口：强杀壳后端口可能被已退出进程的残留句柄占住（2026-12-08 真机：
-/// 9224 被 exit code -1 的旧壳占着），守卫绑不上就只能「放弃守卫继续启动」，
-/// 于是每次双击都再起一个实例抢同一份 WebView2 数据目录（0x800700AA「资源在
-/// 使用中」），窗口建不出来——用户看到的就是「说打开了但一直没有窗口」。
-/// 返回的句柄必须保活到进程结束（handle 关掉互斥体就没了）。
 /// 主窗口句柄（setup 时登记）：托盘与「第二个壳」路径靠它把已有窗口顶到前面。
 static APP_HANDLE: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
 /// 主界面 WebView 的容器 HWND（setup 时登记，永不清理）。
@@ -826,7 +823,7 @@ fn schedule_webview_memory_reclaim(app: &tauri::AppHandle) {
     });
 }
 
-/// 显示并聚焦主窗口（托盘左键/菜单「打开主窗口」与「第二个壳敲守卫端口」共用）。
+/// 显示并聚焦主窗口（托盘左键/菜单「打开主窗口」共用）。
 fn show_main_window() {
     let Some(app) = APP_HANDLE.get() else { return };
     RECLAIM_GEN.fetch_add(1, Ordering::Relaxed);
@@ -845,9 +842,8 @@ fn show_main_window() {
     }
 }
 
-/// 壳自持文件清理（2026-11-03 待修项）：退出时删 %TEMP% 的单实例 lock 与诊断 log。
-/// 只在「自己持有守卫」的退出路径调（托盘退出/服务守护退出/main 末尾）——第二个壳的
-/// 提前退出绝不能删：lock 里是第一个壳的 PID，删了它的单实例守卫就瞎了。
+/// 壳自持文件清理：退出时删 %TEMP% 的旧单实例 lock（兼容清理）、诊断 log 与 `shell.cdp.port`。
+/// 只在「自己持有守卫」的退出路径调（托盘退出/服务守护退出/main 末尾）。
 fn cleanup_shell_files() {
     let _ = std::fs::remove_file(std::env::temp_dir().join("pawch-agent-shell.lock"));
     let _ = std::fs::remove_file(std::env::temp_dir().join("pawch-agent-shell.log"));
@@ -856,6 +852,8 @@ fn cleanup_shell_files() {
     }
 }
 
+/// 单实例守卫：命名互斥体 `Local\Pawch-Agent-Shell`，进程退出由内核自动释放。
+/// 返回的句柄必须保活到进程结束（handle 关掉互斥体就没了）。
 fn instance_guard() -> Option<isize> {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -1583,7 +1581,8 @@ fn default_data_dir() -> PathBuf {
         .join(".pawch-agent")
 }
 
-/// config.toml 位置：exe 同级（打包形态）→ 上三级（开发形态 desktop/target/release）。
+/// config.toml 位置：exe 同级（打包形态）→ 回退 `exe.ancestors().nth(3)`。
+/// 注：从 `desktop/target/release/Pawch Agent.exe` 算 `nth(3)` 实际落在 `desktop/`（历史遗留，仓库根应为 `nth(4)`）。
 fn config_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
@@ -1676,8 +1675,7 @@ fn resolve_data_dir() -> PathBuf {
 
 fn main() {
     // 应用数据目录：先于一切（WebView2 缓存与服务都跟它走）。
-    // WEBVIEW2_USER_DATA_FOLDER 是 WebView2 官方认的环境变量：壳窗口由 tauri.conf.json
-    // 声明创建（没有 builder 钩子），用它把缓存收进 <数据目录>\cache\WebView2。
+    // WEBVIEW2_USER_DATA_FOLDER 是 WebView2 官方环境变量，把缓存收进 <数据目录>\cache\WebView2。
     let data_dir = resolve_data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
     let _ = DATA_DIR.set(data_dir.clone());
@@ -1690,7 +1688,7 @@ fn main() {
     // tauri/wry 内部错误接进 slog（事件循环里 CreateWebview 失败只 log::error!，无 logger 会蒸发
     // ——2026-10-24 内置浏览器 P0 排查确认了这个盲区，错误码从此有尸检材料）
     install_logger();
-    // 单实例：两个壳会抢 WebView2 环境，第二个直接退出（listener 需保活）
+    // 单实例：两个壳会抢 WebView2 环境，第二个直接唤醒已有窗口后退出（互斥体句柄需保活）
     let _guard = instance_guard();
 
     // 动态协商壳 CDP 端口：优先 9223，被占时自动挑选空闲端口并落盘 shell.cdp.port
@@ -1721,7 +1719,7 @@ fn main() {
             set_web_rect
         ])
         .setup(|app| {
-            // 先登记句柄：守卫线程收到「第二个壳」的连接时要用它把窗口顶出来
+            // 先登记句柄：托盘与窗口唤醒路径需要用到它
             let _ = APP_HANDLE.set(app.handle().clone());
             app.manage(WebviewHost::default());
             // 动态创建主窗口：使用协商后的 HTTP 服务端口与 CDP 端口
@@ -1755,8 +1753,7 @@ fn main() {
                 });
                 // 可见性轮询：窗口被完全遮挡/最小化时让服务端冻结页面动画（rAF 停住，
                 // 最后一帧留在屏上，切回来无缝）；部分可见照常渲染（对齐 ZCode）。
-                // 用轮询不用 Tauri 的 Focused 事件——真机上事件不可靠（见
-                // main_window_on_screen 注释）。
+                // 用轮询不用 Tauri 的 Focused 事件——真机上事件不可靠。
                 if let Ok(hwnd) = win.hwnd() {
                     let main = hwnd.0 as isize;
                     // 登记主界面 WebView 的容器 HWND（此时仅有主界面一个 WRY_WEBVIEW 子窗）
@@ -1896,7 +1893,7 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("Pawch Agent 桌面壳启动失败");
-    // 正常退出路径（事件循环返回）也收掉 lock/log
+    // 正常退出路径（事件循环返回）也收掉诊断 log / 旧 lock / shell.cdp.port
     cleanup_shell_files();
 }
 

@@ -7,7 +7,7 @@
   // （UI_OPS open_session 读 flatSessions；expandedFlags 根上四处写：启动归一/
   // startNewSession/applyWorkspace/切工作区反应），这里只收渲染行的交互态：
   // 宽度拖拽与搜索框开合组件私有；三个菜单开合与管理态经 bind 双向（根上的
-  // closeMenusOnOutside/enterManage/batchDelete 等要读要写）；动作一律事件上行，
+  // closeMenusOnOutside 及 workspaceProjectsController.ts 的 enterManage/batchDelete 要读要写）；动作一律事件上行，
   // 载荷在 e.detail（Svelte 组件事件直挂收 CustomEvent，父层必须取 detail）。
   const dispatch = createEventDispatcher();
   let reloadBtn;

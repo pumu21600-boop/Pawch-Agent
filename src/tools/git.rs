@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// git.exe 发现链（开箱即用）：AGENT_GIT_PATH 环境变量 → 父进程 PATH（where.exe）→
+/// git.exe 发现链（开箱即用）：PAWCH_AGENT_GIT_PATH（兼容旧名 AGENT_GIT_PATH）环境变量 → 父进程 PATH（where.exe）→
 /// 注册表（Git for Windows 安装时登记的 InstallPath）→ 常见安装位置 → 随分发捆绑的 tools/git。
 /// 找到后把相关目录登记进沙箱 PATH（shell 里按名调 git / git 内部 helper 才可用）。
 pub(crate) fn git_exe() -> Result<PathBuf, String> {

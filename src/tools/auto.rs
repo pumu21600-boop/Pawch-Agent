@@ -3,7 +3,7 @@
 //! 侧栏标签/当前会话/弹层是前端状态（rpTabs / galaxyOpen），后端唯一能驱动它们的路是
 //! /api/ui/events 事件流：open_panel/close_panel/open_file/open_memory 推事件，前端执行
 //! 与用户手点完全相同的函数（用户看着的界面即时变化）。
-//! 面板白名单与前端 RP_EXT_PANELS 对齐（2026-12-05 侧栏全宿主面板，白名单为空）。
+//! 面板白名单与前端 RP_EXT_PANELS 对齐（当前含 `trace`/`board`/`usage` 3 项）。
 //! 除 list_panels（只读）外全部受「允许Pawch调整自身界面和设置」开关闸；会话动作在 session 工具里。
 //!
 //! 2026-10-03 重构轮：前端把 UI_OPS 注册表序列化成 ops 清单随 /api/ui/state 上报，

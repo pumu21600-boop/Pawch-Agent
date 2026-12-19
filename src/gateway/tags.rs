@@ -172,7 +172,7 @@ mod tests {
         let (t, c) = ts.feed("a<thinking");
         assert_eq!((t.as_str(), c.as_str()), ("", "a"));
         assert_eq!(ts.finish(), ("".into(), "<thinking".into()));
-        // 孤立 </think>（不在思考态）：当普通文本
+        // 孤立 </think>（不在思考态）：丢弃孤立闭合标签
         let mut ts = TagSplit::default();
         assert_eq!(ts.feed("x</think>y"), ("".into(), "xy".into()));
         // 非思考标签：原样保留在正文

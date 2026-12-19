@@ -1,8 +1,7 @@
 <script>
   // 输入栏上方「审批请求 + 阻塞式提问」dock（2026-11-15 阶段 B，自 App.svelte 逐字平移）。
-  // 审批/提问的数据流与决定落点（decideApproval/answerAsk、审批档位、120s 超时）留根，
-  // 这里只渲染 + 上行决定/选项/输入事件。approval-head/kicker/risk 是时间线审批卡共用类，
-  // 双侧保留（根上原件还在）；riskLabelFor 走 lib/format.js。
+  // decideApproval / answerAsk 已迁至 web/src/lib/chatview/messageActionsController.ts；
+  // approval-head/kicker/risk 共用样式位于 web/src/lib/chatview/chat.css；riskLabelFor 走 lib/format.js。
   import { createEventDispatcher } from 'svelte';
   import { glideIndicator } from '../glide.js';
   const dispatch = createEventDispatcher();

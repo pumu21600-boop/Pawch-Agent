@@ -3,7 +3,7 @@
 //! 每条会话 = 一个光点：标题/滚动摘要/用户消息压成检索正文（digest）。
 //! 优先用 EMBEDDING 角色渠道生成神经向量；未配置嵌入渠道时退化为本地
 //! 字符 n-gram 哈希向量（零依赖、离线可用）。检索按「向量余弦 + 词元重合」
-//! 混合排序。索引落在 `<log_dir>/memory/library.json`（派生缓存，可随时重建）。
+//! 混合排序。索引已从旧的 `library.json` 迁入 SQLite `pawch.db`（派生缓存，可随时重建）。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

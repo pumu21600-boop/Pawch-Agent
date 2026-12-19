@@ -2,7 +2,7 @@
   // 右侧面板「网页」标签（2026-11-15 阶段 A-4，自 App.svelte 逐字平移）。
   // 壳桥状态簇与同步机制（webTabs/webMode/webNative/视口矩形上报/弹窗让位/心跳）
   // 全部留根——它们与根上的 SSE 钩子、agent 自动唤起、面板拖宽、全局浮层观察器
-  // 交织，见 App.svelte 2370 起的簇。这里只渲染 + 上行动作事件；
+  // 交织，见 App.svelte 中 webTabs 壳桥状态簇。这里只渲染 + 上行动作事件；
   // address 与 bodyEl/bodyW/bodyH 走 bind 双向（根上的视口同步要量这块矩形）。
   // 页签溢出滑杆是纯 DOM 几何，随面板走（root 的 afterUpdate 那条同步一并迁入；
   // rpWidth 作 prop 是为了拖宽时也重算滑杆）。

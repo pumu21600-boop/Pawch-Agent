@@ -1842,7 +1842,7 @@
     : null;
   $: todoDockVisible = !!currentTodo && !todoDockDismissed;
   $: todoDockOpen = todoDockVisible && (todoDockPinned !== null ? todoDockPinned : todoAutoOpen && todoHasUnfinished);
-  // 轮计数先行（Svelte4 同 flush 按声明序执行：先记轮，再看清单出处）
+  // 轮计数先行（Svelte 5 legacy 同 flush 按声明序执行：先记轮，再看清单出处）
   $: trackTodoTurn(streaming);
   $: trackTodoCall(currentTodoCall ? currentTodoCall.ref : null);
   function trackTodoTurn(stream) {
@@ -2417,7 +2417,7 @@
     }
     commitSel = next;
   }
-  // Svelte4 坑：模板里调函数不建立函数体内变量的依赖——计数必须用 $: 派生，
+  // Svelte 5 legacy 坑：模板里调函数不建立函数体内变量的依赖——计数必须用 $: 派生，
   // 直接调 commitSelCount() 的话勾选变了按钮文字不重算（真机实测）
   $: commitSelN = rvFiles.filter((f) => commitSel[f.path]).length;
 
@@ -2810,7 +2810,7 @@
   // —— 顶栏标题（仅对话标题；审批/备份状态在输入区与改动条上，不再重复展示）——
   // currentTitle：直接跟随当前会话（新会话首条消息即时上屏，不等标题生成）
   let currentTitle = '';
-  // 注意：必须用 $: 响应式声明——模板里直接调 currentSessionTitle() 不会因 currentTitle 变化而重渲染（Svelte 4 不跨函数追踪依赖）
+  // 注意：必须用 $: 响应式声明——模板里直接调 currentSessionTitle() 不会因 currentTitle 变化而重渲染（Svelte 5 legacy 不跨函数追踪依赖）
   $: displayTitle =
     currentTitle ||
     (sessions.find((x) => x.id === currentSessionId)?.title ?? '') ||
@@ -3848,10 +3848,8 @@
     extInitPayload,
   } = hostBridge;
 
-  /// 刷新/重载时把「正在跑的会话」的内存消息打个快照：整页导航会丢内存态，
-  /// 服务端此刻通常只落了用户消息（助手内容还在流里），不兜这一层用户会以为内容丢了。
-  /// 只存当前标签页（sessionStorage），只认 10 分钟内、同一会话、且服务端仍 running。
-  /// 排队待发的消息（outbox）一起存：服务端文件里没有它们，不存就永远发不出去了。
+  /// 刷新/重载后通知服务端复活可能挂起的会话（读取 sessionStorage 的 LIVE_SID_KEY）。
+  /// 内存消息与待发排队（outbox）快照逻辑已迁至 web/src/lib/chatview/liveStash.ts。
   function reviveAfterReload() {
     try {
       const sid = sessionStorage.getItem(LIVE_SID_KEY);
@@ -4194,7 +4192,7 @@
            空态引导/气泡/过程块/思考回放/工具卡/压缩标记/附件视频降级/多选/编辑态）。滚动壳
            （chat-body）与「回到底部」留根——钉底/估位/滚动锚定是根上的滚动状态机；折叠开合/
            跟随态/滚动容器 els/视频降级是组件私有随之走。动作事件上行。
-           聊天样式本轮留在根上以 :global 命中组件内容（类名全 app 唯一不碰撞），后续再机械下沉。 -->
+           聊天样式已下沉至 web/src/lib/chatview/chat.css（由 App.svelte 引入）。 -->
       <ChatMessages
         messageChunks={messageChunks}
         messages={messages}

@@ -1,7 +1,7 @@
 <script>
   // 右侧面板「文件预览」标签（2026-11-14 阶段 A-2，自 App.svelte 逐字平移）。
   // 预览内容/编辑态由根的 rpPreviewCache 持有，这里按 entry 渲染 + 上行动作事件；
-  // 编辑/保存/刷新的写逻辑都在根（rpSet/savePreview/cancelEditPreview/startEditPreview）。
+  // 编辑/保存/刷新的写逻辑位于 web/src/lib/panel/rightPanelController.ts（rpSet/savePreview/cancelEditPreview/startEditPreview）。
   import { createEventDispatcher } from 'svelte';
   import { previewKind, previewTruncated, extOf, buildPreviewDiffRows, parseUnifiedDiffRows, extractToolAnchorLines } from './preview.js';
   import { docxPreview, pptxPreview, xlsxPreview } from './officePreview.js';

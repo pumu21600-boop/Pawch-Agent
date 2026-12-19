@@ -118,7 +118,7 @@ fn build_script(needle: &str, out: &Path, hwnd: isize) -> String {
     let enc = |s: &str| base64::engine::general_purpose::STANDARD.encode(s.as_bytes());
     let needle_b64 = enc(needle);
     let out_b64 = enc(&out.display().to_string());
-    // 注意：全程不用中文、不用 here-string、不引第三方模块（PS 5.1 兼容）
+    // 注意：走 -EncodedCommand 后模板允许中文注释；不用 here-string、不引第三方模块（PS 5.1 兼容）
     format!(
         r#"$ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient

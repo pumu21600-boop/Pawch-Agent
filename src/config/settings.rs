@@ -3,14 +3,14 @@
 //! 架构设计（彻底重构）：
 //! 1. **单一真理源**：废除顶层冗余镜像字段与位置元组手抄；每套配置独立自治。
 //! 2. **Config 为一等实体**：包含渠道信息、模型选择、DPAPI 专属密钥、采样与思考参数、模型多模态能力标记。
-//! 3. **RolesSettings 角色路由**：支持主力模型、会话摘要及多模态视觉/视频/音频解析路由。
+//! 3. **RolesSettings 角色路由**：支持摘要、嵌入、多模态视觉/视频/音频、子代理、预算降级及降级链路由（无 primary/title 字段）。
 //! 4. **DPAPI 密钥隔离**：按配置独立加密保存（CryptProtectData），不入日志、不出内存。
 //!
 //! ## 配置面地图（收敛：三类五面，写入口各一）
 //!
 //! | 面 | 性质 | 写入口（grep 实证唯一） |
 //! |----|------|------------------------|
-//! | `config.toml` | 静态种子（随包只读） | 无运行时写（启动一次性读入） |
+//! | `config.toml` | 默认配置与运行时项 | 支持 `set_config_key*` 运行时写回（启动读入 + 面板改参写回） |
 //! | `providers.json` | 预设目录（随包只读） | 无运行时写（`gateway::providers::init` 一次性读入） |
 //! | `settings.json` | **唯一运行时用户配置** | `crate::storage::write_settings`（存储一门，原子写 + 审计）|
 //! | `mcp_tokens.json` | 运行时状态·机密（DPAPI 逐条加密）| `crate::mcp::oauth` 内部原子写（独立国自持）|
@@ -91,7 +91,7 @@ pub struct ModelParams {
 // 对不上（统计不过来），预测错的徽章/门控比没有更糟。能力一律以用户手动勾选为准：
 // 新建/迁移配置用 Default（tools 开、其余关，user_set=false），媒体门控只认勾选值。
 
-/// 角色路由配置（：支持主力、摘要、标题及多模态视觉/视频/音频路由，解决 config.toml 割裂）。
+/// 角色路由配置（支持摘要、嵌入、多模态视觉/视频/音频、子代理、预算降级及降级链路由，无 primary/title 字段）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ts_rs::TS)]
 pub struct RolesSettings {
     /// 滚动摘要专用配置名或 id（未设回落主力渠道）
@@ -127,8 +127,8 @@ pub struct RolesSettings {
     pub fallbacks: Vec<String>,
 }
 
-/// 内置功能开关（插件页「内置」组的可开关功能行）。缺省全开——旧 settings.json
-/// 无此字段时行为与从前完全一致；关掉的语义见各字段注释（全部复用现成的退化路径）。
+/// 内置功能开关（插件页「内置」组的可开关功能行）。缺省值见各字段（如 `cancel_on_disconnect` 默认 false，其余多为 true）——旧 settings.json
+/// 无此字段时按默认值兜底；关掉的语义见各字段注释（全部复用现成的退化路径）。
 #[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 pub struct FeatureSettings {
     /// 功能桥接（原「角色分工」渠道路由）：关 = 摘要/嵌入/多模态/子代理/预算降级
@@ -367,14 +367,14 @@ pub struct Config {
     /// 新形态入词表必须附真实渠道冒烟记录。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_style: Option<String>,
-    /// 传输协议锁定（2026-11-11「API 格式」三选）：openai=Chat Completions、
-    /// anthropic=Anthropic Messages、responses=OpenAI Responses；空=旧档未设置，
-    /// 按端点特征推初值（anthropic 预设/官方域//anthropic 挂载 → Messages，其余 →
-    /// Completions）。UI 只有三项，没有「自动」档；预设不背协议的账。
+    /// 传输协议锁定（「API 格式」四选）：openai=Chat Completions、
+    /// anthropic=Anthropic Messages、responses=OpenAI Responses、gemini=Google Gemini；空=旧档未设置，
+    /// 按端点特征推初值（anthropic 预设/官方域//anthropic 挂载 → Messages，generativelanguage.googleapis.com 非 /openai → Gemini，其余 →
+    /// Completions）。UI 只有四项，没有「自动」档；预设不背协议的账。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
     /// 「自动补后缀」勾选框（默认勾选）：勾=按惯例补 /v1/messages、/chat/completions、
-    /// /v1/responses；不勾=Base URL 即最终地址，原样直发一个字符不加。
+    /// /v1/responses 或 Gemini 端点后缀；不勾=Base URL 即最终地址，原样直发一个字符不加。
     #[serde(default = "default_true")]
     pub auto_suffix: bool,
     /// 模型能力标记（工具调用/图片/视频/音频解析）
@@ -384,16 +384,15 @@ pub struct Config {
     /// 这样同一渠道下可以「文本模型不勾音视频、omni 模型勾音频」并存。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_params: BTreeMap<String, ModelParams>,
-    /// A2 能力标记所有权：true=用户显式标记过（勾选框），此后任何模型切换/勾选
-    /// 不得被推导覆盖；false=推导态（模型首次成为当前模型时按模型名推导作初值）。
-    /// 「按模型名重新推导」按钮复位为 false。
+    /// 历史保留字段（能力标记所有权）：按模型名智能推导机制已退役（见上方说明），
+    /// 现能力一律以用户手动勾选为准，不再触发自动推导覆盖。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub capabilities_user_set: bool,
 }
 
 impl Config {
-    /// 「API 格式」三选的生效值：显式指定优先；旧档未设置时按端点特征推初值
-    /// （provider_id=anthropic、官方域或 /anthropic 挂载 → Messages，其余 →
+    /// 「API 格式」四选的生效值：显式指定优先；旧档未设置时按端点特征推初值
+    /// （provider_id=anthropic、官方域或 /anthropic 挂载 → Messages，generativelanguage.googleapis.com 非 /openai → Gemini，其余 →
     /// Completions）。推导只服务旧档迁移/新档初值，UI 没有「自动」档。
     pub fn effective_protocol(&self) -> crate::gateway::Protocol {
         use crate::gateway::Protocol;
@@ -552,7 +551,7 @@ pub struct Settings {
     #[serde(default)]
     pub configs: Vec<Config>,
 
-    /// 角色路由映射（摘要/标题/多模态旁路/降级链）
+    /// 角色路由映射（摘要/嵌入/多模态旁路/子代理/预算降级/降级链，无 primary/title 字段）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roles: Option<RolesSettings>,
 
@@ -592,7 +591,7 @@ pub struct Settings {
     #[serde(default)]
     pub cost: CostSettings,
 
-    /// 内置功能开关（插件页「内置」组的功能行；缺省全开）
+    /// 内置功能开关（插件页「内置」组的功能行；缺省值见 `FeatureSettings::default`）
     #[serde(default)]
     pub features: FeatureSettings,
 
@@ -1101,7 +1100,7 @@ impl Settings {
         }
     }
 
-    /// 新建一套配置并激活：供应商/Base URL 复制当前作起点，模型与 key 一律从零。
+    /// 新建一套配置并激活：固定 `provider_id: "deepseek"`、`base_url: ""`，模型与 key 一律从零。
     pub fn new_config(&mut self) -> String {
         // 新建配置一律空白起步——不再继承当前配置的 provider/
         // base_url（真机实测「新建时 base url 自动填上之前选中的那个，正常应该是空的」）。
