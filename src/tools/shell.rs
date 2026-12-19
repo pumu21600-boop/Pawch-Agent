@@ -59,6 +59,27 @@ pub(crate) async fn run_in_sandbox(
     Ok(cap(text.trim_end(), cfg.max_chars))
 }
 
+/// 把 PowerShell 脚本包装成带 UTF-8 编码与退出码修复的 UTF-16LE Base64 `-EncodedCommand` 参数。
+/// 彻底绕开 cmd.exe 的引号/多行转义地狱，并避免 PS 5.1 stderr 误把原生命令的 `$?` 置为 false。
+pub(crate) fn encode_powershell_command(command: &str) -> String {
+    use base64::Engine as _;
+    let script = format!(
+        "$ProgressPreference='SilentlyContinue'\n\
+         [Console]::OutputEncoding=[System.Text.Encoding]::UTF8\n\
+         $OutputEncoding=[System.Text.Encoding]::UTF8\n\
+         $global:LASTEXITCODE=$null\n\
+         {command}\n\
+         if ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}\n\
+         if (-not $?) {{ exit 1 }}\n\
+         exit 0"
+    );
+    let mut utf16 = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(utf16)
+}
+
 pub(crate) async fn shell(args: &str, cfg: &ExecConfig) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
     let command = v
@@ -73,9 +94,61 @@ pub(crate) async fn shell(args: &str, cfg: &ExecConfig) -> Result<String, String
         .and_then(Value::as_u64)
         .map(|t| t.clamp(1, 300_000) as u32)
         .unwrap_or(cfg.sandbox.timeout_ms);
-    let cmd = sandbox::system_cmd();
-    // 外层再套一对双引号：cmd /C 遇到首尾均为引号的命令串（如 `"C:\Program Files\a.exe" "arg"`）
-    // 会自动剥离最外层首尾双引号；多套一层可保留内层引号完整性。
-    let command_line = format!("\"{}\" /C \"{command}\"", cmd.display());
-    run_in_sandbox(cfg, cmd, command_line, timeout_ms).await
+    let shell_kind = v
+        .get("shell")
+        .and_then(Value::as_str)
+        .unwrap_or("cmd")
+        .trim()
+        .to_ascii_lowercase();
+    let (exe, command_line) = match shell_kind.as_str() {
+        "" | "cmd" => {
+            let cmd = sandbox::system_cmd();
+            // 外层再套一对双引号：cmd /C 遇到首尾均为引号的命令串（如 `"C:\Program Files\a.exe" "arg"`）
+            // 会自动剥离最外层首尾双引号；多套一层可保留内层引号完整性。
+            let line = format!("\"{}\" /C \"{command}\"", cmd.display());
+            (cmd, line)
+        }
+        "powershell" | "pwsh" | "ps" => {
+            let ps = sandbox::system_powershell();
+            let encoded = encode_powershell_command(command);
+            let line = format!(
+                "\"{}\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}",
+                ps.display()
+            );
+            (ps, line)
+        }
+        other => {
+            return Err(format!(
+                "不支持的 shell 类型：{other}（可选：cmd、powershell）"
+            ));
+        }
+    };
+    run_in_sandbox(cfg, exe, command_line, timeout_ms).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_powershell_command;
+    use base64::Engine as _;
+
+    #[test]
+    fn encode_powershell_command_roundtrips_utf16le_and_sets_exit_handling() {
+        let cmd = "Write-Output '你好 \"世界\"'";
+        let encoded = encode_powershell_command(cmd);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        assert_eq!(bytes.len() % 2, 0);
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        let decoded = String::from_utf16(&units).unwrap();
+        assert!(decoded.contains(cmd), "{decoded}");
+        assert!(decoded.contains("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8"));
+        assert!(decoded.contains("if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }"));
+        assert!(decoded.contains("if (-not $?) { exit 1 }"));
+    }
 }

@@ -90,8 +90,28 @@ if (typeof PerformanceObserver !== 'undefined') {
   }
 }
 
+// 软渲染 / 无 GPU 自动探测降级：仅在命中纯软件渲染器（虚拟机、RDP、驱动异常）时
+// 挂载 body.low-gfx 关掉实时 backdrop-filter；正常核显/独显电脑完全走原样。
+function detectLowGfx() {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '') : '';
+    const lose = gl.getExtension('WEBGL_lose_context');
+    if (lose) lose.loseContext();
+    return /swiftshader|microsoft basic render driver|llvmpipe|software/i.test(renderer);
+  } catch {
+    return false;
+  }
+}
+
 // Svelte 5 入口：mount() 取代 Svelte 4 的 new App()（034 迁移轮）。
 // 组件仍按 legacy 语法编译（无 runes），行为不变。
 const app = mount(App, { target: document.getElementById('app') });
+if (detectLowGfx() && document.body) {
+  document.body.classList.add('low-gfx');
+}
 
 export default app;

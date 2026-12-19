@@ -2055,7 +2055,14 @@
   $: webNative = webMode === 'shell' && inTauriShell();
   $: if (typeof MutationObserver !== 'undefined') {
     if (!globalThis.__pawchModalObs) {
-      globalThis.__pawchModalObs = new MutationObserver(shellSuppressSync);
+      let modalRaf = 0;
+      globalThis.__pawchModalObs = new MutationObserver(() => {
+        if (modalRaf) return;
+        modalRaf = requestAnimationFrame(() => {
+          modalRaf = 0;
+          shellSuppressSync();
+        });
+      });
       globalThis.__pawchModalObs.observe(document.body, { childList: true, subtree: true });
     }
   }

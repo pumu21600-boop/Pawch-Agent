@@ -80,6 +80,27 @@ pub fn system_cmd() -> std::path::PathBuf {
     proc::system_dir().join("cmd.exe")
 }
 
+/// 探测本机 PowerShell 可执行文件：优先 `pwsh.exe`（PowerShell 7+），缺失时回退系统 `powershell.exe`（5.1）。
+pub fn system_powershell() -> std::path::PathBuf {
+    static PS_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    PS_PATH
+        .get_or_init(|| {
+            if let Some(paths) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&paths) {
+                    let cand = dir.join("pwsh.exe");
+                    if cand.is_file() {
+                        return cand;
+                    }
+                }
+            }
+            proc::system_dir()
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe")
+        })
+        .clone()
+}
+
 /// 拉起受限进程树；返回可 wait 的句柄。Drop 即团灭。
 /// shell 工具接入；探针与测试已在用（bin 构建不链接测试代码故此处告警）。
 #[allow(dead_code)]

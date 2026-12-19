@@ -268,6 +268,17 @@ fn mark_last_block(blocks: &mut [Value], cc: &Value) -> bool {
     false
 }
 
+/// 把 system 文本按「稳定底座 / 易变尾段」拆成两段（用于 Anthropic 双缓存断点）。
+/// `【自动记忆】` 与 `【自我认知】` 是轮间变量，拆开后稳定前缀在自动记忆写入时依然 100% 命中。
+fn split_system_volatile(text: &str) -> Option<(&str, &str)> {
+    const MARKERS: [&str; 2] = ["\n\n【自动记忆】", "\n\n【自我认知】"];
+    let cut = MARKERS.iter().filter_map(|m| text.find(m)).min()?;
+    if cut < 64 || cut >= text.len() {
+        return None;
+    }
+    Some((&text[..cut], &text[cut..]))
+}
+
 pub fn build_body(
     model: &str,
     messages: &Value,
@@ -316,8 +327,8 @@ pub fn build_body(
         }
     }
 
-    // system / developer 消息提为顶层 system 参数（按序拼接）
-    let mut system_parts: Vec<String> = Vec::new();
+    // system / developer 消息提为顶层 system 参数（按序拼接；记下是否拆出稳定底座段供双断点）
+    let mut system_parts: Vec<(String, bool)> = Vec::new();
     let mut out: Vec<Value> = Vec::new();
     for m in &arr {
         let role = m.get("role").and_then(Value::as_str).unwrap_or("");
@@ -326,7 +337,12 @@ pub fn build_body(
                 if let Some(t) = string_content(m)
                     && !t.trim().is_empty()
                 {
-                    system_parts.push(t);
+                    if let Some((stable, volatile)) = split_system_volatile(&t) {
+                        system_parts.push((stable.to_string(), true));
+                        system_parts.push((volatile.to_string(), false));
+                    } else {
+                        system_parts.push((t, false));
+                    }
                 }
             }
             "tool" => {
@@ -471,10 +487,18 @@ pub fn build_body(
     });
     // 提示缓存断点一：system（最稳的区域——整段会话不变）。
     // 单字符串要升级成块数组才能挂 cache_control（对齐 pi-ai/ZCode 形状）。
+    // 若拆出了「稳定底座 / 易变尾段」，额外在稳定底座末块打一个断点（共最多 4 断点，符合官方上限），
+    // 这样自动记忆/自我认知变化时不会连带作废前面底座的缓存。
     if !system_parts.is_empty() {
         let mut blocks: Vec<Value> = system_parts
             .into_iter()
-            .map(|t| json!({ "type": "text", "text": t }))
+            .map(|(t, pin)| {
+                let mut b = json!({ "type": "text", "text": t });
+                if pin && let Some(cc) = &cache_cc {
+                    b["cache_control"] = cc.clone();
+                }
+                b
+            })
             .collect();
         if let Some(cc) = &cache_cc {
             mark_last_block(&mut blocks, cc);
@@ -2076,5 +2100,34 @@ mod b20261008_tests {
             v["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"],
             json!("{\"a\":1}")
         );
+    }
+
+    #[test]
+    fn system_splits_stable_and_volatile_with_dual_breakpoints() {
+        let stable = "稳定底座内容".repeat(20);
+        let volatile = "\n\n【自动记忆】\n- 用户偏好中文简洁";
+        let sys_text = format!("{stable}{volatile}");
+        let msgs = json!([
+            { "role": "system", "content": sys_text },
+            { "role": "user", "content": "hi" }
+        ]);
+        let params = ChatParams {
+            cache_retention: CacheRetention::Short,
+            ..Default::default()
+        };
+        let b = build_body(
+            "claude-sonnet-4-20250514",
+            &msgs,
+            true,
+            &params,
+            None,
+            &compat(),
+        );
+        let sys = b["system"].as_array().unwrap();
+        assert_eq!(sys.len(), 2, "应拆成稳定段与易变尾段: {sys:?}");
+        assert_eq!(sys[0]["text"], json!(stable));
+        assert_eq!(sys[0]["cache_control"], json!({"type": "ephemeral"}));
+        assert_eq!(sys[1]["text"], json!(volatile));
+        assert_eq!(sys[1]["cache_control"], json!({"type": "ephemeral"}));
     }
 }

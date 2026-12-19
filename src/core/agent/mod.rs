@@ -752,6 +752,55 @@ async fn run_chain(
     (outcome, notices, used, stream_ids)
 }
 
+/// 硬验收门：判定是否为需要构建/测试/运行验证的源码文件（排除文档/数据/纯文本）。
+fn is_code_file_path(path: &str) -> bool {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "rs" | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "svelte"
+            | "vue"
+            | "py"
+            | "go"
+            | "java"
+            | "kt"
+            | "c"
+            | "cpp"
+            | "cc"
+            | "h"
+            | "hpp"
+            | "cs"
+            | "rb"
+            | "php"
+            | "sql"
+            | "sh"
+            | "ps1"
+            | "bat"
+    )
+}
+
+/// 硬验收门：判定是否为可用 browser 工具完成验收的前端文件。
+fn is_frontend_file_path(path: &str) -> bool {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|x| x.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "html" | "htm" | "css" | "js" | "jsx" | "mjs" | "ts" | "tsx" | "svelte" | "vue"
+    )
+}
+
 /// 通知持久化：通知以 display_only 消息进上下文——随 Snapshot 落盘，重启/切回
 /// 会话后气泡还在；发送侧由 gateway replay 净化剥离（模型永远看不到）。
 /// 提示已实时转发过 Notice 事件的调用方用这个（如渠道链降级提示）。
@@ -1233,6 +1282,9 @@ pub async fn run_task(
     const MAX_IDENTICAL_TOOL_STREAK: usize = 6;
     let mut last_tool_sig: Option<String> = None;
     let mut repeat_tool_streak: usize = 0;
+    // 硬验收门：追踪本轮修改过但尚未在修改后验证的源码文件（最多拦 1 次，防死循环）
+    let mut unverified_code_files: Vec<String> = Vec::new();
+    let mut completion_gate_fired = false;
     for step in 0usize.. {
         if cfg.max_steps > 0 && step >= cfg.max_steps as usize {
             break; // 撞上限：收尾事件在循环外发（能走到这只可能是撞顶——自然完成早已 return）
@@ -1543,6 +1595,51 @@ pub async fn run_task(
 
         // 没有工具调用 → 纯文本即最终回答（已流式转发），终止
         if turn.tool_calls.is_empty() {
+            // 硬验收门：本轮改动过源码文件，且最后一次改动后未执行构建/测试/预览验证 →
+            // 自动拦截一次，提醒模型补验证再收尾（最多 1 次，防死循环；plan_mode/截断/取消不拦）。
+            if !plan_mode
+                && !completion_gate_fired
+                && !unverified_code_files.is_empty()
+                && turn.finish_reason.as_deref() != Some("length")
+                && !cancel.is_set()
+                && !interrupt.is_set()
+            {
+                completion_gate_fired = true;
+                let files_label = unverified_code_files.join(", ");
+                observability::event(
+                    EventType::State,
+                    json!({
+                        "kind": "completion_gate.triggered",
+                        "step": step,
+                        "files": unverified_code_files,
+                    }),
+                );
+                let mut draft_msg =
+                    json!({ "role": "assistant", "content": turn.content, "ts": now_ms() });
+                if !turn.reasoning.is_empty() || !turn.reasoning_blocks.is_empty() {
+                    if !turn.reasoning.is_empty() {
+                        draft_msg["reasoning_content"] = json!(turn.reasoning);
+                    }
+                    attach_reasoning_replay(
+                        &mut draft_msg,
+                        &turn,
+                        &used_model,
+                        reasoning_source.as_deref(),
+                    );
+                }
+                msgs.push(draft_msg);
+                let gate_prompt = format!(
+                    "[验收门拦截] 你本轮修改了源码文件（{files_label}），但最后一次修改后尚未执行构建、测试或运行验证。请立即跑相应的检查/测试/预览验证后再收尾；若当前环境确实无法验证，请明确说明原因与未验证项。"
+                );
+                msgs.push(json!({ "role": "user", "content": gate_prompt, "ts": now_ms() }));
+                on_event(AgentEvent::Notice(format!(
+                    "验收门：检测到 {files_label} 修改后尚未验证，已要求模型先补验证"
+                )));
+                on_event(AgentEvent::Snapshot {
+                    messages: snapshot_msgs(&msgs),
+                });
+                continue;
+            }
             // 只有思考、没有正文（弱模型/免费模型常见）时，不再把思考提成正文：
             // 思考在流式阶段已按思考块展示，这里只回一条短提示，避免把内部推理
             // 冒充回答、并把它写进会话污染下一轮上下文（2026-12-03 真机实锤：
@@ -2228,6 +2325,35 @@ pub async fn run_task(
         for (i, call) in turn.tool_calls.iter().enumerate() {
             let (content, ok) = &results[i];
             mem.record("tool.call", json!({ "name": call.name, "ok": ok }));
+            // 更新硬验收门状态：改源码文件记为待验证；跑 shell 清空待验证；
+            // 跑 browser 时若待验证全是前端文件则清空。
+            if *ok {
+                match call.name.as_str() {
+                    "write_file" | "edit_file" => {
+                        if let Some(p) = serde_json::from_str::<Value>(&call.arguments)
+                            .ok()
+                            .and_then(|v| v.get("path").and_then(Value::as_str).map(str::to_string))
+                            && is_code_file_path(&p)
+                            && !unverified_code_files.iter().any(|x| x == &p)
+                            && unverified_code_files.len() < 8
+                        {
+                            unverified_code_files.push(p);
+                        }
+                    }
+                    "shell" => {
+                        unverified_code_files.clear();
+                    }
+                    "browser"
+                        if !unverified_code_files.is_empty()
+                            && unverified_code_files
+                                .iter()
+                                .all(|p| is_frontend_file_path(p)) =>
+                    {
+                        unverified_code_files.clear();
+                    }
+                    _ => {}
+                }
+            }
             // 本步有截图时按**模型能力**决定怎么投递（2026-11-02 统一，与附件同一条判据）：
             // - 主模型勾了「图片解析」→ 升级成多模态 tool 消息（Anthropic 原生带图；
             //   OpenAI 适配层把图挪进下一条 user 消息，和用户发附件同形）；
@@ -3949,5 +4075,19 @@ mod cancel_backfill_tests {
         let mut again = msgs.clone();
         backfill_cancelled_tools(&mut again, &calls, &[true, false], &results);
         assert_eq!(again.len(), 3);
+    }
+
+    #[test]
+    fn completion_gate_file_classifiers() {
+        assert!(is_code_file_path("src/main.rs"));
+        assert!(is_code_file_path("web/src/App.svelte"));
+        assert!(is_code_file_path("scripts/test.ps1"));
+        assert!(!is_code_file_path("notes.txt"));
+        assert!(!is_code_file_path("README.md"));
+        assert!(!is_code_file_path("data.csv"));
+
+        assert!(is_frontend_file_path("index.html"));
+        assert!(is_frontend_file_path("src/lib/panel.ts"));
+        assert!(!is_frontend_file_path("src/main.rs"));
     }
 }

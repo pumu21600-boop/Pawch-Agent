@@ -170,13 +170,24 @@
 }
 
 .live-dot {
+  position: relative;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   /* 2026-12-04 用户：正在工作/过程进行中的呼吸点用蓝色 */
   background: #7aa6ff;
   flex: none;
+}
+
+.live-dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #7aa6ff;
+  /* 纯 transform+opacity 走 GPU 合成器，避免 box-shadow 扩散每帧触发主线程 Paint */
   animation: live-pulse 1.6s ease-out infinite;
+  pointer-events: none;
 }
 
 .process {

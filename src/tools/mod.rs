@@ -206,11 +206,13 @@ fn builtin_tools() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "read_file",
-            description: "读取工作目录内一个 UTF-8 文本文件的完整内容。路径相对于工作目录根；自动/完全访问档下也接受绝对路径（可读整台电脑）。",
+            description: "读取工作目录内一个 UTF-8 文本文件（默认带行号 `行号| 内容`，支持可选 start_line/end_line 局部切片）。路径相对于工作目录根；自动/完全访问档下也接受绝对路径（可读整台电脑）。",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "要读取的文件路径（相对工作目录，如 README.md 或 src/main.rs；自动/完全访问档可为绝对路径）" }
+                    "path": { "type": "string", "description": "要读取的文件路径（相对工作目录，如 README.md 或 src/main.rs；自动/完全访问档可为绝对路径）" },
+                    "start_line": { "type": "integer", "description": "可选：起始行号（从 1 开始，闭区间）" },
+                    "end_line": { "type": "integer", "description": "可选：结束行号（从 1 开始，闭区间）" }
                 },
                 "required": ["path"]
             }),
@@ -320,26 +322,40 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "edit_file",
-            description: "在工作目录内一个文本文件里做局部替换：把 old_string 精确替换为 new_string（改大文件、改几行时优先用它，不要用 write_file 重写全文）。old_string 必须与文件内容逐字一致（含缩进与换行）且在文件中唯一出现；出现 0 次或多次都会失败并说明原因，可读文件后再试。自动/完全访问档下也接受绝对路径。【续写大文件的标准用法】把上一块末尾留的占位标记（如 <!--PART2-->）替换成「下一块内容 + 新的占位标记」，逐块追加，单块 6KB 以内。",
+            description: "在工作目录内一个文本文件里做局部替换（改大文件、改几行时优先用它，不要用 write_file 重写全文）。支持单处替换（old_string + new_string）或原子批量替换（edits 数组，全部校验通过后一次性落盘）。匹配三级容错：精确匹配（含纯 CRLF 容错）→ 忽略行尾空白匹配 → 多行唯一缩进归一化匹配（自动对齐目标缩进）。成功后会返回改动点附近带行号预览。自动/完全访问档下也接受绝对路径。【续写大文件的标准用法】把上一块末尾留的占位标记（如 <!--PART2-->）替换成「下一块内容 + 新的占位标记」，逐块追加，单块 6KB 以内。",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "目标文件路径（相对工作目录；自动/完全访问档可为绝对路径）" },
-                    "old_string": { "type": "string", "description": "要被替换的原文本（与文件逐字一致；多带几行上下文保证唯一）" },
-                    "new_string": { "type": "string", "description": "替换后的新文本（删除内容时给空串）" },
-                    "replace_all": { "type": "boolean", "description": "可选：old_string 出现多次时全部替换（默认 false，要求唯一匹配）" }
+                    "old_string": { "type": "string", "description": "单处替换：要被替换的原文本（多带几行上下文保证唯一）" },
+                    "new_string": { "type": "string", "description": "单处替换：替换后的新文本（删除内容时给空串）" },
+                    "replace_all": { "type": "boolean", "description": "可选（单处替换）：old_string 出现多次时全部替换（默认 false，要求唯一匹配）" },
+                    "edits": {
+                        "type": "array",
+                        "description": "原子批量替换列表：全部校验通过后再一次性写入（任意一条失败则整批取消、磁盘不变）",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_string": { "type": "string" },
+                                "new_string": { "type": "string" },
+                                "replace_all": { "type": "boolean" }
+                            },
+                            "required": ["old_string", "new_string"]
+                        }
+                    }
                 },
-                "required": ["path", "old_string", "new_string"]
+                "required": ["path"]
             }),
             danger_level: 1,
         },
         ToolSpec {
             name: "shell",
-            description: "在沙箱中执行一条 Windows 命令（cmd /C，工作目录=当前工作区根，见系统提示「工作区」）。输出有超时与整树击杀保护。注意：命令结束时本命令拉起的全部进程会被清理（GUI 应用会当场关掉）——开应用用 computer 的 launch，别用 start/Start-Process。",
+            description: "在沙箱中执行一条 Windows 命令（工作目录=当前工作区根，见系统提示「工作区」）。默认走 cmd /C；遇到多行脚本、管道筛选、中文路径或嵌套引号时优先传 shell=\"powershell\"（自动走 -EncodedCommand UTF-16LE Base64，彻底绕开引号转义地狱，优先 pwsh.exe 否则回退 powershell.exe）。输出有超时与整树击杀保护。注意：命令结束时本命令拉起的全部进程会被清理（GUI 应用会当场关掉）——开应用用 computer 的 launch，别用 start/Start-Process。",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "要执行的命令，如 git status 或 cargo build" },
+                    "shell": { "type": "string", "enum": ["cmd", "powershell"], "description": "可选：执行器（默认 cmd；多行/管道/中文/复杂引号推荐 powershell）" },
                     "timeout_ms": { "type": "integer", "description": "可选：超时毫秒（上限 300000，默认取配置）" }
                 },
                 "required": ["command"]
@@ -1108,7 +1124,7 @@ mod tests {
             "不许落到全局工作区"
         );
         let r = execute(&c, "read_file", r#"{"path":"pinned.txt"}"#).await;
-        assert_eq!(r.unwrap(), "钉住");
+        assert_eq!(r.unwrap(), "1| 钉住");
         let _ = std::fs::remove_dir_all(&pinned);
     }
 
@@ -1127,7 +1143,7 @@ mod tests {
             "{r:?}"
         );
         let r = execute(&cfg(), "read_file", r#"{"path":".p4-test/sub/x.txt"}"#).await;
-        assert_eq!(r.unwrap(), "hello-p4");
+        assert_eq!(r.unwrap(), "1| hello-p4");
         // 越界拒绝
         let r = execute(
             &cfg(),
@@ -1281,7 +1297,7 @@ mod tests {
         let mut c = cfg();
         c.fs_unconfined = true;
         let r = execute(&c, "read_file", &args).await;
-        assert_eq!(r.unwrap(), "outside-ok", "放行档应可读工作区外文件");
+        assert_eq!(r.unwrap(), "1| outside-ok", "放行档应可读工作区外文件");
         let r = execute(&c, "write_file", &wargs).await;
         assert!(r.is_ok(), "放行档应可写工作区外文件: {r:?}");
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "p19-write");

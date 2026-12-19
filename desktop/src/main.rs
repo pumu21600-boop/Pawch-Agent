@@ -113,7 +113,8 @@ fn active_ctl_port() -> u16 {
 /// child 带同一份是为防 WebView2 按 options 差异另起环境）。
 fn browser_args() -> String {
     format!(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication \
+         --js-flags=--max-old-space-size=384 \
          --remote-debugging-port={} --remote-debugging-address=127.0.0.1",
         active_cdp_port()
     )

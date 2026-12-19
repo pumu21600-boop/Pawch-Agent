@@ -2016,13 +2016,16 @@ select option:checked {
 
 @keyframes live-pulse {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, #7aa6ff 55%, transparent);
+    transform: scale(1);
+    opacity: 0.6;
   }
   70% {
-    box-shadow: 0 0 0 6px color-mix(in srgb, #7aa6ff 0%, transparent);
+    transform: scale(3);
+    opacity: 0;
   }
   100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, #7aa6ff 0%, transparent);
+    transform: scale(3);
+    opacity: 0;
   }
 }
 
@@ -2575,4 +2578,18 @@ select option:checked {
 
   .typing {
     color: var(--g6);
+  }
+
+  /* 无 GPU / 纯软件渲染环境自动降级：关闭昂贵的实时高斯模糊，保留玻璃边框与高光质感 */
+  body.low-gfx *,
+  body.low-gfx *::before,
+  body.low-gfx *::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  body.low-gfx {
+    --glass-float: rgba(255, 255, 255, 0.94);
+  }
+  body.low-gfx[data-theme='dark'] {
+    --glass-float: rgba(24, 24, 27, 0.94);
   }

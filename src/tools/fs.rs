@@ -23,6 +23,27 @@ fn read_text_err(full: &std::path::Path, e: std::io::Error) -> String {
     format!("读文件失败（可能非 UTF-8）: {e}")
 }
 
+/// 按行添加右对齐行号（1-based），格式 `  42| 内容`。
+pub(crate) fn format_with_line_numbers(text: &str, start_line: usize) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let end_line = start_line.saturating_add(lines.len().saturating_sub(1));
+    let width = end_line.to_string().len();
+    let mut out = String::with_capacity(text.len() + lines.len() * (width + 3));
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(&format!("{:>width$}| {line}", start_line + i));
+    }
+    out
+}
+
 pub(crate) fn read_file(
     ws: &Path,
     args: &str,
@@ -34,6 +55,19 @@ pub(crate) fn read_file(
         .get("path")
         .and_then(Value::as_str)
         .ok_or("缺少 path 参数")?;
+    let start_line = v
+        .get("start_line")
+        .and_then(Value::as_u64)
+        .map(|n| n.max(1) as usize);
+    let end_line = v
+        .get("end_line")
+        .and_then(Value::as_u64)
+        .map(|n| n.max(1) as usize);
+    if let (Some(s), Some(e)) = (start_line, end_line)
+        && s > e
+    {
+        return Err(format!("start_line({s}) 不能大于 end_line({e})"));
+    }
     let full = resolve_readable_path(ws, rel, unconfined)?;
     let meta = full.metadata().map_err(|e| format!("读取失败: {e}"))?;
     if meta.is_dir() {
@@ -48,8 +82,23 @@ pub(crate) fn read_file(
         ));
     }
     let text = std::fs::read_to_string(&full).map_err(|e| read_text_err(&full, e))?;
+    let out = if start_line.is_some() || end_line.is_some() {
+        let all_lines: Vec<&str> = text.lines().collect();
+        let total = all_lines.len();
+        if total == 0 {
+            format!("{rel} 是空文件")
+        } else {
+            let s = start_line.unwrap_or(1).min(total);
+            let e = end_line.unwrap_or(total).min(total);
+            let slice = all_lines[s - 1..e].join("\n");
+            let numbered = format_with_line_numbers(&slice, s);
+            format!("{rel}（共 {total} 行，显示第 {s}-{e} 行）\n{numbered}")
+        }
+    } else {
+        format_with_line_numbers(&text, 1)
+    };
     // read_file 读的本来就是磁盘上已有的文件，无需再复制一份到 tool-outputs/
-    Ok(crate::context::compress(&text, max_chars))
+    Ok(crate::context::compress(&out, max_chars))
 }
 
 /// 分页读取大文件：按行分页，页码越界自动钳到最后/第一页。
@@ -168,7 +217,7 @@ pub(crate) fn read_page(
                 .to_string(),
         );
     }
-    let body = body_lines.join("\n");
+    let body = format_with_line_numbers(&body_lines.join("\n"), start + 1);
     let out = format!(
         "{} 第 {page}/{pages} 页（共 {} 行，本页 {}-{} 行）\n{}",
         rel,
@@ -344,6 +393,66 @@ fn with_stats_prefix(old: Option<&str>, new: &str, msg: String) -> String {
 /// 行数统计读旧文件的上限（16MB）：再大就整文件读入算 diff 不划算，宁可不给数字。
 const MAX_STATS_BYTES: u64 = 16 * 1024 * 1024;
 
+/// 写后轻诊断：对常见配置/脚本文件做毫秒级语法快检；无错误或不支持时返回 None（零额外 token）。
+pub(crate) fn quick_syntax_diagnostic(full: &Path, content: &str) -> Option<String> {
+    let ext = full
+        .extension()
+        .map(|x| x.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "json" => serde_json::from_str::<Value>(content)
+            .err()
+            .map(|e| format!("JSON 语法错误：{e}")),
+        "toml" => toml::from_str::<toml::Value>(content)
+            .err()
+            .map(|e| format!("TOML 语法错误：{e}")),
+        "js" | "mjs" | "cjs" => run_quick_check("node", &["--check"], full, "JS 语法错误"),
+        "py" => run_quick_check("python", &["-m", "py_compile"], full, "Python 语法错误"),
+        _ => None,
+    }
+}
+
+fn run_quick_check(
+    program: &str,
+    prefix_args: &[&str],
+    full: &Path,
+    label: &str,
+) -> Option<String> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(prefix_args).arg(full);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok()?;
+    if out.status.success() {
+        return None;
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let detail = if !stderr.trim().is_empty() {
+        stderr.trim()
+    } else {
+        stdout.trim()
+    };
+    let clipped: String = detail.chars().take(600).collect();
+    if clipped.is_empty() {
+        Some(format!("{label}（校验命令非零退出）"))
+    } else {
+        Some(format!("{label}：\n{clipped}"))
+    }
+}
+
+fn append_diagnostic(mut msg: String, full: &Path, content: &str) -> String {
+    if let Some(diag) = quick_syntax_diagnostic(full, content) {
+        msg.push_str("\n[自动快检] ");
+        msg.push_str(&diag);
+    }
+    msg
+}
+
 pub(crate) fn write_file(ws: &Path, args: &str, unconfined: bool) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
     let rel = v
@@ -367,11 +476,94 @@ pub(crate) fn write_file(ws: &Path, args: &str, unconfined: bool) -> Result<Stri
     };
     // 原子写：写到一半失败不能留下半截文件（模型写代码文件时这是最常见的损坏来源）
     crate::fsx::write_atomic_str(&full, content).map_err(|e| format!("写文件失败: {e}"))?;
-    let msg = format!("已写入 {} 字节 → {}", content.len(), rel);
+    let msg = append_diagnostic(
+        format!("已写入 {} 字节 → {}", content.len(), rel),
+        &full,
+        content,
+    );
     Ok(with_stats_prefix(old.as_deref(), content, msg))
 }
 
-/// 局部修改：文件里唯一出现的 old_string → new_string。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MatchMode {
+    Exact,
+    TrimEnd,
+    IndentNormalized,
+}
+
+impl MatchMode {
+    fn note(self) -> &'static str {
+        match self {
+            MatchMode::Exact => "",
+            MatchMode::TrimEnd => "（已忽略行尾空白匹配）",
+            MatchMode::IndentNormalized => "（已按缩进归一化匹配）",
+        }
+    }
+}
+
+struct EditSpec<'a> {
+    old: &'a str,
+    new: &'a str,
+    replace_all: bool,
+}
+
+/// 生成编辑后改动点附近的带行号预览（控制总字符数避免膨胀上下文）。
+fn format_edit_preview(after_text: &str, hunks: &[(usize, usize)]) -> String {
+    if hunks.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<&str> = after_text.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let ctx = if hunks.len() == 1 { 5usize } else { 3usize };
+    let max_hunks = 3usize;
+    let width = lines.len().to_string().len();
+    let mut out = String::new();
+    let mut last_end = 0usize;
+    for &(start_1, span) in hunks.iter().take(max_hunks) {
+        let raw_s = start_1.saturating_sub(ctx).max(1).min(lines.len());
+        let e = start_1
+            .saturating_add(span.saturating_sub(1))
+            .saturating_add(ctx)
+            .min(lines.len());
+        let s = if last_end > 0 {
+            raw_s.max(last_end + 1)
+        } else {
+            raw_s
+        };
+        if s > e {
+            continue;
+        }
+        if out.is_empty() {
+            out.push_str("\n---\n");
+        } else if s > last_end + 1 {
+            out.push_str("\n...\n");
+        } else {
+            out.push('\n');
+        }
+        for (idx, line) in lines.iter().enumerate().take(e).skip(s - 1) {
+            if idx + 1 > s {
+                out.push('\n');
+            }
+            out.push_str(&format!("{:>width$}| {line}", idx + 1));
+            if out.len() >= 2400 {
+                out.push_str("\n...(预览已截断)");
+                return out;
+            }
+        }
+        last_end = e;
+    }
+    if hunks.len() > max_hunks {
+        out.push_str(&format!(
+            "\n...(其余 {} 处改动预览已省略)",
+            hunks.len() - max_hunks
+        ));
+    }
+    out
+}
+
+/// 局部修改：支持单处替换（`old_string` + `new_string`）或原子批量替换（`edits: [...]`）。
 /// 大文件改几行用它，省 token 也避免重写全文时误伤其他内容。
 pub(crate) fn edit_file(ws: &Path, args: &str, unconfined: bool) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
@@ -379,30 +571,82 @@ pub(crate) fn edit_file(ws: &Path, args: &str, unconfined: bool) -> Result<Strin
         .get("path")
         .and_then(Value::as_str)
         .ok_or("缺少 path 参数")?;
-    let old = v
-        .get("old_string")
-        .and_then(Value::as_str)
-        .ok_or("缺少 old_string 参数")?;
-    let new = v
-        .get("new_string")
-        .and_then(Value::as_str)
-        .ok_or("缺少 new_string 参数")?;
-    let replace_all = v
-        .get("replace_all")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if old.is_empty() {
-        return Err(
-            "old_string 为空：本工具做定位替换，不接受空串（整文件重写请用 write_file）"
-                .to_string(),
-        );
+
+    let mut specs: Vec<EditSpec<'_>> = Vec::new();
+    if let Some(edits_val) = v.get("edits") {
+        let arr = edits_val
+            .as_array()
+            .ok_or("edits 必须是数组：[{old_string, new_string, replace_all?}, ...]")?;
+        if arr.is_empty() {
+            return Err("edits 数组为空".to_string());
+        }
+        for (i, item) in arr.iter().enumerate() {
+            let old = item
+                .get("old_string")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("edits[{i}] 缺少 old_string 参数"))?;
+            let new = item
+                .get("new_string")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("edits[{i}] 缺少 new_string 参数"))?;
+            let replace_all = item
+                .get("replace_all")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if old.is_empty() {
+                return Err(format!(
+                    "edits[{i}] 的 old_string 为空：本工具做定位替换，不接受空串（整文件重写请用 write_file）"
+                ));
+            }
+            if old == new {
+                return Err(format!(
+                    "edits[{i}] 的 old_string 与 new_string 相同，无需修改"
+                ));
+            }
+            if new.len() > MAX_FILE_BYTES {
+                return Err(format!(
+                    "edits[{i}] 的 new_string 过大（{} 字节，上限 512KB）",
+                    new.len()
+                ));
+            }
+            specs.push(EditSpec {
+                old,
+                new,
+                replace_all,
+            });
+        }
+    } else {
+        let old = v
+            .get("old_string")
+            .and_then(Value::as_str)
+            .ok_or("缺少 old_string 参数（或传 edits 数组做批量替换）")?;
+        let new = v
+            .get("new_string")
+            .and_then(Value::as_str)
+            .ok_or("缺少 new_string 参数（或传 edits 数组做批量替换）")?;
+        let replace_all = v
+            .get("replace_all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if old.is_empty() {
+            return Err(
+                "old_string 为空：本工具做定位替换，不接受空串（整文件重写请用 write_file）"
+                    .to_string(),
+            );
+        }
+        if old == new {
+            return Err("old_string 与 new_string 相同，无需修改".to_string());
+        }
+        if new.len() > MAX_FILE_BYTES {
+            return Err(format!("new_string 过大（{} 字节，上限 512KB）", new.len()));
+        }
+        specs.push(EditSpec {
+            old,
+            new,
+            replace_all,
+        });
     }
-    if old == new {
-        return Err("old_string 与 new_string 相同，无需修改".to_string());
-    }
-    if new.len() > MAX_FILE_BYTES {
-        return Err(format!("new_string 过大（{} 字节，上限 512KB）", new.len()));
-    }
+
     let full = resolve_in_workspace(ws, rel, true, unconfined)?;
     let meta = full.metadata().map_err(|e| format!("读取失败: {e}"))?;
     if meta.is_dir() {
@@ -416,70 +660,293 @@ pub(crate) fn edit_file(ws: &Path, args: &str, unconfined: bool) -> Result<Strin
     }
     let text =
         std::fs::read_to_string(&full).map_err(|e| format!("读文件失败（可能非 UTF-8）: {e}"))?;
-    let (out, count, line) = apply_edit(&text, old, new, replace_all, rel)?;
-    if out.len() > MAX_FILE_BYTES {
-        return Err(format!(
-            "编辑后文件将达 {} 字节，超过 512KB 上限（原 {} 字节）：请缩小改动或用 write_file 分文件写",
-            out.len(),
-            text.len()
-        ));
+
+    let mut out = text.clone();
+    let mut total_count = 0usize;
+    let mut first_line = 0usize;
+    let mut hunks: Vec<(usize, usize)> = Vec::with_capacity(specs.len());
+    let mut mode_notes: Vec<&'static str> = Vec::new();
+    let is_batch = specs.len() > 1 || v.get("edits").is_some();
+
+    for (i, spec) in specs.iter().enumerate() {
+        let (next, count, line, mode) =
+            apply_edit_detailed(&out, spec.old, spec.new, spec.replace_all, rel).map_err(|e| {
+                if is_batch {
+                    format!("原子批量编辑已取消（磁盘未改动），edits[{i}] 失败：{e}")
+                } else {
+                    e
+                }
+            })?;
+        if first_line == 0 {
+            first_line = line;
+        }
+        total_count += count;
+        let span = spec.new.lines().count().max(1);
+        hunks.push((line, span));
+        let note = mode.note();
+        if !note.is_empty() && !mode_notes.contains(&note) {
+            mode_notes.push(note);
+        }
+        if next.len() > MAX_FILE_BYTES {
+            return Err(format!(
+                "编辑后文件将达 {} 字节，超过 512KB 上限（原 {} 字节）：请缩小改动或用 write_file 分文件写",
+                next.len(),
+                text.len()
+            ));
+        }
+        out = next;
     }
-    // 与其他落盘点同一原子写：替换一半失败不留半截文件
+
+    // 与其他落盘点同一原子写：全部 edits 校验通过后才一次性落盘
     crate::fsx::write_atomic_str(&full, &out).map_err(|e| format!("写文件失败: {e}"))?;
-    let msg = format!(
-        "已编辑 {rel}：{count} 处替换（首处在第 {line} 行，{} → {} 字节）",
-        text.len(),
-        out.len()
+    let note_str = mode_notes.join("");
+    let msg = append_diagnostic(
+        format!(
+            "已编辑 {rel}：{total_count} 处替换（首处在第 {first_line} 行，{} → {} 字节）{note_str}{}",
+            text.len(),
+            out.len(),
+            format_edit_preview(&out, &hunks)
+        ),
+        &full,
+        &out,
     );
     Ok(with_stats_prefix(Some(&text), &out, msg))
 }
 
-/// 定位替换的纯逻辑（可单测）：返回（替换后全文, 替换处数, 首处行号）。
-///
-/// CRLF 容错：文件是**纯 CRLF** 行尾而 old_string 按 LF 书写时（模型最常见的输入形态），
-/// 把全文按 LF 规范化后匹配、替换，再整体还原 CRLF（往返可逆才做，混合行尾不猜测）。
-pub(crate) fn apply_edit(
+/// 计算一段文本的最小公共前导空白字符数（忽略空行/纯空白行）。
+fn min_common_indent_bytes(lines: &[&str]) -> Option<usize> {
+    lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+}
+
+/// 按行规范化（忽略行尾空白）查找子序列匹配起止行号（含末尾换行语义）。
+fn find_trim_end_matches(hay_lines: &[&str], needle_lines: &[&str]) -> Vec<usize> {
+    if needle_lines.is_empty() || needle_lines.len() > hay_lines.len() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for start in 0..=(hay_lines.len() - needle_lines.len()) {
+        if hay_lines[start..start + needle_lines.len()]
+            .iter()
+            .zip(needle_lines.iter())
+            .all(|(h, n)| h.trim_end() == n.trim_end())
+        {
+            hits.push(start);
+        }
+    }
+    hits
+}
+
+/// 公共缩进归一化匹配：剥离 needle 与候选窗口各自的公共前导空白，逐行去行尾空白比对。
+fn find_indent_normalized_matches(hay_lines: &[&str], needle_lines: &[&str]) -> Vec<usize> {
+    if needle_lines.len() < 2 || needle_lines.len() > hay_lines.len() {
+        return Vec::new();
+    }
+    let Some(needle_indent) = min_common_indent_bytes(needle_lines) else {
+        return Vec::new();
+    };
+    let norm_needle: Vec<&str> = needle_lines
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                ""
+            } else {
+                l[needle_indent.min(l.len())..].trim_end()
+            }
+        })
+        .collect();
+    let mut hits = Vec::new();
+    for start in 0..=(hay_lines.len() - needle_lines.len()) {
+        let window = &hay_lines[start..start + needle_lines.len()];
+        let Some(win_indent) = min_common_indent_bytes(window) else {
+            continue;
+        };
+        let matched = window.iter().zip(norm_needle.iter()).all(|(h, n)| {
+            if h.trim().is_empty() && n.is_empty() {
+                true
+            } else {
+                h[win_indent.min(h.len())..].trim_end() == *n
+            }
+        });
+        if matched {
+            hits.push(start);
+        }
+    }
+    hits
+}
+
+/// 按目标缩进重写 new_string 的每行前导空白（保留内部相对缩进）。
+fn reindent_replacement(
+    new_lines: &[&str],
+    old_lines: &[&str],
+    target_prefix: &str,
+) -> Vec<String> {
+    let base = min_common_indent_bytes(old_lines).unwrap_or(0);
+    new_lines
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else {
+                let strip = base.min(l.len() - l.trim_start().len());
+                format!("{target_prefix}{}", &l[strip..])
+            }
+        })
+        .collect()
+}
+
+/// 按行切片（不丢尾行是否带 `\n` 的信息）。
+fn split_lines_preserve_trailing(s: &str) -> (Vec<&str>, bool) {
+    let has_trailing = s.ends_with('\n');
+    let lines: Vec<&str> = s.lines().collect();
+    (lines, has_trailing)
+}
+
+/// 三级定位替换：
+/// 1. 精确匹配（含纯 CRLF → LF 往返可逆容错）；
+/// 2. 忽略行尾空白匹配（纯 LF 或纯 CRLF）；
+/// 3. 缩进归一化匹配（多行、`!replace_all`、唯一命中时生效，自动对齐目标缩进）。
+pub(crate) fn apply_edit_detailed(
     text: &str,
     old: &str,
     new: &str,
     replace_all: bool,
     rel: &str,
-) -> Result<(String, usize, usize), String> {
+) -> Result<(String, usize, usize, MatchMode), String> {
     let mut work = text.to_string();
     let mut w_old = old.to_string();
     let mut w_new = new.to_string();
     let mut crlf = false;
-    if text.matches(old).count() == 0 && text.contains("\r\n") && !old.contains('\r') {
+    let pure_crlf =
+        text.contains("\r\n") && text.replace("\r\n", "\n").replace('\n', "\r\n") == text;
+    let pure_lf_or_crlf = !text.contains('\r') || pure_crlf;
+
+    if text.matches(old).count() == 0 && pure_crlf && !old.contains('\r') {
         let lf = text.replace("\r\n", "\n");
-        // 纯 CRLF（往返一致）且规范化后能命中，才走这条宽容路径
-        if lf.replace('\n', "\r\n") == text && lf.contains(old) {
+        w_new = new.replace("\r\n", "\n");
+        work = lf;
+        w_old = old.to_string();
+        crlf = true;
+    }
+
+    // 级别 1：精确匹配
+    let n = work.matches(w_old.as_str()).count();
+    if n > 0 {
+        if n > 1 && !replace_all {
+            return Err(format!(
+                "old_string 在 {rel} 中出现 {n} 次，不唯一：上下各多带几行上下文让它唯一，或置 replace_all=true 全部替换"
+            ));
+        }
+        let first = work.find(w_old.as_str()).unwrap_or(0);
+        let line = work[..first].matches('\n').count() + 1;
+        let out = if replace_all {
+            work.replace(w_old.as_str(), w_new.as_str())
+        } else {
+            work.replacen(w_old.as_str(), w_new.as_str(), 1)
+        };
+        let out = if crlf { out.replace('\n', "\r\n") } else { out };
+        return Ok((out, if replace_all { n } else { 1 }, line, MatchMode::Exact));
+    }
+
+    // 级别 2 / 3 仅在纯 LF 或纯 CRLF 且无内嵌 \r 时启用，避免破坏混合行尾
+    if pure_lf_or_crlf && !old.contains('\r') {
+        if pure_crlf && !crlf {
+            work = text.replace("\r\n", "\n");
             w_new = new.replace("\r\n", "\n");
-            work = lf;
-            w_old = old.to_string();
             crlf = true;
         }
+        let (hay_lines, hay_trailing) = split_lines_preserve_trailing(&work);
+        let (old_lines, _) = split_lines_preserve_trailing(&w_old);
+        let (new_lines, _) = split_lines_preserve_trailing(&w_new);
+
+        // 级别 2：忽略行尾空白按行匹配
+        let trim_hits = find_trim_end_matches(&hay_lines, &old_lines);
+        if !trim_hits.is_empty() {
+            if trim_hits.len() > 1 && !replace_all {
+                return Err(format!(
+                    "old_string 在 {rel} 中（忽略行尾空白后）出现 {} 次，不唯一：上下各多带几行上下文让它唯一，或置 replace_all=true 全部替换",
+                    trim_hits.len()
+                ));
+            }
+            let first_line = trim_hits[0] + 1;
+            let mut result_lines: Vec<String> = Vec::with_capacity(hay_lines.len());
+            let mut pos = 0usize;
+            let mut count = 0usize;
+            let targets: &[usize] = if replace_all {
+                &trim_hits
+            } else {
+                &trim_hits[..1]
+            };
+            for &hit in targets {
+                if hit < pos {
+                    continue; // 避免重叠匹配
+                }
+                for &hl in &hay_lines[pos..hit] {
+                    result_lines.push(hl.to_string());
+                }
+                for &nl in &new_lines {
+                    result_lines.push(nl.to_string());
+                }
+                pos = hit + old_lines.len();
+                count += 1;
+            }
+            for &hl in &hay_lines[pos..] {
+                result_lines.push(hl.to_string());
+            }
+            let mut out = result_lines.join("\n");
+            if hay_trailing && !out.is_empty() {
+                out.push('\n');
+            }
+            let out = if crlf { out.replace('\n', "\r\n") } else { out };
+            return Ok((out, count, first_line, MatchMode::TrimEnd));
+        }
+
+        // 级别 3：公共缩进归一化（多行且非 replace_all，唯一命中才生效）
+        if !replace_all && old_lines.len() >= 2 {
+            let indent_hits = find_indent_normalized_matches(&hay_lines, &old_lines);
+            if indent_hits.len() == 1 {
+                let hit = indent_hits[0];
+                let window = &hay_lines[hit..hit + old_lines.len()];
+                let target_indent_len = min_common_indent_bytes(window).unwrap_or(0);
+                let sample_line = window
+                    .iter()
+                    .find(|l| !l.trim().is_empty())
+                    .copied()
+                    .unwrap_or("");
+                let target_prefix = &sample_line[..target_indent_len.min(sample_line.len())];
+                let reindented = reindent_replacement(&new_lines, &old_lines, target_prefix);
+
+                let mut result_lines: Vec<String> = Vec::with_capacity(hay_lines.len());
+                for &hl in &hay_lines[..hit] {
+                    result_lines.push(hl.to_string());
+                }
+                result_lines.extend(reindented);
+                for &hl in &hay_lines[hit + old_lines.len()..] {
+                    result_lines.push(hl.to_string());
+                }
+                let mut out = result_lines.join("\n");
+                if hay_trailing && !out.is_empty() {
+                    out.push('\n');
+                }
+                let out = if crlf { out.replace('\n', "\r\n") } else { out };
+                return Ok((out, 1, hit + 1, MatchMode::IndentNormalized));
+            }
+            if indent_hits.len() > 1 {
+                return Err(format!(
+                    "old_string 在 {rel} 中（按缩进归一化后）出现 {} 次，不唯一：上下各多带几行上下文让它唯一",
+                    indent_hits.len()
+                ));
+            }
+        }
     }
-    let n = work.matches(w_old.as_str()).count();
-    if n == 0 {
-        return Err(format!(
-            "old_string 未命中 {rel}{}：old_string 必须与文件内容逐字一致（含缩进、空行与换行），先 read_file/read_page 取准确片段再试",
-            near_line_hint(&work, old)
-        ));
-    }
-    if n > 1 && !replace_all {
-        return Err(format!(
-            "old_string 在 {rel} 中出现 {n} 次，不唯一：上下各多带几行上下文让它唯一，或置 replace_all=true 全部替换"
-        ));
-    }
-    let first = work.find(w_old.as_str()).unwrap_or(0);
-    let line = work[..first].matches('\n').count() + 1;
-    let out = if replace_all {
-        work.replace(w_old.as_str(), w_new.as_str())
-    } else {
-        work.replacen(w_old.as_str(), w_new.as_str(), 1)
-    };
-    let out = if crlf { out.replace('\n', "\r\n") } else { out };
-    Ok((out, if replace_all { n } else { 1 }, line))
+
+    Err(format!(
+        "old_string 未命中 {rel}{}：old_string 必须与文件内容逐字一致（含缩进、空行与换行），先 read_file/read_page 取准确片段再试",
+        near_line_hint(&work, old)
+    ))
 }
 
 /// 未命中时的定位提示：old_string 的首个非空行若在文件中出现，报出它所在行号，
@@ -567,5 +1034,125 @@ mod tests {
             "大文件覆盖也要有增删统计: {out}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_adds_line_numbers_and_supports_slice() {
+        let dir = std::env::temp_dir().join(format!("pawch-fs-lines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let content: String = (1..=12).map(|i| format!("line-{i}\n")).collect();
+        std::fs::write(dir.join("n.txt"), &content).unwrap();
+
+        let full = super::read_file(&dir, r#"{"path":"n.txt"}"#, 10_000, false).unwrap();
+        assert!(
+            full.contains(" 1| line-1") && full.contains("12| line-12"),
+            "{full}"
+        );
+
+        let sliced = super::read_file(
+            &dir,
+            r#"{"path":"n.txt","start_line":3,"end_line":5}"#,
+            10_000,
+            false,
+        )
+        .unwrap();
+        assert!(
+            sliced.contains("第 3-5 行")
+                && sliced.contains("3| line-3")
+                && sliced.contains("5| line-5")
+                && !sliced.contains("2| line-2"),
+            "{sliced}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_file_supports_atomic_batch_and_preview() {
+        let dir = std::env::temp_dir().join(format!("pawch-fs-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orig = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n";
+        std::fs::write(dir.join("b.txt"), orig).unwrap();
+
+        // 中间失败必须整批取消、磁盘零改动
+        let err = edit_file(
+            &dir,
+            r#"{"path":"b.txt","edits":[{"old_string":"l2","new_string":"L2"},{"old_string":"nope","new_string":"X"}]}"#,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("原子批量编辑已取消") && err.contains("edits[1]"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), orig);
+
+        // 全部成功则一次落盘并附带行号预览
+        let ok = edit_file(
+            &dir,
+            r#"{"path":"b.txt","edits":[{"old_string":"l2","new_string":"L2"},{"old_string":"l7","new_string":"L7"}]}"#,
+            false,
+        )
+        .unwrap();
+        assert!(
+            ok.contains("2 处替换") && ok.contains("2| L2") && ok.contains("7| L7"),
+            "{ok}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "l1\nL2\nl3\nl4\nl5\nl6\nL7\nl8\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_edit_detailed_supports_trim_end_and_indent_normalization() {
+        // 级别 2：忽略行尾空白
+        let text = "fn a() {  \n    let x = 1;\n}\n";
+        let (out, count, line, mode) = super::apply_edit_detailed(
+            text,
+            "fn a() {\n    let x = 1;",
+            "fn a() {\n    let x = 2;",
+            false,
+            "a.rs",
+        )
+        .unwrap();
+        assert_eq!(mode, super::MatchMode::TrimEnd);
+        assert_eq!((count, line), (1, 1));
+        assert!(out.contains("let x = 2;"));
+
+        // 级别 3：缩进归一化 + 自动对齐目标缩进
+        let text2 = "mod m {\n    fn demo() {\n        let a = 1;\n        let b = 2;\n    }\n}\n";
+        let (out2, count2, line2, mode2) = super::apply_edit_detailed(
+            text2,
+            "let a = 1;\nlet b = 2;",
+            "let a = 10;\nlet b = 20;",
+            false,
+            "m.rs",
+        )
+        .unwrap();
+        assert_eq!(mode2, super::MatchMode::IndentNormalized);
+        assert_eq!((count2, line2), (1, 3));
+        assert!(
+            out2.contains("        let a = 10;\n        let b = 20;"),
+            "{out2}"
+        );
+    }
+
+    #[test]
+    fn quick_syntax_diagnostic_catches_invalid_json_and_toml() {
+        let json_path = std::path::Path::new("cfg.json");
+        assert!(super::quick_syntax_diagnostic(json_path, r#"{"ok":true}"#).is_none());
+        let je = super::quick_syntax_diagnostic(json_path, r#"{"ok": }"#).unwrap();
+        assert!(je.contains("JSON 语法错误"), "{je}");
+
+        let toml_path = std::path::Path::new("cfg.toml");
+        assert!(super::quick_syntax_diagnostic(toml_path, "name = \"pawch\"\n").is_none());
+        let te = super::quick_syntax_diagnostic(toml_path, "name = [unclosed").unwrap();
+        assert!(te.contains("TOML 语法错误"), "{te}");
+
+        // 非目标后缀直接跳过
+        assert!(super::quick_syntax_diagnostic(std::path::Path::new("note.txt"), "{{{").is_none());
     }
 }

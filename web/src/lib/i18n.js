@@ -1119,6 +1119,7 @@ const EN = {
 
 // 动态句子：数字、会话名、路径等。顺序敏感，先具体后宽泛。
 const RULES = [
+  [/^验收门：检测到 (.+) 修改后尚未验证，已要求模型先补验证$/, 'Verification gate: detected unverified edits ($1), asked model to verify first'],
   [/^连续 (\d+) 次请求完全相同的工具调用（(.+)），已触发防死循环熔断终止本轮$/, 'Stopped turn: loop breaker triggered after $1 identical tool calls ($2)'],
   [/^已保存 (.+)$/, 'Saved $1'],
   [/^提交这个文件（(.+)）$/, 'Commit this file ($1)'],
@@ -1627,13 +1628,23 @@ function onMutations(list) {
   if (lang !== 'en') return;
   for (const m of list) {
     if (m.type === 'characterData') {
+      const p = m.target.parentElement;
+      if (p && skipped(p)) continue;
       pendingText.add(m.target);
     } else if (m.type === 'attributes') {
-      if (ATTRS.includes(m.attributeName)) pendingEls.add(m.target);
+      if (ATTRS.includes(m.attributeName)) {
+        if (m.target.nodeType === 1 && skipped(m.target)) continue;
+        pendingEls.add(m.target);
+      }
     } else if (m.type === 'childList') {
+      const t = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+      if (t && skipped(t)) continue;
       for (const n of m.addedNodes) {
         if (n.nodeType === 3) pendingText.add(n);
-        else if (n.nodeType === 1) pendingEls.add(n);
+        else if (n.nodeType === 1) {
+          if (skipped(n)) continue;
+          pendingEls.add(n);
+        }
       }
     }
   }
