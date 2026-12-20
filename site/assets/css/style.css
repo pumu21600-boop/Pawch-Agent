@@ -269,10 +269,10 @@ footer,
 
 .nav.scrolled,
 .nav.open {
-  background: rgba(5, 7, 12, 0.52);
+  background: rgba(5, 7, 12, 0.08);
   border-bottom-color: var(--line);
-  backdrop-filter: blur(18px) saturate(1.25);
-  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .nav.nav-hidden {
@@ -507,11 +507,95 @@ footer,
 
 /* ---------- 5. Hero ---------- */
 .hero {
-  max-width: var(--max);
-  margin: 0 auto;
-  padding: calc(var(--nav-h) + 104px) var(--pad) 96px;
+  position: relative;
+  width: 100%;
+  max-width: none;
+  min-height: clamp(600px, 92vh, 920px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: calc(var(--nav-h) + 40px) var(--pad) 72px;
   border-bottom: 1px solid var(--line);
   text-align: center;
+}
+
+html.aether-pending,
+html.aether-pending body,
+body.has-aether {
+  background: #03040a;
+}
+
+html.aether-pending .atmos,
+body.has-aether .atmos {
+  display: none;
+}
+
+html.aether-pending .grain,
+body.has-aether .grain {
+  display: none;
+}
+
+body.has-aether .shot-fade {
+  display: none;
+}
+
+body.has-aether .hero {
+  border-bottom-color: transparent;
+}
+
+.hero-copy {
+  position: relative;
+  z-index: 2;
+  max-width: var(--max);
+  width: 100%;
+  margin: 0 auto;
+}
+
+body.has-aether .hero-meta {
+  color: rgba(196, 210, 238, 0.78);
+  text-shadow: 0 1px 14px rgba(3, 4, 12, 0.8);
+}
+
+.hero-aether-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 0;
+  opacity: 0;
+  transition: opacity 0.25s ease-out;
+  pointer-events: none;
+}
+
+body.has-aether .hero-aether-canvas {
+  opacity: 1;
+}
+
+.hero-aether-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s ease-out;
+  background:
+    radial-gradient(48% 50% at 50% 50%, rgba(2, 3, 8, 0.22) 0%, rgba(2, 3, 8, 0.08) 60%, rgba(2, 3, 8, 0.28) 100%),
+    linear-gradient(180deg, rgba(2, 3, 8, 0.32) 0%, rgba(2, 3, 8, 0.08) 24%, rgba(2, 3, 8, 0.08) 76%, rgba(2, 3, 8, 0.42) 100%);
+}
+
+.hero-aether-shade::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(2, 3, 8, 0.72);
+  opacity: var(--aether-scroll, 0);
+  pointer-events: none;
+}
+
+body.has-aether .hero-aether-shade {
+  opacity: 1;
 }
 
 .hero-label {
@@ -739,7 +823,7 @@ footer,
   justify-content: center;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: #04060b;
+  background: rgba(4, 6, 11, 0.28);
   overflow: hidden;
 }
 
@@ -924,31 +1008,14 @@ footer,
   padding: 0 0 22px;
   border: 1px solid var(--line);
   border-radius: 24px;
-  background-color: rgba(10, 14, 22, 0.62);
-  background-image:
-    radial-gradient(130% 90% at 50% -20%, rgba(143, 183, 255, 0.07), transparent 58%),
-    linear-gradient(rgba(212, 226, 252, 0.028) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(212, 226, 252, 0.028) 1px, transparent 1px);
-  background-size: auto, 28px 28px, 28px 28px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 40px 90px rgba(0, 0, 0, 0.32);
+  background: rgba(10, 14, 22, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 40px 90px rgba(0, 0, 0, 0.26);
   overflow: hidden;
   isolation: isolate;
 }
 
-/* 展示台背后的环境光：模拟浅色屏幕打在深色底上的微光 */
 .shot-strip-wrap::before {
-  content: "";
-  position: absolute;
-  left: -10%;
-  right: -10%;
-  top: -24%;
-  height: 82%;
-  background:
-    radial-gradient(38% 56% at 26% 42%, rgba(94, 148, 255, 0.14), transparent 72%),
-    radial-gradient(44% 60% at 72% 32%, rgba(143, 183, 255, 0.12), transparent 74%);
-  opacity: 0.8;
-  pointer-events: none;
-  z-index: 0;
+  display: none;
 }
 
 .shot-strip {
@@ -1031,7 +1098,7 @@ footer,
 }
 
 .shot-frame video {
-  background: #0a0f19;
+  background: transparent;
 }
 
 .shot-cap {
@@ -1450,7 +1517,7 @@ footer,
   border: 1px solid var(--line-2);
   border-radius: 8px;
   overflow: hidden;
-  background: #080d16;
+  background: rgba(8, 13, 22, 0.28);
 }
 
 .bd-bar {
@@ -2040,7 +2107,7 @@ footer {
   padding: 2px 6px;
   border-radius: 5px;
   border: 1px solid var(--line);
-  background: rgba(2, 4, 8, 0.5);
+  background: rgba(2, 4, 8, 0.24);
   font-size: 12.5px;
   color: var(--ink);
 }
@@ -2050,7 +2117,7 @@ footer {
   padding: 17px 19px;
   border: 1px solid var(--line);
   border-radius: var(--r);
-  background: #04060b;
+  background: rgba(4, 6, 11, 0.24);
   overflow-x: auto;
   font-size: 12.5px;
   line-height: 1.75;

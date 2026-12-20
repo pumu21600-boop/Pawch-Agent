@@ -3,16 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<script>/* 微信/低配设备走精简渲染：少用毛玻璃、噪点和自动动画 */ (function(){var ua=navigator.userAgent;var low=(navigator.deviceMemory&&navigator.deviceMemory<=4)||(navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=2);var old=!("IntersectionObserver" in window);if(/MicroMessenger/i.test(ua)||low||old){document.documentElement.className+=" lite";}})();</script>
+<script>/* 微信/低配设备走精简渲染：少用毛玻璃、噪点和自动动画 */ (function(){var ua=navigator.userAgent;var low=(navigator.deviceMemory&&navigator.deviceMemory<=4)||(navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=2);var old=!("IntersectionObserver" in window);if(/MicroMessenger/i.test(ua)||low||old){document.documentElement.className+=" lite";}else{document.documentElement.className+=" aether-pending";}})();</script>
 <title>更新日志 — Pawch Agent</title>
 <meta name="description" content="Pawch Agent 版本更新记录。">
 <meta name="theme-color" content="#05070c">
 <link rel="icon" type="image/svg+xml" href="assets/img/pawch-icon.svg">
-<link rel="stylesheet" href="assets/css/style.css?v=20261216b">
+<link rel="stylesheet" href="assets/css/style.css?v=20261220g">
+<link rel="preload" as="script" href="assets/js/hero-aether.bundle.js?v=20261220k">
 </head>
 <body>
 
 <div class="atmos" aria-hidden="true"><i></i><i></i></div>
+<canvas class="hero-aether-canvas" id="heroAether" aria-hidden="true"></canvas>
+<div class="hero-aether-shade" id="aetherShade" aria-hidden="true"></div>
 <div class="frame" aria-hidden="true"></div>
 <div class="grain" aria-hidden="true"></div>
 
@@ -342,5 +345,7 @@
 </footer>
 
 <script src="assets/js/main.js?v=20261211d"></script>
+<script src="assets/js/hero-aether.bundle.js?v=20261220k" defer></script>
+<script>if("serviceWorker"in navigator&&(location.protocol==="https:"||location.hostname==="127.0.0.1")){addEventListener("load",function(){navigator.serviceWorker.register("./sw.js").catch(function(){});});}</script>
 </body>
 </html>
