@@ -7,12 +7,91 @@
 //! 留口：网络出向限制目前只有 appcontainer 档的能力 SID 路径（默认断网）；
 //! restricted 档不隔离网络，要真断网需另接防火墙/驱动层（未做）。
 
+#[cfg(windows)]
 mod appcontainer;
 pub mod backend;
+#[cfg(windows)]
 mod job;
+#[cfg(windows)]
 pub mod probes;
+#[cfg(not(windows))]
+pub mod probes {
+    use super::SandboxLimits;
+    pub struct ProbeResult {
+        pub name: &'static str,
+        pub ok: bool,
+        pub detail: String,
+    }
+    pub fn run_fast_suite(_cfg: &crate::config::SandboxConfig) -> Vec<ProbeResult> {
+        vec![]
+    }
+    pub fn run_fast_suite_for_tier(
+        _tier: &dyn super::backend::SandboxTier,
+        _limits: SandboxLimits,
+    ) -> Vec<ProbeResult> {
+        vec![]
+    }
+    pub fn canary_unsandboxed(_limits: SandboxLimits) -> ProbeResult {
+        ProbeResult {
+            name: "echo",
+            ok: true,
+            detail: "unix headless".to_string(),
+        }
+    }
+    pub fn effective_tier(
+        _cfg: &crate::config::SandboxConfig,
+        _unsandboxed: bool,
+    ) -> Box<dyn super::backend::SandboxTier> {
+        Box::new(super::backend::UnsandboxedTier)
+    }
+    pub struct TierReport {
+        pub requested: String,
+        pub effective: String,
+        pub label: String,
+        pub describe: String,
+        pub fallback_reason: Option<String>,
+        pub probes: Vec<ProbeResult>,
+        pub probed_at_ms: u64,
+    }
+    impl TierReport {
+        pub fn to_json(&self) -> serde_json::Value {
+            serde_json::json!({
+                "requested": self.requested,
+                "effective": self.effective,
+                "label": self.label,
+                "describe": self.describe,
+                "fallback_reason": self.fallback_reason,
+                "probes": self.probes.iter().map(|p| serde_json::json!({
+                    "name": p.name, "ok": p.ok, "detail": p.detail
+                })).collect::<Vec<_>>(),
+                "probed_at_ms": self.probed_at_ms,
+            })
+        }
+    }
+    pub fn cached_tier_report(
+        _cfg: &crate::config::SandboxConfig,
+        _unsandboxed: bool,
+        _refresh: bool,
+    ) -> TierReport {
+        TierReport {
+            requested: "unix".into(),
+            effective: "unix".into(),
+            label: "Unix 进程组".into(),
+            describe: "bash/sh + setsid/killpg 进程组超时整树击杀".into(),
+            fallback_reason: None,
+            probes: vec![],
+            probed_at_ms: 0,
+        }
+    }
+}
+#[cfg(windows)]
 mod proc;
+#[cfg(windows)]
 mod token;
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as proc;
 
 pub use proc::{SandboxChild, register_path_dir};
 
@@ -75,12 +154,26 @@ impl SandboxOutput {
     }
 }
 
-/// 系统目录下的 cmd.exe 绝对路径（探针 /  shell 工具用）。
+/// 系统目录下的 cmd.exe 绝对路径（Windows 探针 / shell 工具用；Unix 下返回 /bin/sh）。
 pub fn system_cmd() -> std::path::PathBuf {
-    proc::system_dir().join("cmd.exe")
+    #[cfg(windows)]
+    {
+        proc::system_dir().join("cmd.exe")
+    }
+    #[cfg(unix)]
+    {
+        unix::system_shell()
+    }
+}
+
+/// Unix 下的默认 shell（优先 bash，回退 sh）。
+#[cfg(unix)]
+pub fn system_shell() -> std::path::PathBuf {
+    unix::system_shell()
 }
 
 /// 探测本机 PowerShell 可执行文件：优先 `pwsh.exe`（PowerShell 7+），缺失时回退系统 `powershell.exe`（5.1）。
+#[cfg(windows)]
 pub fn system_powershell() -> std::path::PathBuf {
     static PS_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     PS_PATH

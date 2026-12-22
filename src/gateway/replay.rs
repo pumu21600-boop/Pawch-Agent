@@ -18,8 +18,10 @@ pub const REPLAY_FIELDS: [&str; 4] = [
 ];
 
 /// DeepSeek 式 reasoning_content 回放契约的白名单模型（上游 REASONING_CONTENT_REPLAY_MODEL_IDS）。
-const REPLAY_MODEL_IDS: [&str; 15] = [
+const REPLAY_MODEL_IDS: [&str; 17] = [
+    "deepseek-flash",
     "deepseek-v4-flash",
+    "deepseek-v4.1-flash-1214",
     "deepseek-v4-pro",
     "kimi-for-coding",
     "kimi-k2.5",

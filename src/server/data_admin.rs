@@ -1,8 +1,9 @@
-//! 数据管理：安装目录/数据目录展示、迁移、导出、导入。
+﻿//! 数据管理：安装目录/数据目录展示、迁移、导出、导入。
 //!
 //! 定位：用户换机/换盘时的唯一入口。原则与启动迁移一致——**只复制、不删旧数据**；
 //! 写完指针后提示重启生效（路径在进程内是 OnceLock，运行中切不了）。
 
+#[cfg(windows)]
 use super::workspace::with_owner;
 use super::*;
 use std::path::{Path, PathBuf};
@@ -185,7 +186,10 @@ fn dir_stat(path: &Path) -> (u64, usize) {
 
 /// 从 zip 中央目录读总量（进度条分母）。PowerShell 一条命令；失败返回 (0,0)（进度条退化）。
 fn zip_stat(zip: &Path) -> (u64, usize) {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     let script = format!(
         "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
          $z = [System.IO.Compression.ZipFile]::OpenRead({}); \
@@ -232,7 +236,10 @@ fn zip_stat(zip: &Path) -> (u64, usize) {
 /// 服务由壳拉起时壳会给它设这个变量（优先级高于指针），helper 继承下来就是**旧目录**，
 /// 不清/不改的话新服务还会用旧数据目录（2026-11-03 真机实测踩到：导入后重启没生效）。
 fn spawn_service_restart(stop_exe: &Path, start_exe: &Path, data: &Path) -> Result<(), String> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     let start_dir = start_exe
         .parent()
         .map(Path::to_path_buf)
@@ -334,7 +341,7 @@ fn try_cleanup(old: &OldDirs) -> (Vec<String>, Vec<String>, Vec<String>) {
 
 /// 启动旧目录清理线程：`.migration-old.json` 里 delete=true 才动手，每 5s 试删一次；
 /// 被占用的等壳/进程退出后自动删掉。服务重启后从文件恢复，不依赖外部常驻进程。
-pub(crate) fn start_cleanup_worker() {
+pub fn start_cleanup_worker() {
     // 旧版壁纸在 cache 里（不会被导出/迁移）：启动时先挪到数据目录根
     migrate_wallpaper_from_cache();
     std::thread::spawn(|| {
@@ -352,11 +359,13 @@ pub(crate) fn start_cleanup_worker() {
     });
 }
 
+#[cfg(windows)]
 struct FindCabinet {
     title: String,
     found: windows_sys::Win32::Foundation::HWND,
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn enum_cabinet(
     hwnd: windows_sys::Win32::Foundation::HWND,
     lparam: isize,
@@ -387,6 +396,7 @@ unsafe extern "system" fn enum_cabinet(
 
 /// 兜底（没有壳/纯浏览器模式）：后台进程拉起的资源管理器窗口可能落在应用后面，
 /// 等它出现后尽力顶到前台（前台权限不够时 SetForegroundWindow 会静默失败，无害）。
+#[cfg(windows)]
 fn raise_explorer_window(path: &Path) {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let title = path
@@ -414,6 +424,9 @@ fn raise_explorer_window(path: &Path) {
         }
     });
 }
+
+#[cfg(not(windows))]
+fn raise_explorer_window(_path: &Path) {}
 
 /// 规范化路径（不存在时用父目录规范化后拼文件名），用于判断包含关系。
 fn normalize_path(p: &Path) -> PathBuf {
@@ -491,7 +504,10 @@ fn ps_literal(s: &str) -> String {
 }
 
 fn run_powershell(script: &str) -> Result<(), String> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     let out = std::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -579,6 +595,14 @@ pub(super) async fn data_info() -> Json<Value> {
 }
 
 /// POST /api/data/pick —— 原生目录/文件选择框（服务进程弹窗，与工作区选择同一套）。
+#[cfg(not(windows))]
+pub(super) async fn data_pick(
+    Json(_req): Json<PickReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    Err(err_json("当前平台（headless/unix）不支持原生选择弹窗"))
+}
+
+#[cfg(windows)]
 pub(super) async fn data_pick(
     Json(req): Json<PickReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -958,23 +982,28 @@ pub(super) async fn data_export(
     let current = crate::config::data_root();
     let include_cache = req.include_cache;
     let dest = if req.dest.trim().is_empty() {
-        let picked = tokio::task::spawn_blocking(|| {
-            with_owner(
-                rfd::FileDialog::new()
-                    .set_title("导出数据（保存为 zip）")
-                    .set_file_name(format!(
-                        "pawch-agent-data-{}.zip",
-                        chrono::Local::now().format("%Y%m%d-%H%M%S")
-                    ))
-                    .add_filter("zip", &["zip"]),
-            )
-            .save_file()
-        })
-        .await
-        .map_err(|e| err_json(format!("选择窗口失败: {e}")))?;
-        match picked {
-            Some(p) => p,
-            None => return Ok(Json(json!({ "ok": false, "cancelled": true }))),
+        #[cfg(not(windows))]
+        return Err(err_json("当前平台（headless/unix）请显式传入 dest 路径"));
+        #[cfg(windows)]
+        {
+            let picked = tokio::task::spawn_blocking(|| {
+                with_owner(
+                    rfd::FileDialog::new()
+                        .set_title("导出数据（保存为 zip）")
+                        .set_file_name(format!(
+                            "pawch-agent-data-{}.zip",
+                            chrono::Local::now().format("%Y%m%d-%H%M%S")
+                        ))
+                        .add_filter("zip", &["zip"]),
+                )
+                .save_file()
+            })
+            .await
+            .map_err(|e| err_json(format!("选择窗口失败: {e}")))?;
+            match picked {
+                Some(p) => p,
+                None => return Ok(Json(json!({ "ok": false, "cancelled": true }))),
+            }
         }
     } else {
         PathBuf::from(req.dest.trim())
@@ -1093,7 +1122,10 @@ fn spawn_swap_helper(staging: &Path, data: &Path, backup: &Path) -> Result<(), S
 /// 用完即收（2026-11-03 待修项：迁移/导入 helper 每次留一对 ps1+log）：脚本尾部
 /// 自删 .ps1；日志句柄要等 PowerShell 退出才释放，另起一个延迟 30s 的小清理。
 fn spawn_ps_file(script: &str, tag: &str) -> Result<(), String> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     let stamp = std::process::id();
     let path = std::env::temp_dir().join(format!("pawch-{tag}-{stamp}.ps1"));
     let log = std::env::temp_dir().join(format!("pawch-{tag}-{stamp}.log"));
@@ -1147,7 +1179,7 @@ fn spawn_ps_file(script: &str, tag: &str) -> Result<(), String> {
 /// 启动清扫（2026-11-03 待修项的兜底）：%TEMP% 里 pawch 自己的残留——
 /// helper 的 ps1/log（>2 小时）与壳的 lock/log（>24 小时，壳崩溃时的兜底）。只删旧文件，
 /// 正在跑的实例不受影响。失败静默（清扫是卫生，不是业务）。
-pub(crate) fn sweep_stale_temp() {
+pub fn sweep_stale_temp() {
     std::thread::spawn(|| {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1230,19 +1262,24 @@ pub(super) async fn data_import(
     Json(req): Json<ImportReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let zip = if req.zip.trim().is_empty() {
-        let picked = tokio::task::spawn_blocking(|| {
-            with_owner(
-                rfd::FileDialog::new()
-                    .set_title("选择要导入的数据 zip")
-                    .add_filter("zip", &["zip"]),
-            )
-            .pick_file()
-        })
-        .await
-        .map_err(|e| err_json(format!("选择窗口失败: {e}")))?;
-        match picked {
-            Some(p) => p,
-            None => return Ok(Json(json!({ "ok": false, "cancelled": true }))),
+        #[cfg(not(windows))]
+        return Err(err_json("当前平台（headless/unix）请显式传入 zip 路径"));
+        #[cfg(windows)]
+        {
+            let picked = tokio::task::spawn_blocking(|| {
+                with_owner(
+                    rfd::FileDialog::new()
+                        .set_title("选择要导入的数据 zip")
+                        .add_filter("zip", &["zip"]),
+                )
+                .pick_file()
+            })
+            .await
+            .map_err(|e| err_json(format!("选择窗口失败: {e}")))?;
+            match picked {
+                Some(p) => p,
+                None => return Ok(Json(json!({ "ok": false, "cancelled": true }))),
+            }
         }
     } else {
         PathBuf::from(req.zip.trim())

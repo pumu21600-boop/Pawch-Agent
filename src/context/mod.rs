@@ -266,13 +266,13 @@ pub fn projected_tokens(anchor: Option<(u64, u64)>, est_now: u64) -> u64 {
     }
 }
 
-/// 头尾压缩：短文本原样返回；超限保留头 60% + 尾 40%。
+/// 头尾压缩：短文本原样返回；超限保留头 40% + 尾 60%（更完整保留尾部报错栈与测试汇总）。
 pub fn compress(text: &str, max_chars: usize) -> String {
     let total = text.chars().count();
     if total <= max_chars {
         return text.to_string();
     }
-    let head = max_chars * 6 / 10;
+    let head = max_chars * 4 / 10;
     let tail = max_chars - head;
     let head_s: String = text.chars().take(head).collect();
     let tail_s: String = text.chars().skip(total - tail).collect();
@@ -291,7 +291,7 @@ pub fn compress_with_spill(text: &str, max_chars: usize, dir: &std::path::Path) 
     if total <= max_chars {
         return text.to_string();
     }
-    let head = max_chars * 6 / 10;
+    let head = max_chars * 4 / 10;
     let tail = max_chars - head;
     let head_s: String = text.chars().take(head).collect();
     let tail_s: String = text.chars().skip(total - tail).collect();

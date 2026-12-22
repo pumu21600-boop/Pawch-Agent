@@ -46,20 +46,20 @@ pub(crate) use crate::core::agent::{self, AgentEvent, LoopOutcome};
 
 mod android;
 pub(crate) mod attachments; // 输入框附件用系统程序打开（文档类预览兜底，2026-11-10）
-pub(crate) mod auth;
+pub mod auth;
 pub(crate) mod chat; // 截图落盘要调用 ensure_attachments_ignored（core/agent/image_replay）
 mod client_log; // 前端未捕获异常 / Promise 拒绝上报（2026-11-13 埋点补齐）
 pub(crate) mod compact; // 2026-11-07 收尾静默压缩（触发判定 + 后台任务）
-pub(crate) mod data_admin;
+pub mod data_admin;
 mod gate;
 mod git;
 mod headless;
 pub(crate) mod memory;
 mod plugins;
-pub(crate) mod port;
+pub mod port;
 mod schedule;
 mod sessions;
-pub(crate) mod settings; // settings 工具（tools/settings.rs）复用 apply_settings_update / sync_runtime
+pub mod settings; // settings 工具（tools/settings.rs）复用 apply_settings_update / sync_runtime
 mod subagent;
 mod system;
 pub(crate) mod ui_events; // 2026-10-03：服务端→前端 UI 事件流（auto 工具开面板 / settings 变更刷新）
@@ -193,7 +193,7 @@ impl AppState {
 static SHARED_STATE: std::sync::OnceLock<AppState> = std::sync::OnceLock::new();
 
 /// main 启动时安装共享句柄。
-pub(crate) fn install_shared_state(state: AppState) {
+pub fn install_shared_state(state: AppState) {
     let _ = SHARED_STATE.set(state);
 }
 
@@ -203,7 +203,7 @@ pub(crate) fn shared_state() -> Option<AppState> {
 }
 
 /// 迁移旧目录清理线程（数据页迁移后「删除」用的后台任务；服务启动时拉起）。
-pub(crate) fn start_cleanup_worker() {
+pub fn start_cleanup_worker() {
     data_admin::start_cleanup_worker();
 }
 

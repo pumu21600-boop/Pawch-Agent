@@ -704,7 +704,9 @@ export function createStreamController(deps: StreamControllerDeps) {
       const add: StreamMsg[] = [];
       for (const m of d.steer.messages || []) {
         const st = deps.contentText(m.content);
-        if (localSteers.length > 0 && (st === localSteers[0] || st.startsWith(localSteers[0]))) localSteers.shift();
+        const matchIdx = localSteers.findIndex((t) => !!t && (st === t || st.startsWith(t)));
+        const matchedLocal = matchIdx >= 0;
+        if (matchedLocal) localSteers.splice(matchIdx, 1);
         if (m.interrupted) {
           add.push({ id: deps.nextId(), role: 'user', content: st, interrupted: true, ts: m.ts || Date.now() });
         } else {
@@ -722,9 +724,11 @@ export function createStreamController(deps: StreamControllerDeps) {
             }
             return [...arr, { id: deps.nextId(), role: 'user', content: st, steered: true, ts: m.ts || Date.now() }];
           });
-          const curG = deps.getState().guided;
-          const cur = curG[skey] || [];
-          if (!cur.some((g) => g.text === st)) deps.setGuided({ ...curG, [skey]: [...cur, { text: st }] });
+          if (!matchedLocal) {
+            const curG = deps.getState().guided;
+            const cur = curG[skey] || [];
+            if (!cur.some((g) => g.text === st)) deps.setGuided({ ...curG, [skey]: [...cur, { text: st }] });
+          }
         }
       }
       if (add.length) deps.updMsgs(skey, (a) => [...a, ...add]);
@@ -977,6 +981,8 @@ export function createStreamController(deps: StreamControllerDeps) {
           deps.syncCur();
         }
         if (deps.getState().sessionMsgs[skey]) {
+          // 兜底：若流正常 EOF 但未收到 done/error/cancelled 事件，仍要收尾停表并收起过程块
+          deps.patchAsst(skey, stream.asstId, (m) => (m.streaming ? deps.endTurn(m) : m));
           deps.updMsgs(skey, (a) =>
             a.filter(
               (m) => m.id !== stream.asstId || m.content || m.thinking || (m.tools && m.tools.length) || m.approval
@@ -1045,6 +1051,9 @@ export function createStreamController(deps: StreamControllerDeps) {
     const refTail = (item.refs || []).join(' ');
     const sentText = [item.text || '', refTail].filter((s) => s && s.trim()).join('\n');
     const guidedText = nAtt ? `${item.text || '附件消息'}（附件 ${nAtt}）` : item.text;
+    // 后端对纯附件引导会补兜底文本「请查看附带的媒体文件」；带附件+文本时 content 也会带附加说明。
+    // localSteers 按后端实际回显前缀登记，避免 d.steer 回来后因与 guidedText 不相等再塞一条重复 chip。
+    const steerMatch = nAtt && !sentText ? '请查看附带的媒体文件' : sentText;
 
     deps.setOutbox({ ...s0.outbox, [key]: (s0.outbox[key] || []).filter((x) => x.id !== itemId) });
 
@@ -1059,7 +1068,7 @@ export function createStreamController(deps: StreamControllerDeps) {
       const queued = status.pending_queued || [];
       const steers = status.pending_steers || [];
       if (mode === 'steer' && steers.includes(sentText)) {
-        localSteers.push(sentText);
+        localSteers.push(steerMatch);
         const g = deps.getState().guided;
         deps.setGuided({ ...g, [key]: [...(g[key] || []), { text: guidedText }] });
         deps.updMsgs(key, (a) => a.filter((m) => m.id !== itemId));
@@ -1097,7 +1106,7 @@ export function createStreamController(deps: StreamControllerDeps) {
     }
 
     if (mode === 'steer') {
-      localSteers.push(sentText);
+      localSteers.push(steerMatch);
       const g = deps.getState().guided;
       deps.setGuided({ ...g, [key]: [...(g[key] || []), { text: guidedText }] });
     }
@@ -1113,7 +1122,7 @@ export function createStreamController(deps: StreamControllerDeps) {
       promote: serverQueued,
     });
     if (!ok) {
-      localSteers = localSteers.filter((t) => t !== sentText);
+      localSteers = localSteers.filter((t) => t !== steerMatch);
       if (mode === 'steer') {
         const g = deps.getState().guided;
         deps.setGuided({ ...g, [key]: (g[key] || []).filter((x) => x.text !== guidedText) });

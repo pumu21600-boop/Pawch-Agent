@@ -62,7 +62,7 @@
   // 折叠/跟随/视频降级：本组件私有（根上没有别的写入方）
     // 思考与工具按真实发生顺序合成「过程块」；点过程行展开。流式期间默认展开，
   // 收尾后默认收起（跑完只留结尾语）。
-  let processOpenMap = {}; // `${msgId}:${blockIndex}` → true=展开
+  let processOpenMap = {}; // `${msgId}:${live|done}:${blockIndex}` → true=展开
   // 单段思考的展开态：流式中默认展开，思考一结束（done）默认自动折叠；
   // 用户点过就按用户的选择记（每次思考完毕要自动折叠）。
   let thinkOpenMap = {}; // `${msgId}:${blockIndex}:${itemIndex}` → true=展开
@@ -418,7 +418,7 @@
                    正文把前后过程隔开。多步任务就是「过程 → 说明 → 过程 → 最终回答」。
                    流式期间过程默认展开；收尾后默认收起，只留总结与结尾语。 -->
               {#each buildMessageBlocks(messageParts(m), m.streaming) as b, bi}
-                {@const pk = `${m.id}:${bi}`}
+                {@const pk = `${m.id}:${m.streaming ? 'live' : 'done'}:${bi}`}
                 {@const open = processOpenMap[pk] !== undefined ? processOpenMap[pk] : !!m.streaming}
                 {#if b.kind === 'steer'}
                   <!-- 流式中的引导：真实位置隔断（完成态跟随过程折叠成摘要徽标） -->

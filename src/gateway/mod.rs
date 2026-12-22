@@ -662,6 +662,12 @@ pub enum ChatOutcome {
     Cancelled(Option<AssistantTurn>),
 }
 
+impl Default for Gateway {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Gateway {
     pub fn new() -> Self {
         Self {
@@ -821,6 +827,7 @@ impl Gateway {
         self.gate().await;
         let mut attempt_429 = 0u32;
         let mut attempt_5xx = 0u32;
+        let mut attempt_net = 0u32;
         // 环回渠道（本地模型端点）：代理必坏，用 no_proxy 客户端
         let pick = |g: &Gateway| {
             if is_loopback_base_url(base_url) {
@@ -878,18 +885,29 @@ impl Gateway {
                     return Ok(r);
                 }
                 Err(e) if e.is_connect() || e.is_timeout() || e.is_request() => {
-                    // 网络类失败：热重建客户端再试一次（成败都收口，不回到循环头）。
-                    // 环回渠道不走代理，重建只对默认客户端有意义——重试若换回默认
-                    // 客户端会把本地端点又拽进代理（502），这里保持用环回客户端。
-                    let fresh = if is_loopback_base_url(base_url) {
-                        self.loopback_client.clone()
-                    } else {
-                        self.rebuild_client()
-                    };
-                    match build(fresh).send().await {
-                        Ok(r) => return Ok(r),
-                        Err(e) => return Err(anyhow!(e.to_string())),
+                    // 网络类失败：热重建客户端并短退避重试（最多 3 次，且受 max_retries 约束），
+                    // 避免瞬时抖动（如 error sending request）直接判整题 0 分。
+                    // 环回渠道不走代理，保持用环回客户端，避免被默认客户端拽进代理。
+                    let max_net_retries = crate::config::settings::current_max_retries().min(3);
+                    if attempt_net < max_net_retries {
+                        attempt_net += 1;
+                        if !is_loopback_base_url(base_url) {
+                            self.rebuild_client();
+                        }
+                        let wait_ms = 1000 * attempt_net as u64;
+                        observability::event(
+                            EventType::State,
+                            json!({
+                                "kind": "gateway.retry_net",
+                                "attempt": attempt_net,
+                                "wait_ms": wait_ms,
+                                "error": e.to_string(),
+                            }),
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+                        continue;
                     }
+                    return Err(anyhow!(e.to_string()));
                 }
                 Err(e) => return Err(anyhow!(e.to_string())),
             }

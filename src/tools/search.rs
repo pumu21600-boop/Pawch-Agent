@@ -1,4 +1,4 @@
-//! search 工具:ripgrep 优先、findstr 兜底的工作区内容搜索。
+﻿//! search 工具:ripgrep 优先、findstr 兜底的工作区内容搜索。
 
 use super::*;
 
@@ -6,7 +6,10 @@ use super::*;
 pub(crate) fn rg_available() -> bool {
     static RG: OnceLock<bool> = OnceLock::new();
     *RG.get_or_init(|| {
+        #[cfg(windows)]
         use std::os::windows::process::CommandExt;
+        #[cfg(not(windows))]
+        use crate::unix_cmd::CommandExt;
         std::process::Command::new("rg")
             .arg("--version")
             .creation_flags(0x0800_0000) // 不闪控制台窗口
@@ -70,7 +73,10 @@ pub(crate) fn search(
         return Ok(cap(text.trim_end(), max_chars));
     }
 
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     use std::process::{Command, Stdio};
     let output = if rg_available() {
         Command::new("rg")

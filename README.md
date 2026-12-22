@@ -144,6 +144,13 @@ pawch-agent.exe run "总结 docs 目录里今天改过的文件" --json
 
 跑完整轮、打印最终回答，退出码 0 = 完成。定时任务、子代理、脚本集成都走这条通道。
 
+另提供跨平台独立无头 CLI `pawch-headless`（`src/bin/headless.rs`，支持 Linux / Docker / CI，兼容任意 OpenAI 端点及 Anthropic / Responses / GoogleGemini 协议）：
+
+```bash
+cargo build --release --bin headless
+./target/release/headless --workspace . --prompt "修复失败测试" --api-base https://api.openai.com/v1 --model <model> --api-key-env OPENAI_API_KEY
+```
+
 ---
 
 ## 接入模型

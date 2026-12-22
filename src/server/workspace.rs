@@ -878,8 +878,10 @@ pub(super) async fn write_workspace_file(Json(req): Json<Value>) -> (StatusCode,
 ///
 /// owner 取**当前前台窗口**：点按钮那一刻应用窗口就是前台，这也是跨进程能拿到的
 /// 「用户正在看的窗口」（壳的 HWND 不归 server 管）。
+#[cfg(windows)]
 pub(super) struct OwnerWindow(windows_sys::Win32::Foundation::HWND);
 
+#[cfg(windows)]
 impl raw_window_handle::HasWindowHandle for OwnerWindow {
     fn window_handle(
         &self,
@@ -895,6 +897,7 @@ impl raw_window_handle::HasWindowHandle for OwnerWindow {
     }
 }
 
+#[cfg(windows)]
 impl raw_window_handle::HasDisplayHandle for OwnerWindow {
     fn display_handle(
         &self,
@@ -908,6 +911,7 @@ impl raw_window_handle::HasDisplayHandle for OwnerWindow {
 }
 
 /// 当前前台窗口（拿不到返回 None = 退回不设 owner 的旧行为）。
+#[cfg(windows)]
 pub(super) fn dialog_owner() -> Option<OwnerWindow> {
     let hwnd = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     (hwnd != 0).then_some(OwnerWindow(hwnd))
@@ -915,6 +919,7 @@ pub(super) fn dialog_owner() -> Option<OwnerWindow> {
 
 /// 给 rfd 对话框绑 owner=前台应用窗口。不绑时后台进程弹的对话框会落在应用窗口后面
 /// （见 OwnerWindow 注释）。数据页的导入/导出/迁移选择框统一走这里。
+#[cfg(windows)]
 pub(super) fn with_owner(dialog: rfd::FileDialog) -> rfd::FileDialog {
     match dialog_owner() {
         Some(owner) => dialog.set_parent(&owner),
@@ -924,6 +929,15 @@ pub(super) fn with_owner(dialog: rfd::FileDialog) -> rfd::FileDialog {
 
 /// POST /api/workspace/picker —— 弹 Win 原生选文件夹窗口（rfd/IFileDialog），返回所选路径。
 /// 用户取消时 canceled=true。对话框由本地 server 进程弹出，即系统原生窗口。
+#[cfg(not(windows))]
+pub(super) async fn pick_workspace() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({ "ok": false, "error": "当前平台（headless/unix）不支持原生文件夹选择弹窗" })),
+    )
+}
+
+#[cfg(windows)]
 pub(super) async fn pick_workspace() -> (StatusCode, Json<Value>) {
     let res = tokio::task::spawn_blocking(|| {
         let dialog = rfd::FileDialog::new();

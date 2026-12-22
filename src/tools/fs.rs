@@ -73,6 +73,37 @@ pub(crate) fn read_file(
     if meta.is_dir() {
         return Err("目标是目录，不是文件".to_string());
     }
+    let ext = full
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let img_mime = match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    };
+    if let Some(mime) = img_mime {
+        const READ_IMAGE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+        if meta.len() > READ_IMAGE_MAX_BYTES {
+            return Err(format!(
+                "图片过大（{} 字节，上限 10MB）：请先缩小分辨率或转码后再用 read_file 查看。",
+                meta.len()
+            ));
+        }
+        use base64::Engine as _;
+        let bytes = std::fs::read(&full).map_err(|e| format!("读取图片失败: {e}"))?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        return Ok(format!(
+            "图片文件: {rel} ({} 字节, {mime}){}{}{}",
+            bytes.len(),
+            crate::computer::IMG_OPEN,
+            b64,
+            crate::computer::IMG_CLOSE
+        ));
+    }
     // 体积上限（2026-10-08 修）：原先无脑 read_to_string 整读，工作区里一个几 GB 的
     // 日志/构建产物就把进程撑爆。输出本就有 max_chars 截断，整读没有意义。
     if meta.len() > READ_FILE_MAX_BYTES {

@@ -15,16 +15,25 @@
 //! - 每一步都经 ui_events 总线推 `computer.action`——聊天区实时条 + 主区面板，
 //!   用户随时看得到 agent 在动他的电脑（UI 不落侧边栏）。
 
+#[cfg(windows)]
 mod input;
+#[cfg(windows)]
 mod png;
+#[cfg(windows)]
 mod screen;
+#[cfg(windows)]
 mod uia;
+#[cfg(windows)]
 mod window;
 
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(windows)]
 use serde_json::{Value, json};
+#[cfg(not(windows))]
+use serde_json::json;
 
+#[cfg(windows)]
 use input::MouseButton;
 
 /// 工具结果里的截图标记（exec.rs 认这个前后缀）。base64 PNG。
@@ -124,8 +133,14 @@ pub fn method_is_read_only(method: &str) -> bool {
     )
 }
 
+#[cfg(not(windows))]
+pub async fn execute(_args: &str, _max_chars: usize) -> Result<String, String> {
+    Err("computer 工具仅支持 Windows 桌面环境".to_string())
+}
+
 /// 工具入口（tools/mod.rs 分发到这里）。全部 Win32 调用包 spawn_blocking，
 /// 不占 tokio worker（截图编码 + 逐键输入都是毫秒级同步活）。
+#[cfg(windows)]
 pub async fn execute(args: &str, max_chars: usize) -> Result<String, String> {
     let v: Value = serde_json::from_str(args).map_err(|e| format!("参数解析失败: {e}"))?;
     let method = v
@@ -145,6 +160,7 @@ pub async fn execute(args: &str, max_chars: usize) -> Result<String, String> {
         .map_err(|e| format!("computer 任务panic: {e}"))?
 }
 
+#[cfg(windows)]
 fn dispatch(v: &Value, method: &str, max_chars: usize) -> Result<String, String> {
     match method {
         "screenshot" => cmd_screenshot(v, max_chars),
@@ -446,6 +462,7 @@ fn dispatch(v: &Value, method: &str, max_chars: usize) -> Result<String, String>
 }
 
 /// 按字符截断（UIA 名字可能很长，整串塞进回包会挤爆 token）。
+#[cfg(windows)]
 fn clip(s: &str, n: usize) -> String {
     let mut out: String = s.chars().take(n).collect();
     if s.chars().count() > n {
@@ -454,6 +471,7 @@ fn clip(s: &str, n: usize) -> String {
     out
 }
 
+#[cfg(windows)]
 fn xy(v: &Value) -> Result<(i32, i32), String> {
     let x = v
         .get("x")
@@ -466,6 +484,7 @@ fn xy(v: &Value) -> Result<(i32, i32), String> {
     Ok((x, y))
 }
 
+#[cfg(windows)]
 fn pair(v: &Value, key: &str) -> Result<(i32, i32), String> {
     let a = v
         .get(key)
@@ -480,6 +499,7 @@ fn pair(v: &Value, key: &str) -> Result<(i32, i32), String> {
     ))
 }
 
+#[cfg(windows)]
 fn cmd_screenshot(v: &Value, max_chars: usize) -> Result<String, String> {
     let (bgra, w, h, stride) = screen::capture_bgra()?;
     let (vx, vy, _, _) = screen::virtual_screen();
@@ -565,6 +585,7 @@ fn cmd_screenshot(v: &Value, max_chars: usize) -> Result<String, String> {
 
 /// 解析 screenshot 的 region（屏幕坐标）→ (屏幕左上角 ox,oy, 缓冲偏移 bx,by, 宽, 高)。
 /// 缺省整屏；超出屏幕的部分夹掉（左上角按夹完的真实位置报，模型换算才不飘）。
+#[cfg(windows)]
 fn parse_region(
     v: &Value,
     vx: i32,
@@ -618,6 +639,7 @@ const RECEIPT_SCALE: u32 = 2;
 /// 以点击点为中心取一块缓冲坐标 (bx,by,bw,bh)，夹在屏幕内。
 /// 参数：point=点击点，origin=虚拟屏左上角，screen=屏幕尺寸，size=取景尺寸。
 /// 贴边时中心会偏移——所以回执文案报的是**实际左上角**，模型按它换算。
+#[cfg(windows)]
 fn centered_rect(
     point: (i32, i32),
     origin: (i32, i32),
@@ -636,6 +658,7 @@ fn centered_rect(
 
 /// 「原地连点」判定：离上一次点击不到 20 屏幕像素就直说。
 /// 不拦（项目铁律：不做变相自动终止的护栏），只把事实摆给模型看。
+#[cfg(windows)]
 fn repeat_note(prev: Option<(i32, i32)>, now: (i32, i32)) -> String {
     let Some((px, py)) = prev else {
         return String::new();
@@ -654,6 +677,7 @@ fn repeat_note(prev: Option<(i32, i32)>, now: (i32, i32)) -> String {
 /// 三件事对应三种失败（2026-11-02 真机日志 99995f34）：模型点偏 70px 不自知 →
 /// 十字给出可见的「我点的」；1:1 太小看不清 → 放大 2 倍；点完没反应还在原地微调 →
 /// 前后像素对比直接说「这块没变化」。
+#[cfg(windows)]
 fn click_receipt(
     x: i32,
     y: i32,
@@ -701,6 +725,7 @@ fn click_receipt(
     Some((text, b64))
 }
 
+#[cfg(windows)]
 #[cfg(test)]
 mod tests {
     use super::*;

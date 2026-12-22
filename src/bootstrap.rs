@@ -7,7 +7,7 @@
 use std::path::Path;
 
 /// 旧数据 → 数据目录。返回搬过来的条目描述（供启动日志）。`install == data` 时无操作。
-pub(crate) fn migrate_legacy_data(install: &Path, data: &Path) -> Vec<String> {
+pub fn migrate_legacy_data(install: &Path, data: &Path) -> Vec<String> {
     if install == data || !install.is_dir() {
         return Vec::new();
     }

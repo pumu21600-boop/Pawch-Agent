@@ -1279,6 +1279,7 @@ pub async fn run_task(
     // 步数上限：0 = 不限（大项目 100+ 次工具调用是常态，步数
     // 上限本只该防死循环，而防死循环有取消标志/连续相同工具调用熔断/花费硬闸三道缰绳，
     // 不该由它把长任务拦腰砍断）。非 0 时是硬上限：撞顶即止并抛 StepLimit（前端提示可回「继续」）。
+    const SOFT_REPEAT_TOOL_STREAK: usize = 3;
     const MAX_IDENTICAL_TOOL_STREAK: usize = 6;
     let mut last_tool_sig: Option<String> = None;
     let mut repeat_tool_streak: usize = 0;
@@ -1796,6 +1797,33 @@ pub async fn run_task(
         } else {
             last_tool_sig = Some(sig);
             repeat_tool_streak = 1;
+        }
+        if repeat_tool_streak == SOFT_REPEAT_TOOL_STREAK {
+            let tool_names: Vec<&str> = turn.tool_calls.iter().map(|c| c.name.as_str()).collect();
+            let nudge = format!(
+                "[防循环提醒] 你已连续 {} 次请求完全相同的工具调用（{}）。请不要原样重试：先停下来总结上一步的报错或结果，换一个参数/思路，或先读取相关源码再继续。",
+                repeat_tool_streak,
+                tool_names.join(", ")
+            );
+            observability::event(
+                EventType::State,
+                json!({
+                    "kind": "agent.repeat_loop_nudge",
+                    "step": step,
+                    "streak": repeat_tool_streak,
+                    "tools": tool_names,
+                }),
+            );
+            msgs.push(json!({ "role": "user", "content": nudge }));
+            on_event(AgentEvent::Notice(format!(
+                "检测到连续 {} 次相同工具调用（{}），已自动提醒模型换思路",
+                repeat_tool_streak,
+                tool_names.join(", ")
+            )));
+            on_event(AgentEvent::Snapshot {
+                messages: snapshot_msgs(&msgs),
+            });
+            continue;
         }
         if repeat_tool_streak >= MAX_IDENTICAL_TOOL_STREAK {
             let tool_names: Vec<&str> = turn.tool_calls.iter().map(|c| c.name.as_str()).collect();
@@ -2341,7 +2369,15 @@ pub async fn run_task(
                         }
                     }
                     "shell" => {
-                        unverified_code_files.clear();
+                        // 只有退出码为 0（且未超时/取消）的 shell 验证才清空待验清单；
+                        // 跑挂了的测试/构建不放行收尾闸门（仍最多拦 1 次，防死循环）。
+                        let failed = content.starts_with("exit=")
+                            && (!content.starts_with("exit=0 ")
+                                || content.contains("timed_out=true")
+                                || content.contains("cancelled=true"));
+                        if !failed {
+                            unverified_code_files.clear();
+                        }
                     }
                     "browser"
                         if !unverified_code_files.is_empty()

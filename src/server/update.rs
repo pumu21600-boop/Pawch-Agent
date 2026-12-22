@@ -1,4 +1,4 @@
-//! 版本更新（2026-11-12）：检查 GitHub Release、下载安装包（直连失败走镜像）、
+﻿//! 版本更新（2026-11-12）：检查 GitHub Release、下载安装包（直连失败走镜像）、
 //! SHA256 校验、静默覆盖安装并重启。
 //!
 //! 安装包是程序本体，用户数据不在这里：升级只覆盖安装目录，数据目录由指针带着走。
@@ -765,7 +765,10 @@ pub(super) async fn update_install() -> Result<Json<Value>, (StatusCode, Json<Va
 }
 
 fn spawn_ps(script: &str) -> Result<(), String> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     let stamp = std::process::id();
     let path = std::env::temp_dir().join(format!("pawch-update-{stamp}.ps1"));
     let log = std::env::temp_dir().join(format!("pawch-update-{stamp}.log"));

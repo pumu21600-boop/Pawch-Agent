@@ -195,7 +195,17 @@ impl Logger {
 /// 管道端先退出后，println! 打调试日志触发 "failed printing to stdout: 管道正在
 /// 被关闭 (os error 232)" panic——整轮对话被打成 chat.turn_panicked，内容全丢。
 /// 调试输出永远不该有能力杀死业务轮次。
+static STDOUT_QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 无头评测/批跑模式开关：设为 true 后 `console()` 不再往 stdout 刷调试日志（JSONL 文件仍照写）。
+pub fn set_stdout_quiet(quiet: bool) {
+    STDOUT_QUIET.store(quiet, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn console(line: &str) {
+    if STDOUT_QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     use std::io::Write;
     let _ = writeln!(std::io::stdout(), "{line}");
 }

@@ -1,4 +1,4 @@
-//! 服务自管理（前置）：双击即用 + 后台常驻 + 开机自启，不再依赖 start/stop.bat。
+﻿//! 服务自管理（前置）：双击即用 + 后台常驻 + 开机自启，不再依赖 start/stop.bat。
 //!
 //! 行为：
 //! - 无参数双击：5173 已在跑 → 直接打开浏览器；未跑 → 自己以后台方式再起一个（隐藏窗口，
@@ -72,7 +72,10 @@ fn wait_for_service_ready(host: &str, fallback_port: u16, timeout: std::time::Du
 /// `agent.exe`（旧名）。用户机器上旧名服务可能还在跑（start.bat 换名前起的），只认
 /// 新名的话 `pawch-agent.exe stop` 停不掉它、端口被占新服务起不来。一个版本后删旧名。
 fn sibling_pids() -> Vec<u32> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     // 用 tasklist 兜底枚举（零新依赖；沙箱探针里 tasklist 受限，但自管理跑在用户干净环境）
     let mut out = Vec::new();
     for image in ["pawch-agent.exe", "agent.exe"] {
@@ -110,7 +113,10 @@ fn parse_pids(text: &str, me: u32) -> Vec<u32> {
 /// 枚举全部服务进程 (pid, exe 路径)（PowerShell CIM 一次查两个镜像名）。
 /// 返回 None = 查询失败（PS 不可用/超时），调用方回退镜像名行为。
 fn service_processes() -> Option<Vec<(u32, String)>> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     let ps = r#"Get-CimInstance Win32_Process -Filter "Name='pawch-agent.exe' OR Name='agent.exe'" | ForEach-Object { "$($_.ProcessId)|$($_.ExecutablePath)" }"#;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -197,6 +203,7 @@ fn sibling_pids_same_dir() -> Vec<u32> {
 }
 
 /// 用系统默认浏览器打开 url（ShellExecute，零新依赖）。
+#[cfg(windows)]
 fn open_browser(url: &str) {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -220,7 +227,10 @@ fn open_browser(url: &str) {
 
 /// 以隐藏窗口方式再起一个自己（后台常驻，关终端不影响）。
 fn spawn_detached(extra_args: &[&str]) -> anyhow::Result<()> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     // Win32 文档规定 CREATE_NO_WINDOW 与 DETACHED_PROCESS 互斥，不能混用；
     // 后台无控制台窗口启动仅设 CREATE_NO_WINDOW。
     const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -242,9 +252,13 @@ fn spawn_detached(extra_args: &[&str]) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("后台启动失败: {e}"))
 }
 
+#[cfg(not(windows))]
+fn open_browser(_url: &str) {}
+
 /// HKCU Run 开机自启：登录后最小化启动（后台跑服务，不弹窗口）。
 /// 写入新项名的同时删掉改名迁移轮（2026-10-22）之前的旧项——旧项指向旧 exe 路径，
 /// 留着的话登录时两个 exe 都起、抢 5173。
+#[cfg(windows)]
 fn set_autostart(enable: bool) -> anyhow::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Registry::{
@@ -323,6 +337,11 @@ fn set_autostart(enable: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+fn set_autostart(_enable: bool) -> anyhow::Result<()> {
+    anyhow::bail!("当前平台不支持 Windows 注册表开机自启")
+}
+
 /// 自管理命令分发。返回 true = 已接管（main 不再跑服务）；false = 正常跑服务。
 pub fn handle(argv: &[String], host: &str, port: u16) -> bool {
     let arg1 = argv.get(1).map(|s| s.as_str()).unwrap_or("");
@@ -353,7 +372,10 @@ pub fn handle(argv: &[String], host: &str, port: u16) -> bool {
             }
             let mut killed = 0;
             for pid in pids {
+                #[cfg(windows)]
                 use std::os::windows::process::CommandExt;
+                #[cfg(not(windows))]
+                use crate::unix_cmd::CommandExt;
                 if std::process::Command::new("taskkill")
                     .args(["/F", "/PID", &pid.to_string()])
                     .creation_flags(0x0800_0000)
@@ -411,6 +433,7 @@ pub fn handle(argv: &[String], host: &str, port: u16) -> bool {
         }
         "--minimized" => {
             // 后台子进程入口：隐藏控制台窗口后跑服务
+            #[cfg(windows)]
             unsafe {
                 use windows_sys::Win32::System::Console::GetConsoleWindow;
                 use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};

@@ -1,4 +1,4 @@
-//! 工作区代码索引库（`<workspace>/.agent/index.db`）。
+﻿//! 工作区代码索引库（`<workspace>/.agent/index.db`）。
 //!
 //! 面向大仓库场景：
 //! - `files`：文件清单与元数据（相对路径、大小、mtime、语言、行数），按 `(size, mtime_ms)` 增量同步。
@@ -762,7 +762,10 @@ fn discover_via_git(ws: &Path) -> Option<Vec<String>> {
     if !ws.join(".git").exists() {
         return None;
     }
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     use std::process::{Command, Stdio};
     let out = Command::new("git")
         .args([

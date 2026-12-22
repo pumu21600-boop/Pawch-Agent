@@ -10,7 +10,9 @@
 //!
 //! 使用方：browser（无头浏览器）、mcp（stdio server 的 node 进程树，审计 09）、hooks.rs、android。
 
+#[cfg(windows)]
 use std::ptr;
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, HANDLE},
     System::JobObjects::{
@@ -21,10 +23,23 @@ use windows_sys::Win32::{
 };
 
 /// 子进程的 Job 保险丝（句柄开着 = 保险丝在；Drop/服务死亡 = 整树击杀）。
+#[cfg(windows)]
 pub(crate) struct ChildJob {
     handle: HANDLE,
 }
 
+#[cfg(not(windows))]
+pub(crate) struct ChildJob;
+
+#[cfg(not(windows))]
+impl ChildJob {
+    pub(crate) fn new() -> Option<Self> {
+        None
+    }
+    pub(crate) fn assign_pid(&self, _pid: u32) {}
+}
+
+#[cfg(windows)]
 impl ChildJob {
     /// 建 Job（失败返回 None——调用方照旧拉起子进程，只是没保险丝）。
     pub(crate) fn new() -> Option<Self> {
@@ -91,6 +106,7 @@ impl ChildJob {
     }
 }
 
+#[cfg(windows)]
 impl Drop for ChildJob {
     fn drop(&mut self) {
         unsafe {

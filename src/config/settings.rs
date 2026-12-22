@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use anyhow::anyhow;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::Cryptography::{
@@ -898,7 +899,7 @@ impl Settings {
 
     /// settings.json 路径（外部监听与 load 共用；暴露成 pub(crate) 供 server 的
     /// 外部改动监听轮询同一个文件，别在两处各写一份路径拼装）。
-    pub(crate) fn path_pub() -> std::path::PathBuf {
+    pub fn path_pub() -> std::path::PathBuf {
         crate::config::data_root().join("settings.json")
     }
 
@@ -1186,74 +1187,91 @@ impl Settings {
 
     /// DPAPI 解密（密文 base64）。
     pub(crate) fn decrypt(cipher_b64: &str) -> Option<String> {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(cipher_b64)
-            .ok()?;
-        let input = CRYPT_INTEGER_BLOB {
-            cbData: bytes.len() as u32,
-            pbData: bytes.as_ptr() as *mut u8,
-        };
-        let entropy = CRYPT_INTEGER_BLOB {
-            cbData: ENTROPY.len() as u32,
-            pbData: ENTROPY.as_ptr() as *mut u8,
-        };
-        let mut output = CRYPT_INTEGER_BLOB {
-            cbData: 0,
-            pbData: std::ptr::null_mut(),
-        };
-        let ok = unsafe {
-            CryptUnprotectData(
-                &input,
-                std::ptr::null_mut(),
-                &entropy,
-                std::ptr::null(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        };
-        if ok == 0 || output.pbData.is_null() {
-            return None;
+        #[cfg(windows)]
+        {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(cipher_b64)
+                .ok()?;
+            let input = CRYPT_INTEGER_BLOB {
+                cbData: bytes.len() as u32,
+                pbData: bytes.as_ptr() as *mut u8,
+            };
+            let entropy = CRYPT_INTEGER_BLOB {
+                cbData: ENTROPY.len() as u32,
+                pbData: ENTROPY.as_ptr() as *mut u8,
+            };
+            let mut output = CRYPT_INTEGER_BLOB {
+                cbData: 0,
+                pbData: std::ptr::null_mut(),
+            };
+            let ok = unsafe {
+                CryptUnprotectData(
+                    &input,
+                    std::ptr::null_mut(),
+                    &entropy,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CRYPTPROTECT_UI_FORBIDDEN,
+                    &mut output,
+                )
+            };
+            if ok == 0 || output.pbData.is_null() {
+                return None;
+            }
+            let plain =
+                unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+            unsafe { LocalFree(output.pbData as *mut _) };
+            String::from_utf8(plain).ok()
         }
-        let plain =
-            unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
-        unsafe { LocalFree(output.pbData as *mut _) };
-        String::from_utf8(plain).ok()
+        #[cfg(not(windows))]
+        {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(cipher_b64)
+                .ok()?;
+            String::from_utf8(bytes).ok()
+        }
     }
 
-    /// DPAPI 加密成 base64。
+    /// DPAPI 加密成 base64（非 Windows 下退化为 base64；headless 推荐走环境变量）。
     pub(crate) fn protect(key: &str) -> anyhow::Result<String> {
-        let data = key.as_bytes();
-        let input = CRYPT_INTEGER_BLOB {
-            cbData: data.len() as u32,
-            pbData: data.as_ptr() as *mut u8,
-        };
-        let entropy = CRYPT_INTEGER_BLOB {
-            cbData: ENTROPY.len() as u32,
-            pbData: ENTROPY.as_ptr() as *mut u8,
-        };
-        let mut output = CRYPT_INTEGER_BLOB {
-            cbData: 0,
-            pbData: std::ptr::null_mut(),
-        };
-        let ok = unsafe {
-            CryptProtectData(
-                &input,
-                std::ptr::null_mut(),
-                &entropy,
-                std::ptr::null(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        };
-        if ok == 0 || output.pbData.is_null() {
-            return Err(anyhow!("DPAPI 加密 key 失败"));
+        #[cfg(windows)]
+        {
+            let data = key.as_bytes();
+            let input = CRYPT_INTEGER_BLOB {
+                cbData: data.len() as u32,
+                pbData: data.as_ptr() as *mut u8,
+            };
+            let entropy = CRYPT_INTEGER_BLOB {
+                cbData: ENTROPY.len() as u32,
+                pbData: ENTROPY.as_ptr() as *mut u8,
+            };
+            let mut output = CRYPT_INTEGER_BLOB {
+                cbData: 0,
+                pbData: std::ptr::null_mut(),
+            };
+            let ok = unsafe {
+                CryptProtectData(
+                    &input,
+                    std::ptr::null_mut(),
+                    &entropy,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CRYPTPROTECT_UI_FORBIDDEN,
+                    &mut output,
+                )
+            };
+            if ok == 0 || output.pbData.is_null() {
+                return Err(anyhow!("DPAPI 加密 key 失败"));
+            }
+            let cipher =
+                unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+            unsafe { LocalFree(output.pbData as *mut _) };
+            Ok(base64::engine::general_purpose::STANDARD.encode(cipher))
         }
-        let cipher =
-            unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
-        unsafe { LocalFree(output.pbData as *mut _) };
-        Ok(base64::engine::general_purpose::STANDARD.encode(cipher))
+        #[cfg(not(windows))]
+        {
+            Ok(base64::engine::general_purpose::STANDARD.encode(key.as_bytes()))
+        }
     }
 }
 

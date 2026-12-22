@@ -445,7 +445,7 @@ pub(crate) fn sync_runtime(s: &Settings) {
 /// - 自家端点/工具写盘后内容一致 → 空转，不重复推事件；
 /// - 解析失败 / 文件正被写（空或截断）→ 保持现状等下一次轮询，绝不拿坏文件覆盖内存；
 /// - 用规范化序列化后再比：键序/缩进/尾随换行不构成变化，只有值真变了才触发。
-pub(crate) fn start_external_reload(state: &AppState) {
+pub fn start_external_reload(state: &AppState) {
     use std::time::{Duration, SystemTime};
     let settings = state.settings.clone();
     let settings_write = state.settings_write.clone();

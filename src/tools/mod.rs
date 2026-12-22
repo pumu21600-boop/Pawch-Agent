@@ -32,6 +32,7 @@ mod web;
 
 pub(crate) use fs::*;
 pub(crate) use git::*;
+pub use git::git_exe;
 pub(crate) use search::*;
 pub(crate) use shell::*;
 pub(crate) use web::*;
@@ -68,6 +69,24 @@ tokio::task_local! {
 
 tokio::task_local! {
     static TASK_SESSION: String;
+}
+
+tokio::task_local! {
+    static TASK_TOOL_ALLOWLIST: Vec<&'static str>;
+}
+
+/// 在指定工具白名单上下文中运行异步任务（用于 `pawch-headless --profile coding` 瘦身工具 schema，
+/// 不影响全局注册表与桌面端）。
+pub async fn with_tool_allowlist<F, T>(allow: Vec<&'static str>, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    TASK_TOOL_ALLOWLIST.scope(allow, fut).await
+}
+
+/// 当前任务若绑定了工具白名单，返回之；否则 `None`（保留全部工具）。
+pub fn task_tool_allowlist() -> Option<Vec<&'static str>> {
+    TASK_TOOL_ALLOWLIST.try_with(|v| v.clone()).ok()
 }
 
 /// 在指定工作区上下文中运行异步任务：当前 tokio 任务内的 `workspace_root()`
@@ -204,7 +223,7 @@ fn builtin_tools() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "read_file",
-            description: "读取工作目录内一个 UTF-8 文本文件（默认带行号 `行号| 内容`，支持可选 start_line/end_line 局部切片）。路径相对于工作目录根；自动/完全访问档下也接受绝对路径（可读整台电脑）。",
+            description: "读取工作目录内一个 UTF-8 文本文件（默认带行号 `行号| 内容`，支持可选 start_line/end_line 局部切片）或图片文件（PNG/JPEG/WebP/GIF，模型支持视觉时直接看图）。路径相对于工作目录根；自动/完全访问档下也接受绝对路径（可读整台电脑）。",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -348,16 +367,32 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "shell",
-            description: "在沙箱中执行一条 Windows 命令（工作目录=当前工作区根，见系统提示「工作区」）。默认走 cmd /C；遇到多行脚本、管道筛选、中文路径或嵌套引号时优先传 shell=\"powershell\"（自动走 -EncodedCommand UTF-16LE Base64，彻底绕开引号转义地狱，优先 pwsh.exe 否则回退 powershell.exe）。输出有超时与整树击杀保护。注意：命令结束时本命令拉起的全部进程会被清理（GUI 应用会当场关掉）——开应用用 computer 的 launch，别用 start/Start-Process。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string", "description": "要执行的命令，如 git status 或 cargo build" },
-                    "shell": { "type": "string", "enum": ["cmd", "powershell"], "description": "可选：执行器（默认 cmd；多行/管道/中文/复杂引号推荐 powershell）" },
-                    "timeout_ms": { "type": "integer", "description": "可选：超时毫秒（上限 300000，默认取配置）" }
-                },
-                "required": ["command"]
-            }),
+            description: if cfg!(windows) {
+                "在沙箱中执行一条 Windows 命令（工作目录=当前工作区根，见系统提示「工作区」）。默认走 cmd /C；遇到多行脚本、管道筛选、中文路径或嵌套引号时优先传 shell=\"powershell\"（自动走 -EncodedCommand UTF-16LE Base64，彻底绕开引号转义地狱，优先 pwsh.exe 否则回退 powershell.exe）。输出有超时与整树击杀保护。注意：命令结束时本命令拉起的全部进程会被清理（GUI 应用会当场关掉）——开应用用 computer 的 launch，别用 start/Start-Process。"
+            } else {
+                "在当前工作区根目录下执行一条 Unix shell 命令（默认 bash -c，缺失时回退 sh -c）。支持管道、多行脚本、环境变量与标准 POSIX 工具；输出有超时与进程组整树击杀保护。"
+            },
+            parameters: if cfg!(windows) {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "要执行的命令，如 git status 或 cargo build" },
+                        "shell": { "type": "string", "enum": ["cmd", "powershell"], "description": "可选：执行器（默认 cmd；多行/管道/中文/复杂引号推荐 powershell）" },
+                        "timeout_ms": { "type": "integer", "description": "可选：超时毫秒（上限 300000，默认取配置）" }
+                    },
+                    "required": ["command"]
+                })
+            } else {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "要执行的 shell 命令，如 git status 或 pytest" },
+                        "shell": { "type": "string", "enum": ["bash", "sh"], "description": "可选：执行器（默认 bash）" },
+                        "timeout_ms": { "type": "integer", "description": "可选：超时毫秒（上限 300000，默认取配置）" }
+                    },
+                    "required": ["command"]
+                })
+            },
             danger_level: 2,
         },
         ToolSpec {
@@ -733,6 +768,38 @@ pub fn definitions() -> Vec<Value> {
     // 安卓总闸：同款（模拟器没环境时工具在，调了会给人话报错引导装环境）
     if !crate::android::android_enabled() {
         out.retain(|v| v["function"]["name"].as_str() != Some("android"));
+    }
+    if let Some(allow) = task_tool_allowlist() {
+        out.retain(|v| {
+            v["function"]["name"]
+                .as_str()
+                .is_some_and(|n| allow.contains(&n))
+        });
+        // 无头 coding 档瘦身工具描述，直接降低每轮固定 input token 税（不影响桌面端）。
+        for v in &mut out {
+            let Some(name) = v["function"]["name"].as_str().map(str::to_string) else {
+                continue;
+            };
+            let short = match name.as_str() {
+                "read_file" => Some("Read a UTF-8 text file with line numbers (optional start_line/end_line) or an image file (PNG/JPEG/WebP/GIF) directly for visual inspection."),
+                "search" => Some("Search file contents by regex/keyword (ripgrep), returning matching lines."),
+                "code_index" => Some("SQLite FTS5 code index: action=stats|files|symbols|search|sync."),
+                "write_file" => Some("Create or overwrite a UTF-8 text file (creates parent dirs)."),
+                "edit_file" => Some("Edit a file by replacing target text (supports atomic batch edits)."),
+                "shell" => Some(if cfg!(windows) {
+                    "Run a Windows command in workspace (cmd or powershell)."
+                } else {
+                    "Run a bash/sh command in workspace with timeout and process-group kill."
+                }),
+                "git" => Some("Run a git command in workspace (e.g. status, diff, log)."),
+                "todo" => Some("Track task checklist items (optional)."),
+                _ => None,
+            };
+            if let Some(desc) = short {
+                v["function"]["description"] = json!(desc);
+            }
+        }
+        return out;
     }
     out.extend(crate::mcp::tool_definitions());
     out.extend(crate::plugin::wasm::tool_definitions());

@@ -4,10 +4,19 @@
 //! 全部分完打印 HOG-ALLOC-OK 退出 0；中途分配失败打印 HOG-OOM-AT <已分配MB> 退出 1。
 //! 纯原生、无 .NET 依赖，避免 powershell 在受限 token 下的 0xC0000142 干扰探针结论。
 
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("sandbox_hog is Windows-only");
+    std::process::exit(1);
+}
+
+#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
 
+#[cfg(windows)]
 const CHUNK_MB: usize = 64;
 
+#[cfg(windows)]
 fn main() {
     let target_mb: usize = std::env::args()
         .nth(1)

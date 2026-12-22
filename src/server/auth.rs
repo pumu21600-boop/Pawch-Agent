@@ -1,4 +1,4 @@
-//! 本地 API 访问令牌（2026-11-05 审计修复 D1）。
+﻿//! 本地 API 访问令牌（2026-11-05 审计修复 D1）。
 //!
 //! 服务只绑 `127.0.0.1`，但回环不等于可信：同机任何进程都能打 `/api`，恶意页面也能借
 //! DNS rebinding 之外的口子（比如本机另一个端口的页面）碰上没有 Origin 的请求路径。
@@ -82,7 +82,10 @@ fn random_token() -> String {
 /// 但要让日志里看得见，别静默变成「谁都能读」。
 #[cfg(windows)]
 fn restrict_to_current_user(path: &Path) {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Some(user) = std::env::var("USERNAME").ok().filter(|u| !u.is_empty()) else {
         eprintln!(

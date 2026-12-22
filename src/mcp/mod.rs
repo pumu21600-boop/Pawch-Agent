@@ -1,4 +1,4 @@
-//! MCP client—— stdio / streamable HTTP / SSE 三 transport
+﻿//! MCP client—— stdio / streamable HTTP / SSE 三 transport
 //!
 //! 总架构 §7：MCP 借生态省自研；进程级隔离天然防崩；tool poisoning 用
 //! 「首装确认 + 同级审批」对冲（确认前一律 Dangerous）。
@@ -613,7 +613,10 @@ fn spawn_stdio(st: &mut ServerState, cfg: &McpServerCfg) -> Result<(), String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped()); // 收进环形缓冲：握手失败时把真因带出来（2026-11-10）
     {
+        #[cfg(windows)]
         use std::os::windows::process::CommandExt;
+        #[cfg(not(windows))]
+        use crate::unix_cmd::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：后台服务不起黑窗
     }
     let mut child = cmd
@@ -622,6 +625,7 @@ fn spawn_stdio(st: &mut ServerState, cfg: &McpServerCfg) -> Result<(), String> {
     // 生命周期保险丝（审计 09）：npx/node 会派生孙进程，服务被硬杀时 Child::kill
     // 那套优雅路径来不及跑——挂 kill-on-close Job，服务一死整棵树跟着团灭。
     let job = crate::jobguard::ChildJob::new();
+    #[cfg(windows)]
     if let Some(j) = job.as_ref() {
         use std::os::windows::io::AsRawHandle;
         j.assign(child.as_raw_handle() as isize);

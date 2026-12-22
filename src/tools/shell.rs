@@ -39,6 +39,9 @@ pub(crate) async fn run_in_sandbox(
             out.exit_code.unwrap_or(0),
             out.timed_out
         )
+    } else if cfg!(unix) && out.exit_code == Some(141) && !out.timed_out {
+        "exit=141 timed_out=false (SIGPIPE: 下游提前关闭管道，如 `cmd | head`，通常不是命令失败)\n"
+            .to_string()
     } else {
         format!(
             "exit={} timed_out={}\n",
@@ -94,34 +97,55 @@ pub(crate) async fn shell(args: &str, cfg: &ExecConfig) -> Result<String, String
         .and_then(Value::as_u64)
         .map(|t| t.clamp(1, 300_000) as u32)
         .unwrap_or(cfg.sandbox.timeout_ms);
-    let shell_kind = v
-        .get("shell")
-        .and_then(Value::as_str)
-        .unwrap_or("cmd")
-        .trim()
-        .to_ascii_lowercase();
-    let (exe, command_line) = match shell_kind.as_str() {
-        "" | "cmd" => {
-            let cmd = sandbox::system_cmd();
-            // 外层再套一对双引号：cmd /C 遇到首尾均为引号的命令串（如 `"C:\Program Files\a.exe" "arg"`）
-            // 会自动剥离最外层首尾双引号；多套一层可保留内层引号完整性。
-            let line = format!("\"{}\" /C \"{command}\"", cmd.display());
-            (cmd, line)
+    #[cfg(windows)]
+    let (exe, command_line) = {
+        let shell_kind = v
+            .get("shell")
+            .and_then(Value::as_str)
+            .unwrap_or("cmd")
+            .trim()
+            .to_ascii_lowercase();
+        match shell_kind.as_str() {
+            "" | "cmd" => {
+                let cmd = sandbox::system_cmd();
+                // 外层再套一对双引号：cmd /C 遇到首尾均为引号的命令串（如 `"C:\Program Files\a.exe" "arg"`）
+                // 会自动剥离最外层首尾双引号；多套一层可保留内层引号完整性。
+                let line = format!("\"{}\" /C \"{command}\"", cmd.display());
+                (cmd, line)
+            }
+            "powershell" | "pwsh" | "ps" => {
+                let ps = sandbox::system_powershell();
+                let encoded = encode_powershell_command(command);
+                let line = format!(
+                    "\"{}\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}",
+                    ps.display()
+                );
+                (ps, line)
+            }
+            other => {
+                return Err(format!(
+                    "不支持的 shell 类型：{other}（可选：cmd、powershell）"
+                ));
+            }
         }
-        "powershell" | "pwsh" | "ps" => {
-            let ps = sandbox::system_powershell();
-            let encoded = encode_powershell_command(command);
-            let line = format!(
-                "\"{}\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}",
-                ps.display()
-            );
-            (ps, line)
-        }
-        other => {
-            return Err(format!(
-                "不支持的 shell 类型：{other}（可选：cmd、powershell）"
-            ));
-        }
+    };
+    #[cfg(unix)]
+    let (exe, command_line) = {
+        let shell_kind = v
+            .get("shell")
+            .and_then(Value::as_str)
+            .unwrap_or("bash")
+            .trim()
+            .to_ascii_lowercase();
+        let sh = match shell_kind.as_str() {
+            "" | "bash" | "sh" | "zsh" | "dash" => sandbox::system_shell(),
+            other => {
+                return Err(format!(
+                    "不支持的 shell 类型：{other}（Unix 可选：bash、sh）"
+                ));
+            }
+        };
+        (sh, command.to_string())
     };
     run_in_sandbox(cfg, exe, command_line, timeout_ms).await
 }

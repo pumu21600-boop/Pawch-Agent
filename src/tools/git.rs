@@ -1,11 +1,11 @@
-//! git 工具:git.exe 发现链、内置运行时懒解压与沙箱内 git 执行。
+﻿//! git 工具:git.exe 发现链、内置运行时懒解压与沙箱内 git 执行。
 
 use super::*;
 
 /// git.exe 发现链（开箱即用）：PAWCH_AGENT_GIT_PATH（兼容旧名 AGENT_GIT_PATH）环境变量 → 父进程 PATH（where.exe）→
 /// 注册表（Git for Windows 安装时登记的 InstallPath）→ 常见安装位置 → 随分发捆绑的 tools/git。
 /// 找到后把相关目录登记进沙箱 PATH（shell 里按名调 git / git 内部 helper 才可用）。
-pub(crate) fn git_exe() -> Result<PathBuf, String> {
+pub fn git_exe() -> Result<PathBuf, String> {
     static GIT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     GIT.get_or_init(|| {
         // 1) 显式环境变量
@@ -22,7 +22,10 @@ pub(crate) fn git_exe() -> Result<PathBuf, String> {
             return Ok(p);
         }
         // 3) 注册表：Git for Windows 的 InstallPath（HKLM / HKCU，含 Wow6432Node 兜底）
+        #[cfg(windows)]
         use std::os::windows::process::CommandExt;
+        #[cfg(not(windows))]
+        use crate::unix_cmd::CommandExt;
         for hive in [
             "HKLM\\SOFTWARE\\GitForWindows",
             "HKLM\\SOFTWARE\\WOW6432Node\\GitForWindows",
@@ -117,7 +120,10 @@ pub(crate) fn git_exe() -> Result<PathBuf, String> {
 }
 
 pub(crate) fn where_git() -> Option<PathBuf> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     use std::process::{Command, Stdio};
     Command::new("where.exe")
         .arg("git")
@@ -183,7 +189,10 @@ pub(crate) fn path_is_under(child: &Path, parent: &Path) -> bool {
 
 /// `git --version` → 版本号字符串（失败返回 "unknown"）。
 pub(crate) fn git_version(git: &Path) -> String {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     std::process::Command::new(git)
         .arg("--version")
         .stdin(std::process::Stdio::null())
@@ -242,7 +251,10 @@ pub(crate) fn bundled_zip_candidates() -> Vec<PathBuf> {
 
 /// 用系统 tar.exe（Win10 1803+ 自带 bsdtar）解压 zip：零新依赖，不引入 zip crate。
 pub(crate) fn extract_zip(zip: &Path, dest: &Path) -> Result<(), String> {
+    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
+    #[cfg(not(windows))]
+    use crate::unix_cmd::CommandExt;
     std::fs::create_dir_all(dest).map_err(|e| format!("建目录失败: {e}"))?;
     let tar = std::env::var("SystemRoot")
         .map(|r| PathBuf::from(r).join("System32").join("tar.exe"))

@@ -20,4 +20,4 @@ if not defined PAWCH_TARGET_DIR (
   )
 )
 set "CARGO_TARGET_DIR=%PAWCH_TARGET_DIR%"
-cargo test --bin pawch-agent %*
+cargo test --lib %*

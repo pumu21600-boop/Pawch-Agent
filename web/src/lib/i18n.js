@@ -1307,6 +1307,8 @@ const RULES = [
   [/^已撤销授权$/, 'Authorization revoked'],
   [/^授权已发起$/, 'Authorization started'],
   [/^服务连不上：\s*(.*)$/, 'Cannot reach service: $1'],
+  [/^图片过大（(\d+) 字节，上限 10MB）：请先缩小分辨率或转码后再用 read_file 查看。$/, 'Image too large ($1 bytes, limit 10 MB): resize or transcode it before viewing with read_file.'],
+  [/^读取图片失败[:：]\s*(.*)$/, 'Failed to read image: $1'],
   [/^服务返回异常（HTTP (\d+)），请重启服务后重试$/, 'Service error (HTTP $1); restart the service and try again'],
   [/^请求失败（HTTP (\d+)）$/, 'Request failed (HTTP $1)'],
   [/^读取失败: HTTP (\d+)$/, 'Failed to read: HTTP $1'],

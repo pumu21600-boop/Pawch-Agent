@@ -2,36 +2,10 @@
 //!
 //! 模块骨架对齐总架构 §17。核心循环、沙箱、工具等依次后置。
 
-mod android;
-mod artifacts;
-mod bootstrap;
-mod browser;
-mod compact;
-mod computer;
-mod config;
-mod context;
-mod core;
-mod db;
-mod doctext;
-mod fsx;
-mod gateway;
-mod hooks;
-mod jobguard;
-mod mcp;
-mod memory;
-mod observability;
-mod plugin;
-mod recovery;
-mod sandbox;
-mod schedule;
-mod server;
-mod service;
-mod session;
-mod skills;
-mod storage;
-mod tools;
-mod usage;
-mod worktree;
+use pawch_agent::{
+    bootstrap, browser, config, core, db, gateway, hooks, mcp, memory, observability, plugin,
+    schedule, server, service, session, skills, tools, usage,
+};
 
 use std::{
     path::{Path, PathBuf},
@@ -169,7 +143,7 @@ async fn main() -> anyhow::Result<()> {
     crate::plugin::wasm::set_disabled(&user_settings.disabled_plugins); //  027：停用名单贯通工具插件
     crate::plugin::ui::set_disabled(&user_settings.disabled_plugins); // 生态轮：同名单贯通插件技能根
     crate::skills::set_disabled(&user_settings.disabled_skills); // 2026-10-02：技能启停名单贯通（index_prompt/composer 过滤）
-    crate::hooks::install(config.hooks.clone()); //  027：钩子四挂点（config.toml [hooks]）
+    hooks::install(config.hooks.clone()); //  027：钩子四挂点（config.toml [hooks]）
     // 成本台账：价格表来自 settings.json（由「使用统计」插件的价格设置页维护），
     // 初始化台账时扫一遍装入累计花费（费用已冻结在记录里，直接求和），最后装花费硬闸。
     usage::install_prices(&user_settings.cost.prices);
@@ -367,19 +341,19 @@ mod ts_bindings_tests {
     fn export_ts_bindings() {
         let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/lib/generated");
         std::fs::create_dir_all(&out).expect("create web/src/lib/generated");
-        crate::session::SessionUsage::export_all_to(&out).unwrap();
-        crate::session::SessionFile::export_all_to(&out).unwrap();
-        crate::session::SessionMeta::export_all_to(&out).unwrap();
-        crate::compact::CompactRecord::export_all_to(&out).unwrap();
-        crate::worktree::WorktreeInfo::export_all_to(&out).unwrap();
-        crate::worktree::WorktreeStatus::export_all_to(&out).unwrap();
-        crate::context::Breakdown::export_all_to(&out).unwrap();
-        crate::core::agent::AgentEvent::export_all_to(&out).unwrap();
-        crate::config::settings::ModelCapabilities::export_all_to(&out).unwrap();
-        crate::config::settings::ModelParams::export_all_to(&out).unwrap();
-        crate::config::settings::RolesSettings::export_all_to(&out).unwrap();
-        crate::config::settings::FeatureSettings::export_all_to(&out).unwrap();
-        crate::server::settings::SettingsUpdate::export_all_to(&out).unwrap();
-        crate::config::SubagentConfig::export_all_to(&out).unwrap();
+        pawch_agent::session::SessionUsage::export_all_to(&out).unwrap();
+        pawch_agent::session::SessionFile::export_all_to(&out).unwrap();
+        pawch_agent::session::SessionMeta::export_all_to(&out).unwrap();
+        pawch_agent::compact::CompactRecord::export_all_to(&out).unwrap();
+        pawch_agent::worktree::WorktreeInfo::export_all_to(&out).unwrap();
+        pawch_agent::worktree::WorktreeStatus::export_all_to(&out).unwrap();
+        pawch_agent::context::Breakdown::export_all_to(&out).unwrap();
+        pawch_agent::core::agent::AgentEvent::export_all_to(&out).unwrap();
+        pawch_agent::config::settings::ModelCapabilities::export_all_to(&out).unwrap();
+        pawch_agent::config::settings::ModelParams::export_all_to(&out).unwrap();
+        pawch_agent::config::settings::RolesSettings::export_all_to(&out).unwrap();
+        pawch_agent::config::settings::FeatureSettings::export_all_to(&out).unwrap();
+        pawch_agent::server::settings::SettingsUpdate::export_all_to(&out).unwrap();
+        pawch_agent::config::SubagentConfig::export_all_to(&out).unwrap();
     }
 }
