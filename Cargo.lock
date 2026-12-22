@@ -1822,7 +1822,7 @@ dependencies = [
 
 [[package]]
 name = "pawch-agent"
-version = "2.7.0"
+version = "2.7.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1832,6 +1832,7 @@ dependencies = [
  "futures-util",
  "hex",
  "http-body-util",
+ "libc",
  "prost",
  "prost-types",
  "protoc-bin-vendored",
