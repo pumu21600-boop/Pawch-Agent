@@ -1,4 +1,4 @@
-﻿//! 错误恢复 —— 总架构 §14 /
+//! 错误恢复 —— 总架构 §14 /
 //!
 //! 「假设一定会崩，把能恢复做成默认」：
 //! - checkpoint：把工作区文件提交进影子仓库 `<workspace>/.agent/shadow`
@@ -291,10 +291,10 @@ fn git_spawn(
     args: &[&str],
     stdin: Stdio,
 ) -> anyhow::Result<std::process::Child> {
-    #[cfg(windows)]
-    use std::os::windows::process::CommandExt;
     #[cfg(not(windows))]
     use crate::unix_cmd::CommandExt;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     let mut cmd = Command::new(bin);
     // 后台无窗口运行时，控制台子进程会闪黑框：一律不创建新控制台窗口
     cmd.creation_flags(0x0800_0000);

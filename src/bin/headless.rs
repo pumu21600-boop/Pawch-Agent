@@ -115,8 +115,7 @@ fn parse_args() -> Result<CliArgs> {
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let next_val = |flag: &str, iter: &mut std::iter::Skip<std::env::Args>| -> Result<String> {
-            iter.next()
-                .with_context(|| format!("参数 {flag} 缺少取值"))
+            iter.next().with_context(|| format!("参数 {flag} 缺少取值"))
         };
         match arg.as_str() {
             "-h" | "--help" => {
@@ -156,8 +155,7 @@ fn resolve_api_key(args: &CliArgs) -> Result<String> {
         return Ok(k.trim().to_string());
     }
     if let Some(var) = &args.api_key_env {
-        let val = std::env::var(var)
-            .with_context(|| format!("环境变量 {var} 未设置"))?;
+        let val = std::env::var(var).with_context(|| format!("环境变量 {var} 未设置"))?;
         if !val.trim().is_empty() {
             return Ok(val.trim().to_string());
         }
@@ -297,8 +295,7 @@ async fn main() -> Result<()> {
     )?;
     pawch_agent::usage::init(&log_dir.join("usage"));
 
-    let system_prompt =
-        build_system_prompt(&ws, &args.profile, args.system_extra.as_deref())?;
+    let system_prompt = build_system_prompt(&ws, &args.profile, args.system_extra.as_deref())?;
 
     let trace_file = if let Some(path) = &args.trace_out {
         if let Some(parent) = path.parent() {
@@ -453,10 +450,7 @@ async fn main() -> Result<()> {
                     if let Some(ct) = stats.get("completion_tokens").and_then(Value::as_u64) {
                         m.output_tokens += ct;
                     }
-                    append_trace(
-                        &trace_ev,
-                        json!({ "event": "turn_stats", "stats": stats }),
-                    );
+                    append_trace(&trace_ev, json!({ "event": "turn_stats", "stats": stats }));
                 }
                 AgentEvent::CompactDone {
                     id,
@@ -480,7 +474,9 @@ async fn main() -> Result<()> {
     let (outcome, schema_est_tokens) = if args.profile == "coding" {
         let est = pawch_agent::tools::with_tool_allowlist(coding_tools.clone(), async {
             let defs = pawch_agent::tools::definitions();
-            serde_json::to_string(&defs).map(|s| s.len() / 4).unwrap_or(0)
+            serde_json::to_string(&defs)
+                .map(|s| s.len() / 4)
+                .unwrap_or(0)
         })
         .await;
         let out = pawch_agent::tools::with_workspace(
@@ -494,7 +490,9 @@ async fn main() -> Result<()> {
         (out, est)
     } else {
         let defs = pawch_agent::tools::definitions();
-        let est = serde_json::to_string(&defs).map(|s| s.len() / 4).unwrap_or(0);
+        let est = serde_json::to_string(&defs)
+            .map(|s| s.len() / 4)
+            .unwrap_or(0);
         let out = pawch_agent::tools::with_workspace(
             ws_run,
             pawch_agent::tools::with_session(session_run, run_fut),

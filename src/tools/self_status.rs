@@ -1,4 +1,4 @@
-﻿//! self_status：一次读全本应用自身的状态（只读）。
+//! self_status：一次读全本应用自身的状态（只读）。
 //!
 //! 为什么不塞系统提示：路径/版本是稳定的，功能开关、数量、时间会变；每次变都改
 //! system 前缀会把缓存区整段作废。静态的路径放在 `turn_system_prompt` 的【本机位置】，
@@ -86,10 +86,10 @@ fn dir_count(p: &std::path::Path) -> usize {
 }
 
 fn git_version() -> String {
-    #[cfg(windows)]
-    use std::os::windows::process::CommandExt;
     #[cfg(not(windows))]
     use crate::unix_cmd::CommandExt;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     std::process::Command::new("git")
         .arg("--version")
         .creation_flags(0x0800_0000)

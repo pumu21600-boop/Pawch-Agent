@@ -31,8 +31,8 @@ mod todo;
 mod web;
 
 pub(crate) use fs::*;
-pub(crate) use git::*;
 pub use git::git_exe;
+pub(crate) use git::*;
 pub(crate) use search::*;
 pub(crate) use shell::*;
 pub(crate) use web::*;
@@ -781,11 +781,21 @@ pub fn definitions() -> Vec<Value> {
                 continue;
             };
             let short = match name.as_str() {
-                "read_file" => Some("Read a UTF-8 text file with line numbers (optional start_line/end_line) or an image file (PNG/JPEG/WebP/GIF) directly for visual inspection."),
-                "search" => Some("Search file contents by regex/keyword (ripgrep), returning matching lines."),
-                "code_index" => Some("SQLite FTS5 code index: action=stats|files|symbols|search|sync."),
-                "write_file" => Some("Create or overwrite a UTF-8 text file (creates parent dirs)."),
-                "edit_file" => Some("Edit a file by replacing target text (supports atomic batch edits)."),
+                "read_file" => Some(
+                    "Read a UTF-8 text file with line numbers (optional start_line/end_line) or an image file (PNG/JPEG/WebP/GIF) directly for visual inspection.",
+                ),
+                "search" => Some(
+                    "Search file contents by regex/keyword (ripgrep), returning matching lines.",
+                ),
+                "code_index" => {
+                    Some("SQLite FTS5 code index: action=stats|files|symbols|search|sync.")
+                }
+                "write_file" => {
+                    Some("Create or overwrite a UTF-8 text file (creates parent dirs).")
+                }
+                "edit_file" => {
+                    Some("Edit a file by replacing target text (supports atomic batch edits).")
+                }
                 "shell" => Some(if cfg!(windows) {
                     "Run a Windows command in workspace (cmd or powershell)."
                 } else {

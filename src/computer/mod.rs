@@ -28,10 +28,10 @@ mod window;
 
 use std::sync::{Mutex, OnceLock};
 
-#[cfg(windows)]
-use serde_json::{Value, json};
 #[cfg(not(windows))]
 use serde_json::json;
+#[cfg(windows)]
+use serde_json::{Value, json};
 
 #[cfg(windows)]
 use input::MouseButton;

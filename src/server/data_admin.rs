@@ -1,4 +1,4 @@
-﻿//! 数据管理：安装目录/数据目录展示、迁移、导出、导入。
+//! 数据管理：安装目录/数据目录展示、迁移、导出、导入。
 //!
 //! 定位：用户换机/换盘时的唯一入口。原则与启动迁移一致——**只复制、不删旧数据**；
 //! 写完指针后提示重启生效（路径在进程内是 OnceLock，运行中切不了）。
@@ -186,10 +186,10 @@ fn dir_stat(path: &Path) -> (u64, usize) {
 
 /// 从 zip 中央目录读总量（进度条分母）。PowerShell 一条命令；失败返回 (0,0)（进度条退化）。
 fn zip_stat(zip: &Path) -> (u64, usize) {
-    #[cfg(windows)]
-    use std::os::windows::process::CommandExt;
     #[cfg(not(windows))]
     use crate::unix_cmd::CommandExt;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     let script = format!(
         "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
          $z = [System.IO.Compression.ZipFile]::OpenRead({}); \
@@ -236,10 +236,10 @@ fn zip_stat(zip: &Path) -> (u64, usize) {
 /// 服务由壳拉起时壳会给它设这个变量（优先级高于指针），helper 继承下来就是**旧目录**，
 /// 不清/不改的话新服务还会用旧数据目录（2026-11-03 真机实测踩到：导入后重启没生效）。
 fn spawn_service_restart(stop_exe: &Path, start_exe: &Path, data: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    use std::os::windows::process::CommandExt;
     #[cfg(not(windows))]
     use crate::unix_cmd::CommandExt;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     let start_dir = start_exe
         .parent()
         .map(Path::to_path_buf)
@@ -504,10 +504,10 @@ fn ps_literal(s: &str) -> String {
 }
 
 fn run_powershell(script: &str) -> Result<(), String> {
-    #[cfg(windows)]
-    use std::os::windows::process::CommandExt;
     #[cfg(not(windows))]
     use crate::unix_cmd::CommandExt;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     let out = std::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -1122,10 +1122,10 @@ fn spawn_swap_helper(staging: &Path, data: &Path, backup: &Path) -> Result<(), S
 /// 用完即收（2026-11-03 待修项：迁移/导入 helper 每次留一对 ps1+log）：脚本尾部
 /// 自删 .ps1；日志句柄要等 PowerShell 退出才释放，另起一个延迟 30s 的小清理。
 fn spawn_ps_file(script: &str, tag: &str) -> Result<(), String> {
-    #[cfg(windows)]
-    use std::os::windows::process::CommandExt;
     #[cfg(not(windows))]
     use crate::unix_cmd::CommandExt;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     let stamp = std::process::id();
     let path = std::env::temp_dir().join(format!("pawch-{tag}-{stamp}.ps1"));
     let log = std::env::temp_dir().join(format!("pawch-{tag}-{stamp}.log"));

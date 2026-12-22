@@ -1,4 +1,4 @@
-﻿//! 内置浏览器内核 —— 进程内直持 CDP
+//! 内置浏览器内核 —— 进程内直持 CDP
 //! 会话的页面操作能力。
 //!
 //! 拉起本机 Edge/Chrome（headless），页面级 WebSocket 直连（cdp.rs）。
@@ -63,10 +63,10 @@ pub(crate) fn capability_on() -> bool {
     true
 }
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 #[cfg(not(windows))]
 use crate::unix_cmd::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     collections::HashMap,
     path::PathBuf,

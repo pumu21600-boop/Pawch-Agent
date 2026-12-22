@@ -198,8 +198,14 @@ pub(crate) fn spawn(spec: &SandboxSpec) -> Result<SandboxChild> {
 
     let stdout_buf = Arc::new(Mutex::new(Vec::new()));
     let stderr_buf = Arc::new(Mutex::new(Vec::new()));
-    let stdout_done = child.stdout.take().map(|pipe| spawn_pipe_reader(pipe, stdout_buf.clone()));
-    let stderr_done = child.stderr.take().map(|pipe| spawn_pipe_reader(pipe, stderr_buf.clone()));
+    let stdout_done = child
+        .stdout
+        .take()
+        .map(|pipe| spawn_pipe_reader(pipe, stdout_buf.clone()));
+    let stderr_done = child
+        .stderr
+        .take()
+        .map(|pipe| spawn_pipe_reader(pipe, stderr_buf.clone()));
 
     Ok(SandboxChild {
         child: Some(child),

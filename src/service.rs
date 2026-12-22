@@ -1,4 +1,4 @@
-﻿//! 服务自管理（前置）：双击即用 + 后台常驻 + 开机自启，不再依赖 start/stop.bat。
+//! 服务自管理（前置）：双击即用 + 后台常驻 + 开机自启，不再依赖 start/stop.bat。
 //!
 //! 行为：
 //! - 无参数双击：5173 已在跑 → 直接打开浏览器；未跑 → 自己以后台方式再起一个（隐藏窗口，
@@ -72,10 +72,10 @@ fn wait_for_service_ready(host: &str, fallback_port: u16, timeout: std::time::Du
 /// `agent.exe`（旧名）。用户机器上旧名服务可能还在跑（start.bat 换名前起的），只认
 /// 新名的话 `pawch-agent.exe stop` 停不掉它、端口被占新服务起不来。一个版本后删旧名。
 fn sibling_pids() -> Vec<u32> {
-    #[cfg(windows)]
-    use std::os::windows::process::CommandExt;
     #[cfg(not(windows))]
     use crate::unix_cmd::CommandExt;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     // 用 tasklist 兜底枚举（零新依赖；沙箱探针里 tasklist 受限，但自管理跑在用户干净环境）
     let mut out = Vec::new();
     for image in ["pawch-agent.exe", "agent.exe"] {
@@ -113,10 +113,10 @@ fn parse_pids(text: &str, me: u32) -> Vec<u32> {
 /// 枚举全部服务进程 (pid, exe 路径)（PowerShell CIM 一次查两个镜像名）。
 /// 返回 None = 查询失败（PS 不可用/超时），调用方回退镜像名行为。
 fn service_processes() -> Option<Vec<(u32, String)>> {
-    #[cfg(windows)]
-    use std::os::windows::process::CommandExt;
     #[cfg(not(windows))]
     use crate::unix_cmd::CommandExt;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     let ps = r#"Get-CimInstance Win32_Process -Filter "Name='pawch-agent.exe' OR Name='agent.exe'" | ForEach-Object { "$($_.ProcessId)|$($_.ExecutablePath)" }"#;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -227,10 +227,10 @@ fn open_browser(url: &str) {
 
 /// 以隐藏窗口方式再起一个自己（后台常驻，关终端不影响）。
 fn spawn_detached(extra_args: &[&str]) -> anyhow::Result<()> {
-    #[cfg(windows)]
-    use std::os::windows::process::CommandExt;
     #[cfg(not(windows))]
     use crate::unix_cmd::CommandExt;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     // Win32 文档规定 CREATE_NO_WINDOW 与 DETACHED_PROCESS 互斥，不能混用；
     // 后台无控制台窗口启动仅设 CREATE_NO_WINDOW。
     const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -372,10 +372,10 @@ pub fn handle(argv: &[String], host: &str, port: u16) -> bool {
             }
             let mut killed = 0;
             for pid in pids {
-                #[cfg(windows)]
-                use std::os::windows::process::CommandExt;
                 #[cfg(not(windows))]
                 use crate::unix_cmd::CommandExt;
+                #[cfg(windows)]
+                use std::os::windows::process::CommandExt;
                 if std::process::Command::new("taskkill")
                     .args(["/F", "/PID", &pid.to_string()])
                     .creation_flags(0x0800_0000)

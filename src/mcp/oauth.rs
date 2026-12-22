@@ -1,4 +1,4 @@
-﻿//! MCP OAuth——远程 MCP 服务登录。架构照 ZCode `adapters/src/mcp/oauth-*` 移植：
+//! MCP OAuth——远程 MCP 服务登录。架构照 ZCode `adapters/src/mcp/oauth-*` 移植：
 //! discovery（protected-resource → authorization-server well-known）→ DCR 动态注册（无 client_id 时）
 //! → PKCE(S256) + loopback 回调 → 授权码换 token → DPAPI 加密落盘 → Bearer 挂载 + 近过期刷新。
 //!
@@ -10,13 +10,13 @@
 //!   兼容一个版本）时不调系统浏览器（无头/自动化验证用），
 //!   授权 URL 由 tx_status 带回，调用方自行完成「浏览器那一步」。
 
+#[cfg(not(windows))]
+use crate::unix_cmd::CommandExt;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-#[cfg(not(windows))]
-use crate::unix_cmd::CommandExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};

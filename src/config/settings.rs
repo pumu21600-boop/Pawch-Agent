@@ -1219,7 +1219,8 @@ impl Settings {
                 return None;
             }
             let plain =
-                unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+                unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }
+                    .to_vec();
             unsafe { LocalFree(output.pbData as *mut _) };
             String::from_utf8(plain).ok()
         }
@@ -1264,7 +1265,8 @@ impl Settings {
                 return Err(anyhow!("DPAPI 加密 key 失败"));
             }
             let cipher =
-                unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+                unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }
+                    .to_vec();
             unsafe { LocalFree(output.pbData as *mut _) };
             Ok(base64::engine::general_purpose::STANDARD.encode(cipher))
         }
