@@ -232,9 +232,13 @@
       {#if messages.length === 0}
         <div class="empty-hint"><div class="empty-title">开始新的对话</div><div class="empty-sub">输入消息后按 Enter 发送，支持粘贴截图与拖拽文件</div></div>
       {/if}
-      {#each messageChunks as c (c.key)}
-        <!-- 块级 content-visibility（单条 .msg 的规则已挪到 .cv-chunk） -->
-        <div class="cv-chunk" style:contain-intrinsic-size={`auto ${c.n * 140}px`}>
+      {#each messageChunks as c, ci (c.key)}
+        <!-- 块级 content-visibility（单条 .msg 的规则已挪到 .cv-chunk）；末尾块强制 visible，避免启动/切换时估高不足停在半截 -->
+        <div
+          class="cv-chunk"
+          class:cv-tail={ci === messageChunks.length - 1}
+          style:contain-intrinsic-size={`auto ${c.n * 140}px`}
+        >
           {#each c.msgs as m (m.id)}
         {#if m.role === 'user'}
           {#if m.steered}

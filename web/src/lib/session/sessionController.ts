@@ -467,21 +467,22 @@ export function createSessionController(deps: SessionControllerDeps) {
           }
         }
         if (!restored) {
-          const mine = list.filter(
-            (x) =>
-              !x.archived &&
-              x.workspace &&
-              deps.normPath(x.workspace).toLowerCase() === deps.normPath(workspace).toLowerCase() &&
-              !deps.isLegacySession(x)
-          );
-          // 列表默认按 pinned 置顶排序；重启兜底选中应按最近活动时间 updated_at 降序，避免总落到置顶会话
+          const sameWs = (a: string, b: string) =>
+            deps.normPath(a).replace(/\//g, '\\').toLowerCase() ===
+            deps.normPath(b).replace(/\//g, '\\').toLowerCase();
           const tsOf = (x: SessionListItem) => {
             const raw = x.updated_at || x.created_at || '';
             const t = Date.parse(raw);
             return Number.isFinite(t) ? t : 0;
           };
-          const byRecent = [...mine].sort((a, b) => tsOf(b) - tsOf(a));
-          const pick = byRecent.find((x) => (x.count || 0) > 0) || byRecent[0];
+          const valid = list.filter((x) => !x.archived && x.workspace && !deps.isLegacySession(x));
+          // 重启兜底：无视 pinned 置顶排序，优先选跨工作区全局最近有消息互动的会话（open 端点会自动切回对应项目）
+          const byRecentAll = [...valid].sort((a, b) => tsOf(b) - tsOf(a));
+          const mine = byRecentAll.filter((x) => sameWs(x.workspace || '', workspace));
+          const pick =
+            byRecentAll.find((x) => (x.count || 0) > 0) ||
+            mine[0] ||
+            byRecentAll[0];
           if (pick) await loadSession(pick.id);
         }
       }
@@ -734,10 +735,21 @@ export function createSessionController(deps: SessionControllerDeps) {
       await startNewSession();
       return;
     }
-    const ws = deps.normPath(workspace).toLowerCase();
-    const next = sessions.find(
-      (x) => x.id !== currentSessionId && x.workspace && deps.normPath(x.workspace).toLowerCase() === ws
-    );
+    const ws = deps.normPath(workspace).replace(/\//g, '\\').toLowerCase();
+    const tsOf = (x: SessionListItem) => {
+      const raw = x.updated_at || x.created_at || '';
+      const t = Date.parse(raw);
+      return Number.isFinite(t) ? t : 0;
+    };
+    const next = [...sessions]
+      .filter(
+        (x) =>
+          x.id !== currentSessionId &&
+          !x.archived &&
+          x.workspace &&
+          deps.normPath(x.workspace).replace(/\//g, '\\').toLowerCase() === ws
+      )
+      .sort((a, b) => tsOf(b) - tsOf(a))[0];
     if (next) await loadSession(next.id);
     else await startNewSession();
   }

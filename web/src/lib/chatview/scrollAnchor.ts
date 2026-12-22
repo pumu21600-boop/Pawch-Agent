@@ -161,7 +161,45 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
     let stable = 0;
     settlingBottom = a.bottom;
     let ro: ResizeObserver | null = null;
+    const observed = new WeakSet<Element>();
     const boundBody = deps.getState().chatBody;
+    const observeChildren = (el: HTMLElement) => {
+      if (!ro) return;
+      for (const ch of el.children) {
+        if (!observed.has(ch)) {
+          observed.add(ch);
+          ro.observe(ch);
+        }
+      }
+    };
+    const hasPendingImages = (el: HTMLElement) => {
+      if (!a.bottom) return false;
+      for (const img of el.querySelectorAll('img')) {
+        if (!img.complete) return true;
+      }
+      return false;
+    };
+    const onMediaLoad = () => {
+      const curBody = deps.getState().chatBody;
+      if (token !== scrollSettleToken || key !== deps.curKey() || !curBody) {
+        cleanup();
+        return;
+      }
+      if (a.bottom && curBody.scrollHeight !== lastH) {
+        applyScrollAnchor(a);
+        lastH = curBody.scrollHeight;
+        stable = 0;
+      }
+    };
+    const onMouseDown = (ev: MouseEvent) => {
+      if (!a.bottom || !boundBody) {
+        abort();
+        return;
+      }
+      // 钉底对齐期间只认滚动条区域按下（聚焦窗口/点选文字不误打断首次落底）
+      const rect = boundBody.getBoundingClientRect();
+      if (ev.clientX >= rect.right - 20) abort();
+    };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (
         ev.key === 'PageUp' ||
@@ -181,7 +219,8 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
       if (boundBody) {
         boundBody.removeEventListener('wheel', abort, true);
         boundBody.removeEventListener('touchstart', abort, true);
-        boundBody.removeEventListener('mousedown', abort, true);
+        boundBody.removeEventListener('mousedown', onMouseDown, true);
+        boundBody.removeEventListener('load', onMediaLoad, true);
       }
       window.removeEventListener('keydown', onKeyDown, true);
       if (ro) {
@@ -199,7 +238,8 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
     if (boundBody) {
       boundBody.addEventListener('wheel', abort, { once: true, capture: true });
       boundBody.addEventListener('touchstart', abort, { once: true, capture: true });
-      boundBody.addEventListener('mousedown', abort, { once: true, capture: true });
+      boundBody.addEventListener('mousedown', onMouseDown, { capture: true });
+      boundBody.addEventListener('load', onMediaLoad, true);
       window.addEventListener('keydown', onKeyDown, { capture: true });
       if (typeof ResizeObserver !== 'undefined') {
         ro = new ResizeObserver(() => {
@@ -211,9 +251,10 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
           if (curBody.scrollHeight !== lastH) {
             applyScrollAnchor(a);
             lastH = curBody.scrollHeight;
+            stable = 0;
           }
         });
-        for (const ch of boundBody.children) ro.observe(ch);
+        observeChildren(boundBody);
       }
     }
     const step = () => {
@@ -222,13 +263,14 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
         cleanup();
         return;
       }
+      observeChildren(curBody);
       const curH = curBody.scrollHeight;
       if (curH !== lastH) {
         applyScrollAnchor(a);
         stable = 0;
         lastH = curH;
-      } else if (!keep) {
-        if (++stable >= (ro ? 36 : 8)) {
+      } else if (!keep && !hasPendingImages(curBody)) {
+        if (++stable >= (ro ? 72 : 12)) {
           cleanup();
           return;
         }

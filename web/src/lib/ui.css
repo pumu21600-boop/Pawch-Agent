@@ -1927,6 +1927,9 @@ select option:checked {
   .cv-chunk {
     content-visibility: auto;
   }
+  .cv-chunk.cv-tail {
+    content-visibility: visible;
+  }
 
   /* 编辑/回滚后的临时底部留白：只补足视口高度内的差额，保住 scrollTop 不被钳位；
      内容长出来/用户滚动后自动消失（见 beginScrollFreeze / syncScrollFreeze） */
