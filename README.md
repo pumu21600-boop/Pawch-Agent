@@ -14,7 +14,7 @@
 [![Frontend](https://img.shields.io/badge/Frontend-Svelte%20%2B%20Tauri-ff3e00?style=flat-square&logo=svelte)](https://tauri.app/)
 [![Website](https://img.shields.io/badge/Website-pawchagent.top-0078d6?style=flat-square&logo=googlechrome&logoColor=white)](https://pawchagent.top)
 
-[下载安装包](https://github.com/pumu21600-boop/Pawch-Agent/releases) · [快速开始](#快速开始) · [核心能力](#核心能力) · [扩展生态](#扩展生态) · [安全模型](#安全模型)
+[下载安装包](https://github.com/pumu21600-boop/Pawch-Agent/releases) · [基准评测](#基准评测) · [快速开始](#快速开始) · [核心能力](#核心能力) · [扩展生态](#扩展生态) · [安全模型](#安全模型)
 
 </div>
 
@@ -25,6 +25,29 @@
 **Pawch Agent 是一个装在 Windows 本机的桌面级 Agent**：Rust（axum）服务 + Svelte 前端 + Tauri 桌面壳。会话、记忆、日志、用量台账全落本机；模型接你自己的渠道，Key 经 DPAPI 加密，不进日志、不进沙箱。
 
 > 轻量化常驻：Rust 后端与桌面壳私有内存合计约 20 MB，含 WebView2 整套活动约 230~450 MB，托盘后台自动切换 WebView2 低内存模式并配合会话/预览 LRU 缓存上限。
+
+---
+
+## 基准评测
+
+在 [**FrontierHarness Arena**](https://github.com/frontier-harness-eval/arena)（`DeepSeek-V4.1-Flash-1214` · `Lite v1.0.0` · 25 题 × 4 轮 = 100 次）中，**Pawch Agent 2.7.0** 完成 100/100 有效判分并已通过人工审核合入榜单（`flags: 0`）。
+
+| 准确率 | 单题均费（非高峰） | 单题均时（`agent_exec`） | 缓存命中率 |
+| :---: | :---: | :---: | :---: |
+| **92.0%**（92/100 · Pass@4 **100%** · 19/25 满分） | **$0.0112**（总计 $1.1152 / ¥7.43） | **247.5s** | **97.22%**（30.5M / 31.4M） |
+
+同模型榜单对比（2026-12-23 快照）：
+
+| Harness | 准确率 | 单题均费 | 单题均时 | 缓存命中率 |
+| --- | ---: | ---: | ---: | ---: |
+| Tunc CLI | 97.0% | $0.0184 | 254.5s | 96.20% |
+| **Pawch Agent 2.7.0** | **92.0%** | **$0.0112** | **247.5s** | **97.22%** |
+| angelX | 91.0% | $0.0162 | 233.1s | 97.58% |
+| hya | 89.0% | $0.0095 | 491.2s | 94.81% |
+| CodeGraff\* | 88.0% | $0.0290\* | 357.9s | 97.62% |
+
+> \* CodeGraff 为 1×25 单轮且按高峰定价（等价非高峰 $0.0145）。Pawch Agent 2.7.0 有 1 次超时试次（`rstan-to-pystan__wARbcqM`，判分通过）未返回末帧 token，官方页面省略了费用列，此处按完整台账与官方非高峰单价汇总。
+> 复核入口：[Harbor Dashboard（100/100 公开）](https://hub.harborframework.com/jobs/b2a0447a-0af6-4f24-b524-b0e922762c36) · [Arena 审核记录 #114](https://github.com/frontier-harness-eval/arena/issues/114) · [Arena 仓库](https://github.com/frontier-harness-eval/arena)
 
 ---
 

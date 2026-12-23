@@ -12,7 +12,7 @@
 <meta property="og:description" content="接入自有模型渠道，通过工具调用读写文件、执行命令、操作浏览器、编辑文档，数据保存在本机。">
 <meta property="og:image" content="assets/img/demo/preview-timeline-dark-v2.png?v=20261216a">
 <link rel="icon" type="image/svg+xml" href="assets/img/pawch-icon.svg">
-<link rel="stylesheet" href="assets/css/style.css?v=20261220g">
+<link rel="stylesheet" href="assets/css/style.css?v=20261223a">
 <link rel="preload" as="script" href="assets/js/hero-aether.bundle.js?v=20261220k">
 </head>
 <body>
@@ -33,6 +33,7 @@
     <nav class="nav-links" id="navLinks">
       <a href="#preview">界面预览</a>
       <a href="#features">特色功能</a>
+      <a href="#benchmark">基准评测</a>
       <a href="guide.html">使用手册</a>
       <a href="changelog.html">更新日志</a>
     </nav>
@@ -201,6 +202,187 @@
       <span class="shot-fade right" aria-hidden="true"></span>
       <div class="shot-controls">
         <div class="shot-progress" aria-hidden="true"><i></i></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 基准评测 ===== -->
+  <section class="section" id="benchmark">
+    <div class="section-head reveal">
+      <span class="kicker">BENCHMARK</span>
+      <h2>基准评测</h2>
+      <p>FrontierHarness Arena · DeepSeek-V4.1-Flash-1214 · Lite v1.0.0（25 题 × 4 轮 = 100 次有效判分）</p>
+    </div>
+
+    <div class="bench-stats reveal">
+      <div class="bench-stat">
+        <span class="bench-k">准确率</span>
+        <strong class="bench-v">92.0%</strong>
+        <span class="bench-sub">92 / 100 · Pass@4 100% · 19/25 满分</span>
+      </div>
+      <div class="bench-stat">
+        <span class="bench-k">单题均费</span>
+        <strong class="bench-v">$0.0112</strong>
+        <span class="bench-sub">官方非高峰 · 总计 $1.1152 / ¥7.43</span>
+      </div>
+      <div class="bench-stat">
+        <span class="bench-k">单题均时</span>
+        <strong class="bench-v">247.5s</strong>
+        <span class="bench-sub">agent_exec 平均值</span>
+      </div>
+      <div class="bench-stat">
+        <span class="bench-k">缓存命中率</span>
+        <strong class="bench-v">97.22%</strong>
+        <span class="bench-sub">30.5M / 31.4M 输入 tokens</span>
+      </div>
+    </div>
+
+    <div class="bench-grid reveal">
+      <article class="bench-card">
+        <div class="bench-card-head">
+          <h3>准确率</h3>
+          <span>暂列 #2</span>
+        </div>
+        <div class="bench-bars">
+          <div class="bench-row">
+            <span class="bench-name">Tunc CLI</span>
+            <span class="bench-track"><i style="width:97.0%"></i></span>
+            <span class="bench-val">97.0%</span>
+          </div>
+          <div class="bench-row is-me">
+            <span class="bench-name">Pawch Agent</span>
+            <span class="bench-track"><i style="width:92.0%"></i></span>
+            <span class="bench-val">92.0%</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">angelX</span>
+            <span class="bench-track"><i style="width:91.0%"></i></span>
+            <span class="bench-val">91.0%</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">hya</span>
+            <span class="bench-track"><i style="width:89.0%"></i></span>
+            <span class="bench-val">89.0%</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">CodeGraff*</span>
+            <span class="bench-track"><i style="width:88.0%"></i></span>
+            <span class="bench-val">88.0%</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="bench-card">
+        <div class="bench-card-head">
+          <h3>单题均费（USD）</h3>
+          <span>暂列 #2</span>
+        </div>
+        <div class="bench-bars">
+          <div class="bench-row">
+            <span class="bench-name">hya</span>
+            <span class="bench-track"><i style="width:32.8%"></i></span>
+            <span class="bench-val">$0.0095</span>
+          </div>
+          <div class="bench-row is-me">
+            <span class="bench-name">Pawch Agent</span>
+            <span class="bench-track"><i style="width:38.6%"></i></span>
+            <span class="bench-val">$0.0112</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">angelX</span>
+            <span class="bench-track"><i style="width:55.9%"></i></span>
+            <span class="bench-val">$0.0162</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">Tunc CLI</span>
+            <span class="bench-track"><i style="width:63.4%"></i></span>
+            <span class="bench-val">$0.0184</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">CodeGraff*</span>
+            <span class="bench-track"><i style="width:100.0%"></i></span>
+            <span class="bench-val">$0.0290</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="bench-card">
+        <div class="bench-card-head">
+          <h3>单题均时（agent_exec）</h3>
+          <span>暂列 #2</span>
+        </div>
+        <div class="bench-bars">
+          <div class="bench-row">
+            <span class="bench-name">angelX</span>
+            <span class="bench-track"><i style="width:47.5%"></i></span>
+            <span class="bench-val">233.1s</span>
+          </div>
+          <div class="bench-row is-me">
+            <span class="bench-name">Pawch Agent</span>
+            <span class="bench-track"><i style="width:50.4%"></i></span>
+            <span class="bench-val">247.5s</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">Tunc CLI</span>
+            <span class="bench-track"><i style="width:51.8%"></i></span>
+            <span class="bench-val">254.5s</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">CodeGraff*</span>
+            <span class="bench-track"><i style="width:72.9%"></i></span>
+            <span class="bench-val">357.9s</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">hya</span>
+            <span class="bench-track"><i style="width:100.0%"></i></span>
+            <span class="bench-val">491.2s</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="bench-card">
+        <div class="bench-card-head">
+          <h3>缓存命中率</h3>
+          <span>暂列 #3</span>
+        </div>
+        <div class="bench-bars">
+          <div class="bench-row">
+            <span class="bench-name">CodeGraff*</span>
+            <span class="bench-track"><i style="width:97.62%"></i></span>
+            <span class="bench-val">97.62%</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">angelX</span>
+            <span class="bench-track"><i style="width:97.58%"></i></span>
+            <span class="bench-val">97.58%</span>
+          </div>
+          <div class="bench-row is-me">
+            <span class="bench-name">Pawch Agent</span>
+            <span class="bench-track"><i style="width:97.22%"></i></span>
+            <span class="bench-val">97.22%</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">Tunc CLI</span>
+            <span class="bench-track"><i style="width:96.20%"></i></span>
+            <span class="bench-val">96.20%</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-name">hya</span>
+            <span class="bench-track"><i style="width:94.81%"></i></span>
+            <span class="bench-val">94.81%</span>
+          </div>
+        </div>
+      </article>
+    </div>
+
+    <div class="bench-foot reveal">
+      <p class="bench-note">
+        Pawch Agent 2.7.0 · 2026-12-23 榜单快照（已通过人工审核合入，flags: 0）。* CodeGraff 为 1×25 单轮高峰定价（等价非高峰 $0.0145）；Pawch 费用按本地完整台账官方非高峰单价汇总。
+      </p>
+      <div class="bench-links">
+        <a href="https://hub.harborframework.com/jobs/b2a0447a-0af6-4f24-b524-b0e922762c36" target="_blank" rel="noopener">Harbor Dashboard →</a>
+        <a href="https://github.com/frontier-harness-eval/arena/issues/114" target="_blank" rel="noopener">Arena 审核 #114 →</a>
+        <a href="https://github.com/frontier-harness-eval/arena" target="_blank" rel="noopener">Arena 榜单 →</a>
       </div>
     </div>
   </section>
