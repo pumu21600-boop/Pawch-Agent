@@ -566,7 +566,7 @@ impl Acc {
             p95_ms: percentile(&lat, 0.95),
             avg_ttft_ms: (self.ttft_n > 0).then(|| self.ttft_sum_ms / self.ttft_n),
             avg_out_tps: (self.speed_span_ms > 0)
-                .then(|| self.speed_comp_tokens as f64 / (self.speed_span_ms as f64 / 1000.0)),
+                .then_some(self.speed_comp_tokens as f64 / (self.speed_span_ms as f64 / 1000.0)),
             sessions: self.sessions.len(),
         }
     }
