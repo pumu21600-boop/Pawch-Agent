@@ -5,6 +5,7 @@
   import { onMount } from 'svelte';
   import { requestJson } from '../api';
   import { glideIndicator } from '../glide.js';
+  import { scrollFade } from '../scrollFade.js';
 
   export let sessionId = '';
 
@@ -280,7 +281,7 @@
             <div class="dc-k">全部对话</div>
           </div>
         </div>
-        <div class="legend">
+        <div class="legend scroll-fade" use:scrollFade>
           {#if ringErr}
             <div class="err">{ringErr}</div>
           {:else if !ringTotal}
@@ -303,7 +304,7 @@
     </div>
   </div>
 
-  <div class="usage-sec">
+  <div class="usage-sec price-sec">
     <div class="sec-title">
       价格设置
       <span class="sec-hint">元 / 百万 token</span>
@@ -316,7 +317,8 @@
         </button>
       </span>
     </div>
-    <div class="box">
+    <div class="box price-box">
+      <div class="price-list-scroll scroll-fade" use:scrollFade>
       {#if !priceRows.length}
         <div class="price-empty">还没有设置价格</div>
       {/if}
@@ -351,6 +353,7 @@
           {/if}
         </div>
       {/each}
+      </div>
     </div>
     {#if priceMsg}
       <div class="price-msg" class:ok={priceOk} class:err={!priceOk}>{priceMsg}</div>
@@ -383,20 +386,34 @@
 {/if}
 
 <style>
-  /* 使用统计：整面板滚动，分节 + 大框（与 git/设置页同口径） */
+  /* 使用统计：撑满右栏视口，最后一块「价格设置」自适应剩余高度对齐下边缘且留出呼吸边距 */
   .usage-wrap {
-    flex: none;
-    min-height: auto;
+    flex: 1 0 auto;
+    height: 100%;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: 14px;
-    padding: 2px 4px 8px;
+    padding: 2px 4px 0;
     font-size: 13px;
   }
   .usage-sec {
+    flex: none;
     display: flex;
     flex-direction: column;
     gap: 7px;
+  }
+  .usage-sec.price-sec {
+    flex: 1 1 0%;
+    min-height: 160px;
+    padding-bottom: 10px;
+    box-sizing: border-box;
+  }
+  .price-box {
+    flex: 0 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
   .sec-title {
     display: flex;
@@ -634,10 +651,12 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    /* 圆环区限高：模型多时图例内部滚动，不把整张卡撑到很长 */
+    /* 圆环区限高：模型多时图例内部滚动 + 上下柔淡遮罩，不把整张卡撑到很长 */
     max-height: 212px;
     overflow-y: auto;
+    overflow-x: hidden;
     padding-right: 2px;
+    --fade-size: 24px;
   }
   .lg-row {
     display: flex;
@@ -685,7 +704,14 @@
     color: var(--g5);
   }
 
-  /* 价格设置：每个模型一行；价格编辑区可单独展开/收起 */
+  /* 价格设置：随剩余高度自适应滚动 + 上下柔淡遮罩；每个模型一行，价格编辑区可单独展开/收起 */
+  .price-list-scroll {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    --fade-size: 28px;
+  }
   .price-item {
     position: relative;
   }

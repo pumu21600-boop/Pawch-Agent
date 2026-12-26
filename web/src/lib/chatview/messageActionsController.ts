@@ -1,5 +1,6 @@
 import { tick } from 'svelte';
 import { ApiError, apiFetchOk, apiGet, apiPost } from '../api';
+import { threadLedger } from '../session/threadStateLedger.js';
 import {
   fileUserIndexOf,
   deleteTargetsFromView,
@@ -119,6 +120,7 @@ export interface MessageActionsDeps {
   confirmAsk: (msg: string, alertOnly?: boolean) => Promise<boolean>;
   resetComposerHeight: () => void;
   persistComposer: (key: string) => void;
+  hydrateFileSizes?: (paths: string[]) => Promise<void> | void;
   pendingRefText: () => string;
   beginScrollFreeze: (key: string) => void;
   ensureIdle: (key: string) => Promise<unknown>;
@@ -162,8 +164,17 @@ export function createMessageActionsController(deps: MessageActionsDeps) {
   }
 
   async function reloadSessionView(key: string) {
+    const requestedAt = Date.now();
     const r = await apiGet<{ messages?: unknown[] }>(`/api/session?id=${encodeURIComponent(key)}`);
-    await deps.swapMsgsKeepScroll(key, withRunningCompacts(key, deps.rebuildFromSession(r.messages || [])));
+    const rebuilt = withRunningCompacts(key, deps.rebuildFromSession(r.messages || []));
+    const rec = threadLedger.reconcileSnapshot(
+      key,
+      deps.getState().sessionMsgs[key] || [],
+      rebuilt,
+      requestedAt,
+      { force: true }
+    );
+    await deps.swapMsgsKeepScroll(key, rec.messages);
     deps.syncCur();
     deps.loadSessions();
   }
@@ -341,15 +352,18 @@ export function createMessageActionsController(deps: MessageActionsDeps) {
       abilities: [...st.pendingAbilities],
     };
     const nextInput = typeof m.content === 'string' ? m.content : '';
+    const nextFiles = Array.isArray(m.files) ? m.files.map((f) => ({ ...f })) : [];
     deps.setState({
       editTarget: { id: m.id, backup },
       input: nextInput,
       refTokens: tokensIn(nextInput),
       pendingAttachments: [],
-      pendingFiles: Array.isArray(m.files) ? m.files.map((f) => ({ ...f })) : [],
+      pendingFiles: nextFiles,
       pendingAbilities: Array.isArray(m.abilities) ? m.abilities.map((a) => ({ ...a })) : [],
       pendingConvs: Array.isArray(m.convs) ? bindConvTokens(m.convs, nextInput) : [],
     });
+    const missingSizes = nextFiles.filter((f) => typeof f.size !== 'number').map((f) => f.path);
+    if (missingSizes.length && deps.hydrateFileSizes) void deps.hydrateFileSizes(missingSizes);
     await tick();
     deps.resetComposerHeight();
     deps.persistComposer(deps.curKey());
@@ -404,7 +418,6 @@ export function createMessageActionsController(deps: MessageActionsDeps) {
       return;
     }
     if (!text && !atts.length && !convs.length && !refs.length) return;
-    const wasPinned = st.chatPinned;
     const userIndex = fileUserIndex(key, target);
     if (userIndex < 0) {
       deps.setState({ editTarget: null });
@@ -412,9 +425,13 @@ export function createMessageActionsController(deps: MessageActionsDeps) {
       await deps.confirmAsk('页面数据已刷新，请重新编辑消息', true);
       return;
     }
-    if (!wasPinned) deps.beginScrollFreeze(key);
+    // 编辑并重发会在截断后立即发送新一轮消息：解除旧的视口冻结并恢复钉底，
+    // 避免用户先上翻点「编辑」导致 chatPinned 保持 false、新工具调用与正文全程停在顶部不动。
     deps.setState({
       editTarget: null,
+      scrollFreeze: null,
+      scrollSpacerPx: 0,
+      chatPinned: true,
       input: '',
       refTokens: [],
       pendingAttachments: [],
@@ -426,21 +443,13 @@ export function createMessageActionsController(deps: MessageActionsDeps) {
     deps.resetComposerHeight();
     deps.persistComposer(key);
     await deps.ensureIdle(key);
+    threadLedger.markPendingReplacement(key, [target.id]);
     try {
       await truncateRequest(key, userIndex, 'rollback', '', deps.contentText(target.content).trim().slice(0, 80));
-      const curSt = deps.getState();
-      if (curSt.scrollFreeze && curSt.chatBody) {
-        deps.setState({ scrollSpacerPx: curSt.chatBody.clientHeight });
-        await tick();
-        const sf = deps.getState().scrollFreeze;
-        if (sf) sf.truncated = true;
-      }
       if (truncateViewBefore(key, target.id)) {
         deps.setSelfTruncated(key, Date.now());
-        if (wasPinned) deps.setState({ chatPinned: true });
+        deps.setState({ chatPinned: true });
         deps.loadSessions();
-      } else if (deps.getState().scrollFreeze) {
-        deps.setState({ scrollFreeze: null });
       }
       await deps.deliver(key, text, atts, { convs, refs, files, abilities });
     } catch (e: unknown) {
@@ -448,6 +457,8 @@ export function createMessageActionsController(deps: MessageActionsDeps) {
       deps.setState({ scrollFreeze: null, scrollSpacerPx: 0 });
       if (msg.includes('消息序号和会话文件对不上')) await reloadSessionView(key);
       deps.pushMsg(key, { id: deps.nextId(), role: 'error', content: `[编辑重发失败] ${msg}` });
+    } finally {
+      threadLedger.clearPendingReplacement(key);
     }
   }
 
@@ -493,6 +504,7 @@ export function createMessageActionsController(deps: MessageActionsDeps) {
     await deps.ensureIdle(key);
     try {
       await apiPost('/api/sessions/truncate', { id: key, mode: 'delete_selected', targets });
+      threadLedger.markTombstones(key, st.msgSelected);
       exitSelect();
       await reloadSessionView(key);
     } catch (e: unknown) {

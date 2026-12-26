@@ -8,7 +8,7 @@
 <meta name="description" content="Pawch Agent 版本更新记录。">
 <meta name="theme-color" content="#05070c">
 <link rel="icon" type="image/svg+xml" href="assets/img/pawch-icon.svg">
-<link rel="stylesheet" href="assets/css/style.css?v=20261220g">
+<link rel="stylesheet" href="assets/css/style.css?v=20261225a">
 <link rel="preload" as="script" href="assets/js/hero-aether.bundle.js?v=20261220k">
 </head>
 <body>
@@ -28,6 +28,7 @@
     <nav class="nav-links" id="navLinks">
       <a href="index.html#preview">界面预览</a>
       <a href="index.html#features">特色功能</a>
+      <a href="index.html#benchmark">基准评测</a>
       <a href="guide.html">使用手册</a>
       <a href="changelog.html" class="active">更新日志</a>
     </nav>
@@ -55,6 +56,7 @@
       <button class="toc-toggle" type="button" aria-expanded="false"><span>目录</span><i aria-hidden="true"></i></button>
       <span class="toc-title">版本</span>
       <div class="toc-links">
+        <a href="#v280">v2.8.0</a>
         <a href="#v271">v2.7.1</a>
         <a href="#v270">v2.7.0</a>
         <a href="#v261">v2.6.1</a>
@@ -84,6 +86,21 @@
     </aside>
     <div class="doc-body">
       <div class="doc-crumb">更新日志 / <b>版本记录</b></div>
+
+      <section id="v280">
+        <h2>v2.8.0</h2>
+        <p class="log-date">2026-12-26</p>
+        <ul>
+          <li>内置浏览器新增自适应/桌面/平板/手机四档视口切换，<code>wait_for</code> 支持穿透 Shadow DOM/iframe</li>
+          <li>新增 465 种文件类型图标与点击预览</li>
+          <li>优化记忆星图流畅度与细节，开放高帧</li>
+          <li>从记忆库跳转对话时自动展开左侧对话</li>
+          <li>右侧边栏关闭最后一个标签页自动收起</li>
+          <li>上下文压缩后自动保留最初需求与最新进度</li>
+          <li>Git 面板右键文件支持另开标签页审查改动</li>
+          <li>修复已知问题提升稳定性</li>
+        </ul>
+      </section>
 
       <section id="v271">
         <h2>v2.7.1</h2>
@@ -350,12 +367,12 @@
 
 <footer>
   <div class="foot-bottom">
-    <span>© 2026 Pawch Agent</span>
+    <span class="foot-brandmark"><img src="assets/img/pawch-icon.svg" alt="">Pawch Agent</span>
     <span>产品展示页 · 不含追踪脚本</span>
   </div>
 </footer>
 
-<script src="assets/js/main.js?v=20261211d"></script>
+<script src="assets/js/main.js?v=20261225a"></script>
 <script src="assets/js/hero-aether.bundle.js?v=20261220k" defer></script>
 <script>if("serviceWorker"in navigator&&(location.protocol==="https:"||location.hostname==="127.0.0.1")){addEventListener("load",function(){navigator.serviceWorker.register("./sw.js").catch(function(){});});}</script>
 </body>

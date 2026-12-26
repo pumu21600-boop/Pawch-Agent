@@ -18,6 +18,7 @@ import {
   processSummary,
   processIsLive,
   toolMeta,
+  fileTypeIconSvg,
   prettyArgs,
   fmtDurCn,
   attachApprovalToToolPart,
@@ -496,21 +497,84 @@ test('partsFromStoredMessage：思考 → 正文 → 工具，工具 index 从 0
   assert.equal(parts[2].id, 't1');
 });
 
-test('toolMeta：不把原始 JSON 糊到脸上，路径/命令进 subject', () => {  const w = toolMeta('write_file', '{"path":"src/main.js","content":"<!DOCTYPE html>"}');
-  assert.equal(w.label, 'write_file');
-  assert.equal(w.subject, 'src/main.js');
+test('toolMeta：不把原始 JSON 糊到脸上，返回精炼动词、文件胶囊与行号统计', () => {
+  const w = toolMeta('write_file', '{"path":"src/main.js","content":"<!DOCTYPE html>"}');
+  assert.equal(w.label, '写入');
+  assert.equal(w.isFile, true);
+  assert.equal(w.subject, 'main.js');
+  assert.equal(w.rawSubject, 'src/main.js');
+  assert.ok(w.fileIconSvg.includes('#e5c05b'), 'JS 文件胶囊应使用 JS 图标配色');
+  assert.ok(w.iconSvg.includes('M12 20h9'), '写入/修改工具左侧应保留铅笔图标');
+  const r = toolMeta('read_file', '{"path":"web/src/lib/chatview/ChatMessages.svelte","start_line":45,"end_line":90}');
+  assert.equal(r.label, '读取');
+  assert.equal(r.isFile, true);
+  assert.equal(r.subject, 'ChatMessages.svelte');
+  assert.equal(r.rawSubject, 'web/src/lib/chatview/ChatMessages.svelte');
+  assert.equal(r.range, '#L45-90');
+  assert.ok(r.fileIconSvg.includes('#ff6a3d'), 'Svelte 文件胶囊应使用橙色 Svelte 图标');
+  assert.ok(r.iconSvg.includes('M14 3H7a2'), '读取工具左侧应保留文档图标');
+  const rSingle = toolMeta('read_file', '{"path":"src/main.rs","start_line":12}');
+  assert.equal(rSingle.subject, 'main.rs');
+  assert.equal(rSingle.range, '#L12');
+  assert.ok(rSingle.fileIconSvg.includes('#e08a5d'), 'Rust 文件胶囊应使用 Rust 图标配色');
+  // 整文件 read_file 不传 start_line/end_line 时，自动从预览结果推断 #L1-N
+  const rWhole = toolMeta('read_file', '{"path":"src/lib.rs"}', '1| mod a;\n2| mod b;\n3| pub fn hi() {}');
+  assert.equal(rWhole.range, '#L1-3');
   const s = toolMeta('shell', '{"command":"node --version\\n&& echo hi"}');
-  assert.equal(s.label, 'shell');
+  assert.equal(s.label, '运行');
   assert.equal(s.subject, 'node --version && echo hi');
-  const b = toolMeta('browser_navigate', '{"url":"https://example.com"}');
-  assert.equal(b.label, 'browser_navigate');
-  assert.equal(b.subject, 'https://example.com');
+  const b = toolMeta('browser_navigate', '{"url":"https://www.example.com/docs/"}');
+  assert.equal(b.label, '打开网页');
+  assert.equal(b.subject, 'example.com/docs');
+  const ba = toolMeta('browser', '{"action":"close","others":true}');
+  assert.equal(ba.label, '关闭标签');
+  assert.equal(ba.subject, '其他标签页');
+  const bm = toolMeta('browser', '{"method":"navigate","url":"https://www.example.com/home"}');
+  assert.equal(bm.label, '打开网页');
+  assert.equal(bm.subject, 'example.com/home');
+  const bf = toolMeta('browser', '{"method":"fill","value":"hello"}');
+  assert.equal(bf.label, '填写');
+  assert.equal(bf.subject, 'hello');
+  const bs = toolMeta('browser', '{"method":"screenshot"}', '![页面截图](.agent/screenshots/shot-123.png)\n截图已保存：.agent/screenshots/shot-123.png\n');
+  assert.equal(bs.label, '截图');
+  assert.equal(bs.isFile, true);
+  assert.equal(bs.subject, 'shot-123.png');
+  assert.equal(bs.rawSubject, '.agent/screenshots/shot-123.png');
+  const bnShot = toolMeta('browser', '{"method":"navigate","url":"https://example.com","screenshot":true}', '已导航\n![页面截图](.agent/screenshots/shot-456.png)\n');
+  assert.equal(bnShot.label, '打开网页');
+  assert.equal(bnShot.inlineFiles.length, 1);
+  assert.equal(bnShot.inlineFiles[0].name, 'shot-456.png');
+  const wf = toolMeta('web_fetch', '{"url":"https://www.ifanr.com/1703424"}');
+  assert.equal(wf.label, '读网页');
+  assert.equal(wf.subject, 'ifanr.com/1703424');
+  const sr = toolMeta('search', '{"query":"fn main","context_lines":5}', 'src/main.rs:14:fn main() {\nsrc/cli.rs:88:// fn main\nsrc/lib.rs:20:fn main_loop()');
+  assert.equal(sr.label, '搜索');
+  assert.equal(sr.subject, 'fn main');
+  assert.equal(sr.meta, '±5 行 · 3 处匹配');
+  assert.equal(sr.inlineFiles.length, 2);
+  assert.equal(sr.inlineFiles[0].name, 'main.rs');
+  assert.equal(sr.inlineFiles[0].line, 14);
+  assert.equal(sr.extraFilesCount, 1);
+  const ss = toolMeta('self_status', '{}');
+  assert.equal(ss.label, '查看状态');
+  const comp = toolMeta('computer', '{"action":"screen_size"}');
+  assert.equal(comp.label, '操作电脑');
+  assert.equal(comp.subject, '获取屏幕尺寸');
+  const compM = toolMeta('computer', '{"method":"launch","path":"记事本"}');
+  assert.equal(compM.label, '操作电脑');
+  assert.equal(compM.subject, '启动应用 · 记事本');
+  const gitA = toolMeta('git', '{"args":"diff web/src/App.svelte"}');
+  assert.equal(gitA.label, '查看改动');
+  assert.equal(gitA.subject, 'web/src/App.svelte');
+  const gitS = toolMeta('git', '{"args":"status --short"}');
+  assert.equal(gitS.label, '查看 Git 状态');
+  assert.equal(gitS.subject, '--short');
   const unknown = toolMeta('custom_tool', '{"q":"x"}');
   assert.equal(unknown.label, 'custom_tool');
   assert.equal(unknown.subject, 'x');
   // 参数不是 JSON 时原样缩略，不崩
   const raw = toolMeta('shell', 'npm run build -- --watch');
-  assert.equal(raw.label, 'shell');
+  assert.equal(raw.label, '运行');
   assert.equal(raw.subject, 'npm run build -- --watch');
 });
 
@@ -524,9 +588,9 @@ test('toolMeta：半截 JSON 也抽出主语（流式参数期行上先显示请
   // 连键都没写完：同样回落，不崩
   const tiny = toolMeta('write_file', '{"pat');
   assert.equal(tiny.subject, '{"pat');
-  // 转义值正常解码
+  // 转义值正常解码（rawSubject 保留完整解码串）
   const escaped = toolMeta('write_file', '{"path": "a\\"b\\\\c.txt", "content": "');
-  assert.equal(escaped.subject, 'a"b\\c.txt');
+  assert.equal(escaped.rawSubject, 'a"b\\c.txt');
 });
 
 test('prettyArgs：合法 JSON 展开，非法原样，超长截断', () => {
@@ -667,10 +731,25 @@ test('filesTouchedInMessages：会话写入记录兜底产物清单', () => {
   assert.equal(filesTouchedInMessages([], 'C:/ws').length, 0);
 });
 
-test('toolMeta：label 恒等于英文调用名，图标仍按族映射（2026-11-04 拍板）', () => {
-  for (const name of ['search', 'read_page', 'read_skill', 'skill', 'plugin', 'session', 'settings', 'auto', 'batch', 'todo', 'ask', 'memory', 'computer']) {
+test('toolMeta：内置工具映射自然中文动作名与图标', () => {
+  const expected = {
+    search: '搜索',
+    read_page: '读取',
+    read_skill: '读取技能',
+    skill: '技能',
+    plugin: '插件',
+    session: '会话',
+    settings: '设置',
+    auto: '操作界面',
+    batch: '批量',
+    todo: '任务清单',
+    ask: '提问',
+    memory: '记忆',
+    computer: '操作电脑',
+  };
+  for (const [name, cn] of Object.entries(expected)) {
     const m = toolMeta(name, '{}');
-    assert.equal(m.label, name, name);
+    assert.equal(m.label, cn, name);
     assert.notEqual(m.iconSvg, '', name);
   }
   // ask 的问题文本进 subject
@@ -937,4 +1016,183 @@ test('turnChangedFiles 保留同一文件同一轮的全部 diffIds 与 ops', ()
   assert.equal(r.files[0].dels, 1);
   assert.deepEqual(r.files[0].diffIds, ['d1', 'd2', 'd3']);
   assert.equal(r.files[0].ops.length, 3);
+});
+
+import {
+  thinkingPreviewLine as _thinkingPreviewLine,
+  thinkingStreamLine as _thinkingStreamLine,
+  splitProcessItems as _splitProcessItems,
+  parseToolFileEntries as _parseToolFileEntries,
+} from '../src/lib/chat.js';
+
+test('parseToolFileEntries：从 search / files_only / code_index 抽出可点击文件列表', () => {
+  const hits = _parseToolFileEntries(
+    'search',
+    '{"query":"fn main"}',
+    'src/main.rs:14:fn main() -> Result<()> {\n--\n//?/C:/Users/x/ws/src/cli.rs:88:    // fn main\n'
+  );
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0].path, 'src/main.rs');
+  assert.equal(hits[0].name, 'main.rs');
+  assert.equal(hits[0].line, 14);
+  assert.equal(hits[0].snippet, 'fn main() -> Result<()> {');
+  assert.equal(hits[1].path, 'C:/Users/x/ws/src/cli.rs');
+  assert.equal(hits[1].name, 'cli.rs');
+  assert.equal(hits[1].line, 88);
+
+  const files = _parseToolFileEntries(
+    'search',
+    '{"files_only":true}',
+    'src/main.rs\nweb/src/App.svelte\n…（共 120 个文件，已显示前 200 个）'
+  );
+  assert.equal(files.length, 2);
+  assert.deepEqual(files.map((f) => f.path), ['src/main.rs', 'web/src/App.svelte']);
+  assert.equal(files[1].dir, 'web/src');
+
+  const idx = _parseToolFileEntries(
+    'code_index',
+    '{"action":"symbols","query":"main"}',
+    'fn main  src/main.rs:14\nstruct App  src/app.rs:5'
+  );
+  assert.equal(idx.length, 2);
+  assert.equal(idx[0].path, 'src/main.rs');
+  assert.equal(idx[0].line, 14);
+});
+
+test('thinkingPreviewLine：单行摘要（剥离常见 Markdown 标记，完成态取首条有效行）', () => {
+  assert.equal(_thinkingPreviewLine('**先看目录**\n然后改代码', false), '先看目录');
+  assert.equal(_thinkingPreviewLine('### 先看 `chat.css`\n- 检查遮罩', false), '先看 chat.css');
+  assert.equal(
+    _thinkingPreviewLine('第一段首行\n第一段次行\n\n**第二段目标**\n正在继续推演', true),
+    '第二段目标',
+    '流式态应前进到最新已完成段落的首行'
+  );
+  assert.equal(_thinkingPreviewLine('仍在首段输入中', true), '仍在首段输入中');
+  assert.equal(_thinkingPreviewLine('   \n  ', false), '');
+});
+
+test('thinkingStreamLine：流式单行思考连续串流（无卡死、剥半截 Markdown、超长整块裁头）', () => {
+  assert.equal(
+    _thinkingStreamLine('第一段首行\n第一段次行\n\n**第二段目标**\n正在继续推演'),
+    '第一段首行 第一段次行 · 第二段目标 正在继续推演'
+  );
+  assert.equal(_thinkingStreamLine('### 分析 `foo_bar` 逻辑\n- 检查样式*'), '分析 foo_bar 逻辑 检查样式');
+  assert.equal(_thinkingStreamLine('*'), '');
+  assert.equal(_thinkingStreamLine('### '), '');
+  const longText = '甲'.repeat(4000);
+  const sliced = _thinkingStreamLine(longText);
+  assert.equal(sliced.length, 2800, '超过 3600 字应按 1200 字整块裁头，避免逐字截断跳动');
+});
+
+test('splitProcessItems：常规 1~9 步不套娃折叠，超过 9 步自动折成省略行且不折运行项', () => {
+  const mkTool = (name, status = 'ok') => ({ type: 'tool', name, status });
+  const short = [
+    { type: 'thinking', text: 'a', done: true },
+    mkTool('web_search'),
+    mkTool('web_fetch'),
+    { type: 'thinking', text: 'b', done: true },
+    mkTool('web_search'),
+    mkTool('web_fetch'),
+    { type: 'thinking', text: 'c', done: true },
+  ];
+  assert.equal(_splitProcessItems(short, false).canFold, false, '7 步常规搜索不应触发套娃折叠');
+
+  const many = [
+    { type: 'thinking', text: 'a', done: true },
+    mkTool('browser'),
+    mkTool('browser'),
+    mkTool('search'),
+    mkTool('read_file'),
+    mkTool('web_search'),
+    mkTool('browser'),
+    mkTool('read_file'),
+    mkTool('browser'),
+    mkTool('browser', 'running'),
+  ];
+  const folded = _splitProcessItems(many, false);
+  assert.equal(folded.canFold, true);
+  assert.equal(folded.foldedCount, 6);
+  assert.equal(folded.visible.length, 4);
+  assert.equal(folded.visible[0].origIndex, 6);
+  assert.equal(folded.foldedTitle, '展开前面 6 步');
+  assert.ok(folded.foldedDetail.includes('浏览器 2'));
+
+  // 展开全部后所有步骤可见且仍提供收起开关
+  const expanded = _splitProcessItems(many, true);
+  assert.equal(expanded.canFold, true);
+  assert.equal(expanded.foldedCount, 0);
+  assert.equal(expanded.foldedTitle, '收起前面 6 步');
+  assert.equal(expanded.visible.length, 10);
+
+  // 第 2 步仍在运行中时，不会把运行中的项折进隐藏区
+  const earlyRunning = [
+    mkTool('read_file'),
+    mkTool('shell', 'running'),
+    mkTool('browser'),
+    mkTool('browser'),
+    mkTool('browser'),
+    mkTool('browser'),
+    mkTool('browser'),
+    mkTool('browser'),
+    mkTool('browser'),
+    mkTool('browser'),
+  ];
+  assert.equal(_splitProcessItems(earlyRunning, false).foldedCount, 0);
+});
+
+test('fileTypeIconSvg：覆盖常见编程语言、框架、配置、文档、媒体、压缩包与特殊工程文件名', () => {
+  const samples = [
+    // 前端框架 / Web
+    'App.svelte', 'Home.vue', 'Index.astro', 'Button.tsx', 'Card.jsx', 'types.d.ts',
+    'util.ts', 'app.mjs', 'index.html', 'layout.xml', 'style.css', 'theme.scss',
+    'logo.svg', 'mod.wasm', 'schema.graphql', 'schema.prisma',
+    // 后端与系统语言
+    'main.rs', 'train.py', 'demo.ipynb', 'server.go', 'core.c', 'engine.cpp', 'api.hpp',
+    'Program.cs', 'Main.java', 'App.kt', 'View.swift', 'Bridge.mm', 'main.dart',
+    'app.rb', 'index.php', 'init.lua', 'build.zig', 'app.nim', 'worker.ex', 'Main.hs',
+    'model.jl', 'stats.r', 'tool.pl', 'Token.sol', 'api.proto', 'frag.wgsl',
+    'flake.nix', 'main.tf', 'boot.asm',
+    // 脚本、构建与特殊文件名
+    'deploy.ps1', 'run.sh', 'build.bat', 'Dockerfile', 'docker-compose.yml',
+    '.gitignore', '.env.local', 'Makefile', 'CMakeLists.txt', 'Cargo.toml',
+    'Cargo.lock', 'package.json', 'package-lock.json', 'tsconfig.json', 'go.mod',
+    'LICENSE', 'README.md', '.bashrc', '.editorconfig',
+    // 数据、配置、数据库、日志、证书
+    'data.json', 'ci.yaml', 'config.toml', 'app.ini', 'schema.sql', 'app.sqlite3',
+    'table.csv', 'server.log', 'fix.patch', 'server.pem',
+    // 文档、Office、电子书
+    'notes.md', 'readme.txt', 'paper.pdf', 'report.docx', 'budget.xlsx', 'slides.pptx',
+    'thesis.tex', 'book.epub',
+    // 媒体、设计、3D、字体、压缩包、可执行与二进制
+    'photo.png', 'pic.avif', 'mockup.fig', 'clip.mp4', 'song.flac', 'mesh.glb',
+    'Inter.woff2', 'release.zip', 'bundle.tar.zst', 'Setup.exe', 'core.dll',
+  ];
+  for (const name of samples) {
+    const svg = fileTypeIconSvg(name);
+    assert.ok(svg && svg.startsWith('<svg') && svg.endsWith('</svg>'), `缺少文件图标: ${name}`);
+    assert.ok(svg.includes('style="color:'), `图标缺少语义色: ${name}`);
+  }
+  // Windows 路径 / UNC 路径正常识别
+  assert.ok(fileTypeIconSvg('\\\\?\\C:\\repo\\src\\App.vue')?.startsWith('<svg'));
+  assert.ok(fileTypeIconSvg('C:\\Users\\demo\\report.pdf')?.startsWith('<svg'));
+  // 无扩展名未知文件返回 null（走通用文件图标回退）
+  assert.equal(fileTypeIconSvg('some_unknown_file'), null);
+  assert.equal(fileTypeIconSvg('archive.unknownext123'), null);
+  assert.equal(fileTypeIconSvg(''), null);
+
+  // 回归：即使 search 参数带了历史 files_only:true，只要输出是 path:line:snippet 仍拆出干净文件名与正确图标
+  const tmLegacy = toolMeta(
+    'search',
+    JSON.stringify({ query: 'random', files_only: true }),
+    'aether-pure.html:398: const u = Math.random();\naether-pure.html:400: const r = rMin + Math.random();\n.gitignore:4:*.log'
+  );
+  assert.equal(tmLegacy.meta, '3 处匹配');
+  assert.equal(tmLegacy.inlineFiles.length, 2);
+  assert.equal(tmLegacy.inlineFiles[0].path, 'aether-pure.html');
+  assert.equal(tmLegacy.inlineFiles[0].name, 'aether-pure.html');
+  assert.equal(tmLegacy.inlineFiles[0].line, 398);
+  assert.ok(tmLegacy.inlineFiles[0].iconSvg.includes('#fb923c'), 'HTML 文件应显示橙色 HTML 图标');
+  assert.equal(tmLegacy.inlineFiles[1].path, '.gitignore');
+  assert.equal(tmLegacy.inlineFiles[1].line, 4);
+  assert.ok(tmLegacy.inlineFiles[1].iconSvg.includes('#f97316'), '.gitignore 应显示橙色 Git 图标，不能被 *.log 误判');
 });

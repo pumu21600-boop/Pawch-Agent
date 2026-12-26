@@ -288,7 +288,11 @@ const WIN_CTRL_JS: &str = r#"(function () {
       startResize: function (dir) { return inv('win_start_resize', { dir: dir }); },
       isMaximized: function () { return inv('win_is_maximized', {}); },
       openExternal: function (url) { return inv('open_external', { url: url }); },
-      setWebRect: function (label, x, y, w, h) { return inv('set_web_rect', { label: label, x: x, y: y, w: w, h: h }); }
+      setWebRect: function (label, x, y, w, h, zoom) {
+        var args = { label: label, x: x, y: y, w: w, h: h };
+        if (typeof zoom === 'number' && isFinite(zoom)) args.zoom = zoom;
+        return inv('set_web_rect', args);
+      }
     };
     window.dispatchEvent(new Event('agentwinready'));
   } catch (e) {}
@@ -296,12 +300,22 @@ const WIN_CTRL_JS: &str = r#"(function () {
 
 #[tauri::command]
 fn win_minimize(win: tauri::Window) {
+    // 见 win_toggle_maximize 注释：防止唤醒后 tao 内部 VISIBLE=false 导致最小化误触发 SW_HIDE
+    let _ = win.show();
     let r = win.minimize();
     slog(&format!("win_minimize: result={:?}", r));
 }
 
 #[tauri::command]
 fn win_toggle_maximize(win: tauri::Window) {
+    // 2026-12-26 根因修复（一点最大化窗口就消失）：
+    // 点 X 藏到托盘会清掉 tao 内部的 WindowFlags::VISIBLE；随后第二实例/open-app.ps1
+    // 经原始 Win32 ShowWindow 唤醒窗口时不会同步 tao 内部标志，导致下一次调用
+    // win.maximize() 时 tao::WindowState::apply_diff 读到陈旧的 !VISIBLE 直接执行 SW_HIDE。
+    // 注意：不能用 !win.is_visible() 当守卫——tao::Window::is_visible() 查的是 Win32
+    // IsWindowVisible（唤醒后已为 true），必须无条件调 win.show() 同步 tao 内部标志；
+    // 当标志本来就是 VISIBLE 时，tao::apply_diff diff 为空直接返回，无任何副作用。
+    let _ = win.show();
     let was_max = win.is_maximized().unwrap_or(false);
     let r = if was_max {
         win.unmaximize()
@@ -321,7 +335,8 @@ fn win_toggle_maximize(win: tauri::Window) {
 /// 浏览器宿主连同 CDP 端口一起没；服务独立生命周期，退出壳不动服务）。
 #[tauri::command]
 fn win_hide(win: tauri::Window) {
-    let _ = win.hide();
+    let r = win.hide();
+    slog(&format!("win_hide: result={:?}", r));
 }
 
 /// 当前是否最大化（前端据此把按钮切成还原图标）
@@ -349,7 +364,7 @@ fn open_external(url: String) {
     slog(&format!("open_external: {url} -> {:?}", r.map(|_| ())));
 }
 
-/// 设置内置浏览器 child webview 的逻辑坐标与尺寸。
+/// 设置内置浏览器 child webview 的逻辑坐标、尺寸与可选缩放系数。
 #[tauri::command]
 fn set_web_rect(
     host: tauri::State<'_, WebviewHost>,
@@ -358,6 +373,7 @@ fn set_web_rect(
     y: f64,
     w: f64,
     h: f64,
+    zoom: Option<f64>,
 ) {
     let offscreen = x == -4000.0 && y == -4000.0;
     if label.is_empty() || !(w >= 200.0 && h >= 200.0 && (offscreen || (x >= 0.0 && y >= 0.0))) {
@@ -369,6 +385,11 @@ fn set_web_rect(
             size: LogicalSize::new(w, h).into(),
         };
         let _ = wv.set_bounds(rect);
+        if let Some(z) = zoom {
+            if z.is_finite() {
+                let _ = wv.set_zoom(z.clamp(0.25, 3.0));
+            }
+        }
     }
 }
 
@@ -904,8 +925,8 @@ fn find_main_window() -> Option<isize> {
 fn force_foreground(hwnd: isize) {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
-        ShowWindow, SW_RESTORE,
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsZoomed,
+        SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWMAXIMIZED,
     };
     unsafe {
         let fg = GetForegroundWindow();
@@ -917,7 +938,13 @@ fn force_foreground(hwnd: isize) {
         let me = GetCurrentThreadId();
         let attached =
             fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
-        ShowWindow(hwnd, SW_RESTORE);
+        // 原本处于最大化态时用 SW_SHOWMAXIMIZED，避免唤醒顺手把最大化窗口还原成小窗
+        let cmd = if IsZoomed(hwnd) != 0 {
+            SW_SHOWMAXIMIZED
+        } else {
+            SW_RESTORE
+        };
+        ShowWindow(hwnd, cmd);
         BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
         if attached {
@@ -1470,13 +1497,30 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
         "rect" => {
             let (x, y) = (op_f64(op, "x", 0.0), op_f64(op, "y", 0.0));
             let (w, h) = op_size(op);
+            let zoom = op
+                .get("zoom")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|z| z.is_finite());
             if let Some(wv) = host.get(&label) {
                 let rect = tauri::Rect {
                     position: LogicalPosition::new(x, y).into(),
                     size: LogicalSize::new(w, h).into(),
                 };
                 let _ = wv.set_bounds(rect);
-                slog(&format!("rect {label} {x},{y} {w}x{h}"));
+                if let Some(z) = zoom {
+                    let _ = wv.set_zoom(z.clamp(0.25, 3.0));
+                }
+                slog(&format!("rect {label} {x},{y} {w}x{h} zoom={zoom:?}"));
+            }
+        }
+        "zoom" => {
+            let z = op_f64(op, "zoom", 1.0);
+            if z.is_finite() {
+                if let Some(wv) = host.get(&label) {
+                    let clamped = z.clamp(0.25, 3.0);
+                    let _ = wv.set_zoom(clamped);
+                    slog(&format!("zoom {label} {clamped:.3}"));
+                }
             }
         }
         "visible" => {
@@ -1518,6 +1562,8 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
             let (ax, ay) = (op_f64(op, "ax", 0.0) - x, op_f64(op, "ay", 0.0) - y);
             let (aw, ah) = (op_f64(op, "aw", 26.0), op_f64(op, "ah", 26.0));
             let tab = op_str(op, "tab", "");
+            let kind = op_str(op, "kind", "more");
+            let device = op_str(op, "device", "auto");
             // 窗口主题对齐**当前**应用主题：主题是窗口级设置，浅色时代建过网页会把
             // 窗口主题卡在 Light，之后切深色 → 菜单/DevTools 全跟浅色（真机 2026-11-08）。
             // 顺手随 URL 传给菜单页——比菜单页自己读 localStorage 更权威（无时序差）。
@@ -1529,7 +1575,7 @@ fn dispatch(app: &tauri::AppHandle, op: &Value) {
             }));
             let svc_port = active_service_port();
             let url = format!(
-                "http://127.0.0.1:{svc_port}/menu.html?ax={ax}&ay={ay}&aw={aw}&ah={ah}&tab={tab}&theme={theme}"
+                "http://127.0.0.1:{svc_port}/menu.html?ax={ax}&ay={ay}&aw={aw}&ah={ah}&tab={tab}&theme={theme}&kind={kind}&device={device}"
             );
             let Ok(parsed) = url.parse::<tauri::Url>() else {
                 slog("menu 失败：URL 解析不了");
@@ -1778,6 +1824,12 @@ fn main() {
                                 last = Some(visible);
                                 notify_focus(visible);
                                 if visible {
+                                    // 若窗口经外部 Win32 ShowWindow 唤醒，无条件调一次 w.show()
+                                    // 同步 tao 内部陈旧的 WindowFlags::VISIBLE=false（若已为 true
+                                    // 则 apply_diff 为空操作），防止后续窗口操作误触发 SW_HIDE。
+                                    if let Some(w) = vis_app.get_webview_window("main") {
+                                        let _ = w.show();
+                                    }
                                     hidden_since = None;
                                     RECLAIM_GEN.fetch_add(1, Ordering::Relaxed);
                                     if MAIN_IN_LOW_MEM.swap(false, Ordering::Relaxed) {

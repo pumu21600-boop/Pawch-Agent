@@ -8,7 +8,7 @@
 <meta name="description" content="Pawch Agent 使用手册：安装、接入模型、界面操作、工具、审批、技能、MCP、插件、定时任务与无头模式。">
 <meta name="theme-color" content="#05070c">
 <link rel="icon" type="image/svg+xml" href="assets/img/pawch-icon.svg">
-<link rel="stylesheet" href="assets/css/style.css?v=20261220g">
+<link rel="stylesheet" href="assets/css/style.css?v=20261225a">
 <link rel="preload" as="script" href="assets/js/hero-aether.bundle.js?v=20261220k">
 </head>
 <body>
@@ -28,6 +28,7 @@
     <nav class="nav-links" id="navLinks">
       <a href="index.html#preview">界面预览</a>
       <a href="index.html#features">特色功能</a>
+      <a href="index.html#benchmark">基准评测</a>
       <a href="guide.html" class="active">使用手册</a>
       <a href="changelog.html">更新日志</a>
     </nav>
@@ -114,7 +115,7 @@
         <h3>添加渠道</h3>
         <ol class="steps">
           <li>打开 设置 → 模型配置，点新建渠道。</li>
-          <li>选择 API 格式。支持 OpenAI 兼容、Anthropic Messages、Responses 与 Google Gemini 四种协议，以及自定义、DeepSeek、StepFun、GLM、Google Gemini 五种预设，并支持多 Key 密钥池快速切换与粘性缓存。</li>
+          <li>选择 API 格式。支持 OpenAI 兼容、Anthropic Messages、Responses 与 Google Gemini 四种协议，以及自定义、DeepSeek、StepFun、GLM、Google Gemini 五种预设。</li>
           <li>填 base_url、API Key 和模型 id，保存后可以点「拉取模型」自动列出。</li>
           <li>发一条消息验证连通性。失败时看报错里的状态码和返回体。</li>
         </ol>
@@ -442,12 +443,12 @@ description: 发布前跑一遍版本号、更新日志和安装包校验
 
 <footer>
   <div class="foot-bottom">
-    <span>© 2026 Pawch Agent</span>
+    <span class="foot-brandmark"><img src="assets/img/pawch-icon.svg" alt="">Pawch Agent</span>
     <span>产品展示页 · 不含追踪脚本</span>
   </div>
 </footer>
 
-<script src="assets/js/main.js?v=20261211d"></script>
+<script src="assets/js/main.js?v=20261225a"></script>
 <script src="assets/js/hero-aether.bundle.js?v=20261220k" defer></script>
 <script>if("serviceWorker"in navigator&&(location.protocol==="https:"||location.hostname==="127.0.0.1")){addEventListener("load",function(){navigator.serviceWorker.register("./sw.js").catch(function(){});});}</script>
 </body>

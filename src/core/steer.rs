@@ -91,6 +91,10 @@ fn now_ms() -> u64 {
 #[derive(Default)]
 pub struct SteerQueue {
     inner: Mutex<HashMap<String, Vec<SteerMsg>>>,
+    /// 事务型已领取批次（借鉴 DSH `ReactLoopInbox`）：`claim_immediate` 暂存到此，
+    /// 步骤真正落盘后 `settle_claims` 结算；若步骤在提交前被取消/中断，`return_claims`
+    /// 按原序退回 `inner` 队首，避免用户引导与多模态附件静默丢失。
+    claims: Mutex<HashMap<String, Vec<SteerMsg>>>,
     /// 每会话的打断信号（旧「立即发送」并入语义用；2026-11-07 起 chat 端点不再
     /// 产生 Interrupt 条目，字段保留给兼容路径）。
     interrupts: Mutex<HashMap<String, Arc<CancelFlag>>>,
@@ -179,6 +183,26 @@ impl SteerQueue {
             m.remove(session_id);
         }
         true
+    }
+
+    /// 把同会话同文本的待办条目（Queued / Steer / Interrupt）原地归一为 `Queued`：
+    /// 供「立即发送 = 停轮重启」使用——确保该消息不会被旧轮的 `claim_immediate` / `has_immediate`
+    /// 提前偷吃并入即将被取消的旧轮，只留给停轮后的 followup 续跑作为新一轮开头。
+    /// 找不到返回 false，调用方按新消息以 `SteerMode::Queued` 入队。
+    pub fn normalize_for_restart(&self, session_id: &str, text: &str) -> bool {
+        let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(v) = m.get_mut(session_id) else {
+            return false;
+        };
+        let mut found = false;
+        for s in v.iter_mut() {
+            if s.text == text {
+                s.mode = SteerMode::Queued;
+                found = true;
+                break;
+            }
+        }
+        found
     }
 
     /// 队列里是否已有同文本的**任何**待办条目（排队/引导/打断）：「立即发送」的
@@ -321,14 +345,72 @@ impl SteerQueue {
         }
     }
 
+    /// 事务型领取「引导/打断」消息（借鉴 DSH `ReactLoopInbox::claim`）：
+    /// 离开待处理队列进入 `claims` 暂存，直到步骤提交落盘后由 `settle_claims` 结算；
+    /// 若在提交前取消/失败，调用 `return_claims` 按原序退回队首（保真多模态 `content`）。
+    pub fn claim_immediate(&self, session_id: &str) -> Vec<SteerMsg> {
+        let taken = self.drain_immediate(session_id);
+        if !taken.is_empty() {
+            let mut c = self.claims.lock().unwrap_or_else(|e| e.into_inner());
+            c.entry(session_id.to_string())
+                .or_default()
+                .extend(taken.iter().cloned());
+        }
+        taken
+    }
+
+    /// 结算本会话当前已领取的引导批次（步骤已并入上下文并落盘，无需再回退）。
+    pub fn settle_claims(&self, session_id: &str) {
+        self.claims
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+    }
+
+    /// 将尚未结算的已领取批次按原序退回队首（借鉴 DSH `returnClaims`），返回退回条数。
+    /// 完整保留 `SteerMsg { text, content, mode }`（含附件内容块），不丢失也不倒序。
+    pub fn return_claims(&self, session_id: &str) -> usize {
+        let returned = self
+            .claims
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id)
+            .unwrap_or_default();
+        let n = returned.len();
+        if n > 0 {
+            self.prepend_front(session_id, returned);
+        }
+        n
+    }
+
+    /// 将一批消息按原顺序插回队列头部（完整保留多模态 `content` 与 `mode`）。
+    /// 用于收尾抢占失败或未提交步骤回退，避免旧实现 `push(text)` 丢附件且倒序。
+    pub fn prepend_front(&self, session_id: &str, items: Vec<SteerMsg>) {
+        if items.is_empty() {
+            return;
+        }
+        let has_interrupt = items.iter().any(|s| s.mode == SteerMode::Interrupt);
+        let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let v = m.entry(session_id.to_string()).or_default();
+        v.splice(0..0, items);
+        drop(m);
+        if has_interrupt {
+            self.interrupt_flag(session_id).set();
+        }
+    }
+
     /// 取走本会话全部消息（服务层收尾：一轮结束后按先到先得顺序接着跑），
-    /// 并清掉打断信号条目（先复位再删——外部可能还持着旧 Arc，别让人看到置位残留）。
+    /// 并清掉打断信号条目与残留 claims（先复位再删——外部可能还持着旧 Arc，别让人看到置位残留）。
     /// 带 mode：消费方（followup / 接管）用 [SteerMsg::to_turn_message] 落盘——
     /// 这些消息成了新一轮的开头，不标 steered；放回队列时保真原 mode。
     pub fn drain_all(&self, session_id: &str) -> Vec<SteerMsg> {
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let out = m.remove(session_id).unwrap_or_default();
         drop(m);
+        self.claims
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
         let mut ints = self.interrupts.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(f) = ints.remove(session_id) {
             f.clear();
@@ -604,5 +686,62 @@ mod tests {
         let f2 = q.interrupt_flag("other");
         q.push("s", "再打断".into(), SteerMode::Interrupt);
         assert!(!f2.is_set(), "别的会话的信号不得被连带置位");
+    }
+
+    #[test]
+    fn transactional_claim_return_preserves_order_and_multimodal_content() {
+        let q = SteerQueue::new();
+        let img_content = json!([
+            { "type": "text", "text": "看这张图" },
+            { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAA" } }
+        ]);
+        q.push_content(
+            "s",
+            "看这张图".into(),
+            img_content.clone(),
+            SteerMode::Steer,
+        );
+        q.push("s", "后排队的".into(), SteerMode::Queued);
+
+        let claimed = q.claim_immediate("s");
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].content, img_content);
+        assert_eq!(q.pending("s"), 1, "只剩 Queued 在待处理队列");
+
+        // 未结算前取消 → return_claims 原序插回队首且完整保留多模态 content
+        assert_eq!(q.return_claims("s"), 1);
+        let all = q.drain_all("s");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].text, "看这张图");
+        assert_eq!(
+            all[0].content, img_content,
+            "退回队列绝不能丢失多模态内容块"
+        );
+        assert_eq!(all[1].text, "后排队的");
+
+        // 结算后再 return_claims 为空操作（幂等）
+        q.push("s", "已提交引导".into(), SteerMode::Steer);
+        assert_eq!(q.claim_immediate("s").len(), 1);
+        q.settle_claims("s");
+        assert_eq!(q.return_claims("s"), 0);
+        assert!(q.drain_all("s").is_empty());
+    }
+
+    #[test]
+    fn normalize_for_restart_prevents_old_turn_from_stealing_message() {
+        let q = SteerQueue::new();
+        q.push("s", "改用 Python".into(), SteerMode::Steer);
+        assert!(q.has_immediate("s"));
+        assert!(q.normalize_for_restart("s", "改用 Python"));
+        assert!(
+            !q.has_immediate("s"),
+            "归一为 Queued 后不得再被旧轮 claim_immediate / has_immediate 偷吃"
+        );
+        assert!(q.claim_immediate("s").is_empty());
+        assert!(!q.interrupt_flag("s").is_set());
+        let all = q.drain_all("s");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].mode, SteerMode::Queued);
+        assert_eq!(all[0].text, "改用 Python");
     }
 }

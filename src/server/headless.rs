@@ -11,7 +11,7 @@
 
 use super::chat::{
     CancelRun, assemble_turn_channels, first_turn_brief, inject_brief_into_first_user,
-    normalize_mode, turn_system_prompt,
+    normalize_mode, turn_prompt_parts,
 };
 use super::gate::ChatGate;
 use super::subagent;
@@ -244,10 +244,12 @@ pub(crate) async fn run_headless_inner(
     // 上下文预算：当前模型设了上下文长度就用它（覆盖全局 [context].budget_tokens）
     let ctx_cfg = {
         let mut c = (*state.context_cfg).clone();
-        if let Some(cl) = active_cfg
-            .params_for(&active_cfg.effective_model())
-            .context_length
-        {
+        let target_model = if eff_model.trim().is_empty() {
+            active_cfg.effective_model()
+        } else {
+            eff_model.trim().to_string()
+        };
+        if let Some(cl) = active_cfg.params_for(&target_model).context_length {
             c.budget_tokens = cl;
         }
         // 任务级显式覆盖最优先（定时任务高级选项填的）
@@ -310,12 +312,6 @@ pub(crate) async fn run_headless_inner(
         .unwrap_or_default();
     let stored_brief = session_file.as_ref().and_then(|f| f.brief.clone());
     history.push(json!({ "role": "user", "content": message }));
-    // 静默压缩视图：会话文件里的 compact 记录 → 请求侧「摘要 + 尾段」
-    let compact_view = state
-        .session
-        .get(&session_id)
-        .and_then(|f| f.compact.clone())
-        .map(|r| crate::compact::CompactView::from_record(&r));
     let ch = assemble_turn_channels(
         &state,
         &s,
@@ -324,7 +320,7 @@ pub(crate) async fn run_headless_inner(
         &req.base_url,
         &req.api_key,
     );
-    let system_prompt = turn_system_prompt(&state, &ch.primary, &pinned_ws).await;
+    let (system_prompt, runtime_context) = turn_prompt_parts(&state, &ch.primary, &pinned_ws).await;
     // 首轮「项目现状」brief：首次算出后随会话落盘持久化；后续唤醒从存储重放同一段
     //（与 /api/chat 同一路径，见 turn.rs 的 inject_brief_into_first_user 纪律注释）
     let brief = match stored_brief.filter(|b| !b.trim().is_empty()) {
@@ -420,8 +416,12 @@ pub(crate) async fn run_headless_inner(
     let handle = tokio::spawn(crate::tools::with_workspace(
         pinned_ws.clone(),
         crate::tools::with_session(sid.clone(), async move {
-            let cancel = run_flag.clone();
-            let _run = CancelRun::from_flag(cancel_registry.clone(), &sid, run_flag);
+            let mut run = Some(CancelRun::from_flag(
+                cancel_registry.clone(),
+                &sid,
+                run_flag,
+            ));
+            let mut cancel = run.as_ref().unwrap().flag.clone();
             // 本轮最后一次 ContextUsage（pre/window/system/tools_schema）——收尾压缩
             // 与前台同一把尺子，不能用别处估出来的数
             let last_ctx: LastCtxSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -429,6 +429,11 @@ pub(crate) async fn run_headless_inner(
             let mut error: Option<String> = None;
             let mut followups = 0u32;
             loop {
+                // 每轮现读最新压缩视图（防止续跑沿用轮中压缩前的陈旧视图）
+                let compact_view = session_mgr
+                    .get(&sid)
+                    .and_then(|f| f.compact.clone())
+                    .map(|r| crate::compact::CompactView::from_record(&r));
                 // 跨轮沿用锚点：上一轮结束时的 (基线占用, 配对估价)，与 /api/chat 同源
                 let prior_anchor = col_task
                     .usage
@@ -458,6 +463,8 @@ pub(crate) async fn run_headless_inner(
                         compact_enabled,
                         compact_percent,
                         transcripts_dir: Some(state.session.transcripts_dir()),
+                        verify_pass: false,
+                        runtime_context: runtime_context.clone(),
                     },
                     &system_prompt,
                     &history,
@@ -548,13 +555,28 @@ pub(crate) async fn run_headless_inner(
                                 .unwrap_or_else(|e| e.into_inner())
                                 .push(json!({ "name": name, "ok": ok, "preview": preview }));
                         }
-                        agent::AgentEvent::StepReset { content, reasoning } => {
+                        agent::AgentEvent::StepReset {
+                            content,
+                            reasoning,
+                            tool_ids,
+                        } => {
+                            if content > 0 {
+                                let mut ans =
+                                    col_task.answer.lock().unwrap_or_else(|e| e.into_inner());
+                                agent::truncate_utf16_suffix(&mut ans, content);
+                            }
+                            if reasoning > 0 {
+                                let mut r =
+                                    col_task.reasoning.lock().unwrap_or_else(|e| e.into_inner());
+                                agent::truncate_utf16_suffix(&mut r, reasoning);
+                            }
                             if is_child {
                                 crate::server::ui_events::emit(json!({
                                     "kind": "subagent.stream.step_reset",
                                     "child": sid,
                                     "content": content,
                                     "reasoning": reasoning,
+                                    "tool_ids": tool_ids,
                                 }));
                             }
                         }
@@ -702,27 +724,30 @@ pub(crate) async fn run_headless_inner(
                         break;
                     }
                 }
-                // 收尾：UI 给这条会话发的排队消息（会话在跑 → chat 走排队路径）→
-                // 有界续跑（最多 3 轮），不丢消息也不无限循环
+                // 收尾（与 /api/chat 同一 M2 协议）：**先注销占位、再取队列**，杜绝
+                // 「drain 后 drop 前入队消息悬空」窗口；有消息再抢占位续跑，抢不到或超 3 轮
+                // 按原序插回队首并保真多模态 content。
+                drop(run.take());
+                steer_queue.take_restart(&sid);
                 let extra = steer_queue.drain_all(&sid);
                 if extra.is_empty() {
                     break;
                 }
                 followups += 1;
                 if followups > 3 {
-                    // 2026-10-08 修：超上限时把取走的消息**还回队列**（先 drain 后判上限，
-                    // 旧代码在这里直接 break，第 4 个非空批次被取出即弃——用户发了却
-                    // 静默消失，只有一条内部事件，与「不丢消息」的注释正相反）。
-                    // 口径同聊天路径抢不到占位时 push 回去：留给下一轮/下一次唤醒跑。
-                    for msg in extra {
-                        steer_queue.push(&sid, msg.text, msg.mode);
-                    }
+                    steer_queue.prepend_front(&sid, extra);
                     observability::event(
                         EventType::State,
-                        json!({ "kind": "headless.leftover", "session": sid, "count": steer_queue.pending(&sid), "note": "续跑轮数用尽，消息还回队列等下一轮" }),
+                        json!({ "kind": "headless.leftover", "session": sid, "count": steer_queue.pending(&sid), "note": "续跑轮数用尽，消息按原序还回队首等下一轮" }),
                     );
                     break;
                 }
+                let Some(f) = cancel_registry.try_begin(&sid) else {
+                    steer_queue.prepend_front(&sid, extra);
+                    break;
+                };
+                run = Some(CancelRun::from_flag(cancel_registry.clone(), &sid, f));
+                cancel = run.as_ref().unwrap().flag.clone();
                 let mut next = col_task
                     .last_snapshot
                     .lock()
@@ -736,6 +761,8 @@ pub(crate) async fn run_headless_inner(
                 next.extend(turn_msgs);
                 history = next;
             }
+            // 确保 Cancelled / Err 退出路径也在收尾压缩前注销占位
+            drop(run.take());
             // 静默压缩：无头轮（定时任务/CLI）收尾同样触发（2026-11-10 用户拍板启用）——
             // fixed 会话长跑不再无限增长。取消/出错的轮不压（与前台同纪律）；尺子用本轮
             // 最后一次 ContextUsage，与圆环/前台触发同源。

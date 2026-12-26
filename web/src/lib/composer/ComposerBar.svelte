@@ -118,9 +118,9 @@
       return seed / 0x7fffffff;
     };
     const grain = (n, mk) => Array.from({ length: n }, mk);
-    // 粒子色板：色相变化交给带子底（深海渐变），粒子以白为主——
-    // 亮白在深蓝/天蓝上都压得住，掺少量冰蓝和一颗「白热」冷白点缀（2026-12-06 橙转蓝）
-    const TINTS = ['#ffffff', '#ffffff', '#ffffff', '#ffffff', '#f2faff', '#e8f6ff', '#c7e7ff', '#bae1ff', '#dff2ff'];
+    // 粒子色板：色相变化交给带子底（靛紫→蓝→冰蓝渐变），粒子以白为主，
+    // 掺少量冰蓝与淡紫点缀，让光点与底色融出层次感
+    const TINTS = ['#ffffff', '#ffffff', '#ffffff', '#f5f3ff', '#efeaff', '#e8f6ff', '#c7e7ff', '#d8ccff', '#dff2ff'];
     const tint = () => TINTS[Math.min(TINTS.length - 1, Math.floor(rnd() * TINTS.length))];
     return [
       // 细尘：1px 圆点，透明度压到最低（最远的那层，铺满整条带子）
@@ -818,14 +818,12 @@
     bottom: 0;
     left: 0;
     border-radius: 999px;
-    /* 四段渐变：深海→宝蓝→天蓝→冰蓝（2026-11-08 由单色改渐变，2026-12-06 橙转蓝）。
-       低档填充窄时只露出左段（深海），档位越高色带越完整、越亮。
-       左端不要压太深（11-08「左边颜色太深」提亮过一档） */
-    background: linear-gradient(90deg, #4c72c5 0%, #618ade 35%, #81b2f6 68%, #aad3ff 100%);
+    /* 四段均匀紫蓝渐变：靛蓝紫→紫蓝→柔紫→浅薰衣草，紫色贯穿整条滑杆而非只堆在左端。 */
+    background: linear-gradient(90deg, #5c6be0 0%, #7a68e2 35%, #8f7df0 70%, #c6b8ff 100%);
     overflow: hidden;
     transition: width 120ms ease-out;
   }
-  /* 最高档渐变层：再加两档（左端压进深靛、右端推到冰白），比基础层更亮更有层次。
+  /* 最高档渐变层：整段紫蓝统一提亮加深、右端推到亮薰衣草白。
      纯色与渐变无法直接插值，用常驻层透明度过渡（200ms），反向调档也不瞬切（ZCode 结构同款） */
   .ts-fill::before {
     content: '';
@@ -834,7 +832,7 @@
     border-radius: inherit;
     opacity: 0;
     transition: opacity 200ms ease-out;
-    background: linear-gradient(90deg, #3d5c9f 0%, #4b72c7 18%, #5e89e9 45%, #7cb0ff 72%, #c7e6ff 100%);
+    background: linear-gradient(90deg, #4b5ad6 0%, #6d55dc 25%, #8a64e8 50%, #9b7bf5 75%, #dacbff 100%);
   }
   .ts-fill.max::before {
     opacity: 1;

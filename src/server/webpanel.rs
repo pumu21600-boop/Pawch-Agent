@@ -147,7 +147,11 @@ pub(super) async fn browser_activate(
     }
     let id = req.get("id").and_then(Value::as_str).unwrap_or("");
     let native = panel_native(&req, &headers);
-    crate::browser::panel_activate(id, native)
+    let hide_shell = req
+        .get("hide_shell")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    crate::browser::panel_activate(id, native, hide_shell)
         .await
         .map(Json)
         .map_err(bad)
@@ -284,8 +288,9 @@ pub(super) async fn browser_viewport(
     let y = req.get("y").and_then(Value::as_i64).unwrap_or(0);
     let w = req.get("w").and_then(Value::as_i64).unwrap_or(1280);
     let h = req.get("h").and_then(Value::as_i64).unwrap_or(900);
+    let device = req.get("device").and_then(Value::as_str);
     let native = panel_native(&req, &headers);
-    crate::browser::panel_viewport(id, x, y, w, h, native)
+    crate::browser::panel_viewport(id, x, y, w, h, device, native)
         .await
         .map(Json)
         .map_err(bad)
@@ -312,6 +317,9 @@ pub(super) async fn browser_overlay(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let open = req.get("open").and_then(Value::as_bool).unwrap_or(false);
     let toggle = req.get("toggle").and_then(Value::as_bool).unwrap_or(false);
+    let kind = req.get("kind").and_then(Value::as_str);
+    let device = req.get("device").and_then(Value::as_str);
+    let tab = req.get("tab").and_then(Value::as_str);
     let rect = |key: &str| -> Option<(f64, f64, f64, f64)> {
         let o = req.get(key)?;
         Some((
@@ -321,10 +329,18 @@ pub(super) async fn browser_overlay(
             o.get("h").and_then(Value::as_f64)?,
         ))
     };
-    crate::browser::panel_overlay(open, toggle, rect("panel"), rect("anchor"))
-        .await
-        .map(Json)
-        .map_err(bad)
+    crate::browser::panel_overlay(
+        open,
+        toggle,
+        kind,
+        device,
+        tab,
+        rect("panel"),
+        rect("anchor"),
+    )
+    .await
+    .map(Json)
+    .map_err(bad)
 }
 
 /// POST /api/browser/open-external —— 在系统默认浏览器打开当前页。

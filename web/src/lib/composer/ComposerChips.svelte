@@ -4,6 +4,7 @@
   // .att-ico 样式现由 ComposerBar.svelte / ComposerChips.svelte / ui.css 维护；fmtBytes 走 lib/format.js。
   import { createEventDispatcher } from 'svelte';
   import { fmtBytes } from '../format.js';
+  import { fileTypeIconSvg } from '../fileIcons.js';
   const dispatch = createEventDispatcher();
 
   export let pendingAttachments = [];
@@ -13,11 +14,13 @@
   export let guidedList = []; // 当前会话的已引导行（根上按 guided[curKey()] 传）
 
   // 2026-12-11：会话/文件/能力都挂在 chip 上（图标 + 名称），输入框里不再出现 @ / 前缀。
+  // 2026-12-26：附件/引用文件/引用对话（含引用回答）/能力统一合并进同一行容器，不再按类型强制分行。
   $: chipConvs = pendingConvs;
+  $: hasChips = pendingAttachments.length > 0 || pendingFiles.length > 0 || chipConvs.length > 0 || pendingAbilities.length > 0;
 </script>
 
-                  {#if pendingAttachments.length > 0}
-<div class="composer-attachments">
+        {#if hasChips}
+          <div class="composer-attachments">
             {#each pendingAttachments as att, idx}
               <div
                 class="att-chip"
@@ -34,22 +37,50 @@
               >
                 {#if att.mime.startsWith('image/')}
                   <img class="att-thumb" src={att.data} alt={att.name} />
-                {:else if att.mime.startsWith('video/')}
-                  <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 9.5h18M7.5 5.5v4M16.5 5.5v4"/></svg>
-                {:else if att.mime.startsWith('audio/')}
-                  <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="7.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="15.5" r="2.5"/><path d="M10 17.5V6l10-2.5V15.5"/></svg>
                 {:else}
-                  <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 12.5 6.5-6.5a2.8 2.8 0 0 1 4 4L9 19.5a4.5 4.5 0 0 1-6.4-6.4l8.5-8.5"/></svg>
+                  {@const attIcon = fileTypeIconSvg(att.name)}
+                  {#if attIcon}
+                    <span class="att-ico att-ft-ico" aria-hidden="true">{@html attIcon}</span>
+                  {:else if att.mime.startsWith('video/')}
+                    <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 9.5h18M7.5 5.5v4M16.5 5.5v4"/></svg>
+                  {:else if att.mime.startsWith('audio/')}
+                    <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="7.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="15.5" r="2.5"/><path d="M10 17.5V6l10-2.5V15.5"/></svg>
+                  {:else}
+                    <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 12.5 6.5-6.5a2.8 2.8 0 0 1 4 4L9 19.5a4.5 4.5 0 0 1-6.4-6.4l8.5-8.5"/></svg>
+                  {/if}
                 {/if}
                 <span class="att-name">{att.name}</span>
                 <span class="att-size">{fmtBytes(att.size)}</span>
                 <button class="att-del" on:click|stopPropagation={() => dispatch('rmatt', idx)} title="移除" aria-label="移除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
               </div>
             {/each}
-          </div>
-        {/if}
-        {#if chipConvs.length > 0}
-          <div class="composer-attachments">
+            {#each pendingFiles as f (f.path)}
+              {@const fIcon = fileTypeIconSvg(f.path)}
+              <div
+                class="att-chip"
+                title={typeof f.size === 'number' ? `${f.path} (${fmtBytes(f.size)}) · 点击预览` : `引用文件：${f.path} · 点击预览`}
+                role="button"
+                tabindex="0"
+                on:click={() => dispatch('previewfile', f.path)}
+                on:keydown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    dispatch('previewfile', f.path);
+                  }
+                }}
+              >
+                {#if fIcon}
+                  <span class="att-ico att-ft-ico" aria-hidden="true">{@html fIcon}</span>
+                {:else}
+                  <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/></svg>
+                {/if}
+                <span class="att-name">{f.path.split(/[\\/]/).pop()}</span>
+                {#if typeof f.size === 'number'}
+                  <span class="att-size">{fmtBytes(f.size)}</span>
+                {/if}
+                <button class="att-del" on:click|stopPropagation={() => dispatch('rmfile', f.path)} title="移除" aria-label="移除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+              </div>
+            {/each}
             {#each chipConvs as cv}
               <!-- kind='quote' = 引用某条回答（与引用对话同一套 chip/发送拼块） -->
               <div
@@ -68,21 +99,6 @@
                 <button class="att-del" on:click={() => dispatch('rmconv', cv.id)} title="移除" aria-label="移除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
               </div>
             {/each}
-          </div>
-        {/if}
-        {#if pendingFiles.length > 0}
-          <div class="composer-attachments">
-            {#each pendingFiles as f (f.path)}
-              <div class="att-chip" title={`引用文件：${f.path}`}>
-                <svg class="att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/></svg>
-                <span class="att-name">{f.path.split('/').pop()}</span>
-                <button class="att-del" on:click={() => dispatch('rmfile', f.path)} title="移除" aria-label="移除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-              </div>
-            {/each}
-          </div>
-        {/if}
-        {#if pendingAbilities.length > 0}
-          <div class="composer-attachments">
             {#each pendingAbilities as a (a.ref)}
               <div class="att-chip" title={a.ref}>
                 {#if a.kind === 'plugin' && a.icon}
@@ -172,19 +188,23 @@
   .composer-attachments {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 8px;
     padding: 8px 12px 6px;
     border-bottom: 1px solid var(--settings-nav-line);
   }
   .att-chip {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 6px;
+    height: 30px;
+    box-sizing: border-box;
     background: transparent;
     border: 1px solid var(--g3);
     border-radius: 8px;
-    padding: 4px 9px;
+    padding: 0 9px;
     font-size: 12px;
+    line-height: 1.25;
     color: var(--tint-blue-fg);
     max-width: 240px;
     cursor: pointer; /* 点击打开预览（2026-11-10） */
@@ -193,10 +213,24 @@
     border-color: var(--g5);
   }
   .att-thumb {
-    width: 22px;
-    height: 22px;
+    width: 20px;
+    height: 20px;
+    flex: none;
     object-fit: cover;
     border-radius: 4px;
+  }
+  .att-ft-ico {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .att-ft-ico :global(svg) {
+    width: 100%;
+    height: 100%;
+    display: block;
   }
   .att-name {
     overflow: hidden;
@@ -205,10 +239,13 @@
     max-width: 120px;
   }
   .att-size {
+    flex: none;
+    white-space: nowrap;
     font-size: 10.5px;
     color: var(--g5);
   }
   .att-del {
+    flex: none;
     background: transparent;
     border: none;
     color: var(--g6);

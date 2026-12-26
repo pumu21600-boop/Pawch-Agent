@@ -1,6 +1,7 @@
 <script>
   import { glideIndicator } from '../glide.js';
   import { backdropClose } from '../dom.js';
+  import { fileTypeIconSvg } from '../fileIcons.js';
 
   export let open = false;
   export let ctxTab = 'conv';
@@ -55,8 +56,13 @@
             <div class="trace-empty">加载中…</div>
           {:else}
             {#each ctxFiles.filter((f) => !ctxQuery || f.toLowerCase().includes(ctxQuery.toLowerCase())) as f (f)}
+              {@const ctxIcon = fileTypeIconSvg(f)}
               <button class="ctx-file ctx-file-item" on:click={() => pickCtxFile(f)}>
-                <svg class="ctx-row-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/></svg>
+                {#if ctxIcon}
+                  <span class="ctx-row-ico ctx-ft-ico" aria-hidden="true">{@html ctxIcon}</span>
+                {:else}
+                  <svg class="ctx-row-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/></svg>
+                {/if}
                 <span class="ctx-file-path">{f}</span>
               </button>
             {:else}
@@ -176,10 +182,18 @@
     gap: 10px;
   }
   .ctx-row-ico {
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
     flex: none;
     color: var(--g5);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .ctx-ft-ico :global(svg) {
+    width: 100%;
+    height: 100%;
+    display: block;
   }
   .ctx-conv-meta {
     display: block;

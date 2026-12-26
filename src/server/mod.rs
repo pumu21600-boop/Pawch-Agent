@@ -217,9 +217,6 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         )
         .route("/api/models", post(list_models))
         .route("/api/models/test", post(test_model))
-        .route("/api/models/key-pool", get(get_key_pool))
-        .route("/api/models/key-pool/probe", post(probe_key_pool))
-        .route("/api/models/key-pool/manage", post(manage_key_pool))
         .route("/api/configs", post(manage_configs))
         .route("/api/workspace", get(get_workspace).post(set_workspace))
         .route("/api/approvals", post(decide_approval))
@@ -486,6 +483,7 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
             post(crate::server::android::android_launch),
         )
         .route("/api/workspace/files", get(list_workspace_files))
+        .route("/api/workspace/stat", get(stat_workspace_file))
         .route("/api/workspace/file", get(read_workspace_file))
         .route("/api/workspace/dir", get(list_workspace_dir))
         .route("/api/workspace/raw", get(read_workspace_raw))

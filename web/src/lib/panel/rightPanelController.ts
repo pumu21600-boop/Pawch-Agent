@@ -44,6 +44,7 @@ export interface RightPanelState {
   webBodyEl: HTMLElement | null;
   webShotT: number;
   winApi: { setWebRect?: (label: string, x: number, y: number, w: number, h: number) => Promise<unknown> } | null;
+  browserOn?: boolean;
   androidOn: boolean;
   currentSessionId: string;
 }
@@ -242,6 +243,12 @@ export function createRightPanelController(deps: RightPanelDeps) {
     activateRpTab(p.key);
   }
 
+  function isTabVisible(t: RightPanelTab, s: RightPanelState) {
+    if (t.kind === 'web') return s.browserOn !== false;
+    if (t.kind === 'android') return s.androidOn;
+    return true;
+  }
+
   async function closeRpTab(key: string) {
     const s = deps.getState();
     const i = s.rpTabs.findIndex((t) => t.key === key);
@@ -254,10 +261,19 @@ export function createRightPanelController(deps: RightPanelDeps) {
       if (t.path) deps.forgetPreviewDraft(t.path);
     }
     const cur = deps.getState();
+    const visibleBefore = cur.rpTabs.filter((x) => isTabVisible(x, cur));
+    const visIdx = visibleBefore.findIndex((x) => x.key === key);
     const rest = cur.rpTabs.filter((x) => x.key !== key);
+    const visibleRest = rest.filter((x) => isTabVisible(x, cur));
     deps.setRpTabs(rest);
+    if (visibleRest.length === 0) {
+      deps.setRpTab('');
+      deps.setRpAddOpen(false);
+      deps.setRightPanelOpen(false);
+      return;
+    }
     if (cur.rpTab === key) {
-      const next = rest[i] || rest[i - 1];
+      const next = visibleRest[visIdx] || visibleRest[visIdx - 1] || visibleRest[0];
       deps.setRpTab(next ? next.key : '');
       if (next) activateRpTab(next.key);
     }
@@ -270,7 +286,7 @@ export function createRightPanelController(deps: RightPanelDeps) {
     }
     const key = 'file:' + path;
     if (!s.rpTabs.some((t) => t.key === key)) {
-      deps.setRpTabs([...s.rpTabs, { key, kind: 'file', path, title: path.split('/').pop() || path }]);
+      deps.setRpTabs([...s.rpTabs, { key, kind: 'file', path, title: path.split(/[\\/]/).pop() || path }]);
     }
     deps.setRpPreviewPath(path);
     deps.setRightPanelOpen(true);

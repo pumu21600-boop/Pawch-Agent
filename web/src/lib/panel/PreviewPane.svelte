@@ -5,6 +5,8 @@
   import { createEventDispatcher } from 'svelte';
   import { previewKind, previewTruncated, extOf, buildPreviewDiffRows, parseUnifiedDiffRows, extractToolAnchorLines } from './preview.js';
   import { docxPreview, pptxPreview, xlsxPreview } from './officePreview.js';
+  import { fileTypeIconSvg } from '../fileIcons.js';
+  import { scrollFade } from '../scrollFade.js';
   const dispatch = createEventDispatcher();
 
   function findDiffAnchorEl(root, diffTool) {
@@ -62,6 +64,7 @@
     return { dir: s.slice(0, idx + 1), name: s.slice(idx + 1) };
   }
   $: pathParts = splitPath(path);
+  $: previewIcon = fileTypeIconSvg(path);
 
   // 预览缩放：50%–250%，10% 步进；切文件回到 100%
   let zoom = 1;
@@ -131,7 +134,8 @@
 <div class="rp-pane">
   <div class="rp-preview-head">
     <span class="rp-preview-path" title={path}>
-      {#if pathParts.dir && !entry.diffTool}<span class="rp-path-dir">{pathParts.dir}</span>{/if}<span class="rp-path-name">{pathParts.name}</span>
+      {#if previewIcon}<span class="rp-head-ico" aria-hidden="true">{@html previewIcon}</span>{/if}
+      <span class="rp-path-text">{#if pathParts.dir && !entry.diffTool}<span class="rp-path-dir">{pathParts.dir}</span>{/if}<span class="rp-path-name">{pathParts.name}</span></span>
       {#if entry.diffTool && entry.diffTool.adds !== null && entry.diffTool.adds !== undefined}
         <span class="rp-head-diff">
           <span class="rp-head-add">+{entry.diffTool.adds}</span>
@@ -266,7 +270,7 @@
   </div>
 {:else if previewKind(path) === 'pdf'}
   <!-- PDF.js canvas：纯预览，不用 iframe -->
-  {#key entry.rev || 0}<div class="rp-pdf-scroll" style={`--pdf-zoom:${zoom}`} use:pdfPreview={path}></div>{/key}
+  {#key entry.rev || 0}<div class="rp-pdf-scroll scroll-fade" style={`--pdf-zoom:${zoom}`} use:pdfPreview={path} use:scrollFade></div>{/key}
 {:else if previewKind(path) === 'docx'}
   <!-- docx：docx-preview 按页渲染，纯预览 -->
   {#if entry.loading}
@@ -274,14 +278,14 @@
   {:else if entry.error}
     <pre class="rp-preview embedded fail">{`渲染失败: ${entry.error}`}</pre>
   {:else}
-    {#key entry.rev || 0}<div class="rp-doc-paper rp-doc-shadow" style:zoom={zoom} use:docxPreview={path}></div>{/key}
+    {#key entry.rev || 0}<div class="rp-doc-paper rp-doc-shadow scroll-fade" style:zoom={zoom} use:docxPreview={path} use:scrollFade></div>{/key}
   {/if}
 {:else if previewKind(path) === 'xlsx'}
   <!-- xlsx：SheetJS + canvas 网格（合并单元格/列宽/行高/样式），纯预览 -->
-  {#key entry.rev || 0}<div class="rp-xlsx-host" style:zoom={zoom} use:xlsxPreview={path}></div>{/key}
+  {#key entry.rev || 0}<div class="rp-xlsx-host scroll-fade" style:zoom={zoom} use:xlsxPreview={path} use:scrollFade></div>{/key}
 {:else if previewKind(path) === 'pptx'}
   <!-- pptx：pptx-renderer 按幻灯片排版渲染，纯预览 -->
-  {#key entry.rev || 0}<div class="rp-pptx-host" style:zoom={zoom} use:pptxPreview={path}></div>{/key}
+  {#key entry.rev || 0}<div class="rp-pptx-host scroll-fade" style:zoom={zoom} use:pptxPreview={path} use:scrollFade></div>{/key}
 {:else if previewKind(path) === 'media'}
   {#if entry.loading}
     <pre class="rp-preview embedded">读取中…</pre>
@@ -365,9 +369,28 @@
   .rp-preview-path {
     flex: 1;
     min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-family: Consolas, "Cascadia Code", monospace;
     font-size: 12px;
     line-height: 1.3;
+  }
+  .rp-head-ico {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .rp-head-ico :global(svg) {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .rp-path-text {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

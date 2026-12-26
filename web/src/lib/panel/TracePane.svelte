@@ -3,6 +3,7 @@
   // 支持多条任务同时展开，主任务 → 工具 Span / 子代理子树一目了然。
   import { onMount } from 'svelte';
   import { apiGet } from '../api';
+  import { scrollFade } from '../scrollFade.js';
 
   export let sessionId = '';
   export let reloadToken = 0;
@@ -126,6 +127,7 @@
           </button>
           {#if open}
             <div class="tree-body">
+              <div class="tree-scroll scroll-fade" use:scrollFade>
               {#if !root.children.length}
                 <div class="tree-empty-row">本轮无工具或子代理调用</div>
               {:else}
@@ -173,6 +175,7 @@
                   </div>
                 {/each}
               {/if}
+              </div>
             </div>
           {/if}
         </div>
@@ -273,14 +276,20 @@
   .caret.open {
     transform: rotate(90deg);
   }
-  /* 展开区顶部与行间均使用羽化分隔线；不设 max-height 硬裁切，避免外层面板双层滚动
-     以及下一行 ::before 伪元素正好卡在裁切底边、与下一条任务的顶部分隔线叠成双线 */
+  /* 展开区：外层保留顶部羽化分隔线，内层 .tree-scroll 固定最大高度（对齐产物 280px）并开启上下边缘柔淡遮罩 */
   .tree-body {
     position: relative;
+    padding: 0;
+    border: none;
+  }
+  .tree-scroll {
     display: flex;
     flex-direction: column;
+    max-height: 448px;
+    overflow-y: auto;
+    overflow-x: hidden;
     padding: 6px 12px 8px;
-    border: none;
+    --fade-size: 28px;
   }
   .tree-body::before {
     content: "";

@@ -39,6 +39,7 @@ mod commands;
 mod panel;
 mod session;
 mod snapshot;
+mod viewport;
 
 pub mod shell;
 
@@ -50,6 +51,7 @@ pub use commands::{
 pub(crate) use panel::*;
 pub(crate) use session::*;
 pub(crate) use snapshot::*;
+pub(crate) use viewport::*;
 
 /// 能力闸关掉时给的人话（2026-12-05 起浏览器常驻，这段只作历史兜底）。
 pub(crate) const BROWSER_OFF_MSG: &str =
@@ -113,7 +115,20 @@ pub(crate) struct OutlineNode {
     in_viewport: bool,
     disabled: bool,
     checked: Option<bool>,
+    expanded: Option<bool>,
+    selected: Option<bool>,
+    invalid: bool,
+    scrollable: bool,
     parent_reference: Option<String>,
+}
+
+/// 捕获的页面运行期错误（控制台报错 / 未捕获异常 / HTTP >= 400 / 网络加载失败）。
+pub(crate) const PAGE_ERROR_CAP: usize = 40;
+
+#[derive(Clone, Debug)]
+pub(crate) struct PageErrorEntry {
+    pub(crate) kind: String,
+    pub(crate) summary: String,
 }
 
 /// 语义正文节点（只负责"读懂页面"，不占 action ref）。
@@ -173,6 +188,14 @@ pub struct WebTab {
     dialog: Mutex<Option<DialogInfo>>,
     /// 视口覆盖（挂起恢复时重放；None = 未设置过）
     viewport: Mutex<Option<(i64, i64)>>,
+    /// 当前标签页应用的视口模式（auto/desktop/tablet/mobile）
+    viewport_preset: std::sync::Mutex<ViewportPreset>,
+    /// 最近一次已经 CDP 应用的触控/UA 预设（避免面板拖拽时重复发 CDP）
+    applied_device_preset: Mutex<Option<ViewportPreset>>,
+    /// 当前硬件缩放系数（1.0 = 100%）
+    viewport_zoom: std::sync::Mutex<f64>,
+    /// 捕获的页面错误环形缓存（上限 PAGE_ERROR_CAP）
+    errors: Mutex<Vec<PageErrorEntry>>,
     /// 页面动画是否已被冻结（窗口被完全遮挡/最小化时冻结 rAF 省渲染，
     /// 2026-11-09；只在翻转时发一次 CDP，状态记在 tab 上防重复）
     raf_paused_applied: AtomicBool,
@@ -184,6 +207,32 @@ impl WebTab {
     }
     fn idle_secs(&self) -> u64 {
         now_ms().saturating_sub(self.last_active_ms.load(Ordering::Relaxed)) / 1000
+    }
+    pub(crate) fn viewport_preset_now(&self) -> ViewportPreset {
+        *self
+            .viewport_preset
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn viewport_zoom_now(&self) -> f64 {
+        *self.viewport_zoom.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) async fn push_error(&self, entry: PageErrorEntry) {
+        let mut g = self.errors.lock().await;
+        if g.len() >= PAGE_ERROR_CAP {
+            let drain = g.len() - PAGE_ERROR_CAP + 1;
+            g.drain(0..drain);
+        }
+        g.push(entry);
+    }
+    pub(crate) async fn errors_snapshot(&self) -> Vec<PageErrorEntry> {
+        self.errors.lock().await.clone()
+    }
+    pub(crate) async fn clear_errors(&self) {
+        self.errors.lock().await.clear();
+    }
+    pub(crate) async fn error_count(&self) -> usize {
+        self.errors.lock().await.len()
     }
     /// ref 失效后按 selector 兜底定位（快照时存下的映射）。
     async fn selector_for(&self, reference: &str) -> Option<String> {
@@ -225,6 +274,10 @@ impl WebTab {
             frame: Mutex::new(None),
             dialog: Mutex::new(None),
             viewport: Mutex::new(None),
+            viewport_preset: std::sync::Mutex::new(ViewportPreset::Auto),
+            applied_device_preset: Mutex::new(None),
+            viewport_zoom: std::sync::Mutex::new(1.0),
+            errors: Mutex::new(Vec::new()),
             raf_paused_applied: AtomicBool::new(false),
         })
     }
@@ -276,8 +329,10 @@ pub(crate) struct BrowserSession {
     shell_suppress_applied: std::sync::Mutex<bool>,
     /// shell 模式：当前在壳里显示中的 label（只发变化的显隐指令）
     shell_shown: std::sync::Mutex<Option<String>>,
-    /// shell 模式：面板内容区最近一次矩形（新建 webview 时的初始位置）
+    /// shell 模式：面板内容区最近一次矩形（新建 webview 时的初始位置，存原始 .web-body 逻辑矩形）
     last_rect: std::sync::Mutex<Option<(i64, i64, i64, i64)>>,
+    /// 会话级当前视口模式（四态：auto/desktop/tablet/mobile），供新建页签继承与前端同步
+    viewport_preset: std::sync::Mutex<ViewportPreset>,
     /// 最近一次帧轮询时间（screencast 门控：壳里看真页面，不白编码）
     last_frame_poll_ms: AtomicU64,
     /// agent 工具最近一次碰浏览器的时间戳——面板据此自动唤起（「agent 操作
@@ -380,6 +435,18 @@ impl BrowserSession {
             .shell_suppress
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = v;
+    }
+    pub(crate) fn viewport_preset(&self) -> ViewportPreset {
+        *self
+            .viewport_preset
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn set_viewport_preset(&self, preset: ViewportPreset) {
+        *self
+            .viewport_preset
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = preset;
     }
     fn set_showing(&self, v: bool) {
         *self.panel_showing.lock().unwrap_or_else(|e| e.into_inner()) = v;
@@ -931,6 +998,10 @@ mod tests {
             in_viewport: true,
             disabled: false,
             checked: None,
+            expanded: None,
+            selected: None,
+            invalid: false,
+            scrollable: false,
             parent_reference: None,
         }];
         let new = vec![
@@ -947,6 +1018,10 @@ mod tests {
                 in_viewport: true,
                 disabled: false,
                 checked: None,
+                expanded: None,
+                selected: None,
+                invalid: false,
+                scrollable: false,
                 parent_reference: None,
             },
             OutlineNode {
@@ -962,6 +1037,10 @@ mod tests {
                 in_viewport: false, // 屏外
                 disabled: false,
                 checked: None,
+                expanded: None,
+                selected: None,
+                invalid: false,
+                scrollable: false,
                 parent_reference: None,
             },
         ];
@@ -1022,6 +1101,88 @@ mod tests {
     #[test]
     fn capability_always_on() {
         assert!(capability_on(), "浏览器能力应常驻");
+    }
+
+    #[test]
+    fn parse_snapshot_and_render_rich_aria_states() {
+        let v = json!({
+            "url": "https://x.test",
+            "title": "ARIA",
+            "elements": [{
+                "ref": "e9", "tag": "div", "role": "tab", "name": "设置",
+                "text": "设置", "value": null, "href": null, "disabled": false,
+                "checked": null, "expanded": true, "selected": true, "invalid": true,
+                "scrollable": true, "selector": "#tab", "rect": [0,0,80,30],
+                "inViewport": true, "parentRef": null, "depth": 0
+            }],
+            "dom": [],
+            "truncated": false, "domTruncated": false,
+        });
+        let (elements, _) = parse_snapshot(&v).unwrap();
+        assert_eq!(elements.len(), 1);
+        let line = render_node(&elements[0]);
+        assert!(line.contains("已展开"), "{line}");
+        assert!(line.contains("当前选中"), "{line}");
+        assert!(line.contains("校验未通过"), "{line}");
+        assert!(line.contains("可滚动"), "{line}");
+
+        let mut collapsed = elements.clone();
+        collapsed[0].expanded = Some(false);
+        let (summary, detail) = diff_outline(&elements, &collapsed);
+        assert!(summary.contains("~1 变化"), "{summary}");
+        assert!(detail.iter().any(|l| l.contains("[已折叠]")), "{detail:?}");
+    }
+
+    #[test]
+    fn resolve_upload_files_enforces_workspace_boundary() {
+        let ws = std::env::temp_dir().join(format!("pw-upload-ws-{}", std::process::id()));
+        let outside =
+            std::env::temp_dir().join(format!("pw-upload-out-{}.txt", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("ok.txt"), "hello").unwrap();
+        std::fs::write(&outside, "secret").unwrap();
+
+        let ok = crate::browser::command::resolve_upload_files(&ws, &["ok.txt".into()]).unwrap();
+        assert_eq!(ok.len(), 1);
+        assert!(ok[0].ends_with("ok.txt"));
+        assert!(!ok[0].starts_with(r"\\?\"));
+
+        assert!(
+            crate::browser::command::resolve_upload_files(&ws, &[outside.display().to_string()])
+                .is_err(),
+            "工作区外文件必须拒绝"
+        );
+        assert!(
+            crate::browser::command::resolve_upload_files(&ws, &["missing.txt".into()]).is_err()
+        );
+        assert!(crate::browser::command::resolve_upload_files(&ws, &[]).is_err());
+
+        let _ = std::fs::remove_dir_all(&ws);
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    #[tokio::test]
+    async fn tab_error_ring_buffer_caps_at_limit() {
+        let ws = spawn_mock_cdp(false).await;
+        let cdp = cdp::Cdp::connect(&ws).await.unwrap();
+        let tab = WebTab::new("T-err".into(), true, cdp, None);
+        for i in 0..(PAGE_ERROR_CAP + 10) {
+            tab.push_error(PageErrorEntry {
+                kind: "console".into(),
+                summary: format!("err-{i}"),
+            })
+            .await;
+        }
+        let errs = tab.errors_snapshot().await;
+        assert_eq!(errs.len(), PAGE_ERROR_CAP);
+        assert_eq!(errs.first().unwrap().summary, "err-10");
+        assert_eq!(
+            errs.last().unwrap().summary,
+            format!("err-{}", PAGE_ERROR_CAP + 9)
+        );
+        tab.clear_errors().await;
+        assert_eq!(tab.error_count().await, 0);
     }
 }
 

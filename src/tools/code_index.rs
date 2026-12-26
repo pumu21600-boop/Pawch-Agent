@@ -109,7 +109,7 @@ pub(crate) async fn run(ws: PathBuf, args: &str, max_chars: usize) -> Result<Str
                 );
             }
         };
-        Ok(super::cap(out.trim_end(), max_chars))
+        Ok(super::cap_named("code_index", out.trim_end(), max_chars))
     })
     .await
     .map_err(|e| format!("索引任务执行失败: {e}"))?

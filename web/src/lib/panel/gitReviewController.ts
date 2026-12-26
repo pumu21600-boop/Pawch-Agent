@@ -6,6 +6,9 @@ import { apiGet, apiPost } from '../api';
 export interface ReviewFileItem {
   path: string;
   base?: string;
+  adds?: number;
+  dels?: number;
+  status?: string;
   [k: string]: unknown;
 }
 
@@ -156,6 +159,16 @@ export function createGitReviewController(deps: GitReviewDeps) {
     }
   }
 
+  function diffUrlFor(s: GitReviewState, f: ReviewFileItem): string {
+    return s.rvSource === 'cum'
+      ? f.base
+        ? `/api/review/diff?baseline=${encodeURIComponent(f.base)}&path=${encodeURIComponent(f.path)}`
+        : `/api/review/diff?origin=workspace&baseline=${encodeURIComponent(s.rvCumBase || 'HEAD')}&path=${encodeURIComponent(f.path)}`
+      : s.rvSource === 'work'
+        ? `/api/review/diff?origin=workspace&baseline=HEAD&path=${encodeURIComponent(f.path)}`
+        : `/api/review/diff?baseline=${encodeURIComponent(s.rvBaseline)}${s.currentSessionId ? `&session_id=${encodeURIComponent(s.currentSessionId)}` : ''}${deps.taskRunning() ? '' : `&end=${encodeURIComponent(s.rvTaskEnd || s.rvBaseline)}`}&path=${encodeURIComponent(f.path)}`;
+  }
+
   async function loadRvDiff(f: ReviewFileItem) {
     if (!f || !f.path) return;
     const s = deps.getState();
@@ -179,14 +192,7 @@ export function createGitReviewController(deps: GitReviewDeps) {
       );
     };
     deps.setRvDiff({ ...s.rvDiff, [f.path]: { loading: true } });
-    const url =
-      s.rvSource === 'cum'
-        ? f.base
-          ? `/api/review/diff?baseline=${encodeURIComponent(f.base)}&path=${encodeURIComponent(f.path)}`
-          : `/api/review/diff?origin=workspace&baseline=${encodeURIComponent(s.rvCumBase || 'HEAD')}&path=${encodeURIComponent(f.path)}`
-        : s.rvSource === 'work'
-          ? `/api/review/diff?origin=workspace&baseline=HEAD&path=${encodeURIComponent(f.path)}`
-          : `/api/review/diff?baseline=${encodeURIComponent(s.rvBaseline)}${s.currentSessionId ? `&session_id=${encodeURIComponent(s.currentSessionId)}` : ''}${deps.taskRunning() ? '' : `&end=${encodeURIComponent(s.rvTaskEnd || s.rvBaseline)}`}&path=${encodeURIComponent(f.path)}`;
+    const url = diffUrlFor(s, f);
     try {
       const r = await gitFetchJson<{ ok?: boolean; diff?: string; error?: string }>(url, 30000);
       if (isStaleScope()) return;
@@ -447,6 +453,56 @@ export function createGitReviewController(deps: GitReviewDeps) {
     }
   }
 
+  /// Git 面板右键「审查改动」：在右侧栏新标签页以与执行中/本轮改动完全一致的 PreviewPane diff 模式打开。
+  async function openGitFileDiffTab(raw: string | ReviewFileItem) {
+    const rawPath = typeof raw === 'string' ? raw : raw?.path;
+    if (!rawPath) return;
+    const normPath = deps.normRelPath(rawPath);
+    if (!normPath) return;
+    const s0 = deps.getState();
+    const f: ReviewFileItem =
+      (typeof raw === 'object' && raw) ||
+      s0.rvFiles.find((x) => deps.normRelPath(x.path) === normPath) || { path: rawPath };
+    const cached = s0.rvDiff[f.path];
+    const seq = Date.now();
+    const baseTool: ToolDiffInfo = {
+      name: 'git',
+      path: normPath,
+      adds: typeof f.adds === 'number' ? f.adds : undefined,
+      dels: typeof f.dels === 'number' ? f.dels : undefined,
+      seq,
+    };
+
+    if (cached && !cached.loading && !cached.error && typeof cached.text === 'string' && cached.text.trim()) {
+      deps.rpSet(normPath, { diffTool: { ...baseTool, unifiedDiff: cached.text } });
+      deps.openPreviewTab(normPath, true);
+      return;
+    }
+
+    deps.rpSet(normPath, { diffTool: baseTool });
+    deps.openPreviewTab(normPath, true);
+
+    try {
+      const url = diffUrlFor(s0, f);
+      const r = await gitFetchJson<{ ok?: boolean; diff?: string; error?: string }>(url, 30000);
+      const cache = deps.getState().rpPreviewCache;
+      if (cache[normPath]?.diffTool?.seq !== seq) return;
+      if (r.ok && r.diff && r.diff.trim()) {
+        deps.rpSet(normPath, { diffTool: { ...baseTool, unifiedDiff: r.diff } });
+        const curDiff = deps.getState().rvDiff;
+        deps.setRvDiff({ ...curDiff, [f.path]: { loading: false, text: r.diff, error: '' } });
+      } else {
+        deps.rpSet(normPath, { diffTool: null });
+        if (r.error) deps.toast(`读取改动失败：${r.error}`);
+      }
+    } catch (e: unknown) {
+      const cache = deps.getState().rpPreviewCache;
+      if (cache[normPath]?.diffTool?.seq !== seq) return;
+      deps.rpSet(normPath, { diffTool: null });
+      deps.toast(`读取改动失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   function refreshGitPane(immediate = false) {
     const s = deps.getState();
     if (!s.rightPanelOpen || s.rpTab !== 'git') return;
@@ -568,6 +624,7 @@ export function createGitReviewController(deps: GitReviewDeps) {
     openGitPanel,
     openReviewDiff,
     openToolDiff,
+    openGitFileDiffTab,
     loadReview,
     loadGitOverview,
     refreshGitPane,

@@ -59,7 +59,7 @@ pub(crate) async fn run_in_sandbox(
         text.push_str(out.stderr.trim_end());
         text.push('\n');
     }
-    Ok(cap(text.trim_end(), cfg.max_chars))
+    Ok(cap_named("shell", text.trim_end(), cfg.max_chars))
 }
 
 /// 把 PowerShell 脚本包装成带 UTF-8 编码与退出码修复的 UTF-16LE Base64 `-EncodedCommand` 参数。
@@ -145,6 +145,54 @@ pub(crate) async fn shell(args: &str, cfg: &ExecConfig) -> Result<String, String
                 ));
             }
         };
+        // 若开启了持久 Bash 模式且当前未使用 per-command bwrap 文件沙箱，直接复用到同一 Bash 会话
+        if matches!(shell_kind.as_str(), "" | "bash")
+            && crate::tools::persistent_bash::is_enabled()
+            && crate::sandbox::unix_sandbox_mode() == crate::sandbox::UnixSandboxMode::Off
+        {
+            let sid = crate::tools::task_session_id().unwrap_or_else(|| "default".to_string());
+            let ws = cfg.workspace.clone();
+            let cmd = command.to_string();
+            let cancel = cfg.cancel.clone();
+            let (out, was_reset) = spawn_blocking(move || {
+                crate::tools::persistent_bash::run(&sid, &ws, &cmd, timeout_ms, cancel)
+            })
+            .await
+            .map_err(|e| format!("持久 Bash 任务失败: {e}"))??;
+            let mut text = if out.cancelled {
+                format!(
+                    "exit={} timed_out={} cancelled=true [persistent shell reset]\n",
+                    out.exit_code.unwrap_or(0),
+                    out.timed_out
+                )
+            } else if out.timed_out {
+                format!(
+                    "exit={} timed_out=true [persistent shell reset]\n",
+                    out.exit_code.unwrap_or(0)
+                )
+            } else if was_reset {
+                format!(
+                    "exit={} timed_out=false [persistent shell exited and reset]\n",
+                    out.exit_code.unwrap_or(0)
+                )
+            } else if out.exit_code == Some(141) {
+                "exit=141 timed_out=false (SIGPIPE: 下游提前关闭管道，如 `cmd | head`，通常不是命令失败)\n"
+                    .to_string()
+            } else {
+                format!("exit={} timed_out=false\n", out.exit_code.unwrap_or(0))
+            };
+            if !out.stdout.trim().is_empty() {
+                text.push_str("--- stdout ---\n");
+                text.push_str(out.stdout.trim_end());
+                text.push('\n');
+            }
+            if !out.stderr.trim().is_empty() {
+                text.push_str("--- stderr ---\n");
+                text.push_str(out.stderr.trim_end());
+                text.push('\n');
+            }
+            return Ok(cap_named("shell", text.trim_end(), cfg.max_chars));
+        }
         (sh, command.to_string())
     };
     run_in_sandbox(cfg, exe, command_line, timeout_ms).await

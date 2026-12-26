@@ -92,6 +92,9 @@
   let destroyed = false;
   let raf = 0;
   let lastDraw = 0;
+  let lastFrameTs = 0;
+  let dustBuckets = [];
+  let dirty = true;
 
   function rgba(hex, a) {
     const h = hex.replace('#', '');
@@ -178,24 +181,35 @@
     const h = Math.max(700, (bounds.maxY - bounds.minY) * 1.8);
     dust = [];
     // 2026-12-04 用户：多撒一些小光点装饰（细尘 780 + 微亮星屑 90）
+    // 按呼吸相位分 3 桶，绘制时每桶一次 beginPath/fill，把 ~960 次 draw call 压成 6 次，
+    // 缩放/拖拽保持锐利且零额外显存。
+    dustBuckets = [
+      { phase: 0, dots: [], sparks: [] },
+      { phase: TAU / 3, dots: [], sparks: [] },
+      { phase: (TAU * 2) / 3, dots: [], sparks: [] },
+    ];
     for (let i = 0; i < 780; i++) {
-      dust.push({
+      const p = {
         x: cx + (rnd() - 0.5) * w,
         y: cy + (rnd() - 0.5) * h,
         r: 0.5 + rnd() * 0.8,
         a: 0.12 + rnd() * 0.26,
         phase: rnd() * TAU,
-      });
+      };
+      dust.push(p);
+      dustBuckets[i % 3].dots.push(p);
     }
     for (let i = 0; i < 90; i++) {
-      dust.push({
+      const p = {
         x: cx + (rnd() - 0.5) * w,
         y: cy + (rnd() - 0.5) * h,
         r: 1.0 + rnd() * 0.9,
         a: 0.4 + rnd() * 0.35,
         phase: rnd() * TAU,
         spark: true,
-      });
+      };
+      dust.push(p);
+      dustBuckets[i % 3].sparks.push(p);
     }
   }
 
@@ -600,19 +614,19 @@
     ctx.fillStyle = haloGrad;
     ctx.fillRect(0, 0, W, H);
 
-    // 每个项目一团极淡的环境光，给天空冷暖层次
+    // 每个项目一团极淡的环境光，复用预渲染 sprites 画布，不再每帧新建径向渐变
     for (const c of clusters) {
       const ca = clusterAlpha(c);
       if (ca < 0.06) continue;
       const p = w2s(c.cx ?? c.x, c.cy ?? c.y);
       const rad = c.span * 0.95 * cam.s;
       if (rad < 24) continue;
-      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, rad);
-      g.addColorStop(0, rgba(c.color, 0.07 * ca));
-      g.addColorStop(0.55, rgba(c.color, 0.03 * ca));
-      g.addColorStop(1, rgba(c.color, 0));
-      ctx.fillStyle = g;
-      ctx.fillRect(p.x - rad, p.y - rad, rad * 2, rad * 2);
+      const sp = sprites.get(c.color);
+      if (sp) {
+        ctx.globalAlpha = 0.09 * ca;
+        ctx.drawImage(sp, p.x - rad, p.y - rad, rad * 2, rad * 2);
+        ctx.globalAlpha = 1;
+      }
     }
 
     // 坐标环：以场景中心为极点，随星图平移缩放
@@ -639,22 +653,41 @@
       ctx.fillRect(0, 0, W, H);
     }
 
-    // 背景细星
-    for (const d of dust) {
-      const p = w2s(d.x, d.y);
-      if (p.x < -4 || p.x > W + 4 || p.y < -4 || p.y > H + 4) continue;
-      const tw = 0.75 + 0.25 * Math.sin(t * 0.5 + d.phase);
-      if (d.spark) {
-        // 微亮星屑：外面一圈很淡的蓝晕，和小光点区分开
-        ctx.fillStyle = `rgba(150,190,255,${d.a * tw * 0.16})`;
+    // 背景细星：分 3 桶批量绘制（每桶 1 次 Math.sin + 1~3 次 fill），避免 ~960 次独立 draw call
+    for (const b of dustBuckets) {
+      const tw = reduceMotion ? 1 : 0.75 + 0.25 * Math.sin(t * 0.5 + b.phase);
+      if (b.dots.length) {
+        ctx.fillStyle = `rgba(200,220,255,${0.24 * tw})`;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, d.r * 2.8, 0, TAU);
+        for (const d of b.dots) {
+          const p = w2s(d.x, d.y);
+          if (p.x < -4 || p.x > W + 4 || p.y < -4 || p.y > H + 4) continue;
+          ctx.moveTo(p.x + d.r, p.y);
+          ctx.arc(p.x, p.y, d.r, 0, TAU);
+        }
         ctx.fill();
       }
-      ctx.fillStyle = `rgba(200,220,255,${d.a * tw})`;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, d.r, 0, TAU);
-      ctx.fill();
+      if (b.sparks.length) {
+        ctx.fillStyle = `rgba(150,190,255,${0.09 * tw})`;
+        ctx.beginPath();
+        for (const d of b.sparks) {
+          const p = w2s(d.x, d.y);
+          if (p.x < -8 || p.x > W + 8 || p.y < -8 || p.y > H + 8) continue;
+          const hr = d.r * 2.8;
+          ctx.moveTo(p.x + hr, p.y);
+          ctx.arc(p.x, p.y, hr, 0, TAU);
+        }
+        ctx.fill();
+        ctx.fillStyle = `rgba(200,220,255,${0.56 * tw})`;
+        ctx.beginPath();
+        for (const d of b.sparks) {
+          const p = w2s(d.x, d.y);
+          if (p.x < -4 || p.x > W + 4 || p.y < -4 || p.y > H + 4) continue;
+          ctx.moveTo(p.x + d.r, p.y);
+          ctx.arc(p.x, p.y, d.r, 0, TAU);
+        }
+        ctx.fill();
+      }
     }
 
     // 星座连线（按缩放分档：总览只连最重要的十几颗，放大后逐级补齐）
@@ -763,26 +796,27 @@
   function draw(now) {
     raf = requestAnimationFrame(draw);
     if (!now || !ctx) return;
-    // 交替帧率（2026-11-25）：拖拽/悬停/选中/检索/镜头动画中用 30fps；
-    // 完全静止后降到 10fps——星点呼吸是 0.9rad/s 的慢正弦（一圈 7 秒，10fps 采样
-    // 70 点看不出差别），常驻 CPU/GPU 只剩三分之一。
-    const moving =
-      dragging ||
-      hoverId ||
-      selected ||
-      matchIds ||
+    // 交互/镜头动画期间跟随原生 rAF（60/120Hz+ 全速丝滑）；
+    // 真正完全静止时降到 12fps，星点呼吸是慢正弦看不出差别，常驻省电。
+    const animCam =
       Math.abs(camT.cx - cam.cx) > 0.02 ||
       Math.abs(camT.cy - cam.cy) > 0.02 ||
       Math.abs(camT.s - cam.s) > 0.0004;
-    const fps = moving ? 30 : 10;
-    if (now - lastDraw < 1000 / fps) return;
+    const interactive = dragging || animCam || dirty;
+    if (!interactive && now - lastDraw < 1000 / 12) return;
+    const dt = lastFrameTs ? clamp((now - lastFrameTs) / 1000, 0.001, 0.05) : 1 / 60;
+    lastFrameTs = now;
     lastDraw = now;
-    cam.cx += (camT.cx - cam.cx) * 0.16;
-    cam.cy += (camT.cy - cam.cy) * 0.16;
-    cam.s += (camT.s - cam.s) * 0.16;
-    if (Math.abs(camT.cx - cam.cx) < 0.02) cam.cx = camT.cx;
-    if (Math.abs(camT.cy - cam.cy) < 0.02) cam.cy = camT.cy;
-    if (Math.abs(camT.s - cam.s) < 0.0004) cam.s = camT.s;
+    dirty = false;
+    if (animCam) {
+      const k = 1 - Math.exp(-12 * dt);
+      cam.cx += (camT.cx - cam.cx) * k;
+      cam.cy += (camT.cy - cam.cy) * k;
+      cam.s += (camT.s - cam.s) * k;
+      if (Math.abs(camT.cx - cam.cx) < 0.02) cam.cx = camT.cx;
+      if (Math.abs(camT.cy - cam.cy) < 0.02) cam.cy = camT.cy;
+      if (Math.abs(camT.s - cam.s) < 0.0004) cam.s = camT.s;
+    }
     drawFrame(now);
   }
 
@@ -831,7 +865,11 @@
       return;
     }
     const s = hitTest(e.clientX, e.clientY);
-    hoverId = s ? s.id : null;
+    const nextHover = s ? s.id : null;
+    if (nextHover !== hoverId) {
+      hoverId = nextHover;
+      dirty = true;
+    }
   }
 
   function pointerUp(e) {
@@ -841,6 +879,7 @@
     if (dragMoved < 6) {
       const s = hitTest(e.clientX, e.clientY);
       selected = s || null;
+      dirty = true;
     }
   }
 

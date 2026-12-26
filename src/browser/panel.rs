@@ -25,7 +25,7 @@ pub async fn panel_state() -> Value {
         return json!({ "running": false, "tabs": [], "dialog": null, "mode": "headless" });
     };
     let mode = mode_name(s.mode);
-    if !browser_alive(s.port).await {
+    if !session_alive(&s).await {
         // 端口没了（壳关了/浏览器进程死了）：会话整体作废——下次动作会自动重建。
         // 只摘「全局登记仍是它」的会话，kill 在锁外做（避免误杀别人刚重建的新会话）。
         log("browser.stale", json!({}));
@@ -89,12 +89,21 @@ pub async fn panel_state() -> Value {
             }
         }
     }
+    let viewport_mode = s.viewport_preset();
+    let viewport_zoom = s
+        .last_rect
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .map(|(x, y, w, h)| compute_layout(x, y, w, h, viewport_mode).zoom)
+        .unwrap_or(1.0);
     json!({
         "running": true,
         "mode": mode_name(s.mode),
         "port": s.port,
         "tabs": briefs.iter().map(TabBrief::to_json).collect::<Vec<_>>(),
         "dialog": dialog,
+        "viewportMode": viewport_mode.as_str(),
+        "viewportZoom": viewport_zoom,
         // agent 工具最近一次碰浏览器的时间戳（0 = 没有过）——前端据此自动唤起面板
         "agentTouched": s.agent_touched_ms.load(Ordering::Relaxed),
         "agentTab": s.agent_tab_now(),
@@ -252,6 +261,7 @@ pub async fn panel_viewport(
     y: i64,
     w: i64,
     h: i64,
+    device: Option<&str>,
     native: bool,
 ) -> Result<Value, String> {
     let session = current_session().await?;
@@ -265,30 +275,48 @@ pub async fn panel_viewport(
     ensure_live(&tab).await?;
     let w = w.clamp(200, 1600);
     let h = h.clamp(200, 2400);
-    // shell 模式跳过 Emulation 覆盖：壳里 webview 的 HWND 尺寸就是视口，页面按新尺寸
-    // 自己重排，CDP 覆盖既多余又每次多一个往返（拖面板宽度时 100ms 一同步，能省则省）
-    if session.mode != HostMode::Shell {
-        apply_viewport_override(&tab, w, h).await?;
+    let prev_preset = session.viewport_preset();
+    let preset = device
+        .and_then(ViewportPreset::parse)
+        .unwrap_or(prev_preset);
+    if device.is_some() && preset != prev_preset {
+        session.set_viewport_preset(preset);
     }
-    *tab.viewport.lock().await = Some((w, h));
-    // shell 模式：把壳里的 webview 挪到面板内容区（用户看到的就是 CDP 驱动的那个页面）。
-    // 矩形一到就立即同步显隐——不然要等最多 5s 的巡检，面板刚打开那会儿会白一片。
-    // 非壳客户端（浏览器直开 5173）的矩形只用于它自己的截图尺寸，**不碰壳的 webview**。
-    if session.mode == HostMode::Shell
+    let layout = compute_layout(x, y, w, h, preset);
+    let is_shell = session.mode == HostMode::Shell;
+    apply_tab_emulation(&tab, layout, is_shell, preset != prev_preset).await?;
+    // shell 模式：把壳里的 webview 挪到面板内容区并应用四态硬件缩放（用户看到的就是
+    // CDP 驱动的那个页面）。非壳客户端（浏览器直开 5173）的矩形只用于它自己的截图尺寸，
+    // **不碰壳的 webview**。
+    if is_shell
         && native
         && let Some(label) = tab.shell_label.as_deref()
     {
-        // 合理范围门槛（只挡真垃圾，不挡合法布局）：旧版这里还有 y>=100——按「web 标签条
-        // 常在」的旧布局写死（rp-tabs 44 + web-tabbar 44 + toolbar 39 ≈ 125）。但标签条是
-        // {#if webTabs.length} 条件渲染：会话无标签页时整行消失，真实内容顶掉到 ~90——
-        // 正确矩形被当成「量早了」全部拒收，webview 冻结在旧矩形上（盖进聊天列、顶在
-        // 工具栏下 35px，2026-09-27 截图实测）。「量早了」的瞬态改由前端就绪门挡
-        // （状态未加载前不上报），这里只挡越界。
         if !(x >= 0 && y >= 0 && w >= 200 && h >= 200) {
-            return Ok(json!({ "ok": true, "skipped": "rect-insane", "w": w, "h": h }));
+            return Ok(json!({
+                "ok": true,
+                "skipped": "rect-insane",
+                "w": layout.logical_w,
+                "h": layout.logical_h,
+                "displayX": layout.display_x,
+                "displayY": layout.display_y,
+                "displayW": layout.display_w,
+                "displayH": layout.display_h,
+                "zoom": layout.zoom,
+                "device": layout.preset.as_str(),
+            }));
         }
         *session.last_rect.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y, w, h));
-        shell::rect(label, x as f64, y as f64, w as f64, h as f64);
+        if !session.shell_suppressed() {
+            shell::rect_with_zoom(
+                label,
+                layout.display_x as f64,
+                layout.display_y as f64,
+                layout.display_w as f64,
+                layout.display_h as f64,
+                layout.zoom,
+            );
+        }
         let tabs = session
             .tabs
             .lock()
@@ -297,7 +325,17 @@ pub async fn panel_viewport(
         let shell_tab = session.shell_tab();
         sync_shell_visibility(&session, &tabs, &shell_tab).await;
     }
-    Ok(json!({ "ok": true, "w": w, "h": h }))
+    Ok(json!({
+        "ok": true,
+        "w": layout.logical_w,
+        "h": layout.logical_h,
+        "displayX": layout.display_x,
+        "displayY": layout.display_y,
+        "displayW": layout.display_w,
+        "displayH": layout.display_h,
+        "zoom": layout.zoom,
+        "device": layout.preset.as_str(),
+    }))
 }
 
 /// 解析「在默认浏览器中打开」的目标参数：
@@ -532,53 +570,102 @@ pub async fn panel_close_all_tabs() -> Result<Value, String> {
     Ok(json!({ "ok": true, "closed": count }))
 }
 
-/// 「⋯」菜单开关的**服务端唯一真相源**。壳模式菜单是壳里的浮层 webview，它的关闭
-/// （点菜单项/backdrop/Esc）由浮层页面自己发请求，前端主界面未必知道——所以状态记在
-/// 服务端：前端的「⋯」点击一律发 toggle，由这里翻转，两边不会失同步。
-pub(crate) static MENU_OPEN: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+/// 菜单浮层当前打开的类型（None = 关闭，Some("more") = 「⋯」更多菜单，
+/// Some("viewport") = 四态视口下拉菜单）。壳侧菜单关闭由浮层页回传，服务端是唯一真相源；
+/// 按 kind 区分后，开着视口菜单时直接点「⋯」会无缝切换而不是误关。
+pub(crate) fn menu_kind_slot() -> &'static std::sync::Mutex<Option<String>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
 
-/// 「⋯」菜单开合（补丁四）。shell 模式下开菜单 = 让壳建一个**透明置顶的菜单
-/// webview** 铺在面板矩形上（`shell::menu`）：它压在下层内容 webview 之上，菜单因此浮在
-/// 网页上面——**网页纹丝不动、不被遮也不被藏**（主界面的 HTML 菜单做不到，
-/// 因为 child webview 是 HWND，永远盖在 Svelte 之上）。菜单页由服务同源提供
-/// （/menu.html，锚点走 URL query），点击经同源 fetch 调 open-external/devtools 端点。
-/// 无头模式没有壳：菜单是前端 HTML 下拉（盖在截图上，z-index 正常），这里只记账。
+/// 面板浮层菜单开合（支持「⋯」更多菜单与四态视口下拉菜单）。
 pub async fn panel_overlay(
     open: bool,
     toggle: bool,
+    kind: Option<&str>,
+    device: Option<&str>,
+    req_tab: Option<&str>,
     panel: Option<(f64, f64, f64, f64)>,
     anchor: Option<(f64, f64, f64, f64)>,
 ) -> Result<Value, String> {
-    let open = if toggle {
-        !MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed)
-    } else {
-        open
+    let kind_str = match kind.map(str::trim) {
+        Some("viewport") => "viewport",
+        Some("rp-add") => "rp-add",
+        _ => "more",
     };
-    MENU_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
-    if !open {
+    let should_open = {
+        let mut g = menu_kind_slot().lock().unwrap_or_else(|e| e.into_inner());
+        if toggle {
+            if g.as_deref() == Some(kind_str) {
+                *g = None;
+                false
+            } else {
+                *g = Some(kind_str.to_string());
+                true
+            }
+        } else if open {
+            *g = Some(kind_str.to_string());
+            true
+        } else {
+            *g = None;
+            false
+        }
+    };
+    if !should_open {
         shell::menu_close();
         return Ok(json!({ "ok": true, "open": false }));
     }
     let (Some(panel), Some(anchor)) = (panel, anchor) else {
-        MENU_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
+        *menu_kind_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
         return Err("开菜单需要面板矩形与按钮锚点".into());
     };
-    // 没有活跃会话**也能开菜单**：菜单项按「没有可见标签」自禁（menu.html 的
-    // disabled 逻辑）。原先这里 current_session()? 直接抛「浏览器未打开」——空态点
-    // 「⋯」整个菜单开不出来（「没看到开发者工具」问题的另一半）。
-    let tab = match current_session().await {
+    let req_tab_clean = req_tab
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let (tab, session_device) = match current_session().await {
         Ok(session) => {
             session.touch();
             if session.mode != HostMode::Shell {
-                return Ok(json!({ "ok": true, "open": true, "shell": false }));
+                return Ok(json!({ "ok": true, "open": true, "shell": false, "kind": kind_str }));
             }
-            session.shell_tab().unwrap_or_default()
+            let active_tab = req_tab_clean
+                .or_else(|| session.shell_tab())
+                .or_else(|| {
+                    session
+                        .tabs
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .first()
+                        .map(|t| t.id.clone())
+                })
+                .unwrap_or_default();
+            (active_tab, session.viewport_preset().as_str().to_string())
         }
-        Err(_) => String::new(),
+        Err(_) => (req_tab_clean.unwrap_or_default(), "auto".to_string()),
     };
-    shell::menu(panel.0, panel.1, panel.2, panel.3, anchor, &tab);
-    Ok(json!({ "ok": true, "open": true, "shell": true, "tab": tab }))
+    let active_device = device
+        .and_then(ViewportPreset::parse)
+        .map(ViewportPreset::as_str)
+        .unwrap_or(session_device.as_str());
+    shell::menu(panel, anchor, &tab, kind_str, active_device);
+    Ok(json!({
+        "ok": true,
+        "open": true,
+        "shell": true,
+        "kind": kind_str,
+        "tab": tab,
+        "device": active_device
+    }))
+}
+
+/// 浏览器尚未启动前由前端上报的抑制期望：新建 `BrowserSession` 时直接继承，
+/// 避免开着设置弹窗期间后台 Agent 首次拉起内置浏览器把网页弹到弹窗上空。
+static DESIRED_SHELL_SUPPRESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn desired_shell_suppress() -> bool {
+    DESIRED_SHELL_SUPPRESS.load(Ordering::Relaxed)
 }
 
 /// 壳 webview 抑制开关（2026-10-31 真机实测「设置弹窗被网页面板盖住一角」）：
@@ -587,8 +674,9 @@ pub async fn panel_overlay(
 /// 只能由这里把显示收掉。只影响显示，网页与页签状态不动；suppress 变化立即
 /// 触发一次可见性同步，弹层关闭后 webview 按原矩形回来。
 pub async fn panel_shell_suppress(on: bool) -> Result<Value, String> {
+    DESIRED_SHELL_SUPPRESS.store(on, Ordering::Relaxed);
     let Some(session) = SESSION.lock().await.clone() else {
-        // 没开浏览器也无所谓：没有 webview 可盖，记状态等会话建好自然生效
+        // 没开浏览器也先记住期望，待新会话拉起时直接继承
         return Ok(json!({ "ok": true, "suppressed": on, "idle": true }));
     };
     session.set_shell_suppress(on);
@@ -604,9 +692,12 @@ pub async fn panel_shell_suppress(on: bool) -> Result<Value, String> {
 
 /// 面板上报可见标签页（驱动 screencast 与驻留）。
 /// 空 id = 「面板不看了」——shell 模式下这是壳里 webview 隐藏的唯一信号。
+/// `hide_shell = true` 且 `id` 非空 = 用户当前正停在浏览器面板的空白页（about:blank）：
+/// 仍记录 `visible_tab = id`（让 `browser list` 的 `[可见]` 与 `close { others: true }` 准确知道用户当前选中页），
+/// 但同时藏掉壳里的白底原生 WebView2，避免盖住空白引导页。
 /// `native` = 调用方就是壳里那个客户端：只有它的「在看/不看」能置壳里 webview 的显隐
 /// （浏览器直开 5173 的第二个客户端切走页签，不该把壳里的网页一起藏了）。
-pub async fn panel_activate(id: &str, native: bool) -> Result<Value, String> {
+pub async fn panel_activate(id: &str, native: bool, hide_shell: bool) -> Result<Value, String> {
     // 「面板不看了」在根本没开浏览器时是 no-op：current_session 失败也别 400——
     // 前端关面板/切走页签都会发空 id，没有网页可藏就是成功
     if id.is_empty() {
@@ -621,9 +712,27 @@ pub async fn panel_activate(id: &str, native: bool) -> Result<Value, String> {
         }
         return Ok(json!({ "ok": true }));
     }
+    if hide_shell {
+        if let Ok(session) = current_session().await {
+            if get_tab(&session, id).is_ok() {
+                session.set_visible(id);
+            }
+            if native {
+                session.clear_shell_tab();
+                session.set_showing(false);
+            }
+            sweep_session(&session).await;
+        }
+        return Ok(json!({ "ok": true }));
+    }
     let session = current_session().await?;
     // 菜单开着时激活/切页签 = 浮层锚定的那一页失效了，顺手关掉壳里浮层（幂等）
-    if MENU_OPEN.swap(false, std::sync::atomic::Ordering::Relaxed) {
+    if menu_kind_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .is_some()
+    {
         shell::menu_close();
     }
     // 切会话/切页签只切换显示，不刷新活跃时间（否则切回来看一眼就把空闲回收计时清零了）

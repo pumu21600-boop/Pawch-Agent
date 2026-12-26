@@ -188,7 +188,16 @@ pub fn build_request(
                 "user" => {
                     let parts = user_parts(&m["content"]);
                     if !parts.is_empty() {
-                        contents.push(json!({ "role": "user", "parts": parts }));
+                        // 相邻 user 消息合并到同一个 user turn（如压缩摘要/运行时上下文/提醒紧跟用户或工具结果），
+                        // 符合 Gemini 严格的 user/model 交替约定。
+                        if let Some(last) = contents.last_mut()
+                            && last.get("role").and_then(Value::as_str) == Some("user")
+                            && let Some(arr) = last.get_mut("parts").and_then(Value::as_array_mut)
+                        {
+                            arr.extend(parts);
+                        } else {
+                            contents.push(json!({ "role": "user", "parts": parts }));
+                        }
                     }
                 }
                 "assistant" => {

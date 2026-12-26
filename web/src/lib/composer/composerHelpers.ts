@@ -21,6 +21,7 @@ export interface PendingConv {
 
 export interface PendingFile {
   path: string;
+  size?: number;
 }
 
 export interface PendingAbility {
@@ -95,6 +96,7 @@ export interface ComposerHelpersDeps {
 export function createComposerHelpers(deps: ComposerHelpersDeps) {
   let dragDepth = 0;
   let composerHlRo: ResizeObserver | null = null;
+  let ctxFileSizes: Record<string, number> = {};
 
   function onFileSelect(e: Event) {
     const target = e.target as HTMLInputElement | null;
@@ -400,19 +402,68 @@ export function createComposerHelpers(deps: ComposerHelpersDeps) {
     deps.setCtxTab('files');
     loadCtxSessions();
     try {
-      const r = await apiGet<{ files?: string[] }>('/api/workspace/files');
+      const r = await apiGet<{ files?: string[]; sizes?: Record<string, number> }>('/api/workspace/files');
       deps.setCtxFiles(r.files || []);
+      ctxFileSizes = r.sizes || {};
     } catch {
       deps.setCtxFiles([]);
     }
     deps.setCtxLoading(false);
   }
 
-  function pickCtxFile(rel: string) {
+  async function hydrateFileSizes(paths: string[]) {
+    const uniq = Array.from(new Set((paths || []).filter(Boolean)));
+    if (!uniq.length) return;
+    await Promise.all(
+      uniq.map(async (rel) => {
+        try {
+          const r = await apiGet<{ ok?: boolean; size?: number }>(
+            `/api/workspace/stat?path=${encodeURIComponent(rel)}`,
+            { cache: 'no-store' }
+          );
+          if (typeof r?.size !== 'number' || !Number.isFinite(r.size)) return;
+          ctxFileSizes[rel] = r.size;
+          const cur = deps.getPendingFiles();
+          let changed = false;
+          const next = cur.map((f) => {
+            if (f.path === rel && f.size !== r.size) {
+              changed = true;
+              return { ...f, size: r.size };
+            }
+            return f;
+          });
+          if (changed) {
+            deps.setPendingFiles(next);
+            persistComposer(deps.curKey());
+          }
+        } catch {
+          /* 文件不存在或越界时保持无体积显示，不阻塞插入 */
+        }
+      })
+    );
+  }
+
+  function pickCtxFile(rel: string, size?: number) {
     deps.setCtxPickerOpen(false);
+    const knownSize =
+      typeof size === 'number' && Number.isFinite(size)
+        ? size
+        : typeof ctxFileSizes[rel] === 'number'
+          ? ctxFileSizes[rel]
+          : undefined;
+    if (knownSize !== undefined) ctxFileSizes[rel] = knownSize;
     const pendingFiles = deps.getPendingFiles();
-    if (!pendingFiles.some((f) => f.path === rel)) {
-      deps.setPendingFiles([...pendingFiles, { path: rel }]);
+    const existing = pendingFiles.find((f) => f.path === rel);
+    if (!existing) {
+      deps.setPendingFiles([
+        ...pendingFiles,
+        knownSize !== undefined ? { path: rel, size: knownSize } : { path: rel },
+      ]);
+    } else if (knownSize !== undefined && existing.size !== knownSize) {
+      deps.setPendingFiles(pendingFiles.map((f) => (f.path === rel ? { ...f, size: knownSize } : f)));
+    }
+    if (knownSize === undefined) {
+      void hydrateFileSizes([rel]);
     }
     tick().then(() => deps.getComposerInputEl()?.focus());
     persistComposer(deps.curKey());
@@ -501,7 +552,10 @@ export function createComposerHelpers(deps: ComposerHelpersDeps) {
     deps.setRefTokens(e && Array.isArray(e.refs) ? pruneRefTokens(e.refs, nextInput) : []);
     deps.setPendingAttachments(e && Array.isArray(e.atts) ? e.atts : []);
     deps.setPendingConvs(e && Array.isArray(e.convs) ? bindConvTokens(e.convs, nextInput) : []);
-    deps.setPendingFiles(e && Array.isArray(e.files) ? e.files.filter((f) => f && f.path) : []);
+    const restoredFiles = e && Array.isArray(e.files) ? e.files.filter((f) => f && f.path) : [];
+    deps.setPendingFiles(restoredFiles);
+    const missingSizes = restoredFiles.filter((f) => typeof f.size !== 'number').map((f) => f.path);
+    if (missingSizes.length) void hydrateFileSizes(missingSizes);
     deps.setPendingAbilities(e && Array.isArray(e.abilities) ? e.abilities.filter((a) => a && a.ref) : []);
     if (e && e.dropped) {
       deps.getComposerNotices()[key] = `[通知] 刷新前的 ${e.dropped} 个附件体积较大，未能随草稿保留；请重新添加`;
@@ -535,6 +589,7 @@ export function createComposerHelpers(deps: ComposerHelpersDeps) {
     loadCtxSessions,
     openCtxPicker,
     pickCtxFile,
+    hydrateFileSizes,
     pickCtxSession,
     composerMap,
     composerWrite,

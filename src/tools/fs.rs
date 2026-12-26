@@ -104,11 +104,15 @@ pub(crate) fn read_file(
             crate::computer::IMG_CLOSE
         ));
     }
-    // 体积上限（2026-10-08 修）：原先无脑 read_to_string 整读，工作区里一个几 GB 的
-    // 日志/构建产物就把进程撑爆。输出本就有 max_chars 截断，整读没有意义。
+    // 体积上限（2026-10-08 修；2026-12-26 扩展行区间流式读）：
+    // 整读仍卡死 2MB 防止撑爆内存；但若调用方显式指定了 start_line/end_line
+    // （如回查 2MB~8MB 的 spill 工具落盘大输出），改为逐行流式读取目标区间，内存只占被选行。
     if meta.len() > READ_FILE_MAX_BYTES {
+        if start_line.is_some() || end_line.is_some() {
+            return read_file_lines_streaming(&full, rel, start_line, end_line, max_chars);
+        }
         return Err(format!(
-            "文件过大（{} 字节，上限 2MB）：read_file 不整读大文件。大文件用 read_page 分页读，或用 shell / search 取片段。",
+            "文件过大（{} 字节，上限 2MB）：read_file 不整读大文件。请传 start_line/end_line 分段读，或用 read_page / search 取片段。",
             meta.len()
         ));
     }
@@ -160,6 +164,83 @@ fn read_line_capped<R: std::io::BufRead>(r: &mut R, buf: &mut Vec<u8>) -> std::i
             ));
         }
     }
+}
+
+/// 超 2MB 大文件的按行流式区间读（例如回查 2MB~8MB 的 spill 落盘输出）：
+/// 只在内存保留目标行区间，不把整文件读进内存；单行仍受 1MB 上限保护。
+fn read_file_lines_streaming(
+    full: &Path,
+    rel: &str,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+    max_chars: usize,
+) -> Result<String, String> {
+    use std::io::BufReader;
+    let file = std::fs::File::open(full).map_err(|e| format!("读取失败: {e}"))?;
+    let mut reader = BufReader::new(file);
+    let start = start_line.unwrap_or(1);
+    let max_collect_chars = max_chars.max(16_384).saturating_mul(2);
+    // 未显式指定 end_line 时默认最多读 400 行，避免从大文件第 1 行一直读到 EOF
+    let end = end_line.unwrap_or_else(|| start.saturating_add(399));
+
+    let mut buf = Vec::with_capacity(1024);
+    let mut line_no = 0usize;
+    let mut collected: Vec<String> = Vec::new();
+    let mut collected_chars = 0usize;
+    let mut reached_eof = false;
+    let mut hit_char_cap = false;
+
+    loop {
+        buf.clear();
+        let n = read_line_capped(&mut reader, &mut buf).map_err(|e| read_text_err(full, e))?;
+        if n == 0 {
+            reached_eof = true;
+            break;
+        }
+        line_no += 1;
+        if line_no < start {
+            continue;
+        }
+        if line_no > end {
+            break;
+        }
+        let line_s = String::from_utf8(buf.clone()).map_err(|_| {
+            read_text_err(
+                full,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid utf-8"),
+            )
+        })?;
+        let trimmed = line_s.trim_end_matches(['\r', '\n']);
+        collected_chars += trimmed.chars().count() + 1;
+        collected.push(trimmed.to_string());
+        if collected_chars >= max_collect_chars {
+            hit_char_cap = true;
+            break;
+        }
+    }
+
+    if collected.is_empty() {
+        return if reached_eof && line_no == 0 {
+            Ok(format!("{rel} 是空文件"))
+        } else {
+            Ok(format!(
+                "{rel} 第 {start} 行超出文件总行数（共 {line_no} 行）"
+            ))
+        };
+    }
+
+    let actual_end = start + collected.len() - 1;
+    let body = collected.join("\n");
+    let numbered = format_with_line_numbers(&body, start);
+    let suffix = if hit_char_cap {
+        "（已达本次流式读取字符上限，可缩小区间继续分段读）"
+    } else if reached_eof {
+        "（已到文件末尾）"
+    } else {
+        ""
+    };
+    let out = format!("{rel}（大文件流式读取第 {start}-{actual_end} 行{suffix}）\n{numbered}");
+    Ok(crate::context::compress(&out, max_chars))
 }
 
 pub(crate) fn read_page(
@@ -1185,5 +1266,38 @@ mod tests {
 
         // 非目标后缀直接跳过
         assert!(super::quick_syntax_diagnostic(std::path::Path::new("note.txt"), "{{{").is_none());
+    }
+
+    #[test]
+    fn read_file_streams_line_range_for_files_over_2mb() {
+        let dir = std::env::temp_dir().join(format!("pawch-big-read-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.log");
+        // 写入 ~2.4 MB 文本（约 25,000 行）
+        let mut buf = String::with_capacity(2_500_000);
+        for i in 1..=25_000 {
+            buf.push_str(&format!(
+                "line-{i:05}-payload-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+            ));
+        }
+        assert!(buf.len() as u64 > super::READ_FILE_MAX_BYTES);
+        std::fs::write(&path, &buf).unwrap();
+
+        // 整读仍被 2MB 上限拦截
+        let err = super::read_file(&dir, r#"{"path":"big.log"}"#, 12_000, false).unwrap_err();
+        assert!(err.contains("上限 2MB"), "{err}");
+
+        // 带 start_line/end_line 时流式读取目标区间成功
+        let ok = super::read_file(
+            &dir,
+            r#"{"path":"big.log","start_line":12345,"end_line":12347}"#,
+            12_000,
+            false,
+        )
+        .unwrap();
+        assert!(ok.contains("12345| line-12345-payload"), "{ok}");
+        assert!(ok.contains("12347| line-12347-payload"), "{ok}");
+        assert!(!ok.contains("line-12348"), "{ok}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

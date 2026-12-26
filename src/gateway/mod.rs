@@ -25,7 +25,6 @@ pub mod anthropic;
 pub mod compat;
 pub mod effort;
 pub mod gemini;
-pub mod key_pool;
 pub mod providers;
 pub mod replay;
 pub mod responses;
@@ -39,6 +38,8 @@ pub mod openai;
 pub use accounting::*;
 pub use openai::*;
 
+#[cfg(test)]
+mod mockllm_tests;
 #[cfg(test)]
 mod tests;
 use compat::{CacheRetention, Compat, ThinkingFormat};
@@ -288,8 +289,6 @@ pub struct ChatParams {
     pub protocol: Option<Protocol>,
     /// 「自动补后缀」勾选（默认勾）：不勾时对话/模型列表 URL=Base URL 原样直发。
     pub suffix_auto: bool,
-    /// 多 Key 池还有备用 Key 时跳过单 Key 429 退避，立刻切到下一把 Key。
-    pub skip_429_retry: bool,
 }
 
 impl Default for ChatParams {
@@ -307,7 +306,6 @@ impl Default for ChatParams {
             cache_retention: CacheRetention::Short,
             protocol: None,
             suffix_auto: true,
-            skip_429_retry: false,
         }
     }
 }
@@ -987,31 +985,13 @@ impl Gateway {
         Self::endpoint_url_with(base_url, protocol, suffix_auto)
     }
 
-    /// 按逗号/换行拆出多 Key（保留顺序、去空白与空项）；用于多 Key 轮询与故障切换。
-    pub fn split_api_keys(raw: &str) -> Vec<&str> {
-        raw.split([',', '\n', '\r'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect()
-    }
-
-    /// 取第 `idx` 个 Key（越界回绕）；空输入返回 `""`。
-    pub fn pick_api_key(raw: &str, idx: usize) -> &str {
-        let keys = Self::split_api_keys(raw);
-        if keys.is_empty() {
-            ""
-        } else {
-            keys[idx % keys.len()]
-        }
-    }
-
     /// 按协议挂鉴权：OpenAiCompletions / OpenAiResponses 为 Authorization Bearer；Anthropic 为 x-api-key + anthropic-version；GoogleGemini 为 x-goog-api-key。
     fn auth(
         rb: reqwest::RequestBuilder,
         api_key: &str,
         protocol: Protocol,
     ) -> reqwest::RequestBuilder {
-        let key = Self::pick_api_key(api_key, 0);
+        let key = api_key.trim();
         match protocol {
             Protocol::OpenAiCompletions | Protocol::OpenAiResponses => rb.bearer_auth(key),
             Protocol::AnthropicMessages => rb
@@ -1437,9 +1417,7 @@ impl Gateway {
         );
         let response = self
             .send(base_url, |c| {
-                c.post(&url)
-                    .bearer_auth(Self::pick_api_key(api_key, 0))
-                    .json(&body)
+                c.post(&url).bearer_auth(api_key.trim()).json(&body)
             })
             .await
             .with_context(|| format!("请求渠道失败: {}", redact_url(&url)))?;
@@ -1648,7 +1626,7 @@ impl Gateway {
         // 总超时（600s），期间 cancel 标志无从检查（2026-10-20 修）。
         let sent = Self::or_cancel(
             cancel,
-            self.send_with_429(base_url, !channel.params.skip_429_retry, |c| {
+            self.send_with_429(base_url, true, |c| {
                 Self::auth(c.post(&url), &channel.api_key, compat.protocol)
                     .json(&body)
                     .timeout(STREAM_BODY_TOTAL)
@@ -1694,7 +1672,26 @@ impl Gateway {
         // 成「拒收思考」（2026-11-05：deepseek 配 384000 被翻倍到 768000，超 393216 上限；
         // 原顺序先剥参重试成功，思考被永久关掉，且每次重启都弹一次「端点拒绝思考参数」）。
         if response.status().as_u16() == 400 && inflated {
+            let status = response.status();
             let text = response.text().await.unwrap_or_default();
+            if crate::core::agent::is_context_overflow_error(&text) {
+                observability::event(
+                    EventType::Error,
+                    json!({ "kind": "gateway.error", "status": status.as_u16(), "body": log_body(&text) }),
+                );
+                record_usage(
+                    ctx,
+                    base_url,
+                    provider_id.as_deref(),
+                    model,
+                    started.elapsed().as_millis() as u64,
+                    UsageOutcome::err("error", format!("渠道返回 {status}")),
+                );
+                return Err(anyhow!(
+                    "渠道返回 {status}: {}",
+                    humanize_error_body(status.as_u16(), &text)
+                ));
+            }
             observability::event(
                 EventType::State,
                 json!({ "kind": "gateway.max_tokens_inflate_retry", "status": 400, "url": redact_url(&url), "model": model, "error_body": text.chars().take(300).collect::<String>() }),
@@ -1758,10 +1755,29 @@ impl Gateway {
 
         // 思考参数自适应降级：400 且请求带思考字段 → 剥参重试一次；
         // 成功则登记该渠道（后续请求不再发思考字段），失败则抛出重试的真实错误。
-        // 只有「原值 + 思考」也失败（上面没跑或重试仍 400）才走到这里，
-        // 避免把 max_tokens 超限误判成端点拒绝思考参数。
+        // 只有「原值 + 思考」也失败（上面没跑或重试仍 400）且非上下文溢出时才走到这里，
+        // 避免把 max_tokens 超限或上下文超窗误判成端点拒绝思考参数。
         if response.status().as_u16() == 400 && !degraded && Self::body_has_thinking_params(&body) {
+            let status = response.status();
             let text = response.text().await.unwrap_or_default();
+            if crate::core::agent::is_context_overflow_error(&text) {
+                observability::event(
+                    EventType::Error,
+                    json!({ "kind": "gateway.error", "status": status.as_u16(), "body": log_body(&text) }),
+                );
+                record_usage(
+                    ctx,
+                    base_url,
+                    provider_id.as_deref(),
+                    model,
+                    started.elapsed().as_millis() as u64,
+                    UsageOutcome::err("error", format!("渠道返回 {status}")),
+                );
+                return Err(anyhow!(
+                    "渠道返回 {status}: {}",
+                    humanize_error_body(status.as_u16(), &text)
+                ));
+            }
             observability::event(
                 EventType::State,
                 json!({ "kind": "gateway.thinking_degrade_retry", "status": 400, "url": redact_url(&url), "model": model, "error_body": text.chars().take(300).collect::<String>() }),

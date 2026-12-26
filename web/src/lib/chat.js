@@ -12,6 +12,9 @@
 //   { type: 'tool', toolIndex, id, name, args, status: 'running'|'ok'|'fail', preview }
 // 旧消息没有 parts 时由 messageParts() 用 thinking/content/tools 兜底。
 
+import { fileTypeIconSvg } from './fileIcons.js';
+export { fileTypeIconSvg };
+
 /// 「3 分 47 秒」/「27 秒」；不到 1 秒显示 1 秒（别给 0 秒这种怪数字）
 export function fmtDurCn(ms) {
   const s = Math.max(1, Math.round((ms || 0) / 1000));
@@ -397,13 +400,31 @@ export function outboxNotYetSent(items, msgs) {
 }
 
 /// 工具结果回填到历史 parts（按 tool_call_id 精确匹配）
+export function inferToolFailed(preview) {
+  const s = String(preview || '').trim();
+  if (!s) return false;
+  if (/^exit=[1-9]\d*\b/.test(s)) return true;
+  if (/^exit=\d+\s+timed_out=true\b/.test(s)) return true;
+  if (/\[(?:TOOL_OUTCOME_UNKNOWN|TOOL_TIMEOUT|ABORTED_BEFORE_DISPATCH|TOOL_NOT_STARTED)\]/.test(s)) return true;
+  if (/^(?:执行中断|执行失败|工具执行失败|工具执行超时|工具错误|参数解析失败|\[错误\]|错误[：:]|Error:|error:)/.test(s)) return true;
+  return false;
+}
+
 export function attachToolPreview(parts, toolCallId, preview) {
   if (!parts || !toolCallId) return parts || [];
   const idx = parts.findIndex((p) => p.type === 'tool' && p.id === toolCallId);
   if (idx < 0) return parts;
   const arr = parts.slice();
   const st = parseToolStats(preview);
-  arr[idx] = { ...arr[idx], preview: st.text, adds: st.adds, dels: st.dels, diffId: st.diffId };
+  const failed = inferToolFailed(st.text);
+  arr[idx] = {
+    ...arr[idx],
+    preview: st.text,
+    adds: st.adds,
+    dels: st.dels,
+    diffId: st.diffId,
+    status: failed ? 'fail' : arr[idx].status,
+  };
   return arr;
 }
 
@@ -711,42 +732,136 @@ export function processSummary(items, workMs = 0) {
 }
 
 // —— 工具行 ——
-// 2026-11-04 定稿：label 直接用英文调用名（中文标签有歧义：操作界面/操作电脑、
-// 读取文件/读取大文件），TOOL_RULES 只负责选图标；subject 仍是对象（路径/命令/URL），
-// 原始参数 JSON 只进展开详情，不糊在行上。
+// 自然中文动作名 + 语义图标 + 精简主语（DSH / Claude 风格）：
+// 不把原始 snake_case 工具名或原始 JSON 糊在对话流里，展开详情才看完整参数与输出。
 const TOOL_RULES = [
-  [/^(write_file|write)$/i, '写入文件', 'write'],
-  [/^(edit_file|edit)$/i, '修改文件', 'write'],
-  [/^(read_file|read)$/i, '读取文件', 'read'],
-  [/^(list_dir|list_files|glob|search_files)$/i, '浏览文件', 'folder'],
-  [/^(shell|bash|run_command|exec)$/i, '执行命令', 'terminal'],
-  [/^web_search$/i, '搜索网页', 'globe'],
-  [/^web_fetch$/i, '抓取网页', 'globe'],
+  [/^(write_file|write)$/i, '写入', 'write'],
+  [/^(edit_file|edit)$/i, '修改', 'write'],
+  [/^(read_file|read)$/i, '读取', 'read'],
+  [/^read_page$/i, '读取', 'read'],
+  [/^search$/i, '搜索', 'search'],
+  [/^code_index$/i, '索引', 'search'],
+  [/^(list_dir|list_files|glob|search_files)$/i, '列出', 'folder'],
+  [/^(shell|bash|run_command|exec)$/i, '运行', 'terminal'],
+  [/^web_search$/i, '搜网页', 'globe'],
+  [/^web_fetch$/i, '读网页', 'globe'],
   [/^browser/i, '浏览器', 'browser'],
   [/^memory/i, '记忆', 'brain'],
   [/^schedule/i, '定时任务', 'calendar'],
+  [/^subagent_stop$/i, '停止子代理', 'bot'],
   [/^spawn_subagent|^subagent/i, '子代理', 'bot'],
   [/^computer/i, '操作电脑', 'screen'],
+  [/^android/i, '操作手机', 'screen'],
+  [/^self_status$/i, '查看状态', 'screen'],
   [/^xlsx/i, 'Excel', 'sheet'],
-  [/^pptx/i, '演示文稿', 'slides'],
-  [/^docx/i, 'Word 文档', 'doc'],
+  [/^pptx/i, 'PPT', 'slides'],
+  [/^docx/i, 'Word', 'doc'],
   [/^pdf/i, 'PDF', 'doc'],
   [/^git/i, 'Git', 'git'],
-  [/^mcp__/i, 'MCP 工具', 'plug'],
+  [/^mcp__/i, 'MCP', 'plug'],
   [/^wasm__/i, '插件', 'plug'],
-  // 内置管理类工具（2026-11-04 补齐：此前漏映射，聊天工具行漏英文原名）
-  [/^search$/i, '搜索文件', 'folder'],
-  [/^read_page$/i, '读取大文件', 'read'],
   [/^read_skill$/i, '读取技能', 'read'],
-  [/^skill$/i, '技能管理', 'doc'],
-  [/^plugin$/i, '插件管理', 'plug'],
-  [/^session$/i, '会话管理', 'doc'],
-  [/^settings$/i, '改设置', 'tool'],
+  [/^skill$/i, '技能', 'doc'],
+  [/^plugin$/i, '插件', 'plug'],
+  [/^session$/i, '会话', 'doc'],
+  [/^settings$/i, '设置', 'tool'],
   [/^auto$/i, '操作界面', 'screen'],
-  [/^batch$/i, '批量调用', 'tool'],
+  [/^batch$/i, '批量', 'tool'],
   [/^todo$/i, '任务清单', 'list'],
-  [/^ask$/i, '向用户提问', 'help'],
+  [/^ask$/i, '提问', 'help'],
 ];
+
+const BROWSER_ACTION_LABELS = {
+  navigate: '打开网页',
+  new_tab: '新建标签',
+  close: '关闭标签',
+  close_browser: '关闭浏览器',
+  click: '点击',
+  fill: '填写',
+  type: '输入',
+  press: '按键',
+  scroll: '滚动',
+  hover: '悬停',
+  select: '选择',
+  check: '勾选',
+  drag: '拖拽',
+  upload_file: '上传文件',
+  screenshot: '截图',
+  snapshot: '查看页面',
+  get_state: '查看页面',
+  page_text: '读页面',
+  element_info: '查元素',
+  list: '标签列表',
+  switch: '切换标签',
+  activate_tab: '切换标签',
+  preview_file: '预览',
+  reload: '刷新',
+  back: '返回',
+  forward: '前进',
+  wait_for: '等待页面',
+  evaluate: '执行脚本',
+  batch: '批量操作',
+  get_errors: '查报错',
+  get_dialog: '查弹窗',
+  handle_dialog: '处理弹窗',
+  set_viewport: '调视口',
+  capabilities: '查看能力',
+};
+
+const COMPUTER_ACTION_LABELS = {
+  screen_size: '获取屏幕尺寸',
+  screenshot: '截取屏幕',
+  cursor: '读取光标',
+  windows: '窗口列表',
+  find: '查找控件',
+  focus: '聚焦窗口',
+  launch: '启动应用',
+  click: '点击屏幕',
+  double_click: '双击屏幕',
+  right_click: '右键点击',
+  move: '移动鼠标',
+  drag: '拖拽鼠标',
+  scroll: '滚动屏幕',
+  type: '输入文本',
+  key: '按下按键',
+  hotkey: '按下快捷键',
+  wait: '等待',
+};
+
+const GIT_ACTION_LABELS = {
+  status: '查看 Git 状态',
+  diff: '查看改动',
+  log: '查看提交记录',
+  show: '查看提交详情',
+  commit: '提交代码',
+  branch: '管理分支',
+  checkout: '切换分支',
+  switch: '切换分支',
+  add: '暂存改动',
+  stash: '暂存草稿',
+  push: '推送代码',
+  pull: '拉取代码',
+  fetch: '获取远程更新',
+  merge: '合并分支',
+  rebase: '变基分支',
+  reset: '重置改动',
+  tag: '管理标签',
+};
+
+function formatDisplayUrl(raw) {
+  const s = cleanSubject(raw || '');
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) return s;
+  try {
+    const u = new URL(s);
+    const host = u.host.replace(/^www\./i, '');
+    const rest = (u.pathname === '/' ? '' : u.pathname) + u.search;
+    const out = (host + rest).replace(/\/$/, '');
+    return out.length > 90 ? out.slice(0, 90) + '…' : out;
+  } catch {
+    return s.replace(/^https?:\/\/(?:www\.)?/i, '').replace(/\/$/, '');
+  }
+}
 
 const SUBJECT_KEYS = [
   'path',
@@ -841,20 +956,363 @@ function subjectOf(args) {
   return '';
 }
 
-export function toolMeta(name, args) {
+function fileBaseName(raw) {
+  const s = cleanSubject(raw || '').replace(/[\\/]+$/, '');
+  if (!s) return '';
+  const parts = s.split(/[\\/]/);
+  return parts[parts.length - 1] || s;
+}
+
+function fileDirName(raw) {
+  const s = cleanSubject(raw || '').replace(/[\\/]+$/, '');
+  const idx = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+  return idx > 0 ? s.slice(0, idx) : '';
+}
+
+function fileLineRange(o, preview = '') {
+  if (o && typeof o === 'object') {
+    const s = Number.isFinite(Number(o.start_line)) && Number(o.start_line) > 0 ? Math.floor(Number(o.start_line)) : null;
+    const e = Number.isFinite(Number(o.end_line)) && Number(o.end_line) > 0 ? Math.floor(Number(o.end_line)) : null;
+    if (s && e) return s === e ? `#L${s}` : `#L${s}-${e}`;
+    if (s) return `#L${s}`;
+    if (e) return `#L1-${e}`;
+  }
+  const text = String(preview || '');
+  if (!text) return '';
+  const hdr = text.match(/(?:显示第|流式读取第)\s*(\d+)-(\d+)\s*行/);
+  if (hdr) return hdr[1] === hdr[2] ? `#L${hdr[1]}` : `#L${hdr[1]}-${hdr[2]}`;
+  const totalOnly = text.match(/共\s*(\d+)\s*行/);
+  if (totalOnly) return `#L1-${totalOnly[1]}`;
+  // 整文件 read_file 默认输出 `1| ...` 编号行：提取首尾行号（截断时带 +）
+  let first = null;
+  let last = null;
+  for (const line of text.split('\n')) {
+    const m = line.match(/^\s*(\d+)\|\s?/);
+    if (m) {
+      const n = Number(m[1]);
+      if (first === null) first = n;
+      last = n;
+    }
+  }
+  if (first !== null && last !== null) {
+    const truncated = /…|截断|\[\s*已溢出|overflow/i.test(text);
+    const tail = truncated ? '+' : '';
+    return first === last ? `#L${first}${tail}` : `#L${first}-${last}${tail}`;
+  }
+  return '';
+}
+
+/// 从 `search` / `code_index` / 列文件工具的输出里解析出可点击的文件结果列表：
+/// 每条返回 `{ path, name, dir, line, snippet, iconSvg }`，用于展开区一键点开右侧预览。
+export function parseToolFileEntries(name, args, preview, limit = 60) {
   const n = String(name || '');
-  const label = n || '工具';
+  const text = String(preview || '').trim();
+  if (!text || text === '（无匹配）' || text === '（无匹配文件）') return [];
+  const o = parseArgs(args);
+  const entries = [];
+  const pushEntry = (rawPath, line = null, snippet = '') => {
+    const p = String(rawPath || '').trim().replace(/^\.[\\/]/, '');
+    if (!p || p.startsWith('…') || p.startsWith('（') || p.startsWith('(') || p === '--') return;
+    if (entries.length >= limit) return;
+    entries.push({
+      path: p,
+      name: fileBaseName(p) || p,
+      dir: fileDirName(p),
+      line: line && Number.isFinite(Number(line)) ? Number(line) : null,
+      snippet: cleanSubject(snippet).slice(0, 120),
+      iconSvg: fileTypeIconSvg(p) || toolIcon('read'),
+    });
+  };
+
+  if (/^search$/i.test(n)) {
+    // 兼容 rg / 纯 Rust 输出 `src/main.rs:42:...`、Windows 盘符 `C:\repo\a.rs:12:...` 以及历史 `//?/C:/...` UNC 前缀；
+    // 即使旧会话/模型参数里残留 files_only:true，只要输出是 path:line:content 格式，仍优先按行匹配拆出干净路径与行号，
+    // 避免把整行 `aether-pure.html:398: const ...` 或 `.gitignore:4:*.log` 误当文件名导致图标识别错乱。
+    const allowBareFile = !!(o && o.files_only);
+    for (const rawLine of text.split('\n')) {
+      const line = rawLine.trimEnd().replace(/^(?:\/\/\?\/|\\\\\?\\)/, '');
+      const trimmed = line.trim();
+      if (!trimmed || trimmed === '--' || trimmed.startsWith('…') || trimmed.startsWith('（')) continue;
+      const m = line.match(/^((?:[a-zA-Z]:)?[^:\r\n]+?):(\d+):(.*)$/);
+      if (m) {
+        pushEntry(m[1], Number(m[2]), m[3]);
+      } else if (allowBareFile) {
+        pushEntry(trimmed);
+      }
+    }
+    return entries;
+  }
+
+  if (/^(list_dir|list_files|glob|search_files)$/i.test(n)) {
+    for (const rawLine of text.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('…') || line.startsWith('（')) continue;
+      if (line.includes('/') || line.includes('\\') || /\.[a-z0-9]{1,8}$/i.test(line)) {
+        pushEntry(line);
+      }
+    }
+    return entries;
+  }
+
+  if (/^code_index$/i.test(n)) {
+    for (const rawLine of text.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('…')) continue;
+      const mLine = line.match(/((?:[a-zA-Z]:)?[\w./\\-]+\.[a-zA-Z0-9]{1,10}):(\d+)(?:\b|[:\s])(.*)$/);
+      if (mLine) {
+        pushEntry(mLine[1], Number(mLine[2]), mLine[3] || '');
+        continue;
+      }
+      const mFile = line.match(/^[-*\s]*((?:[a-zA-Z]:)?[\w./\\-]+\.[a-zA-Z0-9]{1,10})(?:\s+(.*))?$/);
+      if (mFile) {
+        pushEntry(mFile[1], null, mFile[2] || '');
+      }
+    }
+    return entries;
+  }
+
+  return [];
+}
+
+function searchMetaSummary(o, preview) {
+  const text = String(preview || '').trim();
+  const bits = [];
+  if (o && !o.files_only) {
+    if (Number(o.context_lines) > 0) bits.push(`±${Math.floor(Number(o.context_lines))} 行`);
+    else if (Number(o.before_lines) > 0 || Number(o.after_lines) > 0) {
+      const b = Math.max(0, Math.floor(Number(o.before_lines) || 0));
+      const a = Math.max(0, Math.floor(Number(o.after_lines) || 0));
+      bits.push(`-${b}/+${a} 行`);
+    }
+  }
+  if (!text) return bits.join(' · ');
+  if (text === '（无匹配）' || text === '（无匹配文件）') {
+    bits.push('无匹配');
+    return bits.join(' · ');
+  }
+  let hits = 0;
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.replace(/^(?:\/\/\?\/|\\\\\?\\)/, '');
+    if (/^(?:[a-zA-Z]:)?[^:\r\n]+?:\d+:/.test(line)) hits += 1;
+  }
+  if (hits > 0) {
+    bits.push(`${hits} 处匹配`);
+    return bits.join(' · ');
+  }
+  if (o && o.files_only) {
+    const totalMatch = text.match(/共\s*(\d+)\s*个文件/);
+    if (totalMatch) {
+      bits.push(`${totalMatch[1]} 个文件`);
+    } else {
+      const count = text.split('\n').filter((l) => l.trim() && !l.trim().startsWith('…')).length;
+      if (count > 0) bits.push(`${count} 个文件`);
+    }
+    return bits.join(' · ');
+  }
+  return bits.join(' · ');
+}
+
+/// 从 `browser` / `computer` / `android` 工具输出里提取保存的截图路径（支持 `/api/workspace/raw?path=...`、
+/// 相对 markdown 图片链接及 `截图已保存：...` 文本）。
+export function extractScreenshotPath(preview) {
+  const s = String(preview || '');
+  if (!s) return null;
+  const rawMatch = s.match(/!\[[^\]]*\]\(\/api\/workspace\/raw\?path=([^)\s]+)\)/);
+  if (rawMatch) {
+    try { return decodeURIComponent(rawMatch[1]); } catch { return rawMatch[1]; }
+  }
+  const relMatch = s.match(/!\[[^\]]*\]\(((?:\.agent\/)?screenshots\/[^)\s]+)\)/i);
+  if (relMatch) return relMatch[1];
+  const savedMatch = s.match(/截图已保存[：:]\s*(\S+\.(?:png|jpe?g|webp|gif))/i);
+  if (savedMatch) return savedMatch[1];
+  return null;
+}
+
+/// 工具元信息：人话动词 + 目标摘要 + 可点击文件信息 + 图标
+
+export function toolMeta(name, args, preview = '') {
+  const n = String(name || '');
+  const o = parseArgs(args);
+  let label = n || '工具';
   let icon = 'tool';
-  for (const [re, , ic] of TOOL_RULES) {
-    if (re.test(n)) { icon = ic; break; }
+  for (const [re, cn, ic] of TOOL_RULES) {
+    if (re.test(n)) {
+      label = cn;
+      icon = ic;
+      break;
+    }
   }
   let subject = subjectOf(args);
-  // shell 的多行命令：压成一行，保留可读的第一段
-  if (/^(shell|bash|run_command|exec)$/i.test(n) && subject) {
+  let rawSubject = subject;
+  let range = '';
+  let meta = '';
+  let isFile = false;
+  let fileIconSvg = null;
+  let inlineFiles = [];
+  let extraFilesCount = 0;
+
+  if (/^(read_file|read|write_file|write|edit_file|edit|read_page)$/i.test(n) && subject && !subject.startsWith('{')) {
+    isFile = true;
+    rawSubject = subject;
+    const base = fileBaseName(subject);
+    if (base) subject = base;
+    if (/^(read_file|read)$/i.test(n)) range = fileLineRange(o, preview);
+    else if (/^read_page$/i.test(n) && o && Number.isFinite(Number(o.page)) && Number(o.page) > 0) {
+      range = `#P${Math.floor(Number(o.page))}`;
+    }
+    fileIconSvg = fileTypeIconSvg(rawSubject) || toolIcon('read');
+  } else if (/^search$/i.test(n) && o) {
+    const q = cleanSubject(o.query || o.pattern || '');
+    const scope = cleanSubject(o.path || o.glob || '');
+    subject = q || scope || '';
+    rawSubject = q && scope ? `${q} (${scope})` : subject;
+    if (scope && scope !== '.' && scope !== './' && q) {
+      meta = scope;
+    }
+    const sm = searchMetaSummary(o, preview);
+    meta = [meta, sm].filter(Boolean).join(' · ');
+    // 行上直接抽出前 2 个命中文件（可一键点进右侧预览）
+    const hits = parseToolFileEntries(n, args, preview, 30);
+    const seen = new Set();
+    const uniq = [];
+    for (const h of hits) {
+      if (seen.has(h.path)) continue;
+      seen.add(h.path);
+      uniq.push(h);
+    }
+    inlineFiles = uniq.slice(0, 2);
+    extraFilesCount = Math.max(0, uniq.length - inlineFiles.length);
+  } else if (/^code_index$/i.test(n) && o) {
+    const act = String(o.action || '').toLowerCase();
+    const actLabels = { stats: '索引概览', files: '查文件', symbols: '查符号', search: '索引搜索', sync: '同步索引' };
+    if (actLabels[act]) label = actLabels[act];
+    subject = cleanSubject(o.query || o.path || o.ext || o.lang || '');
+    rawSubject = subject;
+    const hits = parseToolFileEntries(n, args, preview, 30);
+    const seen = new Set();
+    const uniq = [];
+    for (const h of hits) {
+      if (seen.has(h.path)) continue;
+      seen.add(h.path);
+      uniq.push(h);
+    }
+    inlineFiles = uniq.slice(0, 2);
+    extraFilesCount = Math.max(0, uniq.length - inlineFiles.length);
+  } else if (/^computer$/i.test(n) && o && (typeof o.method === 'string' || typeof o.action === 'string')) {
+    const rawAct = typeof o.method === 'string' ? o.method : o.action;
+    const act = rawAct.toLowerCase();
+    const actLabel = COMPUTER_ACTION_LABELS[act] || rawAct;
+    const extra = cleanSubject(o.text || o.title || o.path || o.combo || o.key || o.hotkey || '');
+    subject = extra ? `${actLabel} · ${extra}` : actLabel;
+    rawSubject = subject;
+  } else if (/^browser$/i.test(n) && o && (typeof o.method === 'string' || typeof o.action === 'string')) {
+    const rawAct = typeof o.method === 'string' ? o.method : o.action;
+    const act = rawAct.toLowerCase();
+    if (BROWSER_ACTION_LABELS[act]) label = BROWSER_ACTION_LABELS[act];
+    if (act === 'navigate' || act === 'new_tab') {
+      rawSubject = cleanSubject(o.url || '');
+      subject = rawSubject ? formatDisplayUrl(rawSubject) : '';
+    } else if (act === 'close') {
+      subject = o.others ? '其他标签页' : o.all ? '全部标签页' : cleanSubject(o.tab_id || '');
+      rawSubject = subject;
+    } else if (act === 'click') {
+      subject = cleanSubject(o.text || o.selector || (o.ref != null ? `#${o.ref}` : ''));
+      rawSubject = subject;
+    } else if (act === 'type' || act === 'fill') {
+      subject = cleanSubject(o.text || o.value || o.label || o.selector || '');
+      rawSubject = subject;
+    } else if (act === 'press') {
+      subject = cleanSubject(o.key || '');
+      rawSubject = subject;
+    } else if (act === 'scroll') {
+      subject = cleanSubject(o.direction || '');
+      rawSubject = subject;
+    } else if (act === 'preview_file') {
+      rawSubject = cleanSubject(o.path || '');
+      if (rawSubject) {
+        isFile = true;
+        subject = fileBaseName(rawSubject);
+        fileIconSvg = fileTypeIconSvg(rawSubject) || toolIcon('read');
+      }
+    } else if (act === 'wait_for') {
+      subject = cleanSubject(o.text || o.selector || (o.ms ? `${o.ms}ms` : ''));
+      rawSubject = subject;
+    } else if (act === 'set_viewport') {
+      subject = cleanSubject(o.preset || '');
+      rawSubject = subject;
+    } else if (act === 'batch' && Array.isArray(o.actions)) {
+      subject = `${o.actions.length} 项操作`;
+      rawSubject = subject;
+    } else if (
+      act === 'screenshot' || act === 'snapshot' || act === 'get_state' ||
+      act === 'page_text' || act === 'list' || act === 'reload' ||
+      act === 'back' || act === 'forward' || act === 'get_errors' ||
+      act === 'close_browser' || act === 'capabilities' || act === 'get_dialog'
+    ) {
+      subject = '';
+      rawSubject = '';
+    }
+    const shotPath = extractScreenshotPath(preview);
+    if (shotPath) {
+      const base = fileBaseName(shotPath);
+      const ico = fileTypeIconSvg(shotPath) || toolIcon('read');
+      if (act === 'screenshot' || (!subject && !isFile)) {
+        isFile = true;
+        rawSubject = shotPath;
+        subject = base;
+        fileIconSvg = ico;
+      } else if (!inlineFiles.some((f) => f.path === shotPath)) {
+        inlineFiles = [...inlineFiles, { path: shotPath, name: base, dir: '', line: 0, snip: '', iconSvg: ico }];
+      }
+    }
+  } else if (/^browser_navigate$/i.test(n)) {
+    label = '打开网页';
+    if (subject) subject = formatDisplayUrl(subject);
+  } else if (/^web_fetch$/i.test(n) && subject) {
+    subject = formatDisplayUrl(subject);
+  } else if (/^git$/i.test(n) && o && (typeof o.args === 'string' || typeof o.action === 'string')) {
+    if (typeof o.args === 'string') {
+      const trimmed = o.args.trim();
+      const sp = trimmed.indexOf(' ');
+      const sub = (sp >= 0 ? trimmed.slice(0, sp) : trimmed).toLowerCase();
+      const rest = sp >= 0 ? trimmed.slice(sp + 1).trim() : '';
+      if (GIT_ACTION_LABELS[sub]) {
+        label = GIT_ACTION_LABELS[sub];
+        subject = cleanSubject(rest);
+        rawSubject = subject;
+      } else {
+        subject = cleanSubject(trimmed);
+        rawSubject = subject;
+      }
+    } else {
+      const act = o.action.toLowerCase();
+      if (GIT_ACTION_LABELS[act]) label = GIT_ACTION_LABELS[act];
+      subject = cleanSubject(o.message || o.path || o.branch || '');
+      rawSubject = subject;
+    }
+  } else if (/^todo$/i.test(n) && o && Array.isArray(o.todos)) {
+    subject = `${o.todos.length} 项任务`;
+    rawSubject = subject;
+  } else if (/^(shell|bash|run_command|exec)$/i.test(n) && subject) {
+    // shell 的多行命令：压成一行，保留可读的第一段
     subject = subject.replace(/\s+/g, ' ').trim();
     if (subject.length > 90) subject = subject.slice(0, 90) + '…';
+    rawSubject = subject;
   }
-  return { label, subject, icon, iconSvg: toolIcon(icon) };
+
+  return {
+    label,
+    subject,
+    rawSubject,
+    range,
+    meta,
+    isFile,
+    fileIconSvg,
+    inlineFiles,
+    extraFilesCount,
+    icon,
+    iconSvg: toolIcon(icon),
+  };
 }
 
 /// 参数按 JSON 展开（失败就原样）；超长只截预览，避免 50KB 的 write_file 参数
@@ -890,6 +1348,8 @@ export function toolIcon(kind) {
       return wrap('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>');
     case 'read':
       return wrap('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/>');
+    case 'search':
+      return wrap('<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>');
     case 'folder':
       return wrap('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>');
     case 'terminal':
@@ -1127,4 +1587,158 @@ export function splitRefLine(text) {
     }
   }
   return { text: idx >= 0 ? s.slice(0, idx) : '', files, abilities };
+}
+
+function cleanThinkingLine(s, streaming = false) {
+  let out = String(s || '')
+    .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+)/, '')
+    .replace(/\*\*|__|`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (streaming) {
+    // 剥掉流式半截 Markdown 标记（如先到半个 `*` 或未收尾的 `###`），避免单帧闪烁
+    out = out.replace(/^[*#]+\s*/, '').replace(/[*#]+$/, '').trim();
+  }
+  return out;
+}
+
+/// 思考单行摘要（完成态取首条有效行；兼容既有流式段落首行逻辑）：
+/// - 去掉 Markdown 标题/列表/引用前缀与加粗/行内代码符号；
+/// - 流式进行中（`streaming === true`）：优先取「最新已收尾段落的首行」，尚在首段时退回当前首行；
+/// - 结束后（`streaming === false`）：取第一条非空行作为紧凑预览。
+export function thinkingPreviewLine(rawText, streaming = false) {
+  const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+  if (streaming) {
+    let summary = '';
+    let paragraphStart = 0;
+    const sep = /\n(?:[\t ]*\n)+/g;
+    while (true) {
+      const m = sep.exec(text);
+      const paragraphEnd = m === null ? text.length : m.index;
+      const nl = text.indexOf('\n', paragraphStart);
+      if (nl !== -1 && nl <= paragraphEnd) {
+        const cand = cleanThinkingLine(text.slice(paragraphStart, nl), false);
+        if (cand) summary = cand;
+      }
+      if (m === null) break;
+      paragraphStart = m.index + m[0].length;
+    }
+    if (summary) return summary;
+  }
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const c = cleanThinkingLine(lines[i], streaming && i === lines.length - 1);
+    if (c) return c;
+  }
+  return '';
+}
+
+/// 流式单行思考实时串流文本：
+/// - 将多行/多段思考压成连续单行流（段内换行空格衔接、空行分段用 ` · ` 轻隔），
+///   配合前端 rAF 横向平滑滑动，彻底消除「锁死在第一行 → 突然跳段 → 结束回弹」的卡顿感；
+/// - 超长思考按 1200 字整块裁头（只在超过 3600 字时触发），避免逐字截断破坏平移连贯性。
+export function thinkingStreamLine(rawText) {
+  const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+  const paragraphs = text.split(/\n(?:[\t ]*\n)+/);
+  const cleanedParas = [];
+  for (let pi = 0; pi < paragraphs.length; pi++) {
+    const isLastPara = pi === paragraphs.length - 1;
+    const lines = paragraphs[pi].split('\n');
+    const parts = [];
+    for (let li = 0; li < lines.length; li++) {
+      const c = cleanThinkingLine(lines[li], isLastPara && li === lines.length - 1);
+      if (c) parts.push(c);
+    }
+    if (parts.length) cleanedParas.push(parts.join(' '));
+  }
+  const joined = cleanedParas.join(' · ');
+  if (joined.length > 3600) {
+    const drop = Math.floor((joined.length - 2400) / 1200) * 1200;
+    return joined.slice(drop);
+  }
+  return joined;
+}
+
+function processCategoryLabel(item) {
+  if (!item) return '其他';
+  if (item.type === 'thinking') return '思考';
+  if (item.type === 'tool') {
+    const n = String(item.name || '');
+    if (n === 'browser') return '浏览器';
+    if (n === 'read_file' || n === 'read_page') return '读文件';
+    if (n === 'write_file' || n === 'edit_file') return '写代码';
+    if (n === 'search' || n === 'code_index') return '搜索';
+    if (n === 'web_search' || n === 'web_fetch') return '联网';
+    if (n === 'shell' || n === 'git') return '命令';
+    if (n === 'computer' || n === 'android') return '操控';
+    if (n === 'todo' || n === 'ask') return '协作';
+    return '工具';
+  }
+  return '其他';
+}
+
+function summarizeFoldedItems(folded) {
+  const counts = new Map();
+  for (const it of folded) {
+    const cat = processCategoryLabel(it);
+    if (cat === '其他') continue;
+    counts.set(cat, (counts.get(cat) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([k, v]) => `${k} ${v}`)
+    .join(' · ');
+}
+
+/// 过程块防叠高自动折叠（DSH omission 行风格）：
+/// 常规 1~9 条步骤直接平铺不套娃；超过 `threshold`（默认 9）且用户未展开时，
+/// 把前面已完成的老步骤折成 1 条对齐的省略行（`展开前面 N 步 · 分类统计`），
+/// 底下保留最近 `keepTail`（默认 4）步以及所有正在运行中的步骤。
+export function splitProcessItems(items, expanded = false, threshold = 9, keepTail = 4) {
+  const list = Array.isArray(items) ? items : [];
+  const indexed = list.map((item, origIndex) => ({ item, origIndex }));
+  if (list.length <= threshold) {
+    return { canFold: false, foldedCount: 0, foldedTitle: '', foldedDetail: '', foldedSummary: '', visible: indexed };
+  }
+  if (expanded) {
+    const collapsedN = Math.max(0, list.length - keepTail);
+    const title = `收起前面 ${collapsedN} 步`;
+    return {
+      canFold: true,
+      foldedCount: 0,
+      foldedTitle: title,
+      foldedDetail: '',
+      foldedSummary: title,
+      visible: indexed,
+    };
+  }
+  let cut = Math.max(0, list.length - keepTail);
+  // 绝不把正在运行中的工具或未结束的思考折进头部隐藏区
+  for (let i = 0; i < cut; i++) {
+    const it = list[i];
+    if (
+      (it.type === 'tool' && it.status === 'running') ||
+      (it.type === 'thinking' && !it.done)
+    ) {
+      cut = i;
+      break;
+    }
+  }
+  if (cut < 2) {
+    return { canFold: false, foldedCount: 0, foldedTitle: '', foldedDetail: '', foldedSummary: '', visible: indexed };
+  }
+  const folded = list.slice(0, cut);
+  const foldedTitle = `展开前面 ${cut} 步`;
+  const foldedDetail = summarizeFoldedItems(folded);
+  return {
+    canFold: true,
+    foldedCount: cut,
+    foldedTitle,
+    foldedDetail,
+    foldedSummary: foldedDetail ? `${foldedTitle} · ${foldedDetail}` : foldedTitle,
+    visible: indexed.slice(cut),
+  };
 }

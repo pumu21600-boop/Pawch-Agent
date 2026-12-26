@@ -42,6 +42,7 @@ public class PawchWin {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
 
   public static string DeskName() {
     StringBuilder b = new StringBuilder(256); int n;
@@ -62,7 +63,7 @@ public class PawchWin {
     uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out fgPid);
     uint me = GetCurrentThreadId();
     bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
-    ShowWindow(hwnd, 9);
+    ShowWindow(hwnd, IsZoomed(hwnd) ? 3 : 9);
     BringWindowToTop(hwnd);
     SetForegroundWindow(hwnd);
     if (attached) AttachThreadInput(me, fgThread, false);

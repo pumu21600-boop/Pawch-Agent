@@ -1,6 +1,7 @@
 <script>
   import { onMount, afterUpdate, onDestroy, tick } from 'svelte';
   import { apiGet, apiPost } from './lib/api';
+  import { fileTypeIconSvg } from './lib/fileIcons.js';
   import { glideIndicator } from './lib/glide.js';
   import './lib/chatview/chat.css';
   import './lib/composer/composer.css';
@@ -25,7 +26,7 @@
   import { createMessageActionsController } from './lib/chatview/messageActionsController.ts';
   import { createComposerHelpers } from './lib/composer/composerHelpers.ts';
   import { createHostBridge, extTip, sandboxProbeTip } from './lib/plugins/hostBridge.js';
-  import { createWebBrowserController, resolveWebModeFrom, clampWebViewport, webViewportKeyOf } from './lib/panel/webBrowserController.js';
+  import { createWebBrowserController, resolveWebModeFrom, normalizeWebDeviceMode, clampWebViewport, computeWebViewportRect, webViewportKeyOf } from './lib/panel/webBrowserController.js';
   import { createWebShellController } from './lib/panel/webShellController.ts';
   import { touchMapKey, pruneSessionMsgs, prunePreviewCache } from './lib/session/memoryCache.js';
   import {
@@ -55,6 +56,7 @@
   import { currentBaselineFrom } from './lib/baseline.js';
   import { buildCssRulesPayload, parseCssRulesText, summarizeCssRules } from './lib/cssRules.js';
   import { MAX_ATTACHMENT_BYTES, MAX_IMAGE_DIM, fitImageBounds, inferAttachmentMime } from './lib/attachments.js';
+  import { threadLedger } from './lib/session/threadStateLedger.js';
   // 聊天展示层纯逻辑（2026-10-30 UI 轮）：分段/合并/工具人话化。
   // 不碰 DOM，Node 单测见 web/test/chat.test.mjs（npm test / CI 门禁）。
   import {
@@ -403,7 +405,7 @@
       scrollSpacerPx = 0;
     }
   }
-  function setMsgs(key, arr) {
+  function setMsgs(key, arr, fromSnapshot = false) {
     const clean = dedupeMsgs(arr);
     const protectedKeys = [
       '@new',
@@ -412,6 +414,9 @@
       ...Object.keys(outbox || {}).filter((k) => (outbox[k] || []).length > 0),
     ];
     sessionMsgs = pruneSessionMsgs(touchMapKey(sessionMsgs, key, clean), protectedKeys);
+    if (!fromSnapshot) {
+      threadLedger.markLiveWrite(key, clean);
+    }
     if (key === curKey()) messages = clean;
   }
   // 同一 id 出现两行会让键控列表（消息分块 key=块首 id、块内 each key=m.id）在下一轮
@@ -767,6 +772,8 @@
 
   // applyWorkspace 已剥离至 lib/session/sessionController.ts
 
+  let lastAutoScrollMsgs = null;
+  let lastAutoScrollHeight = 0;
   afterUpdate(() => {
     const dragging = resizing || rpResizing || termResizing;
     // 打开会话（key 变化）：强制到最底并恢复钉底，估位落定前持续校正。
@@ -774,9 +781,12 @@
     if (pendingJumpBottom && chatBody) {
       pendingJumpBottom = false;
       chatPinned = true;
+      lastAutoScrollMsgs = messages;
       chatBody.scrollTop = chatBody.scrollHeight;
+      lastAutoScrollHeight = chatBody.scrollHeight;
+      syncScrollTop();
       // 只在 scrollHeight 实际变化时补齐底部（不每帧强写造成 reflow 卡顿）
-      settleScrollAnchor({ bottom: true, ids: [] }, curKey(), 3500, false);
+      settleScrollAnchor({ bottom: true, ids: [] }, curKey(), 1500, false);
     }
     lastRenderedKey = curKey();
     lastRenderedEmpty = messages.length === 0;
@@ -786,14 +796,32 @@
     if (pendingScrollAnchor) {
       applyScrollAnchor(pendingScrollAnchor);
       pendingScrollAnchor = null;
+      lastAutoScrollMsgs = messages;
+      if (chatBody) {
+        lastAutoScrollHeight = chatBody.scrollHeight;
+        syncScrollTop();
+      }
     } else if (!dragging && chatPinned && chatBody) {
-      // 只有用户本来就钉在底部时才自动滚屏；上滑阅读时不打断。
-      // 拖拽期（侧栏/右面板/终端三个手柄）整个跳过：这行读 scrollHeight 会把刚写进的
-      // 宽度样式再强制同步布局一遍（写完读→写完还触发 scroll 事件再读），每帧多出一轮
-      // 全量 reflow，拖拽就跟不上手——真机实测拖拽帧 p95 41ms、22% 掉到 30fps 以下。
-      // 拖拽中用户也不看消息区，停手后下一次 flush 自然补上滚动位置与微调标记。
-      chatBody.scrollTop = chatBody.scrollHeight;
+      const msgsChanged = messages !== lastAutoScrollMsgs;
+      const streamingGrew = !!streams[curKey()] && chatBody.scrollHeight > lastAutoScrollHeight + 1;
+      if (msgsChanged || streamingGrew) {
+        // 消息数组更新（新消息/流式正文/工具调用）或流式期间内容实际增高且用户钉底时自动滚屏；
+        // 非流式下展开工具块、输入框打字、右侧栏操作、定时轮询等无关重绘一律不强拽滚动条。
+        lastAutoScrollMsgs = messages;
+        chatBody.scrollTop = chatBody.scrollHeight;
+        lastAutoScrollHeight = chatBody.scrollHeight;
+        syncScrollTop();
+        requestAnimationFrame(() => {
+          if (!resizing && !rpResizing && !termResizing && chatPinned && chatBody) {
+            chatBody.scrollTop = chatBody.scrollHeight;
+            lastAutoScrollHeight = chatBody.scrollHeight;
+            syncScrollTop();
+          }
+        });
+      }
     }
+    // 流式期间确保新生成的 .cv-chunk 也被 ResizeObserver 纳入跟随（异步排版/表格/图片撑高同样贴底）
+    if (chatBody && streams[curKey()]) syncStreamFollow(true);
     // 单元素微调标记：Svelte 重渲染会重建节点，这里按存下的路径补盖 data-mt
     if (!dragging) stampMicroUids();
     if (!dragging) syncScrollFreeze();
@@ -820,18 +848,27 @@
       scrollSpacerPx,
     }),
     curKey: () => curKey(),
+    isDragging: () => resizing || rpResizing || termResizing,
     setChatPinned: (v) => (chatPinned = v),
     setJumpBottomVisible: (v) => (jumpBottomVisible = v),
     setScrollFreeze: (v) => (scrollFreeze = v),
     setScrollSpacerPx: (v) => (scrollSpacerPx = v),
     setPendingScrollAnchor: (v) => (pendingScrollAnchor = v),
-    setMsgs: (k, arr) => setMsgs(k, arr),
+    setMsgs: (k, arr) => setMsgs(k, arr, true),
     tick,
   });
   const {
+    abortSettle,
     hideJumpBottom,
     onUserSlide,
+    onUserWheel,
+    onUserMouseDown,
     onChatScroll,
+    syncScrollTop,
+    pinToBottom,
+    onManualExpand,
+    syncStreamFollow,
+    stopStreamFollow,
     scrollToBottom,
     beginScrollFreeze,
     syncScrollFreeze,
@@ -842,6 +879,7 @@
   } = scrollAnchorCtrl;
 
   $: if (chatPinned) hideJumpBottom();
+  $: syncStreamFollow(streaming && !!chatBody);
 
   // —— 上下文圆环——
   // 分子 = projected（下一次请求的预估占用），分母 = window（模型窗口）
@@ -1634,6 +1672,7 @@
     openGitPanel,
     openReviewDiff,
     openToolDiff,
+    openGitFileDiffTab,
     loadReview,
     loadGitOverview,
     refreshGitPane,
@@ -1668,8 +1707,9 @@
   function openRvMenu(detail) {
     rvMenu = {
       x: Math.max(4, Math.min(detail.x, window.innerWidth - 160)),
-      y: Math.max(4, Math.min(detail.y, window.innerHeight - 200)),
+      y: Math.max(4, Math.min(detail.y, window.innerHeight - 230)),
       path: detail.path,
+      file: detail.file || null,
     };
   }
   async function artInsert(path) {
@@ -1775,7 +1815,7 @@
     }
     const act = tabs.find((t) => t.id === webActiveId) || null;
     const addrEl = document.querySelector('.web-address');
-    if (document.activeElement !== addrEl) {
+    if (document.activeElement !== addrEl && !webBusy && !(!act && webError)) {
       webAddress = act ? (act.url === 'about:blank' ? '' : act.url || '') : '';
     }
     return { tabs, act, stale };
@@ -1980,20 +2020,34 @@
   let webStateReady = false; // 浏览器状态已加载过一次
   let webMode = 'headless'; // 后端宿主模式：shell / headless
   let webMenuOpen = false;
+  let webDeviceMenuOpen = false;
   let webDialog = null;
   let shellModalLive = false;
+  let webModalSrc = '';
   let webViewportKey = '';
+  let webDeviceMode = (() => {
+    try {
+      return normalizeWebDeviceMode(localStorage.getItem('pawch.webDeviceMode'));
+    } catch {
+      return 'auto';
+    }
+  })();
+  let webViewportZoom = 1;
   let rpWidth = Number(localStorage.getItem('rpWidth')) || 420;
   let rpResizing = false;
   let rpWebDragSnap = false;
 
   const webShellCtrl = createWebShellController({
     getState: () => ({
+      currentSessionId,
       webNative,
       webActive,
       webActiveId,
+      webTabs,
+      webShowShot,
       webMode,
       webMenuOpen,
+      webDeviceMenuOpen,
       webStateReady,
       webBodyEl,
       rpTab,
@@ -2001,13 +2055,16 @@
       rpResizing,
       rpWebDragSnap,
       shellModalLive,
+      webModalSrc,
       webViewportKey,
+      webDeviceMode,
       webShotT,
       browserOn,
       winApi,
     }),
     setState: (patch) => {
       if ('webMenuOpen' in patch) webMenuOpen = patch.webMenuOpen;
+      if ('webDeviceMenuOpen' in patch) webDeviceMenuOpen = patch.webDeviceMenuOpen;
       if ('webMode' in patch) webMode = patch.webMode;
       if ('webDialog' in patch) webDialog = patch.webDialog;
       if ('webStateReady' in patch) webStateReady = patch.webStateReady;
@@ -2018,7 +2075,10 @@
       if ('webAddress' in patch) webAddress = patch.webAddress;
       if ('rightPanelOpen' in patch) rightPanelOpen = patch.rightPanelOpen;
       if ('shellModalLive' in patch) shellModalLive = patch.shellModalLive;
+      if ('webModalSrc' in patch) webModalSrc = patch.webModalSrc;
       if ('webViewportKey' in patch) webViewportKey = patch.webViewportKey;
+      if ('webDeviceMode' in patch) webDeviceMode = normalizeWebDeviceMode(patch.webDeviceMode);
+      if ('webViewportZoom' in patch) webViewportZoom = patch.webViewportZoom;
       if ('webShotT' in patch) webShotT = patch.webShotT;
     },
     uniqWebTabs: (list) => uniqWebTabs(list),
@@ -2032,6 +2092,8 @@
     resolveWebMode,
     webMenuOverlay,
     webToggleMenu,
+    webToggleDeviceMenu,
+    webToggleRpAddMenu,
     webCloseMenu,
     shellModalOn,
     shellModalOff,
@@ -2047,10 +2109,88 @@
     webSyncViewport,
   } = webShellCtrl;
 
+  function setWebDeviceMode(mode) {
+    const next = normalizeWebDeviceMode(mode);
+    webDeviceMode = next;
+    try { localStorage.setItem('pawch.webDeviceMode', next); } catch {}
+    if (webBodyEl) {
+      const layout = computeWebViewportRect(clampWebViewport(webBodyEl.getBoundingClientRect()), next);
+      webViewportZoom = layout.zoom;
+    } else {
+      webViewportZoom = 1;
+    }
+    webViewportKey = '';
+    webSyncViewport(false, true);
+  }
+
+  function toggleRpAddMenu(btn) {
+    // 壳模式且当前正展示真实网页时，与「⋯」和四态视口菜单一样走置顶透明 child webview（wv-menu）：
+    // 原生 WebView2 纹丝不动、不隐藏不切截图，彻底消除点「+」菜单时的浏览器闪烁；
+    // 空白页或其它右栏标签页没有原生网页压盖，直接展开常规 HTML 菜单。
+    if (webNative && rpTab === 'web' && webShowShot && btn) {
+      rpAddOpen = false;
+      const items = rpAddable.map((p) => ({
+        key: p.key,
+        title: p.title,
+        svg: p.kind === 'ext' ? menuExtIcon(p.name) : (RP_TAB_ICONS[p.kind] || RP_TAB_ICONS.file),
+      }));
+      try { localStorage.setItem('pawch.rpAddItems', JSON.stringify(items)); } catch {}
+      webToggleRpAddMenu(btn);
+      return;
+    }
+    rpAddOpen = !rpAddOpen;
+  }
+
+  let lastRpAddPickTs = 0;
+  function handleRpAddPick(payload) {
+    if (!payload || typeof payload.key !== 'string') return;
+    if (payload.ts && payload.ts === lastRpAddPickTs) return;
+    if (payload.ts) lastRpAddPickTs = payload.ts;
+    const found = rpAddable.find((p) => p.key === payload.key);
+    if (found) addRpTab(found);
+  }
+
+  // 壳模式浮层菜单（menu.html）是独立同源 child webview：选中视口模式或「+」添加面板后
+  // 写 localStorage + BroadcastChannel，主窗口毫秒级响应，不依赖 2s 轮询。
+  const onWebDeviceStorage = (e) => {
+    if (e && e.key === 'pawch.webDeviceMode' && e.newValue) {
+      setWebDeviceMode(e.newValue);
+    } else if (e && e.key === 'pawch.rpAddPick' && e.newValue) {
+      try { handleRpAddPick(JSON.parse(e.newValue)); } catch {}
+    } else if (e && e.key === 'pawch.webAction' && e.newValue) {
+      loadWebState();
+    }
+  };
+  let webDeviceBc = null;
+  let rpAddBc = null;
+  let webActionBc = null;
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', onWebDeviceStorage);
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        webDeviceBc = new BroadcastChannel('pawch-web-device');
+        webDeviceBc.onmessage = (ev) => {
+          if (ev?.data?.mode) setWebDeviceMode(ev.data.mode);
+        };
+        rpAddBc = new BroadcastChannel('pawch-rp-add');
+        rpAddBc.onmessage = (ev) => {
+          handleRpAddPick(ev?.data);
+        };
+        webActionBc = new BroadcastChannel('pawch-web-action');
+        webActionBc.onmessage = () => {
+          loadWebState();
+        };
+      }
+    } catch {}
+  }
+
   // 离开网页页签/关面板：壳模式让壳关浮层（幂等），无头模式收起 HTML 下拉
   $: if (rpTab !== 'web' || !rightPanelOpen) {
     if (webNative) webMenuOverlay({ open: false });
-    else if (webMenuOpen) webMenuOpen = false;
+    else if (webMenuOpen || webDeviceMenuOpen) {
+      webMenuOpen = false;
+      webDeviceMenuOpen = false;
+    }
   }
   $: webNative = webMode === 'shell' && inTauriShell();
   $: if (typeof MutationObserver !== 'undefined') {
@@ -2079,8 +2219,16 @@
     webViewportKey = '';
     webQueueViewport();
   }
-  $: if (rpTab === 'web' && rightPanelOpen && webBodyW && webActive) webQueueViewport();
-  $: if (rpTab !== 'web' || !rightPanelOpen || (webNative && !webShowShot)) webNotifyHidden();
+  $: if (rpTab === 'web' && rightPanelOpen && webBodyW && webActive && webShowShot) webQueueViewport();
+  // 弹窗（如设置）开着时后台首次打开/加载网页：立刻触发 shellSuppressSync 拉起实时垫底帧预览，
+  // 既不挡弹窗又能实时看到网页操作进度。
+  $: if (webNative && rpTab === 'web' && rightPanelOpen && webShowShot && webActive) shellSuppressSync();
+  // 离开网页面板/关右侧栏时清空可见页；停在空白页（!webShowShot）时仅藏掉白底原生窗口，仍保留当前选中 tabId 供 browser list / close others 识别
+  $: if (rpTab !== 'web' || !rightPanelOpen) {
+    webNotifyHidden('');
+  } else if (webNative && !webShowShot) {
+    webNotifyHidden(webActiveId || '');
+  }
   webStartAgentWatch();
   $: if (!browserOn && hasAgentWatch()) {
     webStopAgentWatch();
@@ -2088,14 +2236,19 @@
     webStartAgentWatch();
   }
   onDestroy(() => {
+    stopStreamFollow();
     webStopAgentWatch();
+    if (typeof window !== 'undefined') window.removeEventListener('storage', onWebDeviceStorage);
+    if (webDeviceBc) { try { webDeviceBc.close(); } catch {} webDeviceBc = null; }
+    if (rpAddBc) { try { rpAddBc.close(); } catch {} rpAddBc = null; }
+    if (webActionBc) { try { webActionBc.close(); } catch {} webActionBc = null; }
   });
 
   let webFrameTimer = null;
-  $: if (rpTab === 'web' && rightPanelOpen && webShowShot && (!webNative || shellModalLive) && !webFrameTimer) {
-    const frameMs = shellModalLive ? 33 : 600;
-    webFrameTimer = setInterval(() => { webShotT += 1; }, frameMs);
-  } else if ((rpTab !== 'web' || !rightPanelOpen || !webShowShot || (webNative && !shellModalLive)) && webFrameTimer) {
+  // 仅无头模式需要轮询递增 webShotT；壳模式弹窗让位由 webShellCtrl 的离屏预解码双缓冲负责（零闪烁）
+  $: if (rpTab === 'web' && rightPanelOpen && webShowShot && !webNative && !webFrameTimer) {
+    webFrameTimer = setInterval(() => { webShotT += 1; }, 600);
+  } else if ((rpTab !== 'web' || !rightPanelOpen || !webShowShot || webNative) && webFrameTimer) {
     clearInterval(webFrameTimer);
     webFrameTimer = null;
   }
@@ -2307,6 +2460,7 @@
       webBodyEl,
       webShotT,
       winApi,
+      browserOn,
       androidOn,
       currentSessionId,
     }),
@@ -2646,6 +2800,7 @@
     updMsgs: (k, fn) => updMsgs(k, fn),
     patchAsst: (k, id, fn) => patchAsst(k, id, fn),
     syncCur: () => syncCur(),
+    pinToBottom: () => pinToBottom(),
     rekey: (from, to) => rekey(from, to),
     endTurn: (m) => endTurn(m),
     contentText,
@@ -2759,6 +2914,7 @@
     confirmAsk: (m, okOnly) => confirmAsk(m, okOnly),
     resetComposerHeight: () => resetComposerHeight(),
     persistComposer: (k) => persistComposer(k),
+    hydrateFileSizes: (paths) => hydrateFileSizes(paths),
     pendingRefText: () => pendingRefText(),
     beginScrollFreeze: (k) => beginScrollFreeze(k),
     ensureIdle: (k) => ensureIdle(k),
@@ -3956,6 +4112,7 @@
     loadCtxSessions,
     openCtxPicker,
     pickCtxFile,
+    hydrateFileSizes,
     pickCtxSession,
     composerMap,
     composerWrite,
@@ -4014,9 +4171,54 @@
   // —— 记忆库星云：每个光点 = 一次会话；搜索走向量检索 ——
   let galaxyOpen = false;
   // 记忆库常驻（2026-12-05）：不再受 features.galaxy 控制
+  function revealSessionInSidebar(sid) {
+    if (!sid) return;
+    let groupKey = null;
+    let idx = -1;
+    for (const p of projectList) {
+      const list = sessionsByProject[p.path] || [];
+      const hit = list.findIndex((s) => s.id === sid);
+      if (hit >= 0) {
+        groupKey = p.path;
+        idx = hit;
+        break;
+      }
+    }
+    if (groupKey === null) {
+      const uIdx = ungroupedSessions.findIndex((s) => s.id === sid);
+      if (uIdx >= 0) {
+        groupKey = '__ungrouped__';
+        idx = uIdx;
+      } else {
+        const lIdx = legacySessions.findIndex((s) => s.id === sid);
+        if (lIdx >= 0) {
+          groupKey = '__legacy__';
+          idx = lIdx;
+        }
+      }
+    }
+    if (groupKey !== null) {
+      if (!expandedFlags[groupKey]) {
+        expandedFlags = { ...expandedFlags, [groupKey]: true };
+        localStorage.setItem('projExpanded', JSON.stringify(expandedFlags));
+      }
+      if (idx >= CONV_PREVIEW && !showAllFlags[groupKey]) {
+        showAllFlags = { ...showAllFlags, [groupKey]: true };
+      }
+    }
+    tick().then(() => {
+      const el = document.querySelector(`.conv[data-sid="${CSS.escape(sid)}"]`);
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    });
+  }
+
   function openSessionFromGalaxy(e) {
+    const sid = e.detail;
     galaxyOpen = false;
-    loadSession(e.detail);
+    revealSessionInSidebar(sid);
+    loadSession(sid);
   }
 
   // trace 时间线已插件化：plugins/trace 面板 + 宿主只读桥 trace.recent，
@@ -4187,7 +4389,7 @@
 
     <div class="chat-main">
       <div class="chat-body" bind:this={chatBody} on:scroll={onChatScroll}
-           on:wheel|capture={onUserSlide} on:touchstart|capture={onUserSlide} on:mousedown|capture={onUserSlide}>
+           on:wheel|capture={onUserWheel} on:touchstart|capture={onUserSlide} on:mousedown|capture={onUserMouseDown}>
       <!-- 2026-11-15 阶段 C：聊天区消息渲染抽成 lib/chatview/ChatMessages.svelte（启动失败行/
            空态引导/气泡/过程块/思考回放/工具卡/压缩标记/附件视频降级/多选/编辑态）。滚动壳
            （chat-body）与「回到底部」留根——钉底/估位/滚动锚定是根上的滚动状态机；折叠开合/
@@ -4217,6 +4419,7 @@
         on:openpreview={(e) => openPreviewTab(e.detail)}
         on:opengitdiff={(e) => openToolDiff(e.detail)}
         on:opengitpanel={openGitPanel}
+        on:expand={() => onManualExpand(!!streams[curKey()])}
         on:stats={(e) => (statsModal = e.detail)}
       />
     </div>
@@ -4278,7 +4481,7 @@
           <!-- 编辑并重发改到输入框（2026-11-30）：可以继续加图片、插 /能力、@上下文；
                发送键 = 保存并重发，取消还原编辑前的输入区 -->
           <div class="composer-edit-bar">
-            <span class="composer-edit-dot"></span>
+            <svg class="composer-edit-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
             <span class="composer-edit-text">正在编辑消息 · 发送 = 保存并重发（会先停止正在跑的输出）</span>
             <button class="composer-edit-cancel" on:click={cancelComposerEdit}>取消</button>
           </div>
@@ -4336,6 +4539,7 @@
           pendingAbilities={pendingAbilities}
           guidedList={guided[curKey()] || []}
           on:preview={(e) => openAttachmentTab(e.detail)}
+          on:previewfile={(e) => openPreviewTab(e.detail)}
           on:rmatt={(e) => removeAttachment(e.detail)}
           on:rmconv={(e) => removePendingConv(e.detail)}
           on:rmfile={(e) => { pendingFiles = pendingFiles.filter((f) => f.path !== e.detail); persistComposer(curKey()); }}
@@ -4438,11 +4642,12 @@
   </main>
 
   {#if rvMenu}
-    <!-- git 面板行的右键菜单（新标签页预览 / 复制路径 / 插入到输入框；行点击就地展开 diff） -->
+    <!-- git 面板行的右键菜单（审查改动 / 新标签页预览 / 复制路径 / 插入到输入框；行点击就地展开 diff） -->
     <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
     <div class="rv-menu-back" on:click={() => (rvMenu = null)} role="presentation"></div>
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div class="rv-menu" style="left:{rvMenu.x}px; top:{rvMenu.y}px" on:click|stopPropagation role="menu">
+      <button title="在新标签页查看此文件的完整改动 diff" on:click={() => { openGitFileDiffTab(rvMenu.file || rvMenu.path); rvMenu = null; }}>审查改动</button>
       <button title="在右侧栏新标签页预览" on:click={() => { openPreviewTab(rvMenu.path); rvMenu = null; }}>在新标签页预览</button>
       <div class="rv-menu-sep"></div>
       <button
@@ -4495,12 +4700,14 @@
               title={t.kind === 'file' ? t.path : t.title}
               on:click={() => activateRpTab(t.key)}
             >
-              <svg class="rp-tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{@html rpTabIcon(t)}</svg>
-              <span class="rp-tab-title">{t.title}</span>
-              <!-- × 只在激活标签上且顶到标签最右：五个标签也放得下，关别的先点它 -->
-              {#if rpTab === t.key}
-                <span class="rp-tab-x" title="关闭标签" role="button" tabindex="-1" on:click|stopPropagation={() => closeRpTab(t.key)}>×</span>
+              {#if (t.kind === 'file' || t.kind === 'att') && fileTypeIconSvg(t.path || t.title)}
+                <span class="rp-tab-ico rp-tab-ft" aria-hidden="true">{@html fileTypeIconSvg(t.path || t.title)}</span>
+              {:else}
+                <svg class="rp-tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{@html rpTabIcon(t)}</svg>
               {/if}
+              <span class="rp-tab-title">{t.title}</span>
+              <!-- 所有右侧面板标签页右侧均显示 ×（与浏览器标签页一致；绝对定位贴右缘，不挤居中标题） -->
+              <span class="rp-tab-x" title="关闭标签" role="button" tabindex="-1" on:click|stopPropagation={() => closeRpTab(t.key)}>×</span>
             </button>
           {/each}
         </div>
@@ -4518,7 +4725,7 @@
           </i>
         {/if}
         <span class="rp-add-wrap">
-          <button class="rp-add" title="添加标签页" on:click|stopPropagation={() => (rpAddOpen = !rpAddOpen)}>+</button>
+          <button class="rp-add" title="添加标签页" on:click|stopPropagation={(e) => toggleRpAddMenu(e.currentTarget)}>+</button>
           {#if rpAddOpen}
             <div class="rp-add-menu">
               {#each rpAddable as p (p.key)}
@@ -4597,7 +4804,7 @@
                   workspace={workspace}
                   onPreview={async (p) => openPreviewTab(p)}
                   onCopy={putClipboard}
-                  onInsert={async (p) => pickCtxFile(p)}
+                  onInsert={async (p, size) => pickCtxFile(p, size)}
                 />
               {:else if t.kind === 'usage'}
                 <!-- 2026-12-05：使用统计从 iframe 插件页迁成宿主 Svelte（含价格表编辑） -->
@@ -4687,10 +4894,14 @@
                   dialog={webDialog}
                   native={webNative}
                   modalLive={shellModalLive || rpWebDragSnap}
+                  modalSrc={webModalSrc}
                   dragResizing={rpWebDragSnap}
                   showShot={webShowShot}
                   shotT={webShotT}
                   menuOpen={webMenuOpen}
+                  deviceMenuOpen={webDeviceMenuOpen}
+                  deviceMode={webDeviceMode}
+                  viewportZoom={webViewportZoom}
                   rpWidth={rpWidth}
                   bind:bodyEl={webBodyEl}
                   bind:bodyW={webBodyW}
@@ -4700,6 +4911,9 @@
                   on:newtab={webNewTab}
                   on:go={webGo}
                   on:action={(e) => webAction(e.detail)}
+                  on:devicemode={(e) => setWebDeviceMode(e.detail)}
+                  on:devicetoggle={(e) => webToggleDeviceMenu(e.detail)}
+                  on:devicemenuclose={webCloseMenu}
                   on:menutoggle={(e) => webToggleMenu(e.detail)}
                   on:menuclose={webCloseMenu}
                   on:menuaction={(e) => webMenuAction(e.detail)}
@@ -5328,24 +5542,34 @@
   .rp-tabstrip::-webkit-scrollbar {
     display: none;
   }
-  /* 自绘滑杆（就在分隔线中间加根很细的，别把标签顶上去）：2px 视觉细条骑在 1px 下边框上，7px 命中区 */
+  /* 自绘滑杆（就在分隔线中间加根很细的，别把标签顶上去）：2px 蓝细发光条（对齐 Token/费用 .glide-bar），7px 命中区 */
   .rp-strip-track {
     position: absolute;
     left: 10px; /* 对齐 .rp-tabs 左 padding；宽度由测量写入 */
     bottom: -3px;
     height: 7px;
     z-index: 2;
-    cursor: pointer;
+    cursor: grab;
+    touch-action: none;
+  }
+  .rp-strip-track:active {
+    cursor: grabbing;
   }
   .rp-strip-thumb {
     display: block;
     height: 2px;
     margin-top: 2.5px;
-    border-radius: 1px;
-    background: var(--g4);
+    border-radius: 99px;
+    background: linear-gradient(90deg, #8ab0f5 0%, #5680d4 52%, #4269ba 100%);
+    box-shadow: 0 1px 6px rgba(74, 114, 196, 0.32);
+    transition: filter 0.16s ease, box-shadow 0.16s ease;
+  }
+  :global([data-theme='dark']) .rp-strip-thumb {
+    background: #96beff;
+    box-shadow: 0 0 8px rgba(122, 166, 255, 0.85);
   }
   .rp-strip-track:hover .rp-strip-thumb {
-    background: var(--g6);
+    filter: brightness(1.1);
   }
   .rp-tab {
     display: inline-flex !important;
@@ -5359,9 +5583,17 @@
     position: relative; /* × 绝对定位贴右缘，不挤内容 */
   }
   .rp-tab .rp-tab-ico {
-    width: 13px;
-    height: 13px;
+    width: 14px;
+    height: 14px;
     flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .rp-tab .rp-tab-ft :global(svg) {
+    width: 100%;
+    height: 100%;
+    display: block;
   }
   .rp-tab .rp-tab-title {
     flex: 0 1 auto; /* 不吃满余量：整组才居得中；超长仍省略 */
@@ -5874,14 +6106,11 @@
     height: 1px;
     background: var(--settings-nav-line);
   }
-  .composer-edit-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    /* 2026-12-08 用户：黑点改蓝色呼吸灯（与过程进行中的点同一只蓝） */
-    background: #7aa6ff;
+  .composer-edit-ico {
+    width: 14px;
+    height: 14px;
+    color: var(--ref-fg);
     flex: none;
-    animation: live-pulse 1.6s ease-out infinite;
   }
   .composer-edit-text {
     flex: 1;

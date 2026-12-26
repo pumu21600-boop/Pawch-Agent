@@ -44,10 +44,18 @@ impl ChatGate {
 }
 
 impl agent::ApprovalGate for ChatGate {
-    /// 025：核心循环每个决策点取一次「立即发送（引导）」的消息并入本轮（原轮不打断）；
+    /// 025：核心循环每个决策点事务型领取「立即发送（引导）」消息并入本轮（原轮不打断）；
     /// 排队等下一轮的那些留在队列里，由服务层收尾取走。
     fn take_steering(&self) -> Vec<crate::core::steer::SteerMsg> {
-        self.steer.drain_immediate(&self.session_id)
+        self.steer.claim_immediate(&self.session_id)
+    }
+
+    fn settle_steering(&self) {
+        self.steer.settle_claims(&self.session_id);
+    }
+
+    fn return_steering(&self) {
+        self.steer.return_claims(&self.session_id);
     }
 
     /// 2026-10-22「立即发送」分家：打断信号（置位让审批/工具/流式三个等待点让位，

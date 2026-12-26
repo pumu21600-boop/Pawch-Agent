@@ -73,6 +73,58 @@ pub mod probes {
         _unsandboxed: bool,
         _refresh: bool,
     ) -> TierReport {
+        #[cfg(unix)]
+        {
+            let mode = super::unix::unix_sandbox_mode();
+            let bwrap_probe = super::unix::probe_bwrap();
+            let (effective, label, describe, fallback) = match (mode, bwrap_probe) {
+                (super::unix::UnixSandboxMode::ReadOnly, Ok(_)) => (
+                    "bwrap-ro",
+                    "Linux bwrap (只读)",
+                    "bubblewrap 全盘只读挂载 + 独立进程组超时击杀",
+                    None,
+                ),
+                (super::unix::UnixSandboxMode::WorkspaceWrite, Ok(_))
+                | (super::unix::UnixSandboxMode::Auto, Ok(_)) => (
+                    "bwrap-ws",
+                    "Linux bwrap (工作区可写)",
+                    "bubblewrap 根只读 + 仅工作区与 /tmp 可写 + 独立进程组超时击杀",
+                    None,
+                ),
+                (super::unix::UnixSandboxMode::Auto, Err(reason)) => (
+                    "unix",
+                    "Unix 进程组（bwrap 不可用回退）",
+                    "bash/sh + setsid/killpg 进程组超时整树击杀",
+                    Some(reason),
+                ),
+                (
+                    super::unix::UnixSandboxMode::WorkspaceWrite
+                    | super::unix::UnixSandboxMode::ReadOnly,
+                    Err(reason),
+                ) => (
+                    "unavailable",
+                    "bwrap 不可用",
+                    "已要求文件系统沙箱但 bwrap 探测失败",
+                    Some(reason),
+                ),
+                (super::unix::UnixSandboxMode::Off, _) => (
+                    "unix",
+                    "Unix 进程组",
+                    "bash/sh + setsid/killpg 进程组超时整树击杀",
+                    None,
+                ),
+            };
+            return TierReport {
+                requested: mode.as_str().into(),
+                effective: effective.into(),
+                label: label.into(),
+                describe: describe.into(),
+                fallback_reason: fallback,
+                probes: vec![],
+                probed_at_ms: 0,
+            };
+        }
+        #[cfg(not(unix))]
         TierReport {
             requested: "unix".into(),
             effective: "unix".into(),
@@ -94,6 +146,10 @@ mod unix;
 use unix as proc;
 
 pub use proc::{SandboxChild, register_path_dir};
+#[cfg(unix)]
+pub use unix::{
+    UnixSandboxMode, detect_bwrap, probe_bwrap, set_unix_sandbox_mode, unix_sandbox_mode,
+};
 
 /// 沙箱整树 CPU 硬上限的固定值（单核百分比）：「设置一个合适
 /// 的数值然后不留」——可调滑块（sandbox_cpu_percent 设置键）已撤，这个值直接生效。

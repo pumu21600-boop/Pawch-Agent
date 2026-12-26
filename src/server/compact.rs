@@ -10,44 +10,11 @@
 
 use super::*;
 use crate::compact::{self, CompactRecord};
-use std::collections::{HashMap, HashSet};
+use crate::core::cancel::MaintenanceGuard;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub(super) type SseEmit = Arc<dyn Fn(Value) + Send + Sync>;
-
-/// 正在压缩的会话（进程内）：同一会话同时只允许一个压缩 job 在飞。压缩不占
-/// cancel 运行登记（不挡新一轮对话），没有这道闸时两轮收尾各起一个 job，慢的
-/// 旧压缩后落地会把边界回退到更早一次压缩，标记行/圆环与真实请求视图错位
-///（2026-11-08 审计 P2-2）。
-static INFLIGHT: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> =
-    std::sync::OnceLock::new();
-fn inflight_slot() -> &'static std::sync::Mutex<HashSet<String>> {
-    INFLIGHT.get_or_init(|| std::sync::Mutex::new(HashSet::new()))
-}
-
-/// 在飞登记守卫：构造时**原子**登记（`HashSet::insert` 的返回值即是否抢到），Drop 摘除
-/// （含 panic 路径），随 RunJob 进任务、随任务结束释放。登记必须在构造里做——
-/// 2026-12-01 审计发现只有 Drop 的 remove，`contains` 永远 false，闸形同虚设
-///（同会话可并发送两个压缩 job）。只做 check-then-insert 仍有 TOCTOU，用 try_new。
-struct InflightGuard(String);
-impl InflightGuard {
-    /// 抢到返回 Some；该会话已有 job 在飞返回 None。
-    fn try_new(id: String) -> Option<Self> {
-        let inserted = inflight_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.clone());
-        inserted.then_some(Self(id))
-    }
-}
-impl Drop for InflightGuard {
-    fn drop(&mut self) {
-        inflight_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0);
-    }
-}
 
 /// 连续失败计数（进程内；重启即清零，熔断只是防渠道挂死白烧钱）。
 pub type FailStreaks = std::sync::Mutex<HashMap<String, u32>>;
@@ -105,7 +72,7 @@ pub(super) fn maybe_start(state: &AppState, t: CompactTrigger) -> bool {
             s.compact_percent.unwrap_or(85),
         )
     };
-    let threshold = compact::threshold_tokens(window, percent);
+    let threshold = compact::effective_threshold_tokens(window, percent, primary.params.max_tokens);
     // 诊断（2026-11-07）：静默返回全部落一条 not_triggered——「为什么没压」不能再靠猜
     macro_rules! not_triggered {
         ($reason:expr) => {{
@@ -118,6 +85,9 @@ pub(super) fn maybe_start(state: &AppState, t: CompactTrigger) -> bool {
     }
     if !compact_enabled {
         not_triggered!("自动压缩已关闭");
+    }
+    if state.cancel.is_active(session_id) {
+        not_triggered!("会话已有新轮次在运行");
     }
     if window == 0 {
         observability::event(
@@ -143,9 +113,9 @@ pub(super) fn maybe_start(state: &AppState, t: CompactTrigger) -> bool {
         );
         return false;
     }
-    // 在飞闸：原子抢登记（check-then-insert 的 TOCTOU 也堵掉），抢不到=上一轮还在跑。
-    // 从这里到任务结束（含 panic 展开走 Drop）同会话不会起第二个 job。
-    let Some(inflight) = InflightGuard::try_new(session_id.to_string()) else {
+    // 维护态闸（收口进 CancelRegistry::Maintenance）：原子抢登记，抢不到=上一轮还在跑。
+    // 从这里到任务结束（含 panic 展开走 Drop）同会话不会起第二个压缩 job。
+    let Some(inflight) = state.cancel.try_begin_maintenance(session_id) else {
         not_triggered!("上一轮压缩还在跑");
     };
     let Some(f) = state.session.get(session_id) else {
@@ -220,7 +190,8 @@ pub(super) fn maybe_start(state: &AppState, t: CompactTrigger) -> bool {
     let job = RunJob {
         session: state.session.clone(),
         fail_streaks: state.compact_fail_streak.clone(),
-        _inflight: inflight,
+        cancel_registry: state.cancel.clone(),
+        inflight,
         session_id: session_id.to_string(),
         gateway,
         primary,
@@ -276,8 +247,10 @@ pub(super) async fn retry(
 struct RunJob {
     session: Arc<crate::session::SessionManager>,
     fail_streaks: Arc<FailStreaks>,
-    /// 在飞登记：随任务 Drop 摘除（同会话并发压缩闸）
-    _inflight: InflightGuard,
+    cancel_registry: Arc<crate::core::cancel::CancelRegistry>,
+    /// 维护态守卫：随任务 Drop 摘除（同会话并发压缩闸，与 CancelRegistry 统一三态），
+    /// 并通过 `wake_requested()` 感知压缩期间是否被新轮次唤醒。
+    inflight: MaintenanceGuard,
     session_id: String,
     gateway: Arc<crate::gateway::Gateway>,
     primary: crate::gateway::Channel,
@@ -398,6 +371,10 @@ async fn run_job(j: RunJob) {
         tokio::task::spawn_blocking(move || session.apply_compaction(&sid, record, marker)).await;
     match apply {
         Ok(Ok(true)) => {
+            // 若后台压缩期间有新轮次唤醒并在跑，绝不用压缩前旧轮次的 post_tokens 覆盖
+            // 活跃轮次的 SessionUsage 与前端实时圆环（2026-12-26 接入 MaintenanceGuard::wake_requested）。
+            let skip_usage_overwrite =
+                j.inflight.wake_requested() || j.cancel_registry.is_active(&j.session_id);
             emit_compaction_done(
                 &j.session,
                 &j.fail_streaks,
@@ -408,6 +385,7 @@ async fn run_job(j: RunJob) {
                 &out.marker_text,
                 &out.breakdown,
                 j.emit.as_ref(),
+                skip_usage_overwrite,
             );
         }
         Ok(Ok(false)) => {
@@ -452,6 +430,7 @@ pub(super) fn commit_from_agent(
             &marker_text,
             breakdown,
             emit,
+            false,
         ),
         Ok(false) => {
             observability::debug("轮中压缩落盘跳过：边界消息不在");
@@ -500,6 +479,7 @@ fn emit_compaction_done(
     marker_text: &str,
     breakdown: &crate::context::Breakdown,
     emit: Option<&SseEmit>,
+    skip_usage_overwrite: bool,
 ) {
     fail_streaks
         .lock()
@@ -518,45 +498,47 @@ fn emit_compaction_done(
         "kind": "compact_done", "session": session_id, "id": job_id, "text": marker_text
     }));
     crate::server::ui_events::emit(json!({ "kind": "sessions_changed" }));
-    let window = session
-        .get(session_id)
-        .and_then(|f| f.usage)
-        .map(|u| u.window)
-        .unwrap_or(0);
-    let b = breakdown;
-    let projected = post_tokens;
-    let mut snap = session
-        .get(session_id)
-        .and_then(|f| f.usage)
-        .unwrap_or_default();
-    snap.apply_context(None, projected, window, b);
-    crate::server::ui_events::emit(json!({
-        "kind": "usage_changed",
-        "session": session_id,
-        "usage": snap,
-    }));
-    if let Err(e) = session.update_usage(session_id, snap) {
-        observability::debug(&format!("压缩后用量快照落盘失败: {e}"));
-    }
-    if let Some(send) = emit {
-        send(json!({
-            "context_usage": {
-                "pressure": null,
-                "projected": projected,
-                "window": window,
-                "breakdown": {
-                    "messages": b.messages,
-                    "tools": b.tools,
-                    "system": b.system,
-                    "other": b.other,
-                    "tools_schema": b.tools_schema,
-                },
-            }
+    if !skip_usage_overwrite {
+        let window = session
+            .get(session_id)
+            .and_then(|f| f.usage)
+            .map(|u| u.window)
+            .unwrap_or(0);
+        let b = breakdown;
+        let projected = post_tokens;
+        let mut snap = session
+            .get(session_id)
+            .and_then(|f| f.usage)
+            .unwrap_or_default();
+        snap.apply_context(None, projected, window, b);
+        crate::server::ui_events::emit(json!({
+            "kind": "usage_changed",
+            "session": session_id,
+            "usage": snap,
         }));
+        if let Err(e) = session.update_usage(session_id, snap) {
+            observability::debug(&format!("压缩后用量快照落盘失败: {e}"));
+        }
+        if let Some(send) = emit {
+            send(json!({
+                "context_usage": {
+                    "pressure": null,
+                    "projected": projected,
+                    "window": window,
+                    "breakdown": {
+                        "messages": b.messages,
+                        "tools": b.tools,
+                        "system": b.system,
+                        "other": b.other,
+                        "tools_schema": b.tools_schema,
+                    },
+                }
+            }));
+        }
     }
     observability::event(
         EventType::State,
-        json!({ "kind": "compact.done", "session": session_id, "job": job_id, "pre": pre_tokens, "post": post_tokens }),
+        json!({ "kind": "compact.done", "session": session_id, "job": job_id, "pre": pre_tokens, "post": post_tokens, "skipped_usage_overwrite": skip_usage_overwrite }),
     );
 }
 
@@ -619,22 +601,17 @@ mod tests {
 
     #[test]
     fn inflight_guard_registers_and_unregisters() {
+        let reg = Arc::new(crate::core::cancel::CancelRegistry::new());
         let sid = format!("audit-a7-{}", uuid::Uuid::new_v4());
-        let g = InflightGuard::try_new(sid.clone()).expect("首次必须抢到");
+        let g = reg.try_begin_maintenance(&sid).expect("首次必须抢到维护态");
+        assert!(reg.is_maintenance(&sid), "构造即登记，闸才真的生效");
         assert!(
-            inflight_slot().lock().unwrap().contains(&sid),
-            "构造即登记，闸才真的生效"
-        );
-        assert!(
-            InflightGuard::try_new(sid.clone()).is_none(),
+            reg.try_begin_maintenance(&sid).is_none(),
             "同会话第二个 job 必须抢不到"
         );
         drop(g);
-        assert!(
-            !inflight_slot().lock().unwrap().contains(&sid),
-            "Drop 必须摘除"
-        );
-        let again = InflightGuard::try_new(sid.clone()).expect("释放后可再抢");
+        assert!(!reg.is_maintenance(&sid), "Drop 必须摘除");
+        let again = reg.try_begin_maintenance(&sid).expect("释放后可再抢");
         drop(again);
     }
 }

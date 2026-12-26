@@ -159,7 +159,9 @@ fn restore_orig_user_content(messages: &mut [Value], orig: Option<&(Value, Value
     // id 可能是数字（前端 nextId 是 ++seq）也可能是字符串，按 Value 直接比；
     // 没有 id（API 直调 / 无头会话）退回「最后一条 user」——这些路径不会有引导消息
     let at = if id.is_null() {
-        messages.iter().rposition(|m| m["role"] == "user")
+        messages.iter().rposition(|m| {
+            m["role"] == "user" && m.get("model_only").and_then(Value::as_bool) != Some(true)
+        })
     } else {
         messages.iter().rposition(|m| m.get("id") == Some(id))
     };
@@ -332,6 +334,14 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     let req_base_url = req.base_url.trim().to_string();
     let req_api_key = req.api_key.trim().to_string();
     let attachments = req.attachments.unwrap_or_default();
+    let raw_req_tail_user: Option<String> = req
+        .messages
+        .as_ref()
+        .and_then(|ms| ms.last())
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        .and_then(|m| m.get("content").and_then(Value::as_str))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let history: Vec<Value> = match &req.messages {
         Some(m) if !m.is_empty() => m.clone(),
         _ => {
@@ -476,17 +486,15 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     }
     let mut run_flag = state.cancel.try_begin(&session_id);
     if run_flag.is_none() {
+        // 严禁从已合并磁盘会话的 `history` 回退捞文本（2026-12-26 修复）：
+        // 若用户发纯附件（message 为空），旧代码会从 f.messages 末尾把上一轮的旧提问
+        // 当成新的引导/排队消息入队并落盘。只认本次请求的 message 或未合并前的 req.messages 末条 user。
         let text = if !message.is_empty() {
             message.clone()
+        } else if attachments.is_empty() {
+            raw_req_tail_user.clone().unwrap_or_default()
         } else {
-            history
-                .iter()
-                .rev()
-                .find(|m| m["role"] == "user")
-                .and_then(|m| m["content"].as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string()
+            String::new()
         };
         if text.is_empty() && attachments.is_empty() {
             return (
@@ -511,11 +519,15 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             )
                 .into_response();
         }
-        // 027 + 2026-10-22 分家；「立即发送」2026-11-07 改语义：
-        // 缺省 = 排队（这一轮跑完自动接着发）；
-        // steer=true = 引导（并入本轮，不打断，模型下一个决策点看到）；
-        // interrupt=true = 立即发送 = **停掉正在跑的这一轮，这条消息作为新一轮发出**
-        // （原语义「打断让位 + 并入原轮继续」废止——立即发送就该重新开始一轮）。
+        // 027 + 2026-10-22 分家；「立即发送」2026-11-07 改语义 + 2026-12-26 竞态收口：
+        // - 缺省 = 排队（Queued，这一轮跑完自动接着发）；
+        // - steer=true = 引导（Steer，并入本轮，不打断，模型下一个决策点看到）；
+        // - interrupt=true = 立即发送 = **停掉正在跑的这一轮，这条消息作为新一轮发出**。
+        //   入队模式必须用 `SteerMode::Queued`（不再入 `SteerMode::Interrupt`、不置 `interrupt_flag`），
+        //   否则旧轮在收到 cancel 前的窗口里会被 `interrupt_flag` 唤醒并通过 `claim_immediate`
+        //   把这条消息偷吃进即将被取消的旧轮，导致重启后队列为空、消息丢失；
+        //   同时必须**先 `mark_restart` 再 `cancel`**（反序会让多线程下旧轮先醒来看到
+        //   `take_restart()==false`，误判成用户点停止并 `drain_all` 删光消息）。
         let mode = if req.interrupt {
             SteerMode::Interrupt
         } else if req.steer {
@@ -523,15 +535,19 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
         } else {
             SteerMode::Queued
         };
-        // 「排队中」气泡上点引导 = **原地升级**那条排队消息（2026-11-07）：
-        // 同文本的 Queued 条目改档，不再排一条新的——否则原条目本轮收尾被排水，
-        // 同一句话既显示「已引导」又被当成新一轮发出去。
-        // 「立即发送」也走升级（2026-11-12）：同文本的条目已经在队列里（排队或已引导）
-        // 就改档，不再排一条新的——否则重启后的 followup 会把同一句话跑两遍
-        //（引导一条 + 打断一条）。找不到才按 Queued 入队。
-        let promoted = req.promote && state.steer.promote(&session_id, &text, mode);
-        let already_queued =
-            mode == SteerMode::Interrupt && state.steer.has_pending(&session_id, &text);
+        let queue_mode = if mode == SteerMode::Interrupt {
+            SteerMode::Queued
+        } else {
+            mode
+        };
+        let promoted = if mode == SteerMode::Interrupt {
+            !text.is_empty() && state.steer.normalize_for_restart(&session_id, &text)
+        } else {
+            req.promote && state.steer.promote(&session_id, &text, queue_mode)
+        };
+        let already_queued = mode == SteerMode::Interrupt
+            && !text.is_empty()
+            && state.steer.has_pending(&session_id, &text);
         let pending = if promoted || already_queued {
             state.steer.pending(&session_id)
         } else {
@@ -554,16 +570,17 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                 )
                 .await
             };
-            state.steer.push_content(&session_id, text, content, mode)
+            state
+                .steer
+                .push_content(&session_id, text, content, queue_mode)
         };
-        // 「立即发送」且确实有一轮在跑：停轮 + 置重启标记。被停那轮的取消收尾取到
-        // 标记，就按 followup 把队列里的消息当新一轮跑掉（= 用户要的「重新开始一轮」）。
-        // cancel 落空（本轮恰好在缝隙里结束了）不置标记：消息已在队列里，M2 重抢 /
-        // 正常收尾都会把它跑掉，标记绝不能残留到之后的「停止」。
+        // 「立即发送」且确实有一轮在跑：**先置重启标记、再停轮**；若 cancel 返回 false
+        // （本轮已恰好结束），立刻清掉重启标记，避免残留给之后一次普通的「停止」。
         if mode == SteerMode::Interrupt {
+            state.steer.mark_restart(&session_id);
             let hit = state.cancel.cancel(&session_id);
-            if hit {
-                state.steer.mark_restart(&session_id);
+            if !hit {
+                state.steer.take_restart(&session_id);
             }
             observability::event(
                 EventType::State,
@@ -664,11 +681,6 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     // 用 /api/chat/attach 补发漏掉的片段、再接上直播（否则界面冻在最后一个工具调用）。
     let live_turn = live::begin(&session_id);
     let live_guard = live::LiveGuard::new(&session_id, live_turn.clone());
-    // 静默压缩视图（2026-11-07）：会话文件里的 compact 记录 → 请求侧「摘要 + 尾段」
-    let compact_view = session
-        .get(&session_id)
-        .and_then(|f| f.compact.clone())
-        .map(|r| crate::compact::CompactView::from_record(&r));
     // 子代理派发器：主对话任务才挂（子代理自己的无头轮不挂——v1 不支持嵌套）。
     // 在 spawn 前构建：dispatcher 持 AppState 克隆，任务里随 LoopChannels 带进核心循环。
     let subagents: Option<Arc<dyn crate::core::subagent::SubagentRunner>> =
@@ -901,7 +913,8 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
         // **不含**「项目现状」brief——它只在新会话第一轮出现，放进系统提示会让
         // 第 2 轮 system 变短、system+tools 稳定区缓存全失效（e2e 实测第 2 轮
         // 命中 21%）；改并进首条 user 消息，随 messages 区走（turn.rs 有完整纪律注释）。
-        let system_prompt = turn_system_prompt(&state, &ch.primary, &pinned_ws).await;
+        let (system_prompt, runtime_context) =
+            turn_prompt_parts(&state, &ch.primary, &pinned_ws).await;
 
         // 多模态媒体理解流水线：感知媒体附件与视觉/视频/音频解析能力
         let mut history = history;
@@ -909,7 +922,9 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
         let orig_user = history
             .iter()
             .rev()
-            .find(|m| m["role"] == "user")
+            .find(|m| {
+                m["role"] == "user" && m.get("model_only").and_then(Value::as_bool) != Some(true)
+            })
             .map(|m| (m.get("id").cloned().unwrap_or(Value::Null), m["content"].clone()));
         // 首轮「项目现状」brief：首次算出后随会话落盘持久化，之后每轮从存储重放
         // 同一段并进首条 user 消息（不进系统提示，保缓存前缀）。此前只在新会话
@@ -1388,6 +1403,12 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             session.get(&session_id).and_then(|f| f.usage).unwrap_or_default(),
         );
         loop {
+            // 每轮（含排队/立即发送续跑轮）现读最新压缩视图：上一轮若触发了轮中同步压缩，
+            // 续跑必须沿用新摘要边界，绝不能拿进入 /chat 时的陈旧 compact_view 重发全量历史。
+            let compact_view = session
+                .get(&session_id)
+                .and_then(|f| f.compact.clone())
+                .map(|r| crate::compact::CompactView::from_record(&r));
             // 锚点带入本轮的起点：上一轮结束时的 (占用终值 projected, 锚点估价) ——
             // 新起一轮不会退回估算口径（DSH 的测量是会话级的，样本一直有效）。
             // 必须用 projected（含最后一次回复），用 pressure（裸 prompt）会把上一轮
@@ -1422,6 +1443,8 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                         compact_enabled,
                         compact_percent,
                         transcripts_dir: Some(state.session.transcripts_dir()),
+                        verify_pass: false,
+                        runtime_context: runtime_context.clone(),
                     }
                 },
                 // 提示词保持最小：prompts/system.md（"用中文简洁回答"）+ AGENTS.md 仓库事实 + 技能索引（无技能时不占上下文）。
@@ -1577,8 +1600,8 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                     AgentEvent::PlanProposal { goal, steps, files } => {
                         send(json!({ "plan_proposal": { "goal": goal, "steps": steps, "files": files } }))
                     }
-                    AgentEvent::StepReset { content, reasoning } => {
-                        send(json!({ "reset": { "content": content, "reasoning": reasoning } }))
+                    AgentEvent::StepReset { content, reasoning, tool_ids } => {
+                        send(json!({ "reset": { "content": content, "reasoning": reasoning, "tool_ids": tool_ids } }))
                     }
                     // 025：运行中追加的用户消息已并入本轮 → 前端补用户气泡
                     AgentEvent::Steer { messages } => {
@@ -1644,6 +1667,8 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                 // 「立即发送」（2026-11-07 语义变更）= 停掉这一轮 + 队列里的消息作为
                 // 新一轮：取到重启标记就不清队列，落到下面与正常收尾同一套 followup。
                 if steer_queue.take_restart(&session_id) {
+                    // 若存在已领取但尚未提交落盘的引导批次，按原序退回队首后再随 followup 续跑。
+                    steer_queue.return_claims(&session_id);
                     // 不是「用户点了停止」：不推 cancelled（前端会显示「已停止」），
                     // 只收掉正在流式的那条回答气泡；紧接着的 turn 事件会开新一轮。
                     send(json!({ "restarted": true }));
@@ -1740,11 +1765,9 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             break;
         }
         // 还有排队的消息 → 抢回占位自己续跑；抢不到说明已有别的请求起来了，
-        // 把它们放回队列（那一轮的收尾会取走——入队与收尾的顺序保证不会悬空）。
+        // 按原序插回队首并保真多模态 content（那一轮的收尾会取走——入队与收尾的顺序保证不会悬空）。
         let Some(f) = cancel_registry.try_begin(&session_id) else {
-            for s in extra {
-                steer_queue.push(&session_id, s.text, s.mode);
-            }
+            steer_queue.prepend_front(&session_id, extra);
             send(json!({ "done": true }));
             break;
         };
@@ -1782,7 +1805,7 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
 pub(super) struct CancelRun {
     registry: Arc<CancelRegistry>,
     session: String,
-    flag: Arc<CancelFlag>,
+    pub(super) flag: Arc<CancelFlag>,
 }
 
 impl CancelRun {

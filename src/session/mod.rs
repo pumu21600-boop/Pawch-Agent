@@ -184,12 +184,18 @@ fn is_placeholder_title(t: &str) -> bool {
     t == PLACEHOLDER_TITLE || t == LEGACY_PLACEHOLDER_TITLE
 }
 
+/// 模型专用内部注入消息（如 `<system-reminder>` 运行时上下文投影或重复调用提醒）：
+/// 随快照落盘供跨轮恢复状态，但前端不渲染气泡，不计入用户消息索引与标题。
+pub fn is_model_only(m: &Value) -> bool {
+    m.get("model_only").and_then(Value::as_bool) == Some(true)
+}
+
 /// 标题 = 首条用户消息的前 10 字（2026-11-06 起不再调模型生成标题）。
 /// 换行/连续空白折成单空格，侧栏单行显示不会出现半个空行。
 fn first_user_title(messages: &[Value]) -> String {
     messages
         .iter()
-        .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("user") && !is_model_only(m))
         .filter_map(|m| m.get("content").and_then(Value::as_str))
         .find(|s| !s.trim().is_empty())
         .map(|s| {
@@ -238,6 +244,9 @@ pub fn transcript(
 ) -> (Vec<(String, String)>, bool) {
     let mut msgs: Vec<(String, String)> = Vec::new();
     for m in &f.messages {
+        if is_model_only(m) {
+            continue;
+        }
         let Some(role) = m.get("role").and_then(Value::as_str) else {
             continue;
         };
@@ -1039,7 +1048,9 @@ impl SessionManager {
         let mut start: Option<usize> = None;
         let mut count = 0usize;
         for (i, m) in f.messages.iter().enumerate() {
-            if m.get("role").and_then(serde_json::Value::as_str) == Some("user") {
+            if m.get("role").and_then(serde_json::Value::as_str) == Some("user")
+                && !is_model_only(m)
+            {
                 if count == user_index {
                     start = Some(i);
                     break;
@@ -1061,7 +1072,8 @@ impl SessionManager {
                 let role = f.messages[e]
                     .get("role")
                     .and_then(serde_json::Value::as_str);
-                if matches!(role, Some("assistant") | Some("tool")) {
+                if matches!(role, Some("assistant") | Some("tool")) || is_model_only(&f.messages[e])
+                {
                     e += 1;
                     continue;
                 }
@@ -1108,6 +1120,9 @@ impl SessionManager {
         for (i, m) in f.messages.iter().enumerate() {
             if used.iter().all(|&u| u) {
                 break;
+            }
+            if is_model_only(m) {
+                continue;
             }
             let role = m
                 .get("role")
@@ -1284,7 +1299,7 @@ impl SessionManager {
             let mut found = false;
             let mut end = messages.len();
             for (i, m) in messages.iter().enumerate() {
-                if m.get("role").and_then(Value::as_str) == Some("user") {
+                if m.get("role").and_then(Value::as_str) == Some("user") && !is_model_only(m) {
                     if !found {
                         if seen == ui {
                             found = true;

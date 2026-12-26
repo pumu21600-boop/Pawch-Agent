@@ -205,6 +205,12 @@ class PawchHarborAgent(BaseInstalledAgent):
             "yes",
         }
         vision_flag = " --vision" if vision else ""
+        verify_pass = os.environ.get("PAWCH_VERIFY_PASS", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        verify_flag = " --verify-pass" if verify_pass else ""
         provider = os.environ.get("PAWCH_PROVIDER", "").strip()
         provider_flag = f" --provider {shlex.quote(provider)}" if provider else ""
         thinking = os.environ.get("PAWCH_THINKING", "").strip()
@@ -239,6 +245,7 @@ class PawchHarborAgent(BaseInstalledAgent):
                 f"--trace-out {shlex.quote(REMOTE_TRACE)}"
                 f"{compact_flag}"
                 f"{vision_flag}"
+                f"{verify_flag}"
                 f"{provider_flag}"
                 f"{thinking_flag}"
             )

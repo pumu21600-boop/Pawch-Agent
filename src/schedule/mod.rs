@@ -333,6 +333,8 @@ const DEFAULT_TIMEOUT_SECS: u64 = 1800;
 pub fn start(state: AppState) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(TICK_SECS));
+        // 系统休眠/唤醒后直接跳过积压的空跳，避免瞬间连刷几十次 tick_all
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
             tick_all(&state);
@@ -624,10 +626,11 @@ fn write_back(
     if let Err(e) = snapshot.save() {
         crate::observability::event(
             crate::observability::EventType::Error,
-            serde_json::json!({ "message": format!("定时任务状态落盘失败: {e}") }),
+            serde_json::json!({ "message": format!("定时任务状态落盘失败（已更新内存基准防重复触发）: {e}") }),
         );
-        return;
     }
+    // 即便磁盘瞬时写失败（如杀软占用 settings.json），仍更新内存中的 last_run_ts / enabled，
+    // 否则下一次 2s 心跳会反复看到陈旧基准并陷入无限重跑循环。
     *state.settings.write().unwrap_or_else(|e| e.into_inner()) = snapshot;
 }
 

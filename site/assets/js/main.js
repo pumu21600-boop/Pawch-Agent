@@ -63,6 +63,12 @@
   }, { passive: true });
 
   if (navToggle && nav) {
+    function closeMobileNav() {
+      if (!nav.classList.contains("open")) return;
+      nav.classList.remove("open");
+      navToggle.setAttribute("aria-expanded", "false");
+      navToggle.setAttribute("aria-label", "展开菜单");
+    }
     navToggle.addEventListener("click", function () {
       var open = nav.classList.toggle("open");
       nav.classList.remove("nav-hidden");
@@ -71,12 +77,17 @@
     });
     if (navLinks) {
       navLinks.addEventListener("click", function (e) {
-        if (e.target.closest("a")) {
-          nav.classList.remove("open");
-          navToggle.setAttribute("aria-expanded", "false");
-        }
+        if (e.target.closest("a")) closeMobileNav();
       });
     }
+    document.addEventListener("click", function (e) {
+      if (nav.classList.contains("open") && !nav.contains(e.target)) {
+        closeMobileNav();
+      }
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") closeMobileNav();
+    });
   }
 
   var sectionLinks = [];

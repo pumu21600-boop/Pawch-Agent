@@ -6,6 +6,14 @@ export function resolveWebModeFrom(state, isTauriShell) {
   return mode;
 }
 
+export const WEB_DEVICE_MODES = ['auto', 'desktop', 'tablet', 'mobile'];
+const WEB_DEVICE_WIDTHS = { desktop: 1280, tablet: 820, mobile: 390 };
+
+export function normalizeWebDeviceMode(mode) {
+  const m = typeof mode === 'string' ? mode.trim().toLowerCase() : '';
+  return WEB_DEVICE_MODES.includes(m) ? m : 'auto';
+}
+
 export function clampWebViewport(rect) {
   const w = Math.max(200, Math.min(1600, Math.round(rect.width)));
   const h = Math.max(200, Math.min(2400, Math.round(rect.height)));
@@ -14,8 +22,64 @@ export function clampWebViewport(rect) {
   return { x, y, w, h };
 }
 
-export function webViewportKeyOf(id, rect) {
-  return `${id}|${rect.x},${rect.y}|${rect.w}x${rect.h}`;
+/**
+ * 与后端 src/browser/viewport.rs::compute_layout 严格同口径：
+ * - auto: 跟随面板物理尺寸，zoom = 1.0
+ * - desktop: 逻辑宽 1280，面板窄于 1280 时等比硬件缩放（0.25..1.0）
+ * - tablet / mobile: 面板窄于目标宽时等比缩放，宽于目标宽时水平居中（zoom = 1.0）
+ */
+export function computeWebViewportRect(rect, device = 'auto') {
+  const mode = normalizeWebDeviceMode(device);
+  const { x, y, w: pw, h: ph } = rect;
+  if (mode === 'auto') {
+    return { x, y, w: pw, h: ph, logicalW: pw, logicalH: ph, zoom: 1, device: mode };
+  }
+  const targetW = WEB_DEVICE_WIDTHS[mode];
+  if (mode === 'desktop') {
+    if (pw < targetW) {
+      const zoom = Math.max(0.25, Math.min(1, pw / targetW));
+      return {
+        x,
+        y,
+        w: pw,
+        h: ph,
+        logicalW: Math.round(pw / zoom),
+        logicalH: Math.round(ph / zoom),
+        zoom,
+        device: mode,
+      };
+    }
+    return { x, y, w: pw, h: ph, logicalW: pw, logicalH: ph, zoom: 1, device: mode };
+  }
+  if (pw <= targetW) {
+    const zoom = Math.max(0.25, Math.min(1, pw / targetW));
+    return {
+      x,
+      y,
+      w: pw,
+      h: ph,
+      logicalW: Math.round(pw / zoom),
+      logicalH: Math.round(ph / zoom),
+      zoom,
+      device: mode,
+    };
+  }
+  const offsetX = Math.floor((pw - targetW) / 2);
+  return {
+    x: x + offsetX,
+    y,
+    w: targetW,
+    h: ph,
+    logicalW: targetW,
+    logicalH: ph,
+    zoom: 1,
+    device: mode,
+  };
+}
+
+export function webViewportKeyOf(id, rect, device = 'auto') {
+  const mode = normalizeWebDeviceMode(device);
+  return `${id}|${rect.x},${rect.y}|${rect.w}x${rect.h}|${mode}`;
 }
 
 export function clampScrollDelta(dy) {
@@ -139,23 +203,27 @@ export function createWebBrowserController({
   }
 
   function selectWebTab(t) {
-    const { webBusy } = getState();
+    const { webBusy, webNative } = getState();
+    const isBlank = !t.url || t.url === 'about:blank';
     const patch = {
       webActiveId: t.id,
       webShotT: (getState().webShotT || 0) + 1,
     };
-    if (!webBusy) patch.webAddress = t.url === 'about:blank' ? '' : t.url || '';
+    if (!webBusy) patch.webAddress = isBlank ? '' : t.url || '';
     setState(patch);
-    webActivate(t.id);
+    // 壳模式下切到空白页不调 webActivate（否则会短暂弹出白底 about:blank 原生窗口），
+    // 由 App.svelte 响应式走 hide_shell 仅上报当前可见标签页 id
+    if (!(webNative && isBlank)) webActivate(t.id);
   }
 
   async function webGo() {
     const { webAddress, webBusy, webActive, webNative, currentSessionId } = getState();
     const url = webNormalizeUrl(webAddress);
     if (!url || webBusy) return;
-    setState({ webBusy: true, webError: '' });
+    setState({ webBusy: true, webError: '', webAddress: url });
     try {
-      if (!webActive || !webActive.url || webActive.url === 'about:blank') {
+      // 仅在当前没有任何标签页时才新建；已有空白页（about:blank）时直接原地导航复用当前标签页
+      if (!webActive || !webActive.id) {
         const r = await webApi('/api/browser/new', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

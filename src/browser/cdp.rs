@@ -302,6 +302,74 @@ impl Cdp {
         })
     }
 
+    /// 在隔离世界求值并返回远端对象句柄 `objectId`（供 `DOM.setFileInputFiles` 等 DOM 命令使用）。
+    pub async fn evaluate_object_id_in_isolated_world(
+        &self,
+        world: &str,
+        expression: &str,
+    ) -> Result<String, String> {
+        let mut last_err = String::new();
+        for attempt in 0..2 {
+            let context_id = match self.ensure_world_context(world).await {
+                Ok(id) => id,
+                Err(e) => {
+                    if attempt == 0 {
+                        continue;
+                    }
+                    return Err(e);
+                }
+            };
+            let res = match self
+                .call(
+                    "Runtime.evaluate",
+                    json!({
+                        "expression": expression,
+                        "contextId": context_id,
+                        "awaitPromise": true,
+                        "returnByValue": false,
+                    }),
+                )
+                .await
+            {
+                Ok(res) => res,
+                Err(e) => {
+                    last_err = e;
+                    self.invalidate_worlds();
+                    if attempt == 0 {
+                        continue;
+                    }
+                    return Err(last_err);
+                }
+            };
+            if res.get("exceptionDetails").is_some() {
+                let exc = res.get("exceptionDetails").cloned().unwrap_or(Value::Null);
+                let desc = exc
+                    .get("exception")
+                    .and_then(|e| e.get("description"))
+                    .and_then(Value::as_str)
+                    .or_else(|| exc.get("text").and_then(Value::as_str))
+                    .unwrap_or("未知异常");
+                return Err(format!(
+                    "页面脚本执行异常: {}",
+                    desc.chars().take(300).collect::<String>()
+                ));
+            }
+            if let Some(oid) = res
+                .get("result")
+                .and_then(|r| r.get("objectId"))
+                .and_then(Value::as_str)
+            {
+                return Ok(oid.to_string());
+            }
+            return Err("目标元素不存在或不是 DOM 节点".to_string());
+        }
+        Err(if last_err.is_empty() {
+            "隔离世界求值对象失败".to_string()
+        } else {
+            last_err
+        })
+    }
+
     /// 拿（或重建）隔离世界的 executionContextId。
     async fn ensure_world_context(&self, world: &str) -> Result<i64, String> {
         if let Some(id) = self.worlds.lock().ok().and_then(|m| m.get(world).copied()) {

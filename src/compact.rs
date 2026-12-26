@@ -109,6 +109,10 @@ pub fn split_for_summary(view: &[Value]) -> Option<(usize, String, String, Strin
         !m.get("display_only")
             .and_then(Value::as_bool)
             .unwrap_or(false)
+            && !m
+                .get("model_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
             && m.get("kind").and_then(Value::as_str) != Some("compact_marker")
     };
     let split = view
@@ -162,6 +166,27 @@ pub fn threshold_tokens(window: u64, percent: u8) -> u64 {
     window.saturating_mul(p) / 100
 }
 
+/// 带输出余量扣减的有效压缩线（借鉴 DSH `dsh-compaction-basic` 的 `min(W * ratio, W - O - headroom)`）：
+/// 防止小窗口模型配了较大 `max_tokens` 时，在达到 `percent%` 之前就因 `input + max_tokens > window` 撞 400。
+/// 仅在 `window > output + headroom` 时向下收敛，不改变用户主动调小 `percent` 的预期。
+pub fn effective_threshold_tokens(window: u64, percent: u8, max_output_tokens: Option<u64>) -> u64 {
+    let base = threshold_tokens(window, percent);
+    if window == 0 || base == 0 {
+        return base;
+    }
+    let Some(out_max) = max_output_tokens.filter(|&v| v > 0) else {
+        return base;
+    };
+    // 安全余量按窗口的 1/16（夹在 1k..=16k），避免小窗口被大常数扣成 0
+    let headroom = (window / 16).clamp(1024, 16_384);
+    let reserve = out_max.saturating_add(headroom);
+    if window > reserve {
+        base.min(window - reserve)
+    } else {
+        base
+    }
+}
+
 /// 9 段结构化摘要提示词（对齐 ZCode compact 的保留纪律，中文承载）。
 /// 红线：不注入身份/人设；这是纯任务交接约束。
 pub const COMPACT_PROMPT: &str = r#"你是对话历史压缩器。把上面的对话压成一份结构化交接摘要，只输出摘要正文（纯文本，分节编号），不要开场白和解释。
@@ -188,6 +213,10 @@ pub fn clean_for_summary(msgs: &[Value]) -> Vec<Value> {
             !m.get("display_only")
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
+                && !m
+                    .get("model_only")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
                 && m.get("kind").and_then(Value::as_str) != Some("compact_marker")
         })
         .map(|m| {
@@ -284,6 +313,9 @@ fn text_content(m: &Value) -> Value {
 pub fn render_transcript(view: &[Value], split: usize) -> String {
     let mut out = String::new();
     for m in &view[..split] {
+        if crate::session::is_model_only(m) {
+            continue;
+        }
         let role = m.get("role").and_then(Value::as_str).unwrap_or("?");
         match role {
             "user" => {
@@ -362,6 +394,10 @@ pub fn split_mid_turn_for_summary(view: &[Value]) -> Option<(usize, String, Stri
         !m.get("display_only")
             .and_then(Value::as_bool)
             .unwrap_or(false)
+            && !m
+                .get("model_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
             && m.get("kind").and_then(Value::as_str) != Some("compact_marker")
     };
     let split = view
@@ -465,7 +501,22 @@ pub async fn ask_summary_with_overflow_drop(
 
     loop {
         let mut send_msgs = req.clone();
-        send_msgs.push(json!({ "role": "user", "content": COMPACT_PROMPT }));
+        // 避免末尾出现连续两条 user 消息（严格要求 user/assistant 交替的端点会 400）：
+        // 若被压段末尾本身是 user（如引导消息或 drop_oldest 退到仅剩首条 user），把摘要指令并进同一条 user。
+        if let Some(last) = send_msgs.last_mut()
+            && last.get("role").and_then(Value::as_str) == Some("user")
+            && last.get("tool_call_id").is_none()
+        {
+            let prev = last.get("content").and_then(Value::as_str).unwrap_or("");
+            let joined = if prev.trim().is_empty() {
+                COMPACT_PROMPT.to_string()
+            } else {
+                format!("{prev}\n\n---\n\n{COMPACT_PROMPT}")
+            };
+            last["content"] = json!(joined);
+        } else {
+            send_msgs.push(json!({ "role": "user", "content": COMPACT_PROMPT }));
+        }
         let out = tokio::time::timeout(
             COMPACT_TIMEOUT,
             gateway.complete(
@@ -916,5 +967,19 @@ mod tests {
         assert_eq!(req.len(), 1);
         assert_eq!(req[0]["id"], json!("u2"));
         assert!(!drop_oldest_for_summary_retry(&mut req));
+    }
+
+    #[test]
+    fn effective_threshold_tokens_reserves_output_headroom() {
+        // 小窗口 32k 配 8192 输出上限：85% = 27200，但 32768 - (8192 + 2048) = 22528，必须向下收敛
+        assert_eq!(
+            effective_threshold_tokens(32_768, 85, Some(8192)),
+            32_768 - (8192 + 2048)
+        );
+        // 大窗口 200k 配 8192 输出：85% = 170000 < 200000 - (8192 + 12500) = 179308，维持 85%
+        assert_eq!(effective_threshold_tokens(200_000, 85, Some(8192)), 170_000);
+        // 未配 max_tokens 或窗口为 0：等价原 threshold_tokens
+        assert_eq!(effective_threshold_tokens(100_000, 80, None), 80_000);
+        assert_eq!(effective_threshold_tokens(0, 85, Some(4096)), 0);
     }
 }

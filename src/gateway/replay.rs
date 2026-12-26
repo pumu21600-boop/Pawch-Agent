@@ -150,12 +150,18 @@ pub fn apply_outgoing_transforms(messages: &mut Value, model_id: &str, compat: &
         None => return,
     };
     arr.retain(|m| m.get("display_only").and_then(Value::as_bool) != Some(true));
-    // 引导/打断消息的前端渲染标记（steered/interrupted）：随会话落盘给界面回放用，
-    // 模型不需要也不该看到（2026-10-22）——与 display_only 同一处统一剥。
+    // 引导/打断/内部投影消息的元数据标记（steered/interrupted/model_only/runtime_sections/recovery_code）：
+    // 随会话落盘供界面回放或跨轮投影恢复，模型协议侧一律剥离。
     for m in arr.iter_mut() {
         if let Some(obj) = m.as_object_mut() {
+            let is_model_only = obj.remove("model_only").and_then(|v| v.as_bool()) == Some(true);
             obj.remove("steered");
             obj.remove("interrupted");
+            obj.remove("runtime_sections");
+            obj.remove("recovery_code");
+            if is_model_only {
+                obj.remove("kind");
+            }
         }
     }
     // 模型把 <tool_call> 协议当正文吐出来的泄漏（2026-11-01 step-5-preview 死循环实测）：
@@ -547,5 +553,37 @@ mod tests {
             json!("sig-123"),
             "Gemini 渠道必须保留 thought_signature"
         );
+    }
+
+    #[test]
+    fn strips_model_only_and_recovery_metadata_while_keeping_content() {
+        let mut msgs = json!([
+            {"role":"system","content":"sys"},
+            {"role":"user","content":"hi"},
+            {
+                "role":"user",
+                "content":"<system-reminder>\nctx\n</system-reminder>",
+                "model_only":true,
+                "kind":"runtime_context",
+                "runtime_sections":[{"name":"memory","text":"ctx"}]
+            },
+            {
+                "role":"tool",
+                "tool_call_id":"c1",
+                "content":"err",
+                "recovery_code":"TOOL_OUTCOME_UNKNOWN"
+            }
+        ]);
+        apply_outgoing_transforms(&mut msgs, "gpt-4o", &openai_compat());
+        assert_eq!(
+            msgs.as_array().unwrap().len(),
+            4,
+            "model_only 消息对模型必须保留"
+        );
+        assert!(msgs[2].get("model_only").is_none());
+        assert!(msgs[2].get("kind").is_none());
+        assert!(msgs[2].get("runtime_sections").is_none());
+        assert!(msgs[2]["content"].as_str().unwrap().contains("ctx"));
+        assert!(msgs[3].get("recovery_code").is_none());
     }
 }

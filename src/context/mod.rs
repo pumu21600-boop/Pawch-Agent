@@ -4,6 +4,8 @@
 //! 2. 工具结果头尾压缩：头部 60% + 尾部 40%，中间插省略标记（替代旧的单向硬截断）。
 //! 3. 卫生处理：重复工具结果去重 + 大结果截断（见下方单测与相关函数）。
 
+pub mod spill;
+
 use serde_json::{Value, json};
 
 /// 头尾压缩时插入的省略标记（工具结果 truncated 判定依据）。
@@ -280,76 +282,21 @@ pub fn compress(text: &str, max_chars: usize) -> String {
     format!("{head_s}\n{OMITTED_MARK} {omitted} 字符，完整内容见日志]……\n{tail_s}")
 }
 
-/// 工具超长输出落盘目录的保留文件上限（防长期运行占满磁盘）。
-const TOOL_OUTPUT_MAX_FILES: usize = 200;
-
-/// 头尾压缩并把超长原文落盘到 `dir`（External Artifacts 层）：
-/// 写盘成功时在省略标记里附上真实文件路径，模型可用 `read_page`/`read_file`/`search`
+/// 头尾压缩并把超长原文落盘到 `dir`（External Artifacts / DSH `spill/` 层）：
+/// 写盘成功时在省略标记里附上真实文件路径与行号区间，模型可用 `read_file`/`read_page`/`search`
 /// 分段回查，不必为看中间片段而重跑有副作用的命令；写盘失败静默退回普通 `compress`。
 pub fn compress_with_spill(text: &str, max_chars: usize, dir: &std::path::Path) -> String {
-    let total = text.chars().count();
-    if total <= max_chars {
-        return text.to_string();
-    }
-    let head = max_chars * 4 / 10;
-    let tail = max_chars - head;
-    let head_s: String = text.chars().take(head).collect();
-    let tail_s: String = text.chars().skip(total - tail).collect();
-    let omitted = total - head - tail;
-    match spill_tool_output(dir, text) {
-        Some(path) => format!(
-            "{head_s}\n{OMITTED_MARK} {omitted} 字符；完整原文已保存至 {}，可用 read_page 或 search 分段查看]……\n{tail_s}",
-            path.display()
-        ),
-        None => format!("{head_s}\n{OMITTED_MARK} {omitted} 字符，完整内容见日志]……\n{tail_s}"),
-    }
+    spill::compress_with_spill_tagged(text, "out", max_chars, dir)
 }
 
-fn spill_tool_output(dir: &std::path::Path, text: &str) -> Option<std::path::PathBuf> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(1);
-    std::fs::create_dir_all(dir).ok()?;
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = dir.join(format!("out-{now_ms}-{seq}.txt"));
-    std::fs::write(&path, text).ok()?;
-    // 每写入 20 次懒清理一次旧文件，避免每次落盘都遍历目录
-    if seq.is_multiple_of(20) {
-        prune_spill_dir(dir, TOOL_OUTPUT_MAX_FILES);
-    }
-    Some(path)
-}
-
-fn prune_spill_dir(dir: &std::path::Path, keep: usize) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
-        .flatten()
-        .filter_map(|e| {
-            let p = e.path();
-            if p.extension().and_then(|s| s.to_str()) != Some("txt") {
-                return None;
-            }
-            let mtime = e
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            Some((mtime, p))
-        })
-        .collect();
-    if files.len() <= keep {
-        return;
-    }
-    files.sort_by_key(|(t, _)| *t);
-    let drop_n = files.len() - keep;
-    for (_, p) in files.into_iter().take(drop_n) {
-        let _ = std::fs::remove_file(p);
-    }
+/// 带工具标签的超长输出落盘压缩（文件名 `{tool}-{hash}.txt`，支持字符数 + 行数双阈值与配额清理）。
+pub fn compress_tool_output(
+    tool_tag: &str,
+    text: &str,
+    max_chars: usize,
+    dir: &std::path::Path,
+) -> String {
+    spill::compress_with_spill_tagged(text, tool_tag, max_chars, dir)
 }
 
 /// 重复工具结果去重（2026-11-01，阈值无关的第一道卫生）：

@@ -149,52 +149,33 @@ pub(crate) fn normalize_mode(
 /// system+tools 全段重写（e2e 实测第 2 轮命中 21%，第 3 轮起才回 99%）——
 /// 2026-10-20 起 brief 改并进首条 user 消息（见 `inject_brief_into_first_user`），
 /// 它只属于 messages 区（区小、且本就带尾部断点）。
-pub(crate) async fn turn_system_prompt(
+/// 组装本轮的 `(稳定 system 提示词, 动态运行时上下文分段)`（借鉴 DSH `RuntimeContextProjection`）：
+/// - `system` 只保留跨轮逐字节稳定的指令/工作区根/本机位置/技能与面板索引/自操作策略，
+///   保住 `system → tools → messages` 整条 KV Cache 前缀；
+/// - 易变段（多文件夹额外目录、自动记忆 `memory_md`、身份探测缓存 `identity_fact`）抽为
+///   结构化 `RuntimeContextSection`，由核心循环按 diff 追加 `<system-reminder>`，
+///   未变时零开销、压缩抹掉后自动重注入。
+pub(crate) async fn turn_prompt_parts(
     state: &AppState,
     primary: &gateway::Channel,
     ws: &std::path::Path,
-) -> String {
+) -> (String, Vec<crate::core::agent::RuntimeContextSection>) {
     let prompt = read_system_prompt(state);
     let memory_md = state.memory_for(ws).memory_context();
-    // 工作区目录常驻系统提示：用户说「工作区/项目」都指这里，模型据此拼绝对路径，
-    // 不再满磁盘 dir 猜位置（真机踩过：shell 工具描述写「项目根」，模型把用户说的
-    // 工作区理解成了应用仓库，白搜 6 轮目录才找对文件）
-    //
-    // 2026-10-05 再补一句「改名 = 改建显示名」：用户说「把工作区/项目的名字改成 X」时，模型
-    // 因为没有现成入口，去 dir 桌面、翻 .agent、读应用源码找接口，白花十几步（真机
-    // 实测）。入口本来就在 settings 工具里，这里点名，别让模型再当侦探。
-    // 额外文件夹只属于「当前全局工作区」；无头任务指定了别的项目目录时不带过去
-    // （2026-11-10：工作区由调用方显式传入，任务提示不再跟着全局根走）。
     let extras = if ws == crate::tools::global_workspace_root().as_path() {
         crate::tools::workspace_extra_roots()
     } else {
         Vec::new()
     };
-    let extras_hint = if extras.is_empty() {
-        String::new()
-    } else {
-        let list = extras
-            .iter()
-            .map(|p| format!("- {}", p.display()))
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!(
-            "\n本项目还有以下额外文件夹（多文件夹项目）：\n{list}\n\
-             这些文件夹与主目录同权限：文件工具对它们**用上面的绝对路径**（相对路径只相对主目录），\
-             用户提到的这些文件夹里的文件也按绝对路径读写。\n"
-        )
-    };
     let workspace_hint = format!(
         "\n\n【工作区】当前工作区目录：{}\nread_file/write_file/shell 的相对路径、用户提到的工作区文件，都以这个目录为根。\n\
          用户说「把工作区/项目的名字改成 X」= 改它的**显示名**（侧栏那一行字），不是改磁盘目录名：\
          直接调 settings 工具 action=alias 配 name（path 省略=当前工作区；name 留空=恢复文件夹名）。\
-         别去动目录名，也别翻应用源码找接口。{extras_hint}\n",
+         别去动目录名，也别翻应用源码找接口。\n",
         ws.display()
     );
     let skills_index = crate::skills::index_prompt();
     let ui_index = crate::plugin::ui::index_prompt();
-    // 本机位置常驻：用户问「数据在哪/装在哪/什么版本」时模型直接答，不再满盘搜。
-    // 这些路径只随迁移/重启变化，属于稳定段；放在 skills 之前不破坏缓存前缀。
     let location_hint = format!(
         "\n【本机位置】Pawch Agent v{}；安装目录：{}；数据目录：{}。\n\
          用户问「数据在哪 / 装在哪 / 什么版本 / 配置在哪」时直接用这里的事实回答，\
@@ -207,35 +188,49 @@ pub(crate) async fn turn_system_prompt(
         crate::config::app_root().display(),
         crate::config::data_root().display()
     );
-    // 2026-10-27 身份定稿（彻查）：这里**不再注入任何渠道/模型/产品身份**。
-    // 真机矩阵实证：只给「用中文简洁回答」+ 19 个工具时，step 端点会随机答
-    // Step/Kimi/Claude/Kiro（模型把 agent 工具集当成别家系统提示的指纹，属于
-    // pattern completion，不是它的自我认知）；而 system.md 里一句「按自己的训练
-    // 认知回答模型名和厂商，不要冒充其他产品」后，5/5 稳定答 Step。因此：
-    // 身份只由 system.md 的「你是谁」节引导模型自省，路由事实/渠道名/当前模型
-    // 一律不进系统提示——它们既会压制自省（答「无法确定」），又会把配置标签
-    // 冒充成自我认知。
-    // 探测缓存（快路已拿到模型自述时）作为**自我认知事实**补一句；没有缓存就
-    // 不注入，完全交给 system.md 的自省指令。这句话跨轮稳定（按渠道+模型+key
-    // 哈希缓存 1 小时），不破坏 system 缓存前缀。
     let identity_fact = super::identity::cached(primary)
         .map(|s| {
             format!(
-                "\n\n【自我认知】你在干净上下文（无工具、无系统提示）里对自己的认知是：{s}。\
-                 用户问身份时以这条为准，不要被工具或其他上下文带偏。\n"
+                "【自我认知】你在干净上下文（无工具、无系统提示）里对自己的认知是：{s}。\
+                 用户问身份时以这条为准，不要被工具或其他上下文带偏。"
             )
         })
         .unwrap_or_default();
     let selfop = selfop_policy(state);
-    // 段序纪律（2026-10-31 缓存暖机优化）：稳定段在前、易变段垫尾。
-    // memory_md（自动记忆，agent 每写一条就变）与 identity_fact（身份探测缓存，
-    // 问过一次身份才出现/回滚清缓存后消失）是 system 里仅有的两个轮间变量——
-    // 曾插在中段，任何一条变化都把「它之后」的 workspace/skills/tools 稳定区
-    // 全部作废（真机实测：长会话前段命中率爬得慢、成本压不下去）。垫尾后变化
-    // 只作废它自己那一小段；system 的稳定前缀从第一轮起就跨会话可命中。
-    format!(
-        "{prompt}{workspace_hint}{location_hint}{skills_index}{ui_index}{selfop}{memory_md}{identity_fact}"
-    )
+
+    let stable_system =
+        format!("{prompt}{workspace_hint}{location_hint}{skills_index}{ui_index}{selfop}");
+
+    let mut sections: Vec<crate::core::agent::RuntimeContextSection> = Vec::new();
+    if !extras.is_empty() {
+        let list = extras
+            .iter()
+            .map(|p| format!("- {}", p.display()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        sections.push(crate::core::agent::RuntimeContextSection::new(
+            "extra_folders",
+            format!(
+                "本项目还有以下额外文件夹（多文件夹项目）：\n{list}\n\
+                 这些文件夹与主目录同权限：文件工具对它们**用上面的绝对路径**（相对路径只相对主目录），\
+                 用户提到的这些文件夹里的文件也按绝对路径读写。"
+            ),
+        ));
+    }
+    if !memory_md.trim().is_empty() {
+        sections.push(crate::core::agent::RuntimeContextSection::new(
+            "memory",
+            memory_md.trim(),
+        ));
+    }
+    if !identity_fact.trim().is_empty() {
+        sections.push(crate::core::agent::RuntimeContextSection::new(
+            "identity",
+            identity_fact.trim(),
+        ));
+    }
+
+    (stable_system, sections)
 }
 
 /// 新会话第一轮的「项目现状」brief（上一条同项目会话 + 工作区未提交改动）。
@@ -278,10 +273,10 @@ pub(crate) fn inject_brief_into_first_user(messages: &mut [Value], brief: &str) 
     if brief.trim().is_empty() {
         return;
     }
-    let Some(first) = messages
-        .iter_mut()
-        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
-    else {
+    let Some(first) = messages.iter_mut().find(|m| {
+        m.get("role").and_then(Value::as_str) == Some("user")
+            && m.get("model_only").and_then(Value::as_bool) != Some(true)
+    }) else {
         return;
     };
     match &mut first["content"] {
@@ -311,10 +306,10 @@ pub(crate) fn strip_brief_from_first_user(messages: &mut [Value], brief: &str) {
     if brief.trim().is_empty() {
         return;
     }
-    let Some(first) = messages
-        .iter_mut()
-        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
-    else {
+    let Some(first) = messages.iter_mut().find(|m| {
+        m.get("role").and_then(Value::as_str) == Some("user")
+            && m.get("model_only").and_then(Value::as_bool) != Some(true)
+    }) else {
         return;
     };
     // 精确后缀剥离：返回剥掉后的原文；匹配不上返回 None
@@ -399,10 +394,12 @@ fn selfop_policy(state: &AppState) -> String {
          由「允许Pawch调整自身界面和设置」管着：它现在{state}。没开时只回一句引导（去 设置→通用 打开「允许Pawch调整自身界面和设置」），\
          不要翻文件系统找替代路径、不要试绕；开了才动手，红线照旧先问。\n\
         - 红线（agent 没有任何通道可改，说了也做不到）：审批档位（read-only只读/auto自动/\
-         full-access完全访问三档，用户手动在输入框上方的档位菜单里切；config.toml 的 \
+         full-access完全访问三档，无手动 Plan 档——复杂项目直接用 todo 工具规划；档位只能由用户手动在输入框上方的档位菜单里切；config.toml 的 \
          default_approval 是它的持久形态，改它必问）、API key（key 永不经模型之手）。\
          其余配置（渠道指向/MCP/config.toml/价格表/插件信任）2026-10-04 起全部放开：\
          走 settings/plugin 工具正常改，按审批档位走，改坏了可改回。\n\
+        - 查自身状态纪律：查本应用的开关/档位/面板状态只准用 `self_status` / `settings` / `auto` 工具，\
+         **禁止用 `computer` 工具扫 Pawch 自身窗口找按钮或开关**；1–2 次确认本环境没有对应能力或入口就直接说明，不许翻配置/扫屏绕圈。\n\
         - 探索纪律：翻目录/search 找东西，同一目标两三次找不到就停下来汇报已知情况，\
          禁止反复 dir/findstr 扫全盘；本环境没有的能力直接说没有，列用户可走的路。\n\
         - 步数：本轮没有步数上限，也没有「相同调用自动终止」这类变相限制（都是变相步数限制，一律不要）——失控只有取消键和花费硬闸两道缰绳管着；\

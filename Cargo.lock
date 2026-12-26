@@ -1822,7 +1822,7 @@ dependencies = [
 
 [[package]]
 name = "pawch-agent"
-version = "2.7.1"
+version = "2.8.0"
 dependencies = [
  "anyhow",
  "axum",

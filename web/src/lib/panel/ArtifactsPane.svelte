@@ -5,6 +5,8 @@
   import { createEventDispatcher } from 'svelte';
   import PreviewPane from './PreviewPane.svelte';
   import { previewKind } from './preview.js';
+  import { fileTypeIconSvg } from '../fileIcons.js';
+  import { scrollFade } from '../scrollFade.js';
   const dispatch = createEventDispatcher();
 
   export let loading = false;
@@ -53,6 +55,7 @@
 {:else}
   <div class="af-list">
     {#each shown as f (f.path)}
+      {@const afIcon = fileTypeIconSvg(f.path)}
       <!-- 单击展开/收起内联预览，双击仍在预览标签中打开（右键菜单保留） -->
       <div class="af-row">
         <button
@@ -63,12 +66,20 @@
           on:dblclick={() => dispatch('preview', f.path)}
           on:contextmenu={(e) => rowContext(e, f.path)}
         >
+          {#if afIcon}
+            <span class="af-ico" aria-hidden="true">{@html afIcon}</span>
+          {:else}
+            <svg class="af-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.5h6.5L18 8v12.5H7z" /><path d="M13.5 3.5V8H18" /></svg>
+          {/if}
           <span class="af-path">{f.path}</span>
           <svg class="caret" class:open={expanded === f.path} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><path d="m9 6 6 6-6 6" /></svg>
         </button>
         {#if expanded === f.path}
-          <div class="af-prev" class:tall={TALL_KINDS.includes(previewKind(f.path))}>
-            <PreviewPane path={f.path} entry={previewCache[f.path] || { loading: true }} embedded />
+          {@const isTall = TALL_KINDS.includes(previewKind(f.path))}
+          <div class="af-prev-wrap">
+            <div class="af-prev" class:tall={isTall} class:scroll-fade={!isTall} use:scrollFade={{ disabled: isTall }}>
+              <PreviewPane path={f.path} entry={previewCache[f.path] || { loading: true }} embedded />
+            </div>
           </div>
         {/if}
       </div>
@@ -189,6 +200,19 @@
     color: var(--ref-fg);
     font-weight: 600;
   }
+  .af-ico {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .af-ico :global(svg) {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
   .af-path {
     flex: 1;
     min-width: 0;
@@ -205,17 +229,30 @@
     transform: rotate(90deg);
     color: var(--g7);
   }
-  /* 内联预览：文本高度自适应（上限 280px），图片/PDF/Office 给固定高度让渲染器铺满 */
+  /* 内联预览：外层绘制羽化顶部分隔线，内层固定最大高度 + 上下边缘柔淡遮罩 */
+  .af-prev-wrap {
+    position: relative;
+  }
+  .af-prev-wrap::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    height: 1px;
+    background: var(--divider-fade);
+    pointer-events: none;
+  }
   .af-prev {
     margin: 0 12px;
-    border-top: 1px solid var(--settings-nav-line);
     padding: 6px 0 10px;
-    max-height: 280px;
+    max-height: 448px;
     overflow: auto;
+    --fade-size: 28px;
   }
   .af-prev.tall {
-    height: 320px;
-    max-height: 320px;
+    height: 512px;
+    max-height: 512px;
     display: flex;
     flex-direction: column;
     overflow: hidden;

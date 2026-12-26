@@ -84,10 +84,50 @@ impl CancelFlag {
     }
 }
 
-/// 会话级取消注册表（D2）：`session_id` → 该会话当前在跑这一轮的取消标志。
+/// 会话运行阶段三态（借鉴 DSH `idle | maintenance | running` 状态机）：
+/// - `Idle`：空闲，无活跃轮次、无后台维护；
+/// - `Maintenance`：后台维护中（如收尾静默压缩），对外不阻塞新对话，并支持 `wake_requested` 锁存；
+/// - `Running`：正在执行模型/工具轮次（同会话唯一活跃轮）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionPhase {
+    Idle,
+    Maintenance,
+    Running,
+}
+
+#[derive(Debug, Default)]
+struct MaintenanceState {
+    wake_requested: bool,
+}
+
+/// 维护态 RAII 守卫：构造时原子登记 `Maintenance`，Drop（含 panic）时自动摘除。
+pub struct MaintenanceGuard {
+    registry: Arc<CancelRegistry>,
+    session_id: String,
+}
+
+impl MaintenanceGuard {
+    /// 维护期间是否有新轮次或新消息锁存过唤醒请求。
+    pub fn wake_requested(&self) -> bool {
+        self.registry.maintenance_wake_requested(&self.session_id)
+    }
+}
+
+impl Drop for MaintenanceGuard {
+    fn drop(&mut self) {
+        self.registry
+            .maintenance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.session_id);
+    }
+}
+
+/// 会话级取消与阶段注册表（D2 + 维护态收口）：`session_id` → 活跃轮取消标志 + 维护态守卫。
 #[derive(Default)]
 pub struct CancelRegistry {
     inner: Mutex<HashMap<String, Arc<CancelFlag>>>,
+    maintenance: Mutex<HashMap<String, MaintenanceState>>,
 }
 
 impl CancelRegistry {
@@ -98,6 +138,7 @@ impl CancelRegistry {
     /// 一轮任务开始：原子地「判定 + 登记」本会话的取消标志（新标志 = 已复位）。
     /// 同一会话已有在跑的一轮时返回 `None` —— HTTP 入口据此拒并发（N1）：
     /// 判定与登记在同一把锁内完成，两个并发请求不会都通过检查。
+    /// 若该会话当前正处于 `Maintenance`（如后台压缩），自动锁存 `wake_requested = true`。
     pub fn try_begin(&self, session_id: &str) -> Option<Arc<CancelFlag>> {
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if m.contains_key(session_id) {
@@ -105,7 +146,63 @@ impl CancelRegistry {
         }
         let flag = Arc::new(CancelFlag::new());
         m.insert(session_id.to_string(), flag.clone());
+        drop(m);
+        self.latch_wake(session_id);
         Some(flag)
+    }
+
+    /// 原子进入 `Maintenance` 阶段（同会话同时只允许一个后台维护任务，如静默压缩）。
+    /// 已在维护中时返回 `None`；返回的 `MaintenanceGuard` 随任务生命周期 Drop 自动摘除。
+    pub fn try_begin_maintenance(self: &Arc<Self>, session_id: &str) -> Option<MaintenanceGuard> {
+        let mut maint = self.maintenance.lock().unwrap_or_else(|e| e.into_inner());
+        if maint.contains_key(session_id) {
+            return None;
+        }
+        maint.insert(session_id.to_string(), MaintenanceState::default());
+        Some(MaintenanceGuard {
+            registry: self.clone(),
+            session_id: session_id.to_string(),
+        })
+    }
+
+    /// 查询会话当前所处三态阶段：`Running` 优先于 `Maintenance`，其余为 `Idle`。
+    pub fn phase(&self, session_id: &str) -> SessionPhase {
+        if self.is_active(session_id) {
+            SessionPhase::Running
+        } else if self.is_maintenance(session_id) {
+            SessionPhase::Maintenance
+        } else {
+            SessionPhase::Idle
+        }
+    }
+
+    /// 指定会话是否正在执行后台维护任务。
+    pub fn is_maintenance(&self, session_id: &str) -> bool {
+        self.maintenance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(session_id)
+    }
+
+    /// 若会话当前处于维护态，锁存 `wake_requested = true` 并返回 `true`。
+    pub fn latch_wake(&self, session_id: &str) -> bool {
+        let mut maint = self.maintenance.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) = maint.get_mut(session_id) {
+            st.wake_requested = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 查询维护态期间是否锁存过唤醒请求。
+    pub fn maintenance_wake_requested(&self, session_id: &str) -> bool {
+        self.maintenance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .map(|st| st.wake_requested)
+            .unwrap_or(false)
     }
 
     /// 一轮结束：仅当登记的还是自己的标志时注销——不误删同一会话后来的一轮。
@@ -318,5 +415,36 @@ mod tests {
         assert_eq!(reg.cancel_all(), 3);
         reg.end("b", &b);
         assert_eq!(reg.cancel_all(), 2);
+    }
+
+    #[test]
+    fn maintenance_phase_excludes_duplicates_and_latches_wake() {
+        let reg = Arc::new(CancelRegistry::new());
+        assert_eq!(reg.phase("s1"), SessionPhase::Idle);
+
+        let guard = reg
+            .try_begin_maintenance("s1")
+            .expect("首次进入维护态必须成功");
+        assert_eq!(reg.phase("s1"), SessionPhase::Maintenance);
+        assert!(!guard.wake_requested());
+        assert!(
+            reg.try_begin_maintenance("s1").is_none(),
+            "同会话不得并发进入两个维护任务"
+        );
+
+        // 维护期间新轮次启动不阻塞，并自动锁存 wake_requested
+        let run = reg.try_begin("s1").expect("维护态不阻塞新对话启动");
+        assert_eq!(reg.phase("s1"), SessionPhase::Running);
+        assert!(guard.wake_requested());
+
+        reg.end("s1", &run);
+        assert_eq!(reg.phase("s1"), SessionPhase::Maintenance);
+
+        drop(guard);
+        assert_eq!(reg.phase("s1"), SessionPhase::Idle);
+        assert!(
+            reg.try_begin_maintenance("s1").is_some(),
+            "释放守卫后可再次进入维护态"
+        );
     }
 }

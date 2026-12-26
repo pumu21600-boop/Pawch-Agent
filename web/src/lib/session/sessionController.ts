@@ -4,6 +4,7 @@
 // 遵循 Svelte 5 legacy 混写安全规则：所有响应式状态变更均通过 deps setter 回到 App.svelte 顶层赋值。
 
 import { apiDelete, apiGet, apiPost } from '../api';
+import { threadLedger } from './threadStateLedger.js';
 
 export interface SessionListItem {
   id: string;
@@ -29,6 +30,7 @@ export interface StoredMsg {
   cp?: string;
   steered?: boolean;
   interrupted?: boolean;
+  model_only?: boolean;
   attachments?: unknown[];
   convs?: unknown[];
   reasoning_content?: string;
@@ -63,6 +65,7 @@ export interface UiMsg {
   convs?: unknown[];
   steered?: boolean;
   interrupted?: boolean;
+  model_only?: boolean;
   workMs?: number;
   stepMs?: number;
   thinkMs?: number;
@@ -315,6 +318,7 @@ export function createSessionController(deps: SessionControllerDeps) {
       return n ? `${base}-${n}` : base;
     };
     for (const m of msgs) {
+      if (m.model_only) continue;
       if (m.role === 'user') {
         const split = deps.splitConvBlocks(deps.contentText(m.content));
         const refSplit = deps.splitRefLine(split.text);
@@ -392,6 +396,7 @@ export function createSessionController(deps: SessionControllerDeps) {
     if (!from || from === to) return;
     const isCur = deps.curKey() === from;
     if (isCur) deps.persistComposer(from);
+    threadLedger.rekey(from, to);
     const cmap = deps.composerMap();
     if (cmap[from]) {
       cmap[to] = cmap[from];
@@ -520,13 +525,25 @@ export function createSessionController(deps: SessionControllerDeps) {
       if (s.selfTruncatedKey === cur && Date.now() - s.selfTruncatedAt < 8000) return;
       if (s.selfCompactedKey === cur && Date.now() - s.selfCompactedAt < 8000) return;
       try {
+        const requestedAt = Date.now();
         const r = await apiGet<{
           messages?: StoredMsg[];
         }>(`/api/session?id=${encodeURIComponent(cur)}`);
         if (seq !== loadSessionSeq || deps.getState().currentSessionId !== cur) return;
         if (Array.isArray(r.messages) && r.messages.length) {
-          await deps.swapMsgsKeepScroll(cur, deps.withRunningCompacts(cur, rebuildFromSession(r.messages)));
-          deps.syncCur();
+          const stNow = deps.getState();
+          const rebuilt = deps.withRunningCompacts(cur, rebuildFromSession(r.messages));
+          const rec = threadLedger.reconcileSnapshot(
+            cur,
+            stNow.sessionMsgs[cur] || [],
+            rebuilt,
+            requestedAt,
+            { streaming: !!stNow.streams[cur] }
+          );
+          if (rec.applied) {
+            await deps.swapMsgsKeepScroll(cur, rec.messages);
+            deps.syncCur();
+          }
         }
       } catch {}
     }
@@ -546,6 +563,7 @@ export function createSessionController(deps: SessionControllerDeps) {
       return;
     }
     try {
+      const requestedAt = Date.now();
       const r = await apiPost<{
         error?: string;
         warning?: string;
@@ -573,10 +591,16 @@ export function createSessionController(deps: SessionControllerDeps) {
       if (r.usage) {
         deps.setServerUsage({ ...deps.getState().serverUsage, [id]: usageFromServer(r.usage) });
       }
-      const curMsgs = deps.getState().sessionMsgs;
+      const stOpen = deps.getState();
+      const curMsgs = stOpen.sessionMsgs;
+      const existing = curMsgs[id] || [];
       const rebuilt = rebuildFromSession(r.messages || []);
-      if (!curMsgs[id] || !curMsgs[id].length) {
-        deps.setSessionMsgs({ ...curMsgs, [id]: rebuilt });
+      const rec = threadLedger.reconcileSnapshot(id, existing, rebuilt, requestedAt, {
+        streaming: !!stOpen.streams[id],
+        force: !existing.length,
+      });
+      if (rec.applied) {
+        deps.setSessionMsgs({ ...curMsgs, [id]: rec.messages });
       }
       const c = await apiGet<{ running?: boolean; pending_steers?: string[] }>(
         `/api/cancel?session=${encodeURIComponent(id)}`
@@ -719,6 +743,7 @@ export function createSessionController(deps: SessionControllerDeps) {
   async function deleteSession(id: string) {
     if (!(await deps.confirmAsk('删除这条会话？其余会话不受影响'))) return;
     await apiDelete(`/api/session?id=${encodeURIComponent(id)}`).catch(() => {});
+    threadLedger.clearSession(id);
     if (id === deps.getState().currentSessionId) {
       await startNewSession();
       return;

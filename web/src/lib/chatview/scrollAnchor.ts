@@ -21,6 +21,7 @@ export interface ScrollAnchorState {
 export interface ScrollAnchorDeps {
   getState: () => ScrollAnchorState;
   curKey: () => string;
+  isDragging?: () => boolean;
   setChatPinned: (v: boolean) => void;
   setJumpBottomVisible: (v: boolean) => void;
   setScrollFreeze: (v: { top: number; key: string; armed: boolean; truncated: boolean } | null) => void;
@@ -31,13 +32,32 @@ export interface ScrollAnchorDeps {
 }
 
 const JUMP_BOTTOM_STAY_MS = 3000;
+// 容忍单条新工具行（~31px）或流式换行导致的瞬时高度增长，避免误判脱离钉底；
+// 用户主动上滚仍由 onUserWheel(deltaY < 0) 立即解除钉底。
+const PIN_THRESHOLD = 64;
 
 export function createScrollAnchorController(deps: ScrollAnchorDeps) {
   let jumpBottomTimer: ReturnType<typeof setTimeout> | null = null;
   let scrollSettleToken = 0;
   let settlingBottom = false;
+  let lastChatScrollTop = 0;
+  let lastChatScrollHeight = 0;
+  let settleAbortFn: (() => void) | null = null;
   let scrollFreezeAbort: (() => void) | null = null;
   let scrollFreezeToken = 0;
+  let streamRo: ResizeObserver | null = null;
+  let streamBody: HTMLElement | null = null;
+  const streamObserved = new WeakSet<Element>();
+  let streamFollowActive = false;
+
+  function abortSettle() {
+    if (settleAbortFn) {
+      settleAbortFn();
+    } else {
+      scrollSettleToken++;
+      settlingBottom = false;
+    }
+  }
 
   function hideJumpBottom() {
     deps.setJumpBottomVisible(false);
@@ -48,6 +68,7 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
   }
 
   function onUserSlide() {
+    if (deps.getState().chatPinned) return;
     deps.setJumpBottomVisible(true);
     if (jumpBottomTimer) clearTimeout(jumpBottomTimer);
     jumpBottomTimer = setTimeout(() => {
@@ -56,14 +77,156 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
     }, JUMP_BOTTOM_STAY_MS);
   }
 
+  function inInnerScrollable(target: EventTarget | null): boolean {
+    const { chatBody } = deps.getState();
+    let el =
+      target && typeof target === 'object' && 'parentElement' in target
+        ? (target as HTMLElement)
+        : null;
+    while (el && el !== chatBody) {
+      if (el.scrollHeight > el.clientHeight + 2) {
+        const oy = typeof getComputedStyle === 'function' ? getComputedStyle(el).overflowY : '';
+        if (oy === 'auto' || oy === 'scroll') return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  function onUserWheel(e: WheelEvent) {
+    if (e && inInnerScrollable(e.target)) return;
+    if (e && e.deltaY < 0) {
+      const { chatBody, chatPinned } = deps.getState();
+      // 主对话区尚无溢出可滚空间（如新对话刚发第一条）时，向上轻碰滚轮不解除钉底，
+      // 避免后续工具/正文撑出滚动条后视图卡在顶部不动。
+      if (chatBody && chatBody.scrollHeight > chatBody.clientHeight + 2) {
+        abortSettle();
+        if (chatPinned) deps.setChatPinned(false);
+      }
+    }
+    onUserSlide();
+  }
+
+  function onUserMouseDown(e: MouseEvent) {
+    const { chatBody } = deps.getState();
+    if (!chatBody || !e) return;
+    const rect = chatBody.getBoundingClientRect();
+    // 只有拖动右侧滚动条才算滑动操作；点击消息区按钮（如展开工具块）不触发回底条与根重绘
+    if (e.clientX >= rect.right - 20) {
+      abortSettle();
+      onUserSlide();
+    }
+  }
+
   function onChatScroll() {
     const { chatBody } = deps.getState();
     if (!chatBody) return;
+    const curTop = chatBody.scrollTop;
+    const curH = chatBody.scrollHeight;
     // 正在对齐底部（如页面刚加载、content-visibility 撑高）时不因 scrollHeight 增大而误解除钉底
-    if (settlingBottom) return;
-    const pinned = chatBody.scrollTop + chatBody.clientHeight >= chatBody.scrollHeight - 60;
-    deps.setChatPinned(pinned);
-    if (pinned) hideJumpBottom();
+    if (settlingBottom) {
+      lastChatScrollTop = curTop;
+      lastChatScrollHeight = curH;
+      return;
+    }
+    const atBottom = curTop + chatBody.clientHeight >= curH - PIN_THRESHOLD;
+    if (atBottom) {
+      deps.setChatPinned(true);
+      hideJumpBottom();
+    } else if (curH >= lastChatScrollHeight - 1 && curTop < lastChatScrollTop - 2) {
+      // 仅当内容未收缩且滚动条真实上移（用户拖滑块/键盘上翻）时才解除钉底；
+      // 流式大表格/工具增高，以及过程块收起/截断导致浏览器钳位 scrollTop 均不误解除钉底。
+      deps.setChatPinned(false);
+    }
+    lastChatScrollTop = curTop;
+    lastChatScrollHeight = curH;
+  }
+
+  function syncScrollTop() {
+    const { chatBody } = deps.getState();
+    if (chatBody) {
+      lastChatScrollTop = chatBody.scrollTop;
+      lastChatScrollHeight = chatBody.scrollHeight;
+    }
+  }
+
+  function pinToBottom() {
+    abortSettle();
+    deps.setScrollFreeze(null);
+    deps.setScrollSpacerPx(0);
+    deps.setChatPinned(true);
+    hideJumpBottom();
+    const { chatBody } = deps.getState();
+    if (chatBody) {
+      chatBody.scrollTop = chatBody.scrollHeight;
+      lastChatScrollTop = chatBody.scrollTop;
+      lastChatScrollHeight = chatBody.scrollHeight;
+    }
+  }
+
+  function onManualExpand(isStreaming: boolean) {
+    abortSettle();
+    deps.tick().then(() => {
+      const { chatBody } = deps.getState();
+      if (!chatBody) return;
+      if (isStreaming) {
+        onChatScroll();
+        return;
+      }
+      // 非流式下用户主动展开历史工具块：不强钉底；若展开后已不在底部则解除钉底以守住当前阅读位
+      const atBottom = chatBody.scrollTop + chatBody.clientHeight >= chatBody.scrollHeight - PIN_THRESHOLD;
+      if (!atBottom) deps.setChatPinned(false);
+      lastChatScrollTop = chatBody.scrollTop;
+      lastChatScrollHeight = chatBody.scrollHeight;
+    });
+  }
+
+  function observeStreamChildren(el: HTMLElement) {
+    if (!streamRo) return;
+    for (const ch of el.children) {
+      if (!streamObserved.has(ch)) {
+        streamObserved.add(ch);
+        streamRo.observe(ch);
+      }
+    }
+  }
+
+  function stopStreamFollow() {
+    streamFollowActive = false;
+    if (streamRo) {
+      streamRo.disconnect();
+      streamRo = null;
+    }
+    streamBody = null;
+  }
+
+  function syncStreamFollow(active: boolean) {
+    const { chatBody } = deps.getState();
+    if (!active || !chatBody || typeof ResizeObserver === 'undefined') {
+      if (streamRo || streamFollowActive) stopStreamFollow();
+      return;
+    }
+    if (streamRo && streamBody === chatBody) {
+      streamFollowActive = true;
+      observeStreamChildren(chatBody);
+      return;
+    }
+    stopStreamFollow();
+    streamFollowActive = true;
+    streamBody = chatBody;
+    streamRo = new ResizeObserver(() => {
+      if (!streamFollowActive) return;
+      const st = deps.getState();
+      if (!st.chatBody || !st.chatPinned || st.scrollFreeze) return;
+      if (deps.isDragging && deps.isDragging()) return;
+      const curH = st.chatBody.scrollHeight;
+      if (curH > lastChatScrollHeight + 1 || st.chatBody.scrollTop + st.chatBody.clientHeight < curH - 1) {
+        st.chatBody.scrollTop = curH;
+        lastChatScrollTop = st.chatBody.scrollTop;
+        lastChatScrollHeight = curH;
+      }
+    });
+    observeStreamChildren(chatBody);
   }
 
   function scrollToBottom() {
@@ -196,7 +359,12 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
         abort();
         return;
       }
-      // 钉底对齐期间只认滚动条区域按下（聚焦窗口/点选文字不误打断首次落底）
+      // 钉底对齐期间：点击滚动条或任何可交互控件（如展开工具调用过程块）立即停止强钉底
+      const t = ev.target as HTMLElement | null;
+      if (t && t.closest && t.closest('button, a, summary, input, textarea, [role="button"]')) {
+        abort();
+        return;
+      }
       const rect = boundBody.getBoundingClientRect();
       if (ev.clientX >= rect.right - 20) abort();
     };
@@ -227,7 +395,10 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
         ro.disconnect();
         ro = null;
       }
-      if (token === scrollSettleToken) settlingBottom = false;
+      if (token === scrollSettleToken) {
+        settlingBottom = false;
+        settleAbortFn = null;
+      }
     };
     const abort = () => {
       if (token === scrollSettleToken) {
@@ -235,6 +406,7 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
         cleanup();
       }
     };
+    settleAbortFn = abort;
     if (boundBody) {
       boundBody.addEventListener('wheel', abort, { once: true, capture: true });
       boundBody.addEventListener('touchstart', abort, { once: true, capture: true });
@@ -270,7 +442,7 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
         stable = 0;
         lastH = curH;
       } else if (!keep && !hasPendingImages(curBody)) {
-        if (++stable >= (ro ? 72 : 12)) {
+        if (++stable >= (ro ? 18 : 10)) {
           cleanup();
           return;
         }
@@ -299,9 +471,17 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
   }
 
   return {
+    abortSettle,
     hideJumpBottom,
     onUserSlide,
+    onUserWheel,
+    onUserMouseDown,
     onChatScroll,
+    syncScrollTop,
+    pinToBottom,
+    onManualExpand,
+    syncStreamFollow,
+    stopStreamFollow,
     scrollToBottom,
     beginScrollFreeze,
     syncScrollFreeze,

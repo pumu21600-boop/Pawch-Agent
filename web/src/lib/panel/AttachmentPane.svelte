@@ -4,6 +4,7 @@
   import { createEventDispatcher } from 'svelte';
   import { fmtBytes } from '../format.js';
   import { docxDataPreview, pptxDataPreview, xlsxDataPreview } from './officePreview.js';
+  import { fileTypeIconSvg } from '../fileIcons.js';
   const dispatch = createEventDispatcher();
 
   export let att = null;
@@ -11,6 +12,7 @@
 
   $: mime = (att && att.mime) || '';
   $: name = (att && att.name) || '';
+  $: attFileIcon = fileTypeIconSvg(name);
   const TEXT_EXT = new Set([
     'md', 'markdown', 'mdx', 'txt', 'log', 'csv', 'tsv', 'json', 'jsonc', 'jsonl',
     'yaml', 'yml', 'toml', 'ini', 'conf', 'cfg', 'env', 'xml', 'svg', 'html', 'htm',
@@ -127,6 +129,7 @@
   <div class="att-pane">
     <div class="att-head">
       <div class="att-title-wrap">
+        {#if attFileIcon}<span class="att-head-ico" aria-hidden="true">{@html attFileIcon}</span>{/if}
         <span class="att-title" title={att.name}>{att.name}</span>
         <span class="att-meta">{fmtBytes(att.size)}</span>
       </div>
@@ -178,7 +181,11 @@
         <pre class="att-text" style={`--text-zoom:${zoom}`}>{textContent || '（空文件）'}</pre>
       {:else}
         <div class="att-doc">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+          {#if attFileIcon}
+            <span class="att-doc-ico" aria-hidden="true">{@html attFileIcon}</span>
+          {:else}
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+          {/if}
           <p>该类型暂不支持在应用内直接预览</p>
         </div>
       {/if}
@@ -216,8 +223,21 @@
     flex: 1;
     min-width: 0;
     display: flex;
-    align-items: baseline;
-    gap: 8px;
+    align-items: center;
+    gap: 6px;
+  }
+  .att-head-ico {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .att-head-ico :global(svg) {
+    width: 100%;
+    height: 100%;
+    display: block;
   }
   .att-title {
     min-width: 0;
@@ -435,6 +455,19 @@
     height: 34px;
     color: var(--g4);
     margin-bottom: 8px;
+  }
+  .att-doc-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    margin-bottom: 8px;
+  }
+  .att-doc-ico :global(svg) {
+    width: 100%;
+    height: 100%;
+    display: block;
   }
   .att-doc p {
     margin: 0 0 12px;

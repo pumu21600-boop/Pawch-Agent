@@ -23,6 +23,7 @@ const FILES_SKIP_DIRS: [&str; 9] = [
 fn walk_files_bounded(
     root: &std::path::Path,
     files: &mut Vec<String>,
+    sizes: &mut std::collections::HashMap<String, u64>,
     max: usize,
     fmt: &dyn Fn(&str, &std::path::Path) -> String,
 ) {
@@ -57,7 +58,11 @@ fn walk_files_bounded(
                 }
                 stack.push((p, child_rel));
             } else {
-                files.push(fmt(&child_rel, &p));
+                let key = fmt(&child_rel, &p);
+                if let Ok(meta) = e.metadata() {
+                    sizes.insert(key.clone(), meta.len());
+                }
+                files.push(key);
             }
         }
     }
@@ -69,18 +74,55 @@ pub(super) async fn list_workspace_files() -> Json<Value> {
     const MAX_FILES: usize = 500;
     let ws = crate::tools::workspace_root();
     let mut files: Vec<String> = Vec::new();
-    walk_files_bounded(&ws, &mut files, MAX_FILES, &|rel, _| rel.to_string());
+    let mut sizes: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    walk_files_bounded(&ws, &mut files, &mut sizes, MAX_FILES, &|rel, _| {
+        rel.to_string()
+    });
     for root in crate::tools::workspace_extra_roots() {
         if files.len() >= MAX_FILES {
             break;
         }
-        walk_files_bounded(&root, &mut files, MAX_FILES, &|_rel, abs| {
+        walk_files_bounded(&root, &mut files, &mut sizes, MAX_FILES, &|_rel, abs| {
             abs.display().to_string()
         });
     }
     files.sort();
     let truncated = files.len() >= MAX_FILES;
-    Json(json!({ "files": files, "truncated": truncated }))
+    Json(json!({ "files": files, "sizes": sizes, "truncated": truncated }))
+}
+
+/// GET /api/workspace/stat?path=xx —— 返回工作区单个文件的字节大小（供输入框引用文件芯片展示体积）。
+pub(super) async fn stat_workspace_file(
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let rel = params
+        .get("path")
+        .map(|s| s.trim())
+        .unwrap_or("")
+        .to_string();
+    if rel.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少 path" })),
+        ));
+    }
+    let res = tokio::task::spawn_blocking(move || -> Result<u64, String> {
+        let p = crate::tools::resolve_workspace_path(&rel)?;
+        let meta = std::fs::metadata(&p).map_err(|e| format!("读取文件信息失败: {e}"))?;
+        if !meta.is_file() {
+            return Err("不是文件".into());
+        }
+        Ok(meta.len())
+    })
+    .await;
+    match res {
+        Ok(Ok(size)) => Ok(Json(json!({ "ok": true, "size": size }))),
+        Ok(Err(e)) => Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e })))),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )),
+    }
 }
 
 /// GET /api/workspace/file?path=xx —— 读工作区文本文件内容（「预览」标签数据源；沿用 read_file 的越界防护与截断）
@@ -144,6 +186,8 @@ pub(super) async fn list_workspace_dir(
         let rd = std::fs::read_dir(&dir).map_err(|e| format!("读取目录失败: {e}"))?;
         let mut dirs: Vec<String> = Vec::new();
         let mut files: Vec<String> = Vec::new();
+        let mut file_sizes: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::new();
         let mut truncated = false;
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
@@ -162,6 +206,9 @@ pub(super) async fn list_workspace_dir(
                     truncated = true;
                     continue;
                 }
+                if let Ok(meta) = e.metadata() {
+                    file_sizes.insert(name.clone(), meta.len());
+                }
                 files.push(name);
             }
         }
@@ -179,7 +226,14 @@ pub(super) async fn list_workspace_dir(
                 extra_roots.push(json!({ "name": name, "path": r.display().to_string() }));
             }
         }
-        Ok(json!({ "ok": true, "dirs": dirs, "files": files, "extra_roots": extra_roots, "truncated": truncated }))
+        Ok(json!({
+            "ok": true,
+            "dirs": dirs,
+            "files": files,
+            "file_sizes": file_sizes,
+            "extra_roots": extra_roots,
+            "truncated": truncated
+        }))
     })
     .await;
     match res {

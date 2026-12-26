@@ -326,7 +326,7 @@ pub(crate) async fn web_fetch(args: &str, max_chars: usize) -> Result<String, St
     if text.trim().is_empty() {
         return Err("页面内容为空（可能是纯 JS 渲染页。可传 render=auto 让浏览器渲染，或直接用 browser 工具）".to_string());
     }
-    Ok(cap(&text, max_chars))
+    Ok(cap_named("web", &text, max_chars))
 }
 
 /// 联网搜索（026）：Bing（cn 域名，国内可直连）为主，取不到结果时回落 DuckDuckGo HTML。
@@ -346,6 +346,11 @@ pub(crate) async fn web_search(args: &str, max_chars: usize) -> Result<String, S
         .and_then(Value::as_u64)
         .unwrap_or(6)
         .clamp(1, 10) as usize;
+    let fetch_top = v
+        .get("fetch_top")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(3) as usize;
     let client = web_client()?;
     let q = urlencode(query);
     // 引擎顺序按「直连可用性」排：www.bing.com 直连会 302 到 region 站、走代理也能出结果，
@@ -440,7 +445,78 @@ pub(crate) async fn web_search(args: &str, max_chars: usize) -> Result<String, S
             out.push_str(&format!("   {}\n", h.snippet));
         }
     }
-    Ok(cap(&out, max_chars))
+    // 一步并发抓正文（fetch_top = 1..=3）：把「web_search → 多次 web_fetch」压成 1 步
+    if fetch_top > 0 {
+        let targets: Vec<(usize, String, String)> = hits
+            .iter()
+            .take(fetch_top)
+            .enumerate()
+            .map(|(i, h)| (i + 1, h.title.clone(), h.url.clone()))
+            .collect();
+        let per_page_cap = (max_chars / fetch_top.max(1)).clamp(1200, 4000);
+        let futs = targets.into_iter().map(|(idx, title, url)| {
+            let c = client.clone();
+            async move {
+                let res = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    fetch_static_text(&c, &url, per_page_cap),
+                )
+                .await;
+                (idx, title, url, res)
+            }
+        });
+        let fetched = futures_util::future::join_all(futs).await;
+        for (idx, title, url, res) in fetched {
+            match res {
+                Ok(Ok(body)) if !body.trim().is_empty() => {
+                    out.push_str(&format!(
+                        "\n--- 第 {idx} 条正文（{title} | {url}）---\n{}\n",
+                        body.trim()
+                    ));
+                }
+                Ok(Ok(_)) => {
+                    out.push_str(&format!(
+                        "\n--- 第 {idx} 条正文（{url}）：静态正文为空（可能是 JS 渲染页，可用 web_fetch render=always 或 browser 查看）---\n"
+                    ));
+                }
+                Ok(Err(e)) => {
+                    out.push_str(&format!(
+                        "\n--- 第 {idx} 条正文抓取失败（{url}）：{e} ---\n"
+                    ));
+                }
+                Err(_) => {
+                    out.push_str(&format!("\n--- 第 {idx} 条正文抓取超时（{url}）---\n"));
+                }
+            }
+        }
+    }
+    Ok(cap_named("web", &out, max_chars))
+}
+
+/// 轻量静态正文抓取（供 web_search fetch_top 并发复用，同样过 SSRF 防护与正文提取）。
+async fn fetch_static_text(
+    client: &reqwest::Client,
+    url: &str,
+    cap_chars: usize,
+) -> Result<String, String> {
+    let resp = send_with_ssrf_guard(client, url).await?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {status}"));
+    }
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let body = read_body_capped(resp).await?;
+    let text = if ct.contains("html") || body.trim_start().starts_with('<') {
+        html_to_text(&body)
+    } else {
+        body
+    };
+    Ok(crate::context::compress(text.trim(), cap_chars))
 }
 
 /// Bing RSS 输出解析（给阅读器用的接口，链接是干净的真 URL，还带摘要）。

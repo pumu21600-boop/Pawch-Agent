@@ -317,12 +317,20 @@ pub fn close(label: &str) {
 /// 之上，菜单因此能浮在网页上面（页面纹丝不动）。anchor 是「⋯」按钮相对面板
 /// 左上角的矩形，tab 是当前可见标签（菜单项要操作的那一页）。按需创建=最新的子窗口=
 /// 天然置顶。URL 由壳用自己的 SERVICE_URL 拼（不依赖服务的端口配置）。
-pub fn menu(x: f64, y: f64, w: f64, h: f64, anchor: (f64, f64, f64, f64), tab: &str) {
+pub fn menu(
+    panel: (f64, f64, f64, f64),
+    anchor: (f64, f64, f64, f64),
+    tab: &str,
+    kind: &str,
+    device: &str,
+) {
     send(&json!({
         "op": "menu", "label": MENU_LABEL,
-        "x": x, "y": y, "w": w, "h": h,
+        "x": panel.0, "y": panel.1, "w": panel.2, "h": panel.3,
         "ax": anchor.0, "ay": anchor.1, "aw": anchor.2, "ah": anchor.3,
         "tab": tab,
+        "kind": kind,
+        "device": device,
         // 当前应用主题：壳用它校正窗口主题（防止浅色时代建过网页把窗口主题
         // 卡在 Light，之后切深色菜单/DevTools 全跟浅色），并随 URL 传给菜单页
         "theme": app_theme_actual()
@@ -339,6 +347,22 @@ pub const MENU_LABEL: &str = "wv-menu";
 
 pub fn rect(label: &str, x: f64, y: f64, w: f64, h: f64) {
     send(&json!({ "op": "rect", "label": label, "x": x, "y": y, "w": w, "h": h }));
+}
+
+pub fn rect_with_zoom(label: &str, x: f64, y: f64, w: f64, h: f64, zoom: f64) {
+    send(&json!({
+        "op": "rect",
+        "label": label,
+        "x": x,
+        "y": y,
+        "w": w,
+        "h": h,
+        "zoom": zoom
+    }));
+}
+
+pub fn zoom(label: &str, zoom: f64) {
+    send(&json!({ "op": "zoom", "label": label, "zoom": zoom }));
 }
 
 pub fn visible(label: &str, visible: bool) {

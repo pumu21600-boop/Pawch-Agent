@@ -85,6 +85,10 @@ pub const ALL_METHODS: &[&str] = &[
     "check",
     "drag",
     "screenshot",
+    "set_viewport",
+    "batch",
+    "upload_file",
+    "get_errors",
     "get_state",
     "element_info",
     "evaluate",
@@ -113,6 +117,8 @@ pub fn method_is_read_only(method: &str) -> bool {
             | "scroll"
             | "hover"
             | "screenshot"
+            | "set_viewport"
+            | "get_errors"
             | "get_state"
             | "element_info"
             | "wait_for"
@@ -178,13 +184,31 @@ pub struct Point {
 #[serde(tag = "method")]
 pub enum BrowserCommand {
     #[serde(rename = "navigate")]
-    Navigate { url: String, tab_id: Option<String> },
+    Navigate {
+        url: String,
+        /// true = 导航沉降后同一步自动截图并返回（省掉单独一次 screenshot 往返）
+        screenshot: Option<bool>,
+        /// 导航后附加等待毫秒数（0..=15000，供动画/图表渲染稳定，配合 screenshot 实用）
+        wait_ms: Option<u64>,
+        /// 配合 screenshot=true 使用：true=静默自检不落盘进对话流
+        silent: Option<bool>,
+        /// 配合 screenshot=true 使用：是否整页截图
+        full_page: Option<bool>,
+        /// 配合 screenshot=true 使用：是否叠加 Set-of-Marks `[eN]` 编号框
+        annotate: Option<bool>,
+        tab_id: Option<String>,
+    },
     /// 工作区文件直接渲染进浏览器（file:// 本地地址，不起服务、不走代理；
     /// 2026-10-31：agent 验证前端产物曾无视文字指引自己起服务白烧十几轮，
     /// 把「该怎么做」做成唯一做法）。分发层折叠成 Navigate。
     #[serde(rename = "preview_file")]
     PreviewFile {
         path: String,
+        screenshot: Option<bool>,
+        wait_ms: Option<u64>,
+        silent: Option<bool>,
+        full_page: Option<bool>,
+        annotate: Option<bool>,
         tab_id: Option<String>,
     },
     #[serde(rename = "back")]
@@ -192,7 +216,14 @@ pub enum BrowserCommand {
     #[serde(rename = "forward")]
     Forward { tab_id: Option<String> },
     #[serde(rename = "reload")]
-    Reload { tab_id: Option<String> },
+    Reload {
+        screenshot: Option<bool>,
+        wait_ms: Option<u64>,
+        silent: Option<bool>,
+        full_page: Option<bool>,
+        annotate: Option<bool>,
+        tab_id: Option<String>,
+    },
     #[serde(rename = "snapshot")]
     Snapshot {
         max_elements: Option<usize>,
@@ -269,7 +300,9 @@ pub enum BrowserCommand {
     },
     #[serde(rename = "drag")]
     Drag {
+        #[serde(alias = "from_ref")]
         from_reference: Option<String>,
+        #[serde(alias = "to_ref")]
         to_reference: Option<String>,
         from: Option<Point>,
         to: Option<Point>,
@@ -281,9 +314,40 @@ pub enum BrowserCommand {
         reference: Option<String>,
         full_page: Option<bool>,
         clip: Option<Clip>,
+        /// Set-of-Marks 视觉标注：截图瞬间给可见可交互元素叠加 `[eN]` 编号框，
+        /// 截完立刻移除并附紧凑图例（视觉复杂页面/Canvas/图表定位利器）。
+        annotate: Option<bool>,
         /// 内部截图：图照样内联给模型看，但不落盘、结果里不写图片链接——
         /// 前端只认链接，对话里就不会出现（自检用，不打扰用户）。
         silent: Option<bool>,
+        tab_id: Option<String>,
+    },
+    /// 切换视口预设（auto/desktop/tablet/mobile）或指定自定义宽高。
+    #[serde(rename = "set_viewport")]
+    SetViewport {
+        preset: Option<String>,
+        width: Option<i64>,
+        height: Option<i64>,
+        tab_id: Option<String>,
+    },
+    /// 批量连续执行多个原子页面动作（最多 12 步），仅在末尾拍一次快照以省 token 与往返。
+    #[serde(rename = "batch")]
+    Batch {
+        actions: Vec<Value>,
+        tab_id: Option<String>,
+    },
+    /// 为 `<input type="file">` 注入本地文件（经 CDP DOM.setFileInputFiles）。
+    #[serde(rename = "upload_file")]
+    UploadFile {
+        #[serde(rename = "ref")]
+        reference: String,
+        files: Vec<String>,
+        tab_id: Option<String>,
+    },
+    /// 获取当前标签页捕获的控制台报错、未捕获异常与 HTTP>=400 / 网络加载失败。
+    #[serde(rename = "get_errors")]
+    GetErrors {
+        clear: Option<bool>,
         tab_id: Option<String>,
     },
     #[serde(rename = "get_state")]
@@ -321,9 +385,23 @@ pub enum BrowserCommand {
         tab_id: Option<String>,
     },
     #[serde(rename = "new_tab")]
-    NewTab,
+    NewTab {
+        /// 可选：建页的同时直接导航到目标网址（2 步变 1 步）
+        url: Option<String>,
+        screenshot: Option<bool>,
+        wait_ms: Option<u64>,
+        silent: Option<bool>,
+        full_page: Option<bool>,
+        annotate: Option<bool>,
+    },
     #[serde(rename = "close")]
-    Close { tab_id: Option<String> },
+    Close {
+        tab_id: Option<String>,
+        /// 批量关闭指定的多个标签页 id
+        tab_ids: Option<Vec<String>>,
+        /// true = 保留 tab_id（缺省为当前工作页），关闭其余全部标签页
+        others: Option<bool>,
+    },
     /// 关掉整个浏览器进程（承既定约定的 browser_close；现在没有空转自动回收，
     /// 这里是显式释放——页面操作全部结束、不想留进程时用）。
     #[serde(rename = "close_browser")]
@@ -344,7 +422,7 @@ impl BrowserCommand {
             | BrowserCommand::PreviewFile { tab_id, .. }
             | BrowserCommand::Back { tab_id }
             | BrowserCommand::Forward { tab_id }
-            | BrowserCommand::Reload { tab_id }
+            | BrowserCommand::Reload { tab_id, .. }
             | BrowserCommand::Snapshot { tab_id, .. }
             | BrowserCommand::Click { tab_id, .. }
             | BrowserCommand::Fill { tab_id, .. }
@@ -356,6 +434,10 @@ impl BrowserCommand {
             | BrowserCommand::Check { tab_id, .. }
             | BrowserCommand::Drag { tab_id, .. }
             | BrowserCommand::Screenshot { tab_id, .. }
+            | BrowserCommand::SetViewport { tab_id, .. }
+            | BrowserCommand::Batch { tab_id, .. }
+            | BrowserCommand::UploadFile { tab_id, .. }
+            | BrowserCommand::GetErrors { tab_id, .. }
             | BrowserCommand::GetState { tab_id }
             | BrowserCommand::ElementInfo { tab_id, .. }
             | BrowserCommand::Evaluate { tab_id, .. }
@@ -363,8 +445,8 @@ impl BrowserCommand {
             | BrowserCommand::WaitFor { tab_id, .. }
             | BrowserCommand::GetDialog { tab_id }
             | BrowserCommand::HandleDialog { tab_id, .. }
-            | BrowserCommand::Close { tab_id } => tab_id.as_deref(),
-            BrowserCommand::NewTab
+            | BrowserCommand::Close { tab_id, .. } => tab_id.as_deref(),
+            BrowserCommand::NewTab { .. }
             | BrowserCommand::CloseBrowser
             | BrowserCommand::List
             | BrowserCommand::ActivateTab { .. }
@@ -413,6 +495,9 @@ pub struct PageState {
     pub loading: bool,
     pub viewport_w: i64,
     pub viewport_h: i64,
+    pub viewport_preset: String,
+    pub viewport_zoom: f64,
+    pub error_count: usize,
 }
 
 impl PageState {
@@ -436,6 +521,20 @@ impl PageState {
         );
         if self.viewport_w > 0 && self.viewport_h > 0 {
             s.push_str(&format!("\n视口: {}×{}", self.viewport_w, self.viewport_h));
+            if !self.viewport_preset.is_empty() && self.viewport_preset != "auto" {
+                let pct = (self.viewport_zoom * 100.0).round() as i64;
+                if pct > 0 && pct < 100 {
+                    s.push_str(&format!("（{}模式，缩放 {}%）", self.viewport_preset, pct));
+                } else {
+                    s.push_str(&format!("（{}模式）", self.viewport_preset));
+                }
+            }
+        }
+        if self.error_count > 0 {
+            s.push_str(&format!(
+                "\n页面错误: {} 条（可用 browser get_errors 查看详情）",
+                self.error_count
+            ));
         }
         s
     }
@@ -488,7 +587,7 @@ mod tests {
     fn parse_navigate_and_defaults() {
         let cmd = parse(r#"{"method":"navigate","url":"https://example.com"}"#).unwrap();
         match cmd {
-            BrowserCommand::Navigate { url, tab_id } => {
+            BrowserCommand::Navigate { url, tab_id, .. } => {
                 assert_eq!(url, "https://example.com");
                 assert!(tab_id.is_none());
             }
@@ -612,5 +711,121 @@ mod tests {
         assert_eq!(cmd.tab_id(), Some("T9"));
         let cmd = parse(r#"{"method":"list"}"#).unwrap();
         assert_eq!(cmd.tab_id(), None);
+    }
+
+    #[test]
+    fn parse_new_high_leverage_commands() {
+        assert!(method_is_read_only("set_viewport"));
+        assert!(method_is_read_only("get_errors"));
+        assert!(!method_is_read_only("batch"));
+        assert!(!method_is_read_only("upload_file"));
+
+        let vp = parse(r#"{"method":"set_viewport","preset":"mobile"}"#).unwrap();
+        assert!(matches!(
+            vp,
+            BrowserCommand::SetViewport {
+                preset: Some(ref p),
+                ..
+            } if p == "mobile"
+        ));
+
+        let som = parse(r#"{"method":"screenshot","annotate":true,"silent":true}"#).unwrap();
+        assert!(matches!(
+            som,
+            BrowserCommand::Screenshot {
+                annotate: Some(true),
+                silent: Some(true),
+                ..
+            }
+        ));
+
+        let batch = parse(
+            r#"{"method":"batch","actions":[{"method":"fill","ref":"e1","value":"abc"},{"method":"click","ref":"e2"}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            batch,
+            BrowserCommand::Batch { ref actions, .. } if actions.len() == 2
+        ));
+
+        let up = parse(r#"{"method":"upload_file","ref":"e5","files":["a.png"]}"#).unwrap();
+        assert!(matches!(
+            up,
+            BrowserCommand::UploadFile { ref reference, ref files, .. }
+            if reference == "e5" && files == &vec!["a.png".to_string()]
+        ));
+
+        let errs = parse(r#"{"method":"get_errors","clear":true}"#).unwrap();
+        assert!(matches!(
+            errs,
+            BrowserCommand::GetErrors {
+                clear: Some(true),
+                ..
+            }
+        ));
+
+        let drag = parse(r#"{"method":"drag","from_ref":"e1","to_ref":"e2"}"#).unwrap();
+        assert!(matches!(
+            drag,
+            BrowserCommand::Drag {
+                from_reference: Some(ref f),
+                to_reference: Some(ref t),
+                ..
+            } if f == "e1" && t == "e2"
+        ));
+
+        let close_batch = parse(r#"{"method":"close","tab_ids":["T1","T2"]}"#).unwrap();
+        assert!(matches!(
+            close_batch,
+            BrowserCommand::Close {
+                tab_ids: Some(ref ids),
+                others: None,
+                ..
+            } if ids == &vec!["T1".to_string(), "T2".to_string()]
+        ));
+
+        let close_others = parse(r#"{"method":"close","tab_id":"T1","others":true}"#).unwrap();
+        assert!(matches!(
+            close_others,
+            BrowserCommand::Close {
+                tab_id: Some(ref id),
+                others: Some(true),
+                ..
+            } if id == "T1"
+        ));
+
+        let new_with_url = parse(
+            r#"{"method":"new_tab","url":"https://example.com","screenshot":true,"wait_ms":500}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            new_with_url,
+            BrowserCommand::NewTab {
+                url: Some(ref u),
+                screenshot: Some(true),
+                wait_ms: Some(500),
+                ..
+            } if u == "https://example.com"
+        ));
+        assert!(matches!(
+            parse(r#"{"method":"new_tab"}"#).unwrap(),
+            BrowserCommand::NewTab { url: None, .. }
+        ));
+        assert!(matches!(
+            parse(r#"{"method":"preview_file","path":"a.html","screenshot":true,"silent":true}"#)
+                .unwrap(),
+            BrowserCommand::PreviewFile {
+                screenshot: Some(true),
+                silent: Some(true),
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(r#"{"method":"reload","screenshot":true}"#).unwrap(),
+            BrowserCommand::Reload {
+                screenshot: Some(true),
+                ..
+            }
+        ));
     }
 }

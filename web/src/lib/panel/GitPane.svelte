@@ -7,6 +7,8 @@
   import { gitStatusLabel, ownBadge } from '../format.js';
   import { glideIndicator } from '../glide.js';
   import { extractToolAnchorLines } from './preview.js';
+  import { fileTypeIconSvg } from '../fileIcons.js';
+  import { scrollFade } from '../scrollFade.js';
   const dispatch = createEventDispatcher();
 
   export let focusPath = '';
@@ -371,10 +373,10 @@
       </div>
     </div>
   {:else}
-    <div class="git-sec">
+    <div class="git-sec git-files-sec">
       <div class="git-sec-title">文件 <span class="git-sec-count">{files.length} 个</span></div>
       <div class="git-box git-filebox">
-        <div class="rv-list">
+        <div class="rv-list scroll-fade" use:scrollFade>
       {#each badgedRows as r (rowKey(r))}
         {#if r.kind === 'group'}
           <button
@@ -391,23 +393,28 @@
           <div class="rv-more">还有 {r.count} 个文件未显示（目录太大，已折叠）</div>
         {:else}
           {@const f = r.f}
-          {@const name = f.path.split('/').pop()}
-          {@const dir = f.path.split('/').slice(0, -1).join('/')}
+          {@const name = f.path.split(/[\\/]/).pop()}
+          {@const dir = f.path.split(/[\\/]/).slice(0, -1).join('/')}
           {@const dc = diff[f.path] || {}}
+          {@const rvIcon = fileTypeIconSvg(f.path)}
           <div class="rv-row" class:open={!!open[f.path]} data-path={f.path}>
             <button
               class="rv-file"
               class:added={f.status === 'A' || f.status === '?'}
               class:deleted={f.status === 'D'}
               class:nocheck={r.badge !== '未提交'}
-              title={`${f.path}\n${gitStatusLabel(f.status)}\n右键：预览 / 复制路径`}
+              title={`${f.path}\n${gitStatusLabel(f.status)}\n右键：审查改动 / 预览 / 复制路径`}
               on:click={() => dispatch('togglerow', f)}
               on:contextmenu={(e) => {
                 e.preventDefault();
-                dispatch('menu', { x: e.clientX, y: e.clientY, path: f.path });
+                dispatch('menu', { x: e.clientX, y: e.clientY, path: f.path, file: f });
               }}
             >
-              <svg class="rv-fico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z" /><path d="M13.5 3.5V8H18" /></svg>
+              {#if rvIcon}
+                <span class="rv-fico rv-fico-ft" aria-hidden="true">{@html rvIcon}</span>
+              {:else}
+                <svg class="rv-fico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z" /><path d="M13.5 3.5V8H18" /></svg>
+              {/if}
               <span class="rv-fname">{name}</span>
               {#if dir}<span class="rv-fdir">{dir}/</span>{/if}
               <span class="rv-tail">
@@ -460,7 +467,9 @@
                     <div class="rv-diffnote">没有可显示的 diff（文件已删除，或没有文本改动）。</div>
                   {/if}
                 {:else}
-                  <pre class="rv-diff">{#each rvParse(dc.text) as l, i (i)}<span class="rv-dl rv-dl-{l.t}">{#if l.t === 'add' || l.t === 'del' || l.t === 'ctx'}<span class="rv-dno">{l.o}</span><span class="rv-dno">{l.n}</span>{/if}<span class="rv-dtx">{l.s}</span></span>{/each}</pre>
+                  <div class="rv-diff-scroll scroll-fade" use:scrollFade>
+                    <pre class="rv-diff">{#each rvParse(dc.text) as l, i (i)}<span class="rv-dl rv-dl-{l.t}">{#if l.t === 'add' || l.t === 'del' || l.t === 'ctx'}<span class="rv-dno">{l.o}</span><span class="rv-dno">{l.n}</span>{/if}<span class="rv-dtx">{l.s}</span></span>{/each}</pre>
+                  </div>
                 {/if}
               </div>
             {/if}
@@ -534,13 +543,14 @@
   }
   /* —— git 面板（概览 / 改动范围 / 提交 / 文件）—— */
   .git-pane {
-    /* 整面板滚动（分节多了以后只让文件清单滚会把它压到很矮） */
-    flex: none;
-    min-height: auto;
+    /* 撑满右栏视口，最后一块「文件」清单自动向下延展对齐下边缘且留出呼吸边距 */
+    flex: 1 0 auto;
+    height: 100%;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: 14px;
-    padding: 2px 4px 8px;
+    padding: 2px 4px 0;
   }
   /* 非 git 仓库：撑满可视区，把那一行字居中（2026-12-09 用户） */
   .git-pane.norepo {
@@ -613,9 +623,22 @@
   }
   /* —— git 面板：概览 / 改动范围 / 提交 / 文件四个分节 —— */
   .git-sec {
+    flex: none;
     display: flex;
     flex-direction: column;
     gap: 7px;
+  }
+  .git-sec.git-files-sec {
+    flex: 1 1 0%;
+    min-height: 220px;
+    padding-bottom: 10px;
+    box-sizing: border-box;
+  }
+  .git-filebox {
+    flex: 0 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
   .git-sec-title {
     display: flex;
@@ -994,8 +1017,12 @@
     }
   }
   .rv-list {
-    flex: none;
+    flex: 0 1 auto;
+    min-height: 0;
     padding: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    --fade-size: 28px;
   }
   /* 清单行分隔线：和设置页/时间线同口径，左右各留 12px */
   .rv-list > * + * {
@@ -1181,6 +1208,14 @@
     width: 14px;
     height: 14px;
     color: var(--g5);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .rv-file .rv-fico-ft :global(svg) {
+    width: 100%;
+    height: 100%;
+    display: block;
   }
   .rv-file.added .rv-fico {
     color: var(--tint-green-fg);
@@ -1237,20 +1272,36 @@
   .rv-row.open .rv-chev {
     transform: rotate(180deg);
   }
-  /* 就地展开的 diff：左右行号列 + 增删着色 */
+  /* 就地展开的 diff：固定高度 + 上下柔淡遮罩 + 自适应面板宽度自动折行（无需左右拖动） */
   .rv-diffwrap {
     flex: 1 1 100%; /* 父行是 flex-wrap：展开的 diff 独占一行，不跟勾选框/文件名并排 */
+    min-width: 0;
+    position: relative;
     /* 代码区不再铺一层底色（与面板同底），增删/命中行自己的着色保留 */
     background: transparent;
-    border-top: 1px solid var(--g2);
-    max-height: 460px;
-    overflow: auto;
+    border-top: none;
+  }
+  .rv-diffwrap::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 12px;
+    right: 12px;
+    height: 1px;
+    background: var(--divider-fade);
+    pointer-events: none;
+  }
+  .rv-diff-scroll {
+    max-height: 280px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    --fade-size: 28px;
   }
   /* 逐文件撤销：展开的 diff 顶部右侧，只影响这一个文件 */
   .rv-diffbar {
     display: flex;
     justify-content: flex-end;
-    padding: 4px 12px 0;
+    padding: 6px 12px 2px;
   }
   .rv-fileundo {
     border: 1px solid var(--g4);
@@ -1273,27 +1324,34 @@
   .rv-diff {
     margin: 0;
     padding: 8px 0;
+    width: 100%;
+    box-sizing: border-box;
     font-family: Consolas, 'Courier New', monospace;
     font-size: 12px;
     line-height: 1.6;
-    min-width: max-content;
   }
   .rv-dl {
     display: flex;
     align-items: stretch;
+    width: 100%;
+    min-width: 0;
   }
   .rv-dno {
     flex: none;
-    width: 38px;
-    padding-right: 9px;
+    width: 34px;
+    padding-right: 7px;
     text-align: right;
     color: var(--g4);
     user-select: none;
     font-variant-numeric: tabular-nums;
   }
   .rv-dtx {
-    white-space: pre;
-    padding-right: 14px;
+    flex: 1 1 0%;
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    padding-right: 10px;
     color: var(--g6);
   }
   .rv-dl-add {

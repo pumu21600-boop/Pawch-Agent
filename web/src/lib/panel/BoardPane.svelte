@@ -4,6 +4,8 @@
   // 数据直接取 /api/workspace/dir 与 /api/workspace/files（宿主同源，不再走桥）。
   import { onMount } from 'svelte';
   import { apiGet } from '../api';
+  import { fileTypeIconSvg } from '../fileIcons.js';
+  import { scrollFade } from '../scrollFade.js';
 
   export let workspace = '';
   export let onPreview = async () => {};
@@ -14,6 +16,7 @@
   let expanded = new Set();
   let childCache = new Map(); // 目录 → { dirs, files, extra_roots, truncated } | 'loading'
   let flat = []; // 平铺清单（过滤用）
+  let flatSizes = {}; // 相对/绝对路径 → 字节数（由 /api/workspace/files 同步填充）
   let filter = '';
   let selection = '';
   let statusMsg = '';
@@ -148,6 +151,7 @@
         childCache = new Map(childCache).set(rel, {
           dirs: (r && r.dirs) || [],
           files: (r && r.files) || [],
+          file_sizes: (r && r.file_sizes) || {},
           extra_roots: (r && r.extra_roots) || [],
           truncated: !!(r && r.truncated),
         });
@@ -209,9 +213,20 @@
       setStatus('复制失败: ' + (e.message || e), true);
     }
   }
+  function sizeOfPath(path) {
+    if (typeof flatSizes[path] === 'number') return flatSizes[path];
+    const i = String(path).lastIndexOf('/');
+    const dir = i < 0 ? '' : path.slice(0, i);
+    const name = i < 0 ? path : path.slice(i + 1);
+    const entry = childCache.get(dir);
+    if (entry && typeof entry === 'object' && entry.file_sizes && typeof entry.file_sizes[name] === 'number') {
+      return entry.file_sizes[name];
+    }
+    return undefined;
+  }
   async function insert(path) {
     try {
-      await onInsert(path);
+      await onInsert(path, sizeOfPath(path));
     } catch (e) {
       setStatus('插入失败: ' + (e.message || e), true);
     }
@@ -245,7 +260,10 @@
     menu = null;
     apiGet('/api/workspace/files', { cache: 'no-store' })
       .then((r) => {
-        if (my === loadSeq) flat = (r && r.files) || [];
+        if (my === loadSeq) {
+          flat = (r && r.files) || [];
+          flatSizes = (r && r.sizes) || {};
+        }
       })
       .catch(() => {});
     listDir('');
@@ -282,6 +300,7 @@
     </div>
   </div>
   <div class="list">
+    <div class="list-scroll scroll-fade" use:scrollFade>
     {#if !childCache.has(root) && !filtering}
       <div class="empty">加载中…</div>
     {:else if !rows.length}
@@ -311,6 +330,7 @@
             {#if row.extra}<span class="dim">（额外文件夹）</span>{/if}
           </button>
         {:else}
+          {@const fIcon = fileTypeIconSvg(row.path)}
           <button
             class="row file"
             class:sel={row.path === selection}
@@ -321,12 +341,17 @@
           >
             <span class="guides" style="width:{row.depth * 14}px"></span>
             <span class="arw-spacer"></span>
-            <svg class="fico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z" /><path d="M13.5 3.5V8H18" /></svg>
+            {#if fIcon}
+              <span class="fico fico-ft" aria-hidden="true">{@html fIcon}</span>
+            {:else}
+              <svg class="fico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h6.5L18 8v12.5H7z" /><path d="M13.5 3.5V8H18" /></svg>
+            {/if}
             <span class="nm">{#if row.filtered}<span class="dim">{row.dirPrefix}</span>{/if}{row.name}</span>
           </button>
         {/if}
       {/each}
     {/if}
+    </div>
   </div>
   {#if statusMsg}
     <div class="status" class:err={statusErr}>{statusMsg}</div>
@@ -349,7 +374,11 @@
   .board-wrap {
     display: flex;
     flex-direction: column;
-    flex: none;
+    flex: 1 0 auto;
+    height: 100%;
+    min-height: 0;
+    box-sizing: border-box;
+    padding-bottom: 10px;
     font-size: 13px;
   }
   .board-refresh {
@@ -461,12 +490,23 @@
     outline: none;
   }
   .list {
-    flex: none;
+    flex: 0 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
     overflow: hidden;
     margin-top: 8px;
-    padding: 4px 0;
+    padding: 0;
     border: 1px solid var(--settings-nav-line);
     border-radius: 10px;
+  }
+  .list-scroll {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px 0;
+    --fade-size: 28px;
   }
   .row {
     display: flex;
@@ -533,9 +573,17 @@
   }
   .row .fico {
     flex: none;
-    width: 13px;
-    height: 13px;
+    width: 14px;
+    height: 14px;
     color: var(--g5);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .row .fico-ft :global(svg) {
+    width: 100%;
+    height: 100%;
+    display: block;
   }
   /* 文件夹图标：展开时跟随箭头一起提亮 */
   .row.open .fico {

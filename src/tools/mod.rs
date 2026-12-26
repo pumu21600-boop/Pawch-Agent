@@ -16,6 +16,7 @@ mod code_index;
 pub(crate) mod fs;
 mod git;
 mod memory;
+pub mod persistent_bash;
 mod plugin;
 mod search;
 mod self_status;
@@ -118,6 +119,86 @@ pub fn task_session_id() -> Option<String> {
         .try_with(|s| s.clone())
         .ok()
         .filter(|s| !s.is_empty())
+}
+
+/// 拆分构建 `browser` 工具 JSON Schema，避免单个 `json!` 宏触发 Rust 默认递归深度上限。
+fn browser_tool_parameters() -> Value {
+    let mut props = serde_json::Map::new();
+    let part1 = json!({
+        "method": {
+            "type": "string",
+            "enum": crate::browser::ALL_METHODS.to_vec(),
+            "description": "命令方法（见工具说明）"
+        },
+        "url": { "type": "string", "description": "navigate / new_tab：目标 URL（new_tab 传 url 可一步建页直达）" },
+        "path": { "type": "string", "description": "preview_file：工作区相对路径" },
+        "ref": { "type": "string", "description": "快照元素编号，如 e12" },
+        "text": { "type": "string", "description": "click：可见文本；wait_for：要出现的文本" },
+        "label": { "type": "string", "description": "type：输入框名/占位符" },
+        "value": { "type": "string", "description": "fill：填入文本" },
+        "key": { "type": "string", "description": "press：按键名（Enter/Tab/Escape…）" },
+        "x": { "type": "number", "description": "视口横坐标" },
+        "y": { "type": "number", "description": "视口纵坐标" },
+        "delta_x": { "type": "number", "description": "scroll：水平增量（配 ref 时滚动其内部容器）" },
+        "delta_y": { "type": "number", "description": "scroll：垂直增量（正数向下；配 ref 时滚动其内部容器）" },
+        "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "click：按键（默认 left）" },
+        "double_click": { "type": "boolean", "description": "click：是否双击" },
+        "modifiers": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["alt", "control", "meta", "shift"] },
+            "description": "click/press：修饰键"
+        }
+    });
+    let part2 = json!({
+        "selector": { "type": "string", "description": "wait_for：CSS selector" },
+        "text_gone": { "type": "string", "description": "wait_for：要消失的文本" },
+        "timeout_ms": { "type": "integer", "description": "wait_for：超时 ms（默认 5000，上限 30000）" },
+        "full_page": { "type": "boolean", "description": "screenshot / navigate / preview_file / reload / new_tab：整页截图" },
+        "screenshot": { "type": "boolean", "description": "navigate / preview_file / reload / new_tab：true=加载完成后同一步自动截图（2~3 步变 1 步，并自动回显新增页面报错）" },
+        "wait_ms": { "type": "integer", "description": "navigate / preview_file / reload / new_tab：加载后额外等待渲染毫秒数（0–15000，配合 screenshot 实用）" },
+        "annotate": { "type": "boolean", "description": "screenshot（含一步带图）：Set-of-Marks 视觉标注（叠加 [eN] 编号框并返回紧凑图例，截完立即清除）" },
+        "silent": { "type": "boolean", "description": "screenshot（含一步带图）：内部截图——只内联给模型看，不在对话里展示（自检用；交付给用户时不要传）" },
+        "preset": { "type": "string", "enum": ["auto", "desktop", "tablet", "mobile"], "description": "set_viewport：四态视口预设（auto 自适应 / desktop 1280px / tablet 820px / mobile 390px）" },
+        "width": { "type": "integer", "description": "set_viewport：自定义逻辑视口宽度（240–2560）" },
+        "height": { "type": "integer", "description": "set_viewport：自定义逻辑视口高度（240–2400）" },
+        "actions": {
+            "type": "array",
+            "items": { "type": "object" },
+            "description": "batch：连续执行的子命令列表（最多 12 步，支持 click/fill/type/press/scroll/hover/select/check/wait_for/set_viewport/screenshot）"
+        },
+        "files": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "upload_file：工作区内文件路径列表"
+        },
+        "clear": { "type": "boolean", "description": "get_errors：读取后是否清空错误缓存" },
+        "expression": { "type": "string", "description": "evaluate：页面 JS 表达式" },
+        "values": { "type": "array", "items": { "type": "string" }, "description": "select：option 的 value/文本" },
+        "checked": { "type": "boolean", "description": "check：勾选态（默认 true）" },
+        "from_ref": { "type": "string", "description": "drag：起点 ref" },
+        "to_ref": { "type": "string", "description": "drag：终点 ref" },
+        "from": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "description": "drag：起点坐标" },
+        "to": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "description": "drag：终点坐标" },
+        "accept": { "type": "boolean", "description": "handle_dialog：接受/取消" },
+        "prompt_text": { "type": "string", "description": "handle_dialog：prompt 输入内容" },
+        "tab_id": { "type": "string", "description": "指定标签页（缺省 agent 专用页）" },
+        "tab_ids": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "close：批量关闭指定的多个标签页 id"
+        },
+        "others": { "type": "boolean", "description": "close：true=直接保留用户当前可见页（或指定 tab_id），一步关闭其余全部标签页；用户说「关闭其他标签页」时直接调它即可，无需先 auto/screenshot 扫标签栏" }
+    });
+    for part in [part1, part2] {
+        if let Value::Object(map) = part {
+            props.extend(map);
+        }
+    }
+    json!({
+        "type": "object",
+        "properties": Value::Object(props),
+        "required": ["method"]
+    })
 }
 
 /// 进程全局 UI 工作区根（不受 `with_workspace` 任务作用域覆盖；用于比对额外根等全局视图）。
@@ -237,12 +318,17 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "search",
-            description: "在工作目录内按正则/关键字逐行搜索文件内容，返回精确匹配行（默认 ripgrep，缺失时 findstr 兜底）。自动/完全访问档下 path 也接受绝对路径（可搜整台电脑）。大仓库先定位文件/符号/关键词排名前几的文件时，优先用 code_index 工具。",
+            description: "在工作目录内按正则/关键字搜索文件内容（ripgrep 优先，缺失时纯 Rust 兜底并自动跳过二进制文件）。支持自由把握上下文行范围（context_lines / before_lines / after_lines，0–100 行，按需一次看清几行到几十行代码，省去反复 read_file）与 glob 过滤。自动/完全访问档下 path 也接受绝对路径。按文件名/符号找文件请用 code_index。",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "搜索关键字或正则" },
-                    "path": { "type": "string", "description": "可选：限定搜索的子目录或文件（相对工作目录；自动/完全访问档可为绝对路径）" }
+                    "path": { "type": "string", "description": "可选：限定搜索的子目录或文件（相对工作目录；自动/完全访问档可为绝对路径）" },
+                    "context_lines": { "type": "integer", "description": "可选：每条命中前后各附带多少行上下文（0–100，模型可按需自由取 2~50+ 行）" },
+                    "before_lines": { "type": "integer", "description": "可选：命中前附带行数（0–100）" },
+                    "after_lines": { "type": "integer", "description": "可选：命中后附带行数（0–100）" },
+                    "glob": { "type": "string", "description": "可选：文件通配符过滤（如 *.rs / src/**/*.svelte）" },
+                    "max_matches": { "type": "integer", "description": "可选：单文件最多返回命中数（默认 50，上限 200）" }
                 },
                 "required": ["query"]
             }),
@@ -282,12 +368,13 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "web_search",
-            description: "联网搜索：按关键词搜网页，返回前几条结果的标题/网址/摘要（不需要 key）。要找资料先用它，再对感兴趣的网址用 web_fetch 抓正文。",
+            description: "联网搜索：按关键词搜网页，返回前几条结果的标题/网址/摘要（不需要 key）。需要直接读网页内容时，传 fetch_top=1..3 可同一步并发抓回前几条正文（省掉多次 web_fetch 往返）。",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "搜索关键词（尽量具体）" },
-                    "count": { "type": "integer", "description": "可选：返回条数（默认 6，上限 10）" }
+                    "count": { "type": "integer", "description": "可选：返回条数（默认 6，上限 10）" },
+                    "fetch_top": { "type": "integer", "description": "可选：同一步并发抓取前 N 条结果的正文内容（0–3，默认 0 只返回摘要列表）" }
                 },
                 "required": ["query"]
             }),
@@ -368,7 +455,7 @@ fn builtin_tools() -> Vec<ToolSpec> {
         ToolSpec {
             name: "shell",
             description: if cfg!(windows) {
-                "在沙箱中执行一条 Windows 命令（工作目录=当前工作区根，见系统提示「工作区」）。默认走 cmd /C；遇到多行脚本、管道筛选、中文路径或嵌套引号时优先传 shell=\"powershell\"（自动走 -EncodedCommand UTF-16LE Base64，彻底绕开引号转义地狱，优先 pwsh.exe 否则回退 powershell.exe）。输出有超时与整树击杀保护。注意：命令结束时本命令拉起的全部进程会被清理（GUI 应用会当场关掉）——开应用用 computer 的 launch，别用 start/Start-Process。"
+                "在沙箱中执行一条 Windows 命令（工作目录=当前工作区根，见系统提示「工作区」）。默认走 cmd /C；遇到多行脚本、管道筛选、中文路径或嵌套引号时优先传 shell=\"powershell\"（底层已自动走 -EncodedCommand 并内置 UTF-8 编码与 $ProgressPreference='SilentlyContinue'，直接写核心命令即可，无需再手写 chcp / OutputEncoding / ProgressPreference 前缀）。按路径/后缀找工作区文件优先用 code_index(action=\"files\")。注意：命令结束时本命令拉起的全部进程会被清理（GUI 应用会当场关掉）——开应用用 computer 的 launch，别用 start/Start-Process。"
             } else {
                 "在当前工作区根目录下执行一条 Unix shell 命令（默认 bash -c，缺失时回退 sh -c）。支持管道、多行脚本、环境变量与标准 POSIX 工具；输出有超时与进程组整树击杀保护。"
             },
@@ -438,50 +525,8 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "browser",
-            description: "内置浏览器（无头 Edge/Chrome，本进程直连控制）——一个工具按 method 覆盖全部动作：navigate/preview_file/back/forward/reload/snapshot/click/fill/type/press/scroll/hover/select/check/drag/screenshot/get_state/element_info/evaluate/page_text/wait_for/get_dialog/handle_dialog/new_tab/close/close_browser/list/activate_tab/capabilities。定位优先级：ref（快照编号）→ text/label（语义）→ x/y（坐标）。工作流：navigate 后直接读返回的快照；点击/输入前先 snapshot 拿最新 ref；每个观察周期只做一个状态变更动作，做完再 snapshot 验证效果；ref 失效时用 text/label 或坐标兜底，别重试同一个 ref。只要整页正文（不交互）用 page_text（比 evaluate 上限宽，走 max_chars）。用户可在右侧「网页」面板看到同一个浏览器（agent 页带徽章），默认固定在当前 agent 标签页内迭代（navigate/preview_file 会复用当前工作页），不要频繁调用 new_tab 堆叠新标签页，仅在确实需要并行对照多个页面时再 new_tab；list 查全部标签页，tab_id 可操作面板页。**网页验证优先用本工具**：你的每一步操作用户都在面板里实时看得见（面板自动跟随）；看页面画面用 method=screenshot——只截页面本身、结果内联给模型（能直接看见），不要用 computer 的 screenshot 截整个桌面（慢，还会把编辑器/聊天窗拍进去）；**截图分交付/内部两种**：默认交付（图显示在对话里给用户看），silent=true 是内部截图（只内联给你自己看，对话里不出现）。做前端/网页改动时用 silent 截图自检（空白/错位/样式/报错），自己判断、继续改、再自检；用户要「截图给我看」时，先 silent 拍一张确认没问题（不对就先修），确认后再拍一张默认的交付给用户；不要另起外部浏览器/无头进程做同样的事，非用不可时先向用户说明原因。**验证工作区里的 HTML/前端产物一律 preview_file{path}**（工作区相对路径）——直接渲染成本地 file:// 页面，不起本地服务、不走代理、同目录相对资源照常加载；本地地址（127.0.0.1/localhost/file://）都不走代理，网络不通也照常可开。外网打不开且报错提到代理时，按报错引导用户开系统代理即可，别因此认定内置浏览器不可用。渠道看不到截图时（工具结果里图片被压平成文字）改用客观测量验收：evaluate 取 console 报错、资源加载失败数、横向溢出、关键元素存在性与几何尺寸，用数字说话。完整纪律：read_skill(\"browser-use\")。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "method": {
-                        "type": "string",
-                        "enum": crate::browser::ALL_METHODS.to_vec(),
-                        "description": "命令方法（见工具说明）"
-                    },
-                    "url": { "type": "string", "description": "navigate：URL" },
-                    "ref": { "type": "string", "description": "快照元素编号，如 e12" },
-                    "text": { "type": "string", "description": "click：可见文本；wait_for：要出现的文本" },
-                    "label": { "type": "string", "description": "type：输入框名/占位符" },
-                    "value": { "type": "string", "description": "fill：填入文本" },
-                    "key": { "type": "string", "description": "press：按键名（Enter/Tab/Escape…）" },
-                    "x": { "type": "number", "description": "视口横坐标" },
-                    "y": { "type": "number", "description": "视口纵坐标" },
-                    "delta_x": { "type": "number", "description": "scroll：水平增量" },
-                    "delta_y": { "type": "number", "description": "scroll：垂直增量（正数向下）" },
-                    "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "click：按键（默认 left）" },
-                    "double_click": { "type": "boolean", "description": "click：是否双击" },
-                    "modifiers": {
-                        "type": "array",
-                        "items": { "type": "string", "enum": ["alt", "control", "meta", "shift"] },
-                        "description": "click/press：修饰键"
-                    },
-                    "selector": { "type": "string", "description": "wait_for：CSS selector" },
-                    "text_gone": { "type": "string", "description": "wait_for：要消失的文本" },
-                    "timeout_ms": { "type": "integer", "description": "wait_for：超时 ms（默认 5000，上限 30000）" },
-                    "full_page": { "type": "boolean", "description": "screenshot：整页截图" },
-                    "silent": { "type": "boolean", "description": "screenshot：内部截图——只内联给模型看，不在对话里展示（自检用；交付给用户时不要传）" },
-                    "expression": { "type": "string", "description": "evaluate：页面 JS 表达式" },
-                    "values": { "type": "array", "items": { "type": "string" }, "description": "select：option 的 value/文本" },
-                    "checked": { "type": "boolean", "description": "check：勾选态（默认 true）" },
-                    "from_ref": { "type": "string", "description": "drag：起点 ref" },
-                    "to_ref": { "type": "string", "description": "drag：终点 ref" },
-                    "from": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "description": "drag：起点坐标" },
-                    "to": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "description": "drag：终点坐标" },
-                    "accept": { "type": "boolean", "description": "handle_dialog：接受/取消" },
-                    "prompt_text": { "type": "string", "description": "handle_dialog：prompt 输入内容" },
-                    "tab_id": { "type": "string", "description": "指定标签页（缺省 agent 专用页）" }
-                },
-                "required": ["method"]
-            }),
+            description: "内置浏览器（桌面壳真 WebView2 / 无头 Edge/Chrome，本进程直连 CDP 控制）——一个工具按 method 覆盖全部动作：navigate/preview_file/back/forward/reload/snapshot/click/fill/type/press/scroll/hover/select/check/drag/screenshot/set_viewport/batch/upload_file/get_errors/get_state/element_info/evaluate/page_text/wait_for/get_dialog/handle_dialog/new_tab/close/close_browser/list/activate_tab/capabilities。定位优先级：ref（快照编号，已穿透 Open Shadow DOM 与多层同源 iframe）→ text/label（语义）→ x/y（坐标），并自动带遮挡检测。工作流：navigate 后直接读返回的快照；**直接在用户当前可见页操作**——`snapshot` 与 `wait_for` 均已穿透同源 iframe，遇到异步加载的子 iframe 先 `wait_for` 再 `snapshot`，不要把 `iframe.src` 拆去后台新标签页操作（隐藏后台标签页的视频/动画会被 WebView2 节流卡住）；播放视频/触发交互必须用真实 `click`（JS `video.play()` 会被自动播放策略拦截），**禁止拿 `evaluate` 写 `setTimeout` 循环轮询或反复扒 DOM 替代 `snapshot`/`wait_for`/`get_errors`**。填多字段表单可用 batch{actions:[...]}（最多 12 步）；视觉复杂页面可用 screenshot{annotate:true,silent:true} 开启 Set-of-Marks 编号框；响应式调试用 set_viewport{preset:\"desktop\"|\"tablet\"|\"mobile\"|\"auto\"}；上传工作区文件用 upload_file{ref,files}；查报错用 get_errors；读整页正文用 page_text。用户可在右侧「网页」面板实时看到操作，不要频繁 new_tab 堆叠标签页；list 查全部标签页，tab_id 可操作指定页。**网页验证优先用本工具**：看画面用 method=screenshot（默认交付到对话，silent=true 仅内部自检），不要用 computer 截整个桌面。**验证工作区 HTML 一律 preview_file{path}**。完整纪律：read_skill(\"browser-use\")。",
+            parameters: browser_tool_parameters(),
             danger_level: 1,
         },
         ToolSpec {
@@ -972,10 +1017,14 @@ pub fn resolve_workspace_path(rel: &str) -> Result<PathBuf, String> {
 }
 
 fn cap(s: &str, max: usize) -> String {
-    // 工具结果统一走头尾压缩；达到正常工具结果阈值（>= 1000 字符）且发生截断时，
-    // 把完整原文落盘到 tool-outputs/ 并在省略标记中附上路径，供 read_page/search 回查。
+    cap_named("out", s, max)
+}
+
+pub(crate) fn cap_named(tool: &str, s: &str, max: usize) -> String {
+    // 工具结果统一走头尾压缩；达到正常工具结果阈值（>= 1000 字符）且发生截断（字符或行数超限）时，
+    // 把完整原文按内容寻址落盘到 tool-outputs/{tool}-{hash}.txt 并在省略标记中附上路径与行号区间。
     if max >= 1000 {
-        crate::context::compress_with_spill(s, max, &crate::storage::tool_outputs_dir())
+        crate::context::compress_tool_output(tool, s, max, &crate::storage::tool_outputs_dir())
     } else {
         crate::context::compress(s, max)
     }

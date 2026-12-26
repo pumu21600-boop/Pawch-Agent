@@ -143,6 +143,31 @@ pub(crate) async fn browser_alive(port: u16) -> bool {
     false
 }
 
+/// 会话级探活（防误杀正在播视频/高负载页面的标签页）：
+/// 1. Shell 模式下若壳控制通道仍在线且任意标签页的 CDP WebSocket 连接仍存活，直接判活——
+///    不再因单次 `/json/version` HTTP 抖动/3s 超时就把整套 `SESSION` 判 `browser.stale`
+///    并触发下次 `new_tab` 的 `shell::reset()` 团灭用户所有已开标签页（2026-12-25 实测）；
+/// 2. 其余场景（0 标签页或无头模式）对 `/json/version` 做 2 次探活（间隔 300ms），
+///    连续两次失败才判死。
+pub(crate) async fn session_alive(s: &BrowserSession) -> bool {
+    if s.mode == HostMode::Shell && shell::available() {
+        let has_live_tab = s
+            .tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|t| t.cdp.is_alive());
+        if has_live_tab {
+            return true;
+        }
+    }
+    if browser_alive(s.port).await {
+        return true;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    browser_alive(s.port).await
+}
+
 /// 经 CDP HTTP 端点开一个新标签页（PUT /json/new；老版本只认 GET，失败回退）。
 /// 固定 about:blank 起步，导航统一走 CDP（能等加载完成）。
 pub(crate) async fn dev_new_target(port: u16) -> Result<(String, String), String> {
@@ -226,8 +251,21 @@ async fn create_tab_locked(
     }
     let cdp = cdp::Cdp::connect(&ws).await?;
     cdp.call("Page.enable", json!({})).await?;
+    let _ = cdp.call("Runtime.enable", json!({})).await;
+    let _ = cdp.call("Network.enable", json!({})).await;
     let tab = WebTab::new(id, agent, cdp, shell_label);
     spawn_tab_events(tab.clone());
+    // 继承会话当前视口模式（如用户在侧栏选了「桌面」或「手机」，新建标签页立即生效）
+    let preset = session.viewport_preset();
+    if preset != ViewportPreset::Auto {
+        let (rx, ry, rw, rh) = session
+            .last_rect
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or((0, 0, VIEWPORT_W, VIEWPORT_H));
+        let layout = compute_layout(rx, ry, rw, rh, preset);
+        let _ = apply_tab_emulation(&tab, layout, session.mode == HostMode::Shell, true).await;
+    }
     session
         .tabs
         .lock()
@@ -658,8 +696,10 @@ pub(crate) async fn launch() -> Result<Arc<BrowserSession>, String> {
         match wait_page_target(port, Duration::from_secs(10)).await {
             Ok((target_id, ws)) => {
                 let cdp = cdp::Cdp::connect(&ws).await?;
-                // loadEventFired 需要 Page 域使能
+                // loadEventFired 需要 Page 域使能；Runtime/Network 域用于页面报错与请求失败捕获
                 cdp.call("Page.enable", json!({})).await?;
+                let _ = cdp.call("Runtime.enable", json!({})).await;
+                let _ = cdp.call("Network.enable", json!({})).await;
                 log(
                     "browser.launch",
                     json!({ "exe": exe.display().to_string(), "port": port }),
@@ -677,10 +717,11 @@ pub(crate) async fn launch() -> Result<Arc<BrowserSession>, String> {
                     visible_tab: std::sync::Mutex::new(None),
                     shell_tab: std::sync::Mutex::new(None),
                     panel_showing: std::sync::Mutex::new(false),
-                    shell_suppress: std::sync::Mutex::new(false),
+                    shell_suppress: std::sync::Mutex::new(panel::desired_shell_suppress()),
                     shell_suppress_applied: std::sync::Mutex::new(false),
                     shell_shown: std::sync::Mutex::new(None),
                     last_rect: std::sync::Mutex::new(None),
+                    viewport_preset: std::sync::Mutex::new(ViewportPreset::Auto),
                     last_frame_poll_ms: AtomicU64::new(0),
                     agent_touched_ms: AtomicU64::new(0),
                     agent_tab_id: std::sync::Mutex::new(None),
@@ -728,10 +769,11 @@ pub(crate) async fn shell_launch() -> Result<Arc<BrowserSession>, String> {
         visible_tab: std::sync::Mutex::new(None),
         shell_tab: std::sync::Mutex::new(None),
         panel_showing: std::sync::Mutex::new(false),
-        shell_suppress: std::sync::Mutex::new(false),
+        shell_suppress: std::sync::Mutex::new(panel::desired_shell_suppress()),
         shell_suppress_applied: std::sync::Mutex::new(false),
         shell_shown: std::sync::Mutex::new(None),
         last_rect: std::sync::Mutex::new(None),
+        viewport_preset: std::sync::Mutex::new(ViewportPreset::Auto),
         last_frame_poll_ms: AtomicU64::new(0),
         agent_touched_ms: AtomicU64::new(0),
         agent_tab_id: std::sync::Mutex::new(None),
@@ -765,7 +807,7 @@ static LAUNCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub(crate) async fn ensure_session() -> Result<Arc<BrowserSession>, String> {
     if let Some(existing) = { SESSION.lock().await.clone() } {
         existing.touch();
-        if browser_alive(existing.port).await {
+        if session_alive(&existing).await {
             let mut tmp = Some(existing.clone());
             if !reap_dead_tabs(&mut tmp).await? {
                 return Ok(existing);
@@ -789,7 +831,7 @@ pub(crate) async fn ensure_session() -> Result<Arc<BrowserSession>, String> {
     let existing = { SESSION.lock().await.clone() };
     if let Some(s) = existing {
         s.touch();
-        if browser_alive(s.port).await {
+        if session_alive(&s).await {
             let mut tmp = Some(s.clone());
             if reap_dead_tabs(&mut tmp).await?
                 && let Some(refreshed) = tmp
@@ -1069,20 +1111,20 @@ pub(crate) async fn sync_shell_visibility(
         return;
     }
     if cur == want_label {
-        // 同一页只是换位置（弹窗让位/回位）：只改矩形，**不隐藏再显示**——
+        // 同一页只是换位置（弹窗让位/回位）：只改矩形与缩放，**不隐藏再显示**——
         // 隐藏/显示各闪一次，加上回位后的矩形变化就是「闪三下」的来源。
         if let (Some(label), Some(tab)) = (
             want_label.as_deref(),
             tabs.iter()
                 .find(|t| t.shell_label.as_deref() == want_label.as_deref()),
         ) {
-            let (x, y, w, h) = shell_rect_for(session, tab).await;
+            let (x, y, w, h, zoom) = shell_rect_and_zoom_for(session, tab).await;
             if suppressed {
                 // 屏幕外保活：visible 保持 true（IsVisible=false 会暂停渲染），
                 // 只把 bounds 移出可视区；帧还出不出由前端实测兜底。
-                shell::rect(label, -3100.0, y.max(130.0), w, h);
+                shell::rect_with_zoom(label, -3100.0, y.max(130.0), w, h, zoom);
             } else {
-                shell::rect(label, x, y, w, h);
+                shell::rect_with_zoom(label, x, y, w, h, zoom);
             }
         }
         *session
@@ -1099,14 +1141,14 @@ pub(crate) async fn sync_shell_visibility(
         tabs.iter()
             .find(|t| t.shell_label.as_deref() == want_label.as_deref()),
     ) {
-        // 先摆正矩形再显示，避免在错误位置闪一下
-        let (x, y, w, h) = shell_rect_for(session, tab).await;
+        // 先摆正矩形与缩放再显示，避免在错误位置/缩放闪一下
+        let (x, y, w, h, zoom) = shell_rect_and_zoom_for(session, tab).await;
         if suppressed {
             // 屏幕外保活：visible 保持 true（IsVisible=false 会暂停渲染），只是 bounds
             // 移出父窗口可视区。帧还能不能出由前端实测兜底（不产帧就降级请求真藏）。
-            shell::rect(label, -3100.0, y.max(130.0), w, h);
+            shell::rect_with_zoom(label, -3100.0, y.max(130.0), w, h, zoom);
         } else {
-            shell::rect(label, x, y, w, h);
+            shell::rect_with_zoom(label, x, y, w, h, zoom);
         }
         shell::visible(label, true);
     }
@@ -1120,24 +1162,29 @@ pub(crate) async fn sync_shell_visibility(
         .unwrap_or_else(|e| e.into_inner()) = suppressed;
 }
 
-/// shell 模式下一个标签页该占的矩形：**以面板最近一次上报的矩形为准**（x/y/w/h 四元
-/// 一起来自同一次 panel_viewport，天然自洽）。以前 w/h 取 tab.viewport——那是按标签页
-/// 记的，面板在别的标签页上被拖宽/拖窄后，切回来的这个标签还留着旧尺寸，webview 会先
-/// 按旧宽高闪一帧再被新矩形套进去（截图里的"卡位/宽窄不对"）。last_rect 没有时
-/// （从未同步过）才回落 tab.viewport，再没有用默认值。
-pub(crate) async fn shell_rect_for(
+/// shell 模式下一个标签页该占的显示矩形与缩放系数：以面板最近一次上报的原始矩形 +
+/// 当前视口模式（auto/desktop/tablet/mobile）实时算得。
+pub(crate) async fn shell_rect_and_zoom_for(
     session: &Arc<BrowserSession>,
     tab: &WebTab,
-) -> (f64, f64, f64, f64) {
+) -> (f64, f64, f64, f64, f64) {
+    let preset = session.viewport_preset();
     let last = *session.last_rect.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((x, y, w, h)) = last {
-        return (x as f64, y as f64, w as f64, h as f64);
+        let layout = compute_layout(x, y, w, h, preset);
+        return (
+            layout.display_x as f64,
+            layout.display_y as f64,
+            layout.display_w as f64,
+            layout.display_h as f64,
+            layout.zoom,
+        );
     }
     let (w, h) = match *tab.viewport.lock().await {
         Some((w, h)) => (w as f64, h as f64),
         None => (1024.0, 768.0),
     };
-    (0.0, 0.0, w, h)
+    (0.0, 0.0, w, h, tab.viewport_zoom_now())
 }
 
 /// 挂起一个后台标签页：停 screencast → frozen（停 JS 定时器与渲染产出）。
@@ -1189,22 +1236,29 @@ pub(crate) async fn ensure_live(tab: &Arc<WebTab>) -> Result<(), String> {
         .call("Page.setWebLifecycleState", json!({ "state": "active" }))
         .await?;
     let _ = tab.cdp.call("Page.enable", json!({})).await;
+    let _ = tab.cdp.call("Runtime.enable", json!({})).await;
+    let _ = tab.cdp.call("Network.enable", json!({})).await;
+    let is_shell = tab.shell_label.is_some();
+    let preset = tab.viewport_preset_now();
     if let Some((w, h)) = *tab.viewport.lock().await {
-        let _ = apply_viewport_override(tab, w, h).await;
+        let layout = ViewportLayout {
+            preset,
+            display_x: 0,
+            display_y: 0,
+            display_w: w,
+            display_h: h,
+            logical_w: w,
+            logical_h: h,
+            zoom: tab.viewport_zoom_now(),
+        };
+        let _ = apply_tab_emulation(tab, layout, is_shell, true).await;
+    } else if preset != ViewportPreset::Auto {
+        let layout = compute_layout(0, 0, VIEWPORT_W, VIEWPORT_H, preset);
+        let _ = apply_tab_emulation(tab, layout, is_shell, true).await;
     }
     tab.touch();
     log("browser.tab.restore", json!({ "id": tab.id }));
     Ok(())
-}
-
-pub(crate) async fn apply_viewport_override(tab: &WebTab, w: i64, h: i64) -> Result<(), String> {
-    tab.cdp
-        .call(
-            "Emulation.setDeviceMetricsOverride",
-            json!({ "width": w, "height": h, "deviceScaleFactor": 1, "mobile": false }),
-        )
-        .await
-        .map(|_| ())
 }
 
 pub(crate) async fn close_internal(reason: &str) {
@@ -1298,11 +1352,113 @@ pub(crate) fn spawn_tab_events(tab: Arc<WebTab>) {
                             .get("frame")
                             .and_then(|f| f.get("parentId"))
                             .is_none();
+                        if method == "Page.frameNavigated" && is_main_frame {
+                            tab.clear_errors().await;
+                        }
                         if method == "Page.navigatedWithinDocument"
                             || (method == "Page.frameNavigated" && is_main_frame)
                         {
                             tab.touch();
                         }
+                    }
+                    "Runtime.exceptionThrown" => {
+                        let details = params.get("exceptionDetails").unwrap_or(&Value::Null);
+                        let desc = details
+                            .get("exception")
+                            .and_then(|e| e.get("description"))
+                            .and_then(Value::as_str)
+                            .or_else(|| details.get("text").and_then(Value::as_str))
+                            .unwrap_or("Uncaught exception");
+                        let url = details
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let line = details.get("lineNumber").and_then(Value::as_i64);
+                        let summary = match line {
+                            Some(l) if !url.is_empty() => {
+                                format!("{} ({}:{})", truncate_str(desc, 220), url, l + 1)
+                            }
+                            _ => truncate_str(desc, 240),
+                        };
+                        tab.push_error(PageErrorEntry {
+                            kind: "exception".into(),
+                            summary,
+                        })
+                        .await;
+                    }
+                    "Runtime.consoleAPICalled"
+                        if params.get("type").and_then(Value::as_str) == Some("error") =>
+                    {
+                        let msg = params
+                            .get("args")
+                            .and_then(Value::as_array)
+                            .map(|args| {
+                                args.iter()
+                                    .filter_map(|a| {
+                                        a.get("value")
+                                            .and_then(|v| {
+                                                v.as_str()
+                                                    .map(str::to_string)
+                                                    .or_else(|| Some(v.to_string()))
+                                            })
+                                            .or_else(|| {
+                                                a.get("description")
+                                                    .and_then(Value::as_str)
+                                                    .map(str::to_string)
+                                            })
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
+                            .unwrap_or_default();
+                        if !msg.trim().is_empty() {
+                            tab.push_error(PageErrorEntry {
+                                kind: "console".into(),
+                                summary: truncate_str(msg.trim(), 240),
+                            })
+                            .await;
+                        }
+                    }
+                    "Network.responseReceived" => {
+                        if let Some(resp) = params.get("response")
+                            && let Some(status) = resp.get("status").and_then(Value::as_i64)
+                            && status >= 400
+                        {
+                            let url = resp.get("url").and_then(Value::as_str).unwrap_or("");
+                            let status_text =
+                                resp.get("statusText").and_then(Value::as_str).unwrap_or("");
+                            let summary = if status_text.is_empty() {
+                                format!("HTTP {status} {}", truncate_str(url, 180))
+                            } else {
+                                format!("HTTP {status} {status_text} {}", truncate_str(url, 160))
+                            };
+                            tab.push_error(PageErrorEntry {
+                                kind: "http".into(),
+                                summary,
+                            })
+                            .await;
+                        }
+                    }
+                    "Network.loadingFailed"
+                        if params.get("canceled").and_then(Value::as_bool) != Some(true) =>
+                    {
+                        let err_text = params
+                            .get("errorText")
+                            .and_then(Value::as_str)
+                            .unwrap_or("net::ERR_FAILED");
+                        let kind_tag = params
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Resource");
+                        tab.push_error(PageErrorEntry {
+                            kind: "network".into(),
+                            summary: format!(
+                                "{kind_tag} 加载失败: {}",
+                                truncate_str(err_text, 180)
+                            ),
+                        })
+                        .await;
                     }
                     _ => {}
                 },

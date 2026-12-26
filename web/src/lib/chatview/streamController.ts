@@ -2,6 +2,7 @@
 // 遵循 Svelte 5 legacy 混写安全规则：所有响应式状态变更均通过 deps setter 回到 App.svelte 顶层赋值。
 
 import { apiGet, apiPost } from '../api';
+import { threadLedger } from '../session/threadStateLedger.js';
 
 export interface StreamAttachment {
   name?: string;
@@ -12,6 +13,7 @@ export interface StreamAttachment {
 
 export interface StreamFileRef {
   path: string;
+  size?: number;
   [k: string]: unknown;
 }
 
@@ -117,7 +119,7 @@ interface StreamSsePayload {
   steer?: { messages?: { content?: unknown; interrupted?: boolean; ts?: number }[] };
   content?: string;
   reasoning?: string;
-  reset?: { content?: number; reasoning?: number };
+  reset?: { content?: number; reasoning?: number; tool_ids?: string[] };
   tool_call?: { id?: string; name: string; args: string };
   tool_call_args?: { id?: string; name: string; args: string };
   tool_result?: { id?: string; name: string; ok: boolean; preview: string };
@@ -214,6 +216,7 @@ export interface StreamControllerDeps {
   updMsgs: (key: string, fn: (arr: StreamMsg[]) => StreamMsg[]) => void;
   patchAsst: (key: string, asstId: string, fn: (m: StreamMsg) => StreamMsg) => void;
   syncCur: () => void;
+  pinToBottom?: () => void;
   rekey: (from: string, to: string) => void;
   endTurn: (m: StreamMsg) => StreamMsg;
   contentText: (c: unknown) => string;
@@ -327,16 +330,47 @@ export function createStreamController(deps: StreamControllerDeps) {
     }
     if (d.reset) {
       const reset = d.reset;
-      patch((m) => ({
-        ...m,
-        content: (m.content || '').slice(0, Math.max(0, (m.content || '').length - (reset.content || 0))),
-        thinking: (m.thinking || '').slice(0, Math.max(0, (m.thinking || '').length - (reset.reasoning || 0))),
-        parts: deps.trimParts(
+      const dropIds = Array.isArray(reset.tool_ids) && reset.tool_ids.length > 0
+        ? new Set(reset.tool_ids)
+        : null;
+      patch((m) => {
+        let nextTools = m.tools;
+        let nextParts = deps.trimParts(
           deps.trimParts(m.parts || [], 'content', reset.content || 0),
           'thinking',
           reset.reasoning || 0
-        ),
-      }));
+        );
+        if (dropIds) {
+          const origTools = m.tools || [];
+          const keptTools: typeof origTools = [];
+          const indexMap = new Map<number, number>();
+          for (let i = 0; i < origTools.length; i++) {
+            const t = origTools[i];
+            if (t.status === 'running' && t.id && dropIds.has(t.id)) {
+              continue;
+            }
+            indexMap.set(i, keptTools.length);
+            keptTools.push(t);
+          }
+          nextTools = keptTools;
+          nextParts = nextParts
+            .filter((p) => !(p.type === 'tool' && p.status === 'running' && p.id && dropIds.has(String(p.id))))
+            .map((p) => {
+              if (p.type === 'tool' && typeof p.toolIndex === 'number' && indexMap.has(p.toolIndex)) {
+                const mapped = indexMap.get(p.toolIndex)!;
+                return mapped === p.toolIndex ? p : { ...p, toolIndex: mapped };
+              }
+              return p;
+            });
+        }
+        return {
+          ...m,
+          content: (m.content || '').slice(0, Math.max(0, (m.content || '').length - (reset.content || 0))),
+          thinking: (m.thinking || '').slice(0, Math.max(0, (m.thinking || '').length - (reset.reasoning || 0))),
+          tools: nextTools,
+          parts: nextParts,
+        };
+      });
       return true;
     }
     return false;
@@ -641,6 +675,7 @@ export function createStreamController(deps: StreamControllerDeps) {
       stream: { asstId: string; controller: AbortController };
       getSkey: () => string;
       setSkey: (v: string) => void;
+      adoptTurn?: () => void;
     }
   ) {
     let skey = ctx.getSkey();
@@ -670,6 +705,26 @@ export function createStreamController(deps: StreamControllerDeps) {
     if (d.steered) {
       deps.updMsgs(skey, (a) => a.filter((m) => m.id !== ctx.stream.asstId));
       return;
+    }
+    if (d.interrupted) {
+      return;
+    }
+    // 若 steer / interrupt 请求触发服务端 M2 接管（上一轮刚结束，由本次响应直接跑新轮），
+    // 在首个真实轮次事件到达时惰性物化助手气泡并登记 streams，杜绝回复隐身或空泡残留。
+    if (
+      !ctx.resume &&
+      ctx.adoptTurn &&
+      (d.content ||
+        d.reasoning ||
+        d.tool_call ||
+        d.turn_stats ||
+        d.task_baseline ||
+        d.checkpoint ||
+        d.step_limit ||
+        d.approval_request ||
+        d.ask_request)
+    ) {
+      ctx.adoptTurn();
     }
     if (d.turn) {
       const s = deps.getState();
@@ -811,34 +866,40 @@ export function createStreamController(deps: StreamControllerDeps) {
     }
 
     const asstId = resume ? resume.asstId : deps.nextId();
+    let userBubbleId = opts.bubbleId || '';
     if (!resume) {
       const hasBubble = opts.bubbleId && (s0.sessionMsgs[key] || []).some((m) => m.id === opts.bubbleId);
       if (opts.silentSteer) {
-        deps.updMsgs(key, (a) => [
-          ...a.filter((m) => m.id !== opts.bubbleId),
-          { id: asstId, role: 'assistant', content: '', thinking: '', tools: [], parts: [], streaming: true, workStartedAt: Date.now(), ts: Date.now() },
-        ]);
+        // 不预先插空 assistant 气泡（避免 50ms 闪烁及失败时残留在消息列表）；
+        // 仅在服务端命中 M2 接管开始流式输出时由 adoptTurn 惰性物化。
+        deps.updMsgs(key, (a) => a.filter((m) => m.id !== opts.bubbleId));
       } else if (opts.interrupt) {
+        if (!hasBubble) userBubbleId = deps.nextId();
         deps.updMsgs(key, (a) =>
           hasBubble
             ? a.map((m) => (m.id === opts.bubbleId ? { ...m, queued: true, steered: false, interrupted: false } : m))
-            : [...a, { id: deps.nextId(), role: 'user', content: text, attachments: atts, convs, files, abilities, queued: true, ts: Date.now() }]
+            : [...a, { id: userBubbleId, role: 'user', content: text, attachments: atts, convs, files, abilities, queued: true, ts: Date.now() }]
         );
       } else {
+        if (!hasBubble) userBubbleId = deps.nextId();
         deps.updMsgs(key, (a) => [
           ...a.map((m) =>
             opts.bubbleId && m.id === opts.bubbleId
               ? { ...m, queued: false, steered: !!opts.steer, interrupted: !!opts.interrupt }
               : m
           ),
-          ...(hasBubble ? [] : [{ id: deps.nextId(), role: 'user', content: text, attachments: atts, convs, files, abilities, ts: Date.now() }]),
+          ...(hasBubble ? [] : [{ id: userBubbleId, role: 'user', content: text, attachments: atts, convs, files, abilities, ts: Date.now() }]),
           { id: asstId, role: 'assistant', content: '', thinking: '', tools: [], parts: [], streaming: true, workStartedAt: Date.now(), ts: Date.now() },
         ]);
+      }
+      if (!opts.silentSteer && key === deps.curKey()) {
+        deps.pinToBottom?.();
       }
     }
 
     const ac = new AbortController();
     const ownsTurn = !resume && opts.steer !== true && opts.interrupt !== true;
+    let adoptedTurn = ownsTurn;
     if (ownsTurn) {
       deps.setStreams({ ...deps.getState().streams, [key]: { asstId, controller: ac } });
       deps.setChatSeq((prev) => ({ ...prev, [key]: 0 }));
@@ -851,6 +912,56 @@ export function createStreamController(deps: StreamControllerDeps) {
     let skey = key;
     const patch = (fn: (m: StreamMsg) => StreamMsg) => deps.patchAsst(skey, stream.asstId, fn);
     let ok = false;
+
+    const adoptTurn = () => {
+      if (adoptedTurn) return;
+      adoptedTurn = true;
+      const st = deps.getState();
+      if ((st.guided[skey] || []).length) {
+        const nextGuided = { ...st.guided };
+        delete nextGuided[skey];
+        deps.setGuided(nextGuided);
+      }
+      deps.updMsgs(skey, (a) => {
+        const hasAsst = a.some((m) => m.id === stream.asstId);
+        const hasUser = userBubbleId && a.some((m) => m.id === userBubbleId);
+        const base = hasUser
+          ? a.map((m) => (m.id === userBubbleId ? { ...m, queued: false, steered: false, interrupted: false } : m))
+          : [
+              ...a,
+              {
+                id: userBubbleId || deps.nextId(),
+                role: 'user',
+                content: text,
+                attachments: atts,
+                convs,
+                files,
+                abilities,
+                ts: Date.now(),
+              },
+            ];
+        return hasAsst
+          ? base
+          : [
+              ...base,
+              {
+                id: stream.asstId,
+                role: 'assistant',
+                content: '',
+                thinking: '',
+                tools: [],
+                parts: [],
+                streaming: true,
+                workStartedAt: Date.now(),
+                ts: Date.now(),
+              },
+            ];
+      });
+      deps.setStreams({ ...deps.getState().streams, [skey]: { asstId: stream.asstId, controller: ac } });
+      deps.setChatSeq((prev) => ({ ...prev, [skey]: 0 }));
+      deps.syncCur();
+      if (skey === deps.curKey()) deps.pinToBottom?.();
+    };
 
     try {
       const sReq = deps.getState();
@@ -927,6 +1038,7 @@ export function createStreamController(deps: StreamControllerDeps) {
                 stream,
                 getSkey: () => skey,
                 setSkey: (v) => (skey = v),
+                adoptTurn,
               });
               if (d.seq) deps.setChatSeq((prev) => ({ ...prev, [skey]: d.seq }));
             } catch {}
@@ -967,7 +1079,7 @@ export function createStreamController(deps: StreamControllerDeps) {
           deps.setStreams(nextStreams);
           deps.syncCur();
         }
-      } else if (ownsTurn) {
+      } else if (adoptedTurn) {
         const sFin = deps.getState();
         const reg = sFin.streams[skey];
         if (!reg || reg.controller === ac) {
@@ -1016,6 +1128,7 @@ export function createStreamController(deps: StreamControllerDeps) {
     deps.setPendingFiles([]);
     deps.setPendingAbilities([]);
     deps.persistComposer(key);
+    deps.pinToBottom?.();
     if (deps.getState().streams[key]) {
       queueOut(key, msg, atts, convs, refs, files, abilities);
       return;
@@ -1126,7 +1239,19 @@ export function createStreamController(deps: StreamControllerDeps) {
       if (mode === 'steer') {
         const g = deps.getState().guided;
         deps.setGuided({ ...g, [key]: (g[key] || []).filter((x) => x.text !== guidedText) });
-        deps.updMsgs(key, (a) => [...a, { id: item.id, role: 'user', content: item.text, queued: true }]);
+        deps.updMsgs(key, (a) => [
+          ...a,
+          {
+            id: item.id,
+            role: 'user',
+            content: item.text,
+            attachments: item.atts,
+            convs: item.convs,
+            files: item.files,
+            abilities: item.abilities,
+            queued: true,
+          },
+        ]);
       }
       const curOut = deps.getState().outbox;
       deps.setOutbox({ ...curOut, [key]: [item, ...(curOut[key] || [])] });
@@ -1159,10 +1284,30 @@ export function createStreamController(deps: StreamControllerDeps) {
   }
 
   function stop() {
-    const { currentSessionId, controller } = deps.getState();
+    const s = deps.getState();
+    const { currentSessionId, controller } = s;
+    const key = deps.curKey();
     const q = currentSessionId ? `?session=${encodeURIComponent(currentSessionId)}` : '';
     apiPost('/cancel' + q).catch(() => {});
     if (controller) controller.abort();
+    // 立即在前端收尾当前会话的流式/运行中工具状态（含刷新重连的 attach 流），避免一直转到下次手动刷新
+    if (s.sessionMsgs[key]) {
+      deps.updMsgs(key, (a) =>
+        a.map((m) => (m.role === 'assistant' && m.streaming ? deps.endTurn(m) : m))
+      );
+    }
+    if (s.streams[key]) {
+      const nextStreams = { ...deps.getState().streams };
+      delete nextStreams[key];
+      deps.setStreams(nextStreams);
+    }
+    if (s.guided[key]) {
+      const nextGuided = { ...deps.getState().guided };
+      delete nextGuided[key];
+      deps.setGuided(nextGuided);
+    }
+    localSteers = [];
+    deps.syncCur();
   }
 
   async function ensureIdle(key: string) {
@@ -1224,15 +1369,24 @@ export function createStreamController(deps: StreamControllerDeps) {
           return;
         }
         if (sAfter.streams[skey]) return;
+        const requestedAt = Date.now();
         const r = await apiGet<{
           messages?: unknown[];
         }>(`/api/session?id=${encodeURIComponent(skey)}`);
         if ((r.messages || []).length > 0) {
-          await deps.swapMsgsKeepScroll(
+          const stNow = deps.getState();
+          const rebuilt = deps.withRunningCompacts(skey, deps.rebuildFromSession(r.messages || []));
+          const rec = threadLedger.reconcileSnapshot(
             skey,
-            deps.withRunningCompacts(skey, deps.rebuildFromSession(r.messages || []))
+            stNow.sessionMsgs[skey] || [],
+            rebuilt,
+            requestedAt,
+            { streaming: !!stNow.streams[skey] }
           );
-          deps.syncCur();
+          if (rec.applied) {
+            await deps.swapMsgsKeepScroll(skey, rec.messages);
+            deps.syncCur();
+          }
           deps.loadSessions();
         }
         const q = deps.getState().outbox[skey] || [];
@@ -1279,12 +1433,24 @@ export function createStreamController(deps: StreamControllerDeps) {
     }
     deps.setChatSeq((prev) => ({ ...prev, [id]: 0 }));
     try {
+      const requestedAt = Date.now();
       const r = await apiGet<{
         messages?: unknown[];
       }>(`/api/session?id=${encodeURIComponent(id)}`);
       if (Array.isArray(r.messages) && r.messages.length) {
-        await deps.swapMsgsKeepScroll(id, deps.withRunningCompacts(id, deps.rebuildFromSession(r.messages)));
-        if (deps.getState().currentSessionId === id) deps.syncCur();
+        const stNow = deps.getState();
+        const rebuilt = deps.withRunningCompacts(id, deps.rebuildFromSession(r.messages));
+        const rec = threadLedger.reconcileSnapshot(
+          id,
+          stNow.sessionMsgs[id] || [],
+          rebuilt,
+          requestedAt,
+          { streaming: !!stNow.streams[id] }
+        );
+        if (rec.applied) {
+          await deps.swapMsgsKeepScroll(id, rec.messages);
+          if (deps.getState().currentSessionId === id) deps.syncCur();
+        }
         deps.loadSessions();
       }
       if (deps.getState().currentSessionId === id) {

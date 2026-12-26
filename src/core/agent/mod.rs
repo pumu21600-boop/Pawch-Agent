@@ -1,8 +1,8 @@
 //! 核心循环 v1
 //!
 //! 任务消息 → 模型（带 tools）→ 若返回 tool_calls 则执行回填继续；纯文本则终止。
-//! 步数上限 cfg.max_steps：0 = 不限；失控由取消标志 / 连续相同工具调用熔断 / 花费硬闸
-//! 三道缰绳管，纯文本收尾前还过硬验收门。每步开始与每个流式分片前查取消标志。
+//! 步数上限 cfg.max_steps：0 = 不限；失控由取消标志 / 重复工具调用渐进提醒（3/5/8 次只提醒不硬熔断）/ 花费硬闸
+//! 共同兜底，纯文本收尾前还过硬验收门。每步开始与每个流式分片前查取消标志。
 //! thought / tool_call / tool_result 全量落 JSONL；on_event 把结构化事件转给前端。
 
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -12,9 +12,7 @@ use serde_json::{Value, json};
 use crate::config::{AgentConfig, ContextConfig, RecoveryConfig, SandboxConfig};
 use crate::context;
 use crate::core::cancel::CancelFlag;
-use crate::gateway::{
-    Channel, ChatOutcome, ChatParams, Gateway, ToolCall, UsageCtx, extract_delta,
-};
+use crate::gateway::{Channel, ChatOutcome, ChatParams, Gateway, UsageCtx, extract_delta};
 use crate::observability::{self, EventType};
 use crate::recovery;
 use crate::tools::{self, ExecConfig};
@@ -27,16 +25,21 @@ const MAX_STREAM_RETRIES: u32 = 5;
 
 mod checkpoint;
 mod exec;
+pub mod goal;
 mod image_replay;
 mod overflow;
 mod plan;
+mod repeat_guard;
+mod runtime_context;
 mod summary;
+mod tool_recovery;
 
 pub(crate) use checkpoint::*;
 pub(crate) use exec::*;
 pub(crate) use image_replay::*;
 pub(crate) use overflow::is_context_overflow_error;
 pub use plan::*;
+pub use runtime_context::RuntimeContextSection;
 pub(crate) use summary::*;
 
 tokio::task_local! {
@@ -117,12 +120,14 @@ pub enum AgentEvent {
     NoticeClear(String),
     /// 本步作废重来（/022 降级链）：主渠道流到一半失败、换渠道重试时发出。
     /// 前端应把当前消息尾部各丢掉 `content` / `reasoning` 个 UTF-16 码元
-    /// （与 JS String.length 同口径），否则半截回答会与重试后的完整回答叠在一起。
+    /// （与 JS String.length 同口径），并移除本轮已流出的半截工具行（`tool_ids`），
+    /// 否则半截回答或工具行会与重试后的内容叠在一起。
     StepReset {
         #[ts(type = "number")]
         content: usize,
         #[ts(type = "number")]
         reasoning: usize,
+        tool_ids: Vec<String>,
     },
     /// 任务改动统计条：相对任务起点基线的文件数/增删行；「撤销」恢复到 id
     Checkpoint {
@@ -234,6 +239,13 @@ pub struct LoopChannels {
     pub compact_percent: u8,
     /// 压缩完整记录落盘目录（None = 不写盘，如纯单元测试）
     pub transcripts_dir: Option<std::path::PathBuf>,
+    /// 交付前轻量核验门禁（true = 首次纯文本收尾时拦 1 次，复用热前缀核对硬约束与边界；
+    /// 仅由 `pawch-headless --verify-pass` 开启，桌面端默认 false 不变）。
+    pub verify_pass: bool,
+    /// 动态运行时上下文分段（借鉴 DSH `RuntimeContextProjection`）：如自动记忆、身份缓存、
+    /// 多文件夹额外目录等易变内容。由核心循环按 diff 追加 `<system-reminder>`（`model_only`），
+    /// 避免改动 `system` 头节点打穿 `system → tools → messages` 整条 KV Cache 前缀。
+    pub runtime_context: Vec<RuntimeContextSection>,
 }
 
 /// 阻塞式提问（ask 工具）的前向通道：往本轮 SSE 流发 JSON 事件 + 断流探测。
@@ -300,11 +312,15 @@ pub trait ApprovalGate: Send + Sync {
     fn ask_sink(&self) -> Option<Arc<AskSink>> {
         None
     }
-    /// N1/025「立即发送（引导）」的运行中消息：核心循环每个决策点取一次并入本轮；
+    /// N1/025「立即发送（引导）」的运行中消息：核心循环每个决策点事务型领取并入本轮；
     /// 默认无（测试与其它实现不受影响）。只取「立即」的，排队的等本轮结束再发。
     fn take_steering(&self) -> Vec<crate::core::steer::SteerMsg> {
         Vec::new()
     }
+    /// 结算已领取的引导批次（已并入 `msgs` 并落盘快照后调用）。
+    fn settle_steering(&self) {}
+    /// 退回已领取但尚未提交的引导批次（提交前被取消时原序放回队首）。
+    fn return_steering(&self) {}
     /// 打断信号（2026-10-22「立即发送」分家：打断让位，引导不打断）。工具执行与
     /// 流式输出 select! 它当场让位；决策点取走打断消息时由队列侧复位。
     /// 默认返回一个永不置位的信号（测试与 headless 等实现不受影响——它们没有
@@ -321,6 +337,25 @@ pub enum LoopOutcome {
     Cancelled,
 }
 
+/// 按 UTF-16 码元数从尾部回退字符串（与 `AgentEvent::StepReset` / JS `String.length` 同口径）。
+/// 用于无头/子代理/CLI 收集器在降级链或瞬态重试时撤回半截已流出内容，避免「半截 + 完整」拼接。
+pub fn truncate_utf16_suffix(s: &mut String, utf16_units: usize) {
+    if utf16_units == 0 || s.is_empty() {
+        return;
+    }
+    let mut rem = utf16_units;
+    let mut cut = s.len();
+    for (idx, ch) in s.char_indices().rev() {
+        let u = ch.len_utf16();
+        cut = idx;
+        if u >= rem {
+            break;
+        }
+        rem -= u;
+    }
+    s.truncate(cut);
+}
+
 /// 消息时间戳（毫秒）：落盘进会话文件、前端「边缘时间」显示用。
 /// 出网关前由适配器的消息白名单剥掉，模型永远看不到。
 fn now_ms() -> u64 {
@@ -330,47 +365,22 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// 取消时给还没执行的 tool_call 回填结果；已经执行完但还没走到统一回填的
-/// （并行组完成后暂停在串行段取消）把真实结果补进 msgs——否则这些 tool_call
-/// 同样悬空，下一轮严格端点 400（2026-11-30 审计 C05）。
-///
-/// 协议要求 assistant(tool_calls) 之后必须逐条跟 tool 消息；取消点在结果回填之前时
-/// 直接落盘会留下悬空 tool_calls，下一轮请求被严格端点 400（2026-11-02 审计实测）。
+/// 取消时给还没执行的 tool_call 回填结果（委托给 `tool_recovery::ToolCallTracker`）：
+/// 已经执行完的补真实结果，未派发的补 `ABORTED_BEFORE_DISPATCH`（幂等、保原序）。
+#[cfg(test)]
 fn backfill_cancelled_tools(
     msgs: &mut Vec<Value>,
-    calls: &[ToolCall],
+    calls: &[crate::gateway::ToolCall],
     executed: &[bool],
     results: &[(String, bool)],
 ) {
-    let have: Vec<String> = msgs
-        .iter()
-        .filter(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
-        .filter_map(|m| {
-            m.get("tool_call_id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect();
-    for (i, call) in calls.iter().enumerate() {
-        if have.iter().any(|id| id == &call.id) {
-            continue; // 已经有回执（重复调用/幂等），不再补
+    let mut tracker = tool_recovery::ToolCallTracker::new(calls.len());
+    for (i, &done) in executed.iter().enumerate() {
+        if done && let Some((content, ok)) = results.get(i) {
+            tracker.mark_completed(i, content.clone(), *ok);
         }
-        if executed.get(i).copied().unwrap_or(false) {
-            if let Some((content, _ok)) = results.get(i) {
-                msgs.push(json!({
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": content,
-                }));
-            }
-            continue;
-        }
-        msgs.push(json!({
-            "role": "tool",
-            "tool_call_id": call.id,
-            "content": "已取消：用户终止了本轮任务，该工具未执行。",
-        }));
     }
+    tracker.backfill(msgs, calls, true);
 }
 
 /// 写类/执行类工具动手前拍影子仓库检查点。失败只记日志，绝不阻断。
@@ -438,6 +448,8 @@ async fn run_chain(
     // 换渠道重试时前端要按这个数把半截内容丢掉——否则界面会出现「半截 + 完整」叠着显示。
     let streamed_content = std::sync::atomic::AtomicUsize::new(0);
     let streamed_reasoning = std::sync::atomic::AtomicUsize::new(0);
+    // 最近一次失败尝试已流出的工具调用 id（重试/降级发 StepReset 时一并通知前端清除）。
+    let mut last_stream_ids: Vec<String> = Vec::new();
     // 每个渠道在本步内已原地重试的次数（上限由 `current_max_retries()` 决定，默认 5，0–20；换渠道即清零语义由索引绑定）
     let attempts_in_channel: Vec<std::sync::atomic::AtomicU32> = (0..chain.len())
         .map(|_| std::sync::atomic::AtomicU32::new(0))
@@ -452,6 +464,7 @@ async fn run_chain(
             on_event(AgentEvent::StepReset {
                 content: streamed_content.swap(0, std::sync::atomic::Ordering::Relaxed),
                 reasoning: streamed_reasoning.swap(0, std::sync::atomic::Ordering::Relaxed),
+                tool_ids: std::mem::take(&mut last_stream_ids),
             });
             let note = format!(
                 "主渠道调用失败（{last_err}），已切换到降级渠道「{}」",
@@ -461,30 +474,10 @@ async fn run_chain(
             notices.push(note);
         }
         used = Some((*ch).clone());
-        let keys = Gateway::split_api_keys(&ch.api_key);
-        let key_order = if keys.len() > 1 {
-            crate::gateway::key_pool::global()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .select_ordered_indices(&ch.base_url, &keys)
-        } else {
-            vec![0]
-        };
-        let mut order_pos = 0usize;
         // 同渠道重试必须是「真的再发一次」：2026-11-01 实测原先这里没有循环，
         // 重试分支的 continue 直接跳到下一个渠道（单渠道=完全不重试），用户只看到
         // 一句「正在原渠道自动重试…」然后失败。现在每次尝试独立进这个循环。
         loop {
-            let cur_key_idx = *key_order.get(order_pos).unwrap_or(&0);
-            let active_ch = if keys.len() > 1 {
-                let mut c = (*ch).clone();
-                c.api_key = keys[cur_key_idx].to_string();
-                c.params.skip_429_retry = order_pos + 1 < key_order.len();
-                Some(c)
-            } else {
-                None
-            };
-            let call_ch = active_ch.as_ref().unwrap_or(ch);
             // 流式工具调用跟踪（2026-10-31「调用要先显示」）：模型吐 tool_calls 增量时
             // 就发 ToolCall/ToolCallArgs，前端立即建 running 行并实时补长参数。
             // index → (call_id, name, args 累积, 已发长度, 上次发送 ms)；节流：新增 ≥32 字节或
@@ -502,7 +495,7 @@ async fn run_chain(
             outcome = gateway
                 .stream_chat(
                     usage_ctx,
-                    call_ch,
+                    ch,
                     &Value::Array(ctx.to_vec()),
                     tools_def,
                     cancel,
@@ -603,14 +596,13 @@ async fn run_chain(
                 .filter(|(_, e)| !e.name.is_empty())
                 .map(|(&idx, e)| (idx, e.id.clone()))
                 .collect();
+            if outcome.is_err() {
+                last_stream_ids = stream_ids.values().cloned().collect();
+            } else {
+                last_stream_ids.clear();
+            }
             match &outcome {
                 Ok(ChatOutcome::Done(_)) | Ok(ChatOutcome::Interrupted(_)) => {
-                    if keys.len() > 1 {
-                        crate::gateway::key_pool::global()
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .mark_success(&ch.base_url, keys[cur_key_idx], cur_key_idx);
-                    }
                     // 重试成功：把刚才那句「正在原渠道自动重试…」撤回（它本来就是临时态），
                     // 也不能进 notices（那样会被当历史通知落盘，真机实测「一直停在那里」）
                     if let Some(n) = retry_note.take() {
@@ -631,65 +623,6 @@ async fn run_chain(
                     // 真机 11-14 被掐 34 秒后用户只能手动发「继续」）；「未返回响应头」
                     // 是 send() 等响应头上限的报错。
                     let msg = e.to_string();
-                    if let Some(fail_kind) = crate::gateway::key_pool::classify_key_error(&msg)
-                        && !keys.is_empty()
-                    {
-                        let ra = crate::gateway::key_pool::parse_retry_after_secs(&msg);
-                        let cd = crate::gateway::key_pool::global()
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .mark_failure(
-                                &ch.base_url,
-                                keys[cur_key_idx],
-                                cur_key_idx,
-                                keys.len(),
-                                fail_kind,
-                                ra,
-                            );
-                        if order_pos + 1 < key_order.len() {
-                            order_pos += 1;
-                            let next_idx = key_order[order_pos];
-                            on_event(AgentEvent::StepReset {
-                                content: streamed_content
-                                    .swap(0, std::sync::atomic::Ordering::Relaxed),
-                                reasoning: streamed_reasoning
-                                    .swap(0, std::sync::atomic::Ordering::Relaxed),
-                            });
-                            let note = if cd > 0 {
-                                format!(
-                                    "渠道「{}」Key #{} 已冷却 {}s（{}），已自动切换至 Key #{} 重试",
-                                    ch.model,
-                                    cur_key_idx + 1,
-                                    cd,
-                                    fail_kind.as_str(),
-                                    next_idx + 1
-                                )
-                            } else {
-                                format!(
-                                    "渠道「{}」Key #{} 鉴权/配额异常（{}），本次请求已跳过并切换至 Key #{} 重试",
-                                    ch.model,
-                                    cur_key_idx + 1,
-                                    fail_kind.as_str(),
-                                    next_idx + 1
-                                )
-                            };
-                            on_event(AgentEvent::Notice(note.clone()));
-                            notices.push(note);
-                            observability::event(
-                                EventType::State,
-                                json!({
-                                    "kind": "gateway.key_rotate",
-                                    "step": step,
-                                    "channel": ch.model,
-                                    "from_key": cur_key_idx,
-                                    "to_key": next_idx,
-                                    "cooldown_secs": cd,
-                                    "reason": fail_kind.as_str()
-                                }),
-                            );
-                            continue;
-                        }
-                    }
                     let transient = msg.contains("读流失败")
                         || msg.contains("模型流超时")
                         || msg.contains("未返回响应头")
@@ -708,6 +641,7 @@ async fn run_chain(
                             content: streamed_content.swap(0, std::sync::atomic::Ordering::Relaxed),
                             reasoning: streamed_reasoning
                                 .swap(0, std::sync::atomic::Ordering::Relaxed),
+                            tool_ids: std::mem::take(&mut last_stream_ids),
                         });
                         // 提示只发一条且文案稳定（重试成功 NoticeClear 按原文撤回；后续
                         // 重试不叠新条——错误详情可能每次不同，多条会在界面上留尾巴）
@@ -988,8 +922,12 @@ async fn try_mid_turn_compact(
     count_reasoning: context::ReasoningCount,
     ctx_cfg: &ContextConfig,
     session_id: &str,
+    cancel: &CancelFlag,
     on_event: &(impl Fn(AgentEvent) + Send + Sync),
 ) -> anyhow::Result<bool> {
+    if cancel.is_set() {
+        return Ok(false);
+    }
     ensure_msg_ids(msgs);
     let req_with_sys = crate::compact::build_request(msgs, compact.as_ref());
     if req_with_sys.len() <= 2 {
@@ -1026,7 +964,8 @@ async fn try_mid_turn_compact(
     );
 
     let system_tokens = context::estimate_breakdown(&msgs[..1], count_reasoning).system;
-    let out = match crate::compact::execute_compaction(crate::compact::CompactionInput {
+    // 响应用户停止/立即发送取消信号：避免轮中摘要挂满 120s 阻塞整个会话退出。
+    let compact_fut = crate::compact::execute_compaction(crate::compact::CompactionInput {
         gateway,
         session_id,
         job_id: &job_id,
@@ -1043,17 +982,30 @@ async fn try_mid_turn_compact(
         max_tool_result_chars: ctx_cfg.max_tool_result_chars,
         count_reasoning,
         transcript_dir: channels.transcripts_dir.clone(),
-    })
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => {
+    });
+    let out = tokio::select! {
+        () = cancel.cancelled() => {
+            observability::event(
+                EventType::State,
+                json!({ "kind": "compact.mid_turn_cancelled", "session": session_id, "job": job_id }),
+            );
             on_event(AgentEvent::CompactFailed {
-                id: job_id.clone(),
-                text: "————压缩失败，下轮结束后重试————".to_string(),
-                reason: e.to_string(),
+                id: job_id,
+                text: "————压缩已取消————".to_string(),
+                reason: "cancelled".to_string(),
             });
-            return Err(e);
+            return Ok(false);
+        }
+        res = compact_fut => match res {
+            Ok(v) => v,
+            Err(e) => {
+                on_event(AgentEvent::CompactFailed {
+                    id: job_id.clone(),
+                    text: "————压缩失败，下轮结束后重试————".to_string(),
+                    reason: e.to_string(),
+                });
+                return Err(e);
+            }
         }
     };
 
@@ -1110,15 +1062,13 @@ pub async fn run_task(
 ) -> anyhow::Result<LoopOutcome> {
     let primary = &channels.primary;
     let max_output_tokens = primary.params.max_tokens;
-    // B1/B3：Plan 档注入行为约束与 ```plan 计划格式（增量不含身份/人设，坑 13）
-    let system_prompt_owned;
-    let system_prompt = if plan_mode {
-        system_prompt_owned = format!("{system_prompt}\n\n{PLAN_PROMPT}");
-        system_prompt_owned.as_str()
-    } else {
-        system_prompt
-    };
-    let mut msgs: Vec<Value> = Vec::with_capacity(messages.len() + 1);
+    // B1/B3：Plan 档约束改走 `RuntimeContextProjection` 动态段（不再直接拼进 system_prompt，
+    // 切换 Plan 模式时保住 `system → tools → messages` 整条 KV Cache 前缀）。
+    let mut runtime_sections = channels.runtime_context.clone();
+    if plan_mode {
+        runtime_sections.push(RuntimeContextSection::new("plan_mode", PLAN_PROMPT));
+    }
+    let mut msgs: Vec<Value> = Vec::with_capacity(messages.len() + 2);
     msgs.push(json!({ "role": "system", "content": system_prompt }));
     // 用量台账归属：本任务的会话 id（辅助调用与主流程同一归属）
     // 子代理会话填父任务 id——台账按父任务聚合（草案第 4 节，无数据迁移）
@@ -1148,6 +1098,24 @@ pub async fn run_task(
         );
     }
     msgs.extend(messages.iter().cloned());
+    // 入口历史自愈（借鉴 DSH ToolCallRecovery）：若历史中存在崩溃/强杀残留的悬空
+    // assistant(tool_calls)，原位补齐 TOOL_OUTCOME_UNKNOWN 回执，防止后续请求被端点 400 拒掉。
+    let repaired_dangling = tool_recovery::repair_dangling_tool_calls(&mut msgs);
+    if repaired_dangling > 0 {
+        observability::event(
+            EventType::State,
+            json!({
+                "kind": "tool_recovery.repaired",
+                "session": gate.session_id(),
+                "count": repaired_dangling,
+            }),
+        );
+    }
+    // 上下文压缩自动目标锚定：仅在已压缩且首条用户需求/最新 todo 被压出窗口时注入，未压缩零开销。
+    goal::sync_compaction_anchor(&mut runtime_sections, &msgs, compact.as_ref());
+    // 运行时动态上下文投影：从现有历史与压缩窗口恢复保留态，未变不发、变更/压缩抹掉才追加。
+    let mut runtime_ctx =
+        runtime_context::RuntimeContextProjection::restore(&msgs, compact.as_ref());
     // 请求期图片重放（2026-11-30 P1）：会话文件里的历史只存了图片引用（工具截图
     // tool_images / 用户附件 attachments），这里把最近 N 张重新内联成同一份字节——
     // 「已发送过的历史」跨轮逐字节一致，提示缓存前缀才能命中。压缩后用 tail_start
@@ -1175,7 +1143,10 @@ pub async fn run_task(
     let user_prompt_text: String = messages
         .iter()
         .rev()
-        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        .find(|m| {
+            m.get("role").and_then(Value::as_str) == Some("user")
+                && !crate::session::is_model_only(m)
+        })
         .and_then(|m| m.get("content"))
         .and_then(Value::as_str)
         .unwrap_or_default()
@@ -1271,6 +1242,9 @@ pub async fn run_task(
     let mut anchor: Option<(u64, u64)> = channels.prior_anchor.filter(|(p, e)| *p > 0 && *e > 0);
     let mut compact = compact;
     let mut last_compact_post: Option<u64> = None;
+    // 轮中常规预检压缩熔断：失败 1 次后本轮暂停每步自动预检摘要（避免摘要渠道异常时
+    // 每跑一步工具就白等 120s），仅保留 400 上下文溢出时的最后一次抢救。
+    let mut mid_turn_compact_failed = false;
 
     // 打断信号（2026-10-22「立即发送」分家）：流式输出与工具执行两个等待点
     // select! 它当场让位（半截落地/工具按已中断回喂），决策点取走打断消息时复位；
@@ -1279,10 +1253,7 @@ pub async fn run_task(
     // 步数上限：0 = 不限（大项目 100+ 次工具调用是常态，步数
     // 上限本只该防死循环，而防死循环有取消标志/连续相同工具调用熔断/花费硬闸三道缰绳，
     // 不该由它把长任务拦腰砍断）。非 0 时是硬上限：撞顶即止并抛 StepLimit（前端提示可回「继续」）。
-    const SOFT_REPEAT_TOOL_STREAK: usize = 3;
-    const MAX_IDENTICAL_TOOL_STREAK: usize = 6;
-    let mut last_tool_sig: Option<String> = None;
-    let mut repeat_tool_streak: usize = 0;
+    let mut repeat_guard = repeat_guard::RepeatToolGuard::new();
     // 硬验收门：追踪本轮修改过但尚未在修改后验证的源码文件（最多拦 1 次，防死循环）
     let mut unverified_code_files: Vec<String> = Vec::new();
     let mut completion_gate_fired = false;
@@ -1314,9 +1285,29 @@ pub async fn run_task(
         // 落 Snapshot 让追加消息立刻进会话文件；前端按 Steer 事件补用户气泡。
         let steer = gate.take_steering();
         if !steer.is_empty() {
+            if cancel.is_set() {
+                gate.return_steering();
+                observability::event(
+                    EventType::State,
+                    json!({ "kind": "cancel", "phase": "steer_pre_admit", "step": step }),
+                );
+                emit_checkpoint_bar(
+                    baseline,
+                    gate.session_id(),
+                    &ws,
+                    task_started_wall,
+                    &on_event,
+                )
+                .await;
+                mem.record(
+                    "task.finish",
+                    json!({ "reason": "cancelled", "phase": "steer_pre_admit", "step": step }),
+                );
+                task_ledger.cancel(task_tokens);
+                return Ok(LoopOutcome::Cancelled);
+            }
             // 收到用户主动引导后重置重复调用计数，避免沿用旧上下文的连击数
-            last_tool_sig = None;
-            repeat_tool_streak = 0;
+            repeat_guard.reset();
             // 引导/打断消息进上下文与落盘都带标记（模型照常看到内容——它就是给
             // 模型的指令；标记只是给前端的渲染提示，发送侧 replay 剥掉）。
             // 标记规则收敛在 SteerMsg::to_message 一处（引导=已引导行 / 打断=气泡 / 排队=普通消息）。
@@ -1330,6 +1321,7 @@ pub async fn run_task(
             on_event(AgentEvent::Snapshot {
                 messages: snapshot_msgs(&msgs),
             });
+            gate.settle_steering();
         }
         let mut overflow_compacted_this_step = false;
         let (
@@ -1341,6 +1333,12 @@ pub async fn run_task(
             est_at_request,
             req_msgs,
         ) = loop {
+            // 运行时上下文增量投影：首次或内容变更/被压缩抹掉时才追加 <system-reminder>（model_only），
+            // 未变时零修改、保前缀 KV Cache。
+            if let Some(ctx_msg) = runtime_ctx.project(&runtime_sections) {
+                msgs.push(ctx_msg);
+                runtime_ctx.mark_committed(&runtime_sections);
+            }
             let req_msgs = build_req_msgs(&msgs, compact.as_ref(), ctx_cfg.max_tool_result_chars);
             let breakdown = emit_context_usage(
                 &req_msgs,
@@ -1396,8 +1394,8 @@ pub async fn run_task(
             .await;
             if let Err(ref e) = outcome
                 && !cancel.is_set()
-                && !overflow_compacted_this_step
                 && overflow::is_context_overflow_error(&e.to_string())
+                && !overflow_compacted_this_step
             {
                 overflow_compacted_this_step = true;
                 match try_mid_turn_compact(
@@ -1412,11 +1410,19 @@ pub async fn run_task(
                     count_reasoning,
                     ctx_cfg,
                     gate.session_id(),
+                    cancel,
                     &on_event,
                 )
                 .await
                 {
                     Ok(true) => {
+                        mid_turn_compact_failed = false;
+                        goal::sync_compaction_anchor(
+                            &mut runtime_sections,
+                            &msgs,
+                            compact.as_ref(),
+                        );
+                        runtime_ctx.on_compacted(&msgs, compact.as_ref());
                         emit_notice(
                             &mut msgs,
                             &on_event,
@@ -1435,6 +1441,7 @@ pub async fn run_task(
                         );
                     }
                     Err(ce) => {
+                        mid_turn_compact_failed = true;
                         observability::event(
                             EventType::Error,
                             json!({
@@ -1596,25 +1603,49 @@ pub async fn run_task(
 
         // 没有工具调用 → 纯文本即最终回答（过硬验收门后已流式转发），终止
         if turn.tool_calls.is_empty() {
-            // 硬验收门：本轮改动过源码文件，且最后一次改动后未执行构建/测试/预览验证 →
-            // 自动拦截一次，提醒模型补验证再收尾（最多 1 次，防死循环；plan_mode/截断/取消不拦）。
+            // 硬验收门：本轮改动过源码文件且最后一次改动后未执行验证，或显式开启了
+            // 轻量核验门禁（`verify_pass`，如 `pawch-headless --verify-pass`）且至少
+            // 跑过一步工具 → 自动拦截一次，复用当前热前缀提醒模型核对硬约束后再收尾
+            // （最多 1 次，防死循环；plan_mode/截断/取消不拦）。
+            let need_code_gate = !unverified_code_files.is_empty();
+            let need_verify_pass = channels.verify_pass && step > 0;
             if !plan_mode
                 && !completion_gate_fired
-                && !unverified_code_files.is_empty()
+                && (need_code_gate || need_verify_pass)
                 && turn.finish_reason.as_deref() != Some("length")
                 && !cancel.is_set()
                 && !interrupt.is_set()
             {
                 completion_gate_fired = true;
-                let files_label = unverified_code_files.join(", ");
-                observability::event(
-                    EventType::State,
-                    json!({
-                        "kind": "completion_gate.triggered",
-                        "step": step,
-                        "files": unverified_code_files,
-                    }),
-                );
+                let (gate_prompt, notice_msg) = if need_code_gate {
+                    let files_label = unverified_code_files.join(", ");
+                    observability::event(
+                        EventType::State,
+                        json!({
+                            "kind": "completion_gate.triggered",
+                            "step": step,
+                            "files": unverified_code_files,
+                        }),
+                    );
+                    (
+                        format!(
+                            "[验收门拦截] 你本轮修改了源码文件（{files_label}），但最后一次修改后尚未执行构建、测试或运行验证。请立即跑相应的检查/测试/预览验证后再收尾；若当前环境确实无法验证，请明确说明原因与未验证项。"
+                        ),
+                        format!("验收门：检测到 {files_label} 修改后尚未验证，已要求模型先补验证"),
+                    )
+                } else {
+                    observability::event(
+                        EventType::State,
+                        json!({
+                            "kind": "verify_pass.triggered",
+                            "step": step,
+                        }),
+                    );
+                    (
+                        "[核验门禁] 交付前最后核对一次：1) 逐条对照原任务里的所有硬约束（数值阈值、文件名、路径、字段名、输出格式、保存/退出命令、边界条件），用工具对最终产物实测确认；2) 若任务涉及脚本/算法/查询/数值计算，除给定示例外再用独立构造的边界或随机样例做一次交叉验证；3) 若发现任何偏差请直接修复并复测，全部确认无误后再简短回复完成。".to_string(),
+                        "核验门禁：已要求模型在交付前对硬约束与边界做一次最终复核".to_string(),
+                    )
+                };
                 let mut draft_msg =
                     json!({ "role": "assistant", "content": turn.content, "ts": now_ms() });
                 if !turn.reasoning.is_empty() || !turn.reasoning_blocks.is_empty() {
@@ -1629,13 +1660,8 @@ pub async fn run_task(
                     );
                 }
                 msgs.push(draft_msg);
-                let gate_prompt = format!(
-                    "[验收门拦截] 你本轮修改了源码文件（{files_label}），但最后一次修改后尚未执行构建、测试或运行验证。请立即跑相应的检查/测试/预览验证后再收尾；若当前环境确实无法验证，请明确说明原因与未验证项。"
-                );
                 msgs.push(json!({ "role": "user", "content": gate_prompt, "ts": now_ms() }));
-                on_event(AgentEvent::Notice(format!(
-                    "验收门：检测到 {files_label} 修改后尚未验证，已要求模型先补验证"
-                )));
+                on_event(AgentEvent::Notice(notice_msg));
                 on_event(AgentEvent::Snapshot {
                     messages: snapshot_msgs(&msgs),
                 });
@@ -1747,6 +1773,25 @@ pub async fn run_task(
             // 已流出的回答，模型下一步就看到），没有才是真的结束。
             let steer = gate.take_steering();
             if !steer.is_empty() {
+                if cancel.is_set() {
+                    gate.return_steering();
+                    emit_checkpoint_bar(
+                        baseline,
+                        gate.session_id(),
+                        &ws,
+                        task_started_wall,
+                        &on_event,
+                    )
+                    .await;
+                    mem.record(
+                        "task.finish",
+                        json!({ "reason": "cancelled", "phase": "post_answer_steer", "step": step }),
+                    );
+                    task_ledger.cancel(task_tokens);
+                    return Ok(LoopOutcome::Cancelled);
+                }
+                // 收到用户主动引导后重置重复调用计数，避免沿用旧上下文的连击数
+                repeat_guard.reset();
                 // 同决策点：按模式打标记（规则见 SteerMsg::to_message）
                 let added: Vec<Value> = steer.iter().map(|s| s.to_message()).collect();
                 observability::event(
@@ -1758,6 +1803,7 @@ pub async fn run_task(
                 on_event(AgentEvent::Snapshot {
                     messages: snapshot_msgs(&msgs),
                 });
+                gate.settle_steering();
                 continue;
             }
             emit_checkpoint_bar(
@@ -1783,77 +1829,18 @@ pub async fn run_task(
             return Ok(LoopOutcome::Done);
         }
 
-        // 防死循环熔断：连续 6 步请求完全相同的工具名与参数视为死循环，在落盘
-        // assistant(tool_calls) 前直接刹车，保持会话历史干净合法（无孤儿 tool_calls）。
-        // 阈值 6 兼顾正常重试（如 2-3 次读/查）与真死循环兜底。
-        let sig: String = turn
-            .tool_calls
-            .iter()
-            .map(|c| format!("{}\0{}", c.name, c.arguments.trim()))
-            .collect::<Vec<_>>()
-            .join("\x1f");
-        if last_tool_sig.as_deref() == Some(sig.as_str()) {
-            repeat_tool_streak += 1;
-        } else {
-            last_tool_sig = Some(sig);
-            repeat_tool_streak = 1;
-        }
-        if repeat_tool_streak == SOFT_REPEAT_TOOL_STREAK {
-            let tool_names: Vec<&str> = turn.tool_calls.iter().map(|c| c.name.as_str()).collect();
-            let nudge = format!(
-                "[防循环提醒] 你已连续 {} 次请求完全相同的工具调用（{}）。请不要原样重试：先停下来总结上一步的报错或结果，换一个参数/思路，或先读取相关源码再继续。",
-                repeat_tool_streak,
-                tool_names.join(", ")
-            );
-            observability::event(
-                EventType::State,
-                json!({
-                    "kind": "agent.repeat_loop_nudge",
-                    "step": step,
-                    "streak": repeat_tool_streak,
-                    "tools": tool_names,
-                }),
-            );
-            msgs.push(json!({ "role": "user", "content": nudge }));
-            on_event(AgentEvent::Notice(format!(
-                "检测到连续 {} 次相同工具调用（{}），已自动提醒模型换思路",
-                repeat_tool_streak,
-                tool_names.join(", ")
-            )));
-            on_event(AgentEvent::Snapshot {
-                messages: snapshot_msgs(&msgs),
-            });
-            continue;
-        }
-        if repeat_tool_streak >= MAX_IDENTICAL_TOOL_STREAK {
-            let tool_names: Vec<&str> = turn.tool_calls.iter().map(|c| c.name.as_str()).collect();
-            let reason = format!(
-                "连续 {} 次请求完全相同的工具调用（{}），已触发防死循环熔断终止本轮",
-                repeat_tool_streak,
-                tool_names.join(", ")
-            );
-            observability::event(
-                EventType::Error,
-                json!({
-                    "kind": "agent.repeat_loop_break",
-                    "step": step,
-                    "streak": repeat_tool_streak,
-                    "tools": tool_names,
-                }),
-            );
-            on_event(AgentEvent::Snapshot {
-                messages: snapshot_msgs(&msgs),
-            });
-            emit_checkpoint_bar(
-                baseline,
-                gate.session_id(),
-                &ws,
-                task_started_wall,
-                &on_event,
-            )
-            .await;
-            return Err(anyhow::anyhow!("{reason}"));
-        }
+        // 重复工具调用渐进式提醒（对齐 DSH repeat-tool-reminder：只提醒、不硬熔断）：
+        // 规范化 JSON 参数按调用链追踪；连续第 3 次（温和）/ 第 5、8 次（详细）在工具正常执行并回填结果后
+        // 追加 model_only 提醒（不中断当前步、不污染用户气泡、绝不强杀合法轮询任务）。
+        let pending_repeat_reminder = match repeat_guard.observe_step(&turn.tool_calls) {
+            repeat_guard::RepeatCheck::RemindAfterExec {
+                tool,
+                streak,
+                detailed,
+                message,
+            } => Some((tool, streak, detailed, message)),
+            repeat_guard::RepeatCheck::Allow => None,
+        };
 
         // 回填 assistant 消息（含 tool_calls）；思考内容随消息落盘（前端切回会话可恢复）
         let calls_json: Vec<Value> = turn
@@ -1905,11 +1892,10 @@ pub async fn run_task(
             v
         };
         msgs.push(asst_msg);
-        // 本步工具结果槽位：`executed` 单独记「是否真的跑过」——不能拿空结果判断
-        // （工具可能合法返回空串）。取消时要靠它给没执行的 tool_call 回填结果，
-        // 否则落盘的 assistant(tool_calls) 没有对应 tool 消息，下一轮协议校验直接 400。
+        // 本步工具结果槽位 + 生命周期追踪器（借鉴 DSH ToolCallRecovery）：
+        // 精确区分 Pending / Started / AbortedInFlight / Completed，取消时按精确恢复码补齐回执。
         let mut results: Vec<(String, bool)> = vec![(String::new(), true); turn.tool_calls.len()];
-        let mut executed: Vec<bool> = vec![false; turn.tool_calls.len()];
+        let mut tracker = tool_recovery::ToolCallTracker::new(turn.tool_calls.len());
         report_api_usage(
             &post_reply,
             &turn,
@@ -1977,7 +1963,7 @@ pub async fn run_task(
                 );
                 // 协议完整性：已经落盘的 assistant(tool_calls) 必须逐条有 tool 结果，
                 // 否则这条会话下一轮会被严格校验的端点 400 掉（2026-11-02 审计实测）。
-                backfill_cancelled_tools(&mut msgs, &turn.tool_calls, &executed, &results);
+                tracker.backfill(&mut msgs, &turn.tool_calls, true);
                 on_event(AgentEvent::Snapshot {
                     messages: snapshot_msgs(&msgs),
                 });
@@ -2069,6 +2055,13 @@ pub async fn run_task(
             for i in same_path_write_indices(&calls) {
                 decisions[i].force_serial = true;
             }
+            // 同轮同时含 shell 与文件读写工具（read_file / write_file / edit_file）时
+            // 按发出顺序串行执行，避免命令与文件读写并发竞态。
+            if batch_has_shell_and_file_op(&calls) {
+                for d in &mut decisions {
+                    d.force_serial = true;
+                }
+            }
         }
 
         // 阶段二「执行」：**已批准的一律并行**（「改的和 ZCode 一样」）。
@@ -2134,7 +2127,7 @@ pub async fn run_task(
                 } else {
                     match acquire_tool_permit(&sem, cancel, &interrupt).await {
                         Ok(p) => Some(p),
-                        Err(e) => return (i, Err(e)),
+                        Err(e) => return (i, false, Err(e)),
                     }
                 };
                 if !ledger_id.is_empty() {
@@ -2156,14 +2149,24 @@ pub async fn run_task(
                         res.is_ok(),
                     );
                 }
-                (i, res)
+                (i, true, res)
             }));
         }
         // 并行完成即发 result 事件（时间线可见并发；进度与完成顺序一致）
-        while let Some((i, r)) = futs.next().await {
+        while let Some((i, was_started, r)) = futs.next().await {
             let call = &turn.tool_calls[i];
             let (mut content, ok) = match r {
                 Ok(s) => (s, true),
+                Err(_e) if cancel.is_set() => {
+                    if was_started {
+                        tracker.mark_started(i);
+                        tracker.mark_aborted_in_flight(i);
+                        (tool_recovery::msg_tool_outcome_unknown(), false)
+                    } else {
+                        // 排队等待信号量期间取消：保持 Pending → ABORTED_BEFORE_DISPATCH
+                        (tool_recovery::msg_aborted_before_dispatch(), false)
+                    }
+                }
                 Err(e) => (format!("工具执行失败: {e}"), false),
             };
             // 截图标记：剥出 base64 单放（文本留干净的一句话），消息回填时升级成
@@ -2194,8 +2197,40 @@ pub async fn run_task(
                 preview,
             });
             crate::hooks::notify_after_tool(gate.session_id(), &call.name, ok);
+            if !(cancel.is_set() && !ok) {
+                if was_started {
+                    tracker.mark_started(i);
+                }
+                tracker.mark_completed(i, content.clone(), ok);
+            }
             results[i] = (content, ok);
-            executed[i] = true;
+        }
+
+        // 并行批次执行途中若收到取消信号：立即用精确恢复码补齐所有未完成调用并收尾，
+        // 不再落入串行段或统一回填后的压缩/下一步。
+        if cancel.is_set() {
+            observability::event(
+                EventType::State,
+                json!({ "kind": "cancel", "phase": "tool_parallel", "step": step }),
+            );
+            tracker.backfill(&mut msgs, &turn.tool_calls, true);
+            on_event(AgentEvent::Snapshot {
+                messages: snapshot_msgs(&msgs),
+            });
+            emit_checkpoint_bar(
+                baseline,
+                gate.session_id(),
+                &ws,
+                task_started_wall,
+                &on_event,
+            )
+            .await;
+            mem.record(
+                "task.finish",
+                json!({ "reason": "cancelled", "step": step }),
+            );
+            task_ledger.cancel(task_tokens);
+            return Ok(LoopOutcome::Cancelled);
         }
 
         // 串行组：没批准 / 被计划拦截 / 同路径写冲突被跳过的，外加必须串行的工具
@@ -2209,7 +2244,7 @@ pub async fn run_task(
                     EventType::State,
                     json!({ "kind": "cancel", "phase": "tool", "step": step }),
                 );
-                backfill_cancelled_tools(&mut msgs, &turn.tool_calls, &executed, &results);
+                tracker.backfill(&mut msgs, &turn.tool_calls, true);
                 on_event(AgentEvent::Snapshot {
                     messages: snapshot_msgs(&msgs),
                 });
@@ -2294,6 +2329,7 @@ pub async fn run_task(
                         &short_args(&call.arguments, 200),
                     );
                 }
+                tracker.mark_started(i);
                 let exec = exec_tool_call(
                     &exec_cfg,
                     &call.name,
@@ -2317,6 +2353,10 @@ pub async fn run_task(
                             tool_images.insert(i, img);
                         }
                         (s, true)
+                    }
+                    Err(_) if cancel.is_set() => {
+                        tracker.mark_aborted_in_flight(i);
+                        (tool_recovery::msg_tool_outcome_unknown(), false)
                     }
                     Err(e) => (format!("工具执行失败: {e}"), false),
                 }
@@ -2345,8 +2385,34 @@ pub async fn run_task(
                 preview,
             });
             crate::hooks::notify_after_tool(gate.session_id(), &call.name, ok);
+            if !(cancel.is_set() && !ok) {
+                tracker.mark_completed(i, content.clone(), ok);
+            }
             results[i] = (content, ok);
-            executed[i] = true;
+            if cancel.is_set() {
+                observability::event(
+                    EventType::State,
+                    json!({ "kind": "cancel", "phase": "tool", "step": step }),
+                );
+                tracker.backfill(&mut msgs, &turn.tool_calls, true);
+                on_event(AgentEvent::Snapshot {
+                    messages: snapshot_msgs(&msgs),
+                });
+                emit_checkpoint_bar(
+                    baseline,
+                    gate.session_id(),
+                    &ws,
+                    task_started_wall,
+                    &on_event,
+                )
+                .await;
+                mem.record(
+                    "task.finish",
+                    json!({ "reason": "cancelled", "step": step }),
+                );
+                task_ledger.cancel(task_tokens);
+                return Ok(LoopOutcome::Cancelled);
+            }
         }
 
         // —— 统一回填（按 tool_calls 原顺序，协议友好）——
@@ -2450,16 +2516,38 @@ pub async fn run_task(
             }
             msgs.push(msg);
         }
+        // 重复工具调用渐进式提醒：紧随工具结果之后追加 model_only 提醒（不中断当前步、不污染用户气泡）
+        if let Some((tool, streak, detailed, reminder_msg)) = pending_repeat_reminder {
+            observability::event(
+                EventType::State,
+                json!({
+                    "kind": "agent.repeat_loop_nudge",
+                    "step": step,
+                    "streak": streak,
+                    "detailed": detailed,
+                    "tools": [tool],
+                }),
+            );
+            msgs.push(reminder_msg);
+            on_event(AgentEvent::Notice(format!(
+                "检测到连续 {} 次相同工具调用（{}），已自动提醒模型换思路",
+                streak, tool
+            )));
+        }
         // 会话落盘：本步工具回填完毕，状态常驻磁盘
         on_event(AgentEvent::Snapshot {
             messages: snapshot_msgs(&msgs),
         });
 
         // 轮中同步压缩检查：工具结果写入后、下一次模型请求前检查水位；
-        // 达线则同步摘要压缩并直接进入下一轮，任务无缝续跑。
+        // 借鉴 DSH：使用带输出余量扣减的阈值，达线先跑零 LLM 工具结果剪枝，
+        // 剪枝后仍超线才做同步摘要压缩（且本轮失败 1 次后熔断，不再每步白烧 120s）。
         if channels.compact_enabled && ctx_cfg.budget_tokens > 0 && !cancel.is_set() {
-            let threshold =
-                crate::compact::threshold_tokens(ctx_cfg.budget_tokens, channels.compact_percent);
+            let threshold = crate::compact::effective_threshold_tokens(
+                ctx_cfg.budget_tokens,
+                channels.compact_percent,
+                max_output_tokens,
+            );
             let skip_high =
                 last_compact_post.is_some_and(|post| post >= threshold.saturating_mul(80) / 100);
             if !skip_high {
@@ -2468,7 +2556,7 @@ pub async fn run_task(
                 let next_est = context::estimate_breakdown(&next_req, count_reasoning).total()
                     + tools_schema_tokens;
                 let projected = context::projected_tokens(anchor, next_est);
-                if projected >= threshold {
+                if projected >= threshold && !mid_turn_compact_failed {
                     match try_mid_turn_compact(
                         gateway,
                         channels,
@@ -2481,13 +2569,22 @@ pub async fn run_task(
                         count_reasoning,
                         ctx_cfg,
                         gate.session_id(),
+                        cancel,
                         &on_event,
                     )
                     .await
                     {
-                        Ok(true) => {}
+                        Ok(true) => {
+                            goal::sync_compaction_anchor(
+                                &mut runtime_sections,
+                                &msgs,
+                                compact.as_ref(),
+                            );
+                            runtime_ctx.on_compacted(&msgs, compact.as_ref());
+                        }
                         Ok(false) => {}
                         Err(e) => {
+                            mid_turn_compact_failed = true;
                             observability::event(
                                 EventType::Error,
                                 json!({
@@ -2582,6 +2679,16 @@ async fn describe_screenshot(
 ///   模型同轮连发多步（如 click → type → screenshot）时必须按发出顺序串行执行，避免竞态。
 fn is_serial_tool(name: &str) -> bool {
     matches!(name, "ask" | "computer" | "browser" | "android")
+}
+
+/// 同一批次同时包含 `shell` 与文件读写工具（`read_file` / `write_file` / `edit_file`）时返回 true，
+/// 用于按发出顺序串行执行，避免命令与文件读写发生并行竞态。
+fn batch_has_shell_and_file_op(calls: &[(String, String)]) -> bool {
+    let has_shell = calls.iter().any(|(n, _)| n == "shell");
+    let has_file_op = calls
+        .iter()
+        .any(|(n, _)| matches!(n.as_str(), "read_file" | "write_file" | "edit_file"));
+    has_shell && has_file_op
 }
 
 /// 本轮任务在 `pawch.db` 任务账本中的生命周期守卫：
@@ -2717,6 +2824,39 @@ fn parallel_flags(flags: &[(bool, bool, bool, bool)]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_has_shell_and_file_op_detects_mixed_batch() {
+        assert!(!batch_has_shell_and_file_op(&[
+            ("read_file".into(), "{}".into()),
+            ("read_file".into(), "{}".into()),
+        ]));
+        assert!(!batch_has_shell_and_file_op(&[
+            ("read_file".into(), "{}".into()),
+            ("edit_file".into(), "{}".into()),
+        ]));
+        assert!(!batch_has_shell_and_file_op(&[
+            ("shell".into(), "{}".into()),
+            ("shell".into(), "{}".into()),
+        ]));
+        assert!(batch_has_shell_and_file_op(&[
+            ("shell".into(), "{}".into()),
+            ("read_file".into(), "{}".into()),
+        ]));
+        assert!(batch_has_shell_and_file_op(&[
+            ("shell".into(), "{}".into()),
+            ("write_file".into(), "{}".into()),
+        ]));
+        assert!(batch_has_shell_and_file_op(&[
+            ("edit_file".into(), "{}".into()),
+            ("shell".into(), "{}".into()),
+        ]));
+        assert!(batch_has_shell_and_file_op(&[
+            ("read_file".into(), "{}".into()),
+            ("write_file".into(), "{}".into()),
+            ("shell".into(), "{}".into()),
+        ]));
+    }
 
     /// 2026-12-03 真机：模型只回 reasoning、finish_reason=stop，旧兜底把整段思考
     /// 当正文落盘（917 字），下一轮模型自己复述了这段草稿。现在正常 stop 只回短提示；
@@ -3075,6 +3215,8 @@ mod tests {
             compact_enabled: false,
             compact_percent: 85,
             transcripts_dir: None,
+            verify_pass: false,
+            runtime_context: Vec::new(),
         };
         let ws =
             std::env::temp_dir().join(format!("agent-ctxmeter-{}-{}", std::process::id(), port));
@@ -3297,6 +3439,8 @@ mod tests {
             compact_enabled: false,
             compact_percent: 85,
             transcripts_dir: None,
+            verify_pass: false,
+            runtime_context: Vec::new(),
         };
         let ws = std::env::temp_dir().join(format!("agent-trunc-{}-{}", std::process::id(), port));
         std::fs::create_dir_all(&ws).unwrap();
@@ -3482,6 +3626,8 @@ mod tests {
             compact_enabled: false,
             compact_percent: 85,
             transcripts_dir: None,
+            verify_pass: false,
+            runtime_context: Vec::new(),
         };
         let ws =
             std::env::temp_dir().join(format!("agent-trunc-think-{}-{}", std::process::id(), port));
@@ -3665,6 +3811,8 @@ mod tests {
             compact_enabled: false,
             compact_percent: 85,
             transcripts_dir: None,
+            verify_pass: false,
+            runtime_context: Vec::new(),
         };
         let ws = std::env::temp_dir().join(format!("agent-repeat-{}-{}", std::process::id(), port));
         std::fs::create_dir_all(&ws).unwrap();
@@ -3737,7 +3885,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repeated_identical_tool_call_breaks_at_streak_limit() {
+    async fn repeated_identical_tool_call_reminds_at_3_5_8_without_hard_break() {
         use crate::config::MemoryConfig;
         use crate::memory::Memory;
         use std::sync::atomic::AtomicUsize;
@@ -3757,12 +3905,19 @@ mod tests {
                         let mut buf = [0u8; 65536];
                         let _ = Read::read(&mut s, &mut buf);
                         let n = hits_c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let body = format!(
-                            "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_{n}\",\"type\":\"function\",\"function\":{{\"name\":\"read_file\",\"arguments\":\"{{\\\"path\\\":\\\"config.toml\\\"}}\"}}}}]}}}}]}}\n\n\
-                             data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n\
-                             data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":800,\"completion_tokens\":10}}}}\n\n\
+                        let body = if n < 8 {
+                            format!(
+                                "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_{n}\",\"type\":\"function\",\"function\":{{\"name\":\"read_file\",\"arguments\":\"{{\\\"path\\\":\\\"config.toml\\\"}}\"}}}}]}}}}]}}\n\n\
+                                 data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\n\
+                                 data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":800,\"completion_tokens\":10}}}}\n\n\
+                                 data: [DONE]\n\n"
+                            )
+                        } else {
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"已换思路完成\"}}]}\n\n\
+                             data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
                              data: [DONE]\n\n"
-                        );
+                                .to_string()
+                        };
                         let r = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(),
@@ -3795,9 +3950,11 @@ mod tests {
             compact_enabled: false,
             compact_percent: 85,
             transcripts_dir: None,
+            verify_pass: false,
+            runtime_context: Vec::new(),
         };
         let ws = std::env::temp_dir().join(format!(
-            "agent-repeat-break-{}-{}",
+            "agent-repeat-advisory-{}-{}",
             std::process::id(),
             port
         ));
@@ -3832,6 +3989,9 @@ mod tests {
                 Box::pin(async { true })
             }
         }
+        let notices: Arc<std::sync::Mutex<Vec<String>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notices_ev = notices.clone();
         let cancel = Arc::new(CancelFlag::new());
         let outcome = run_task(
             &gateway,
@@ -3851,23 +4011,34 @@ mod tests {
             false,
             &G,
             crate::tools::workspace_root(),
-            |_ev: AgentEvent| {},
+            move |ev: AgentEvent| {
+                if let AgentEvent::Notice(text) = ev
+                    && text.contains("相同工具调用")
+                {
+                    notices_ev.lock().unwrap().push(text);
+                }
+            },
         )
         .await;
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         mock.join().unwrap();
         let _ = std::fs::remove_dir_all(&ws);
 
-        let err = outcome.expect_err("连续 6 次完全相同工具调用必须触发防死循环熔断");
-        assert!(
-            err.to_string().contains("防死循环熔断"),
-            "报错应说明熔断原因，实际: {err}"
+        assert_eq!(
+            outcome.unwrap(),
+            LoopOutcome::Done,
+            "只提醒不硬熔断：连续 8 次相同工具调用后模型收尾应正常完成"
         );
         assert_eq!(
             hits.load(std::sync::atomic::Ordering::Relaxed),
-            6,
-            "应在第 6 次连续相同调用时立即熔断"
+            9,
+            "应执行完 8 次工具步骤 + 第 9 次正常收尾"
         );
+        let ns = notices.lock().unwrap();
+        assert_eq!(ns.len(), 3, "仅在 3/5/8 三档触发提醒，实际: {ns:?}");
+        assert!(ns[0].contains("连续 3 次"));
+        assert!(ns[1].contains("连续 5 次"));
+        assert!(ns[2].contains("连续 8 次"));
     }
 
     /// 快照剥离截图：多模态 tool 消息落盘时只留文本（base64 不上会话文件）。
@@ -4077,6 +4248,7 @@ mod tests {
 #[cfg(test)]
 mod cancel_backfill_tests {
     use super::*;
+    use crate::gateway::ToolCall;
 
     /// 2026-11-02 审计：取消时给所有没执行的 tool_call 补「已取消」结果，
     /// 否则落盘的 assistant(tool_calls) 悬空，下一轮严格端点 400。
@@ -4125,5 +4297,230 @@ mod cancel_backfill_tests {
         assert!(is_frontend_file_path("index.html"));
         assert!(is_frontend_file_path("src/lib/panel.ts"));
         assert!(!is_frontend_file_path("src/main.rs"));
+    }
+
+    #[tokio::test]
+    async fn dangling_tool_call_and_runtime_context_work_end_to_end() {
+        use crate::config::MemoryConfig;
+        use crate::memory::Memory;
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        let seen_bodies: Arc<std::sync::Mutex<Vec<Value>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_c = seen_bodies.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_c = stop.clone();
+
+        let mock = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            while !stop_c.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_nonblocking(false);
+                        let mut raw = Vec::new();
+                        let mut buf = [0u8; 8192];
+                        loop {
+                            let n = Read::read(&mut s, &mut buf).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let hdr = String::from_utf8_lossy(&raw[..pos]);
+                                let cl: usize = hdr
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                if raw.len() >= pos + 4 + cl {
+                                    if let Ok(v) =
+                                        serde_json::from_slice::<Value>(&raw[pos + 4..pos + 4 + cl])
+                                    {
+                                        seen_c.lock().unwrap().push(v);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        let n = hits_c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let body = if n == 0 {
+                            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_live\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"Cargo.toml\\\"}\"}}]}}]}\n\n\
+                             data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+                             data: [DONE]\n\n"
+                        } else {
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"已完成\"}}]}\n\n\
+                             data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                             data: [DONE]\n\n"
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                        let _ = s.flush();
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(15)),
+                }
+            }
+        });
+
+        let gateway = Arc::new(Gateway::new());
+        let ch = Channel::new(
+            &format!("http://127.0.0.1:{port}/v1"),
+            "mock-model",
+            "sk-dummy",
+            ChatParams::default(),
+        );
+        let channels = LoopChannels {
+            primary: ch,
+            fallbacks: Vec::new(),
+            downgrade: None,
+            vision: None,
+            budget_hit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            subagents: None,
+            prior_anchor: None,
+            summary: None,
+            compact_enabled: false,
+            compact_percent: 85,
+            transcripts_dir: None,
+            verify_pass: false,
+            runtime_context: vec![RuntimeContextSection::new("memory", "用户偏好简洁回答")],
+        };
+        let ws = std::env::temp_dir().join(format!(
+            "agent-recovery-ctx-{}-{}",
+            std::process::id(),
+            port
+        ));
+        std::fs::create_dir_all(&ws).unwrap();
+        let mem = Memory::open_at(
+            &ws,
+            &MemoryConfig {
+                enabled: false,
+                persist_sensitive: false,
+                profile_max_chars: 2500,
+            },
+            crate::memory::GlobalDirs {
+                install: ws.join("global"),
+                user: ws.join("user"),
+                install_legacy: ws.join("global-legacy"),
+                user_legacy: ws.join("user-legacy"),
+            },
+        );
+        struct G;
+        impl ApprovalGate for G {
+            fn needs_approval_for(&self, _tool: &str, _args_json: &str) -> bool {
+                false
+            }
+            fn sandbox_enabled(&self) -> bool {
+                true
+            }
+            fn ask(
+                &self,
+                _tool: &str,
+                _args: &str,
+            ) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+                Box::pin(async { true })
+            }
+        }
+        // 构造一条崩溃残留的悬空 assistant(tool_calls) 历史
+        let crashed_history = vec![
+            json!({ "role": "user", "content": "上一次任务" }),
+            json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "crashed_tc_1",
+                    "type": "function",
+                    "function": { "name": "shell", "arguments": "{\"command\":\"echo hi\"}" }
+                }]
+            }),
+            json!({ "role": "user", "content": "继续" }),
+        ];
+        let cancel = Arc::new(CancelFlag::new());
+        let outcome = run_task(
+            &gateway,
+            &channels,
+            "stable sys prompt",
+            &crashed_history,
+            &cancel,
+            &AgentConfig::default(),
+            &SandboxConfig::default(),
+            0,
+            &ContextConfig::default(),
+            &RecoveryConfig {
+                checkpoint_enabled: false,
+            },
+            &mem,
+            None,
+            true, // plan_mode 应走 RuntimeContextProjection，绝不污染 system 头
+            &G,
+            crate::tools::workspace_root(),
+            |_ev: AgentEvent| {},
+        )
+        .await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        mock.join().unwrap();
+        let _ = std::fs::remove_dir_all(&ws);
+
+        assert_eq!(outcome.unwrap(), LoopOutcome::Done);
+        let bodies = seen_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+
+        // 1. system 头在 plan_mode=true 且有 runtime_context 时依然逐字节稳定
+        assert_eq!(
+            bodies[0]["messages"][0]["content"],
+            json!("stable sys prompt")
+        );
+        assert_eq!(
+            bodies[1]["messages"][0]["content"],
+            json!("stable sys prompt")
+        );
+
+        // 2. 悬空 tool_call 在发给模型前已被自愈为 TOOL_OUTCOME_UNKNOWN
+        let m0 = bodies[0]["messages"].as_array().unwrap();
+        let repaired = m0
+            .iter()
+            .find(|m| m.get("tool_call_id") == Some(&json!("crashed_tc_1")))
+            .expect("崩溃残留的悬空 tool_call 必须被自动补齐回执");
+        assert!(
+            repaired["content"]
+                .as_str()
+                .unwrap()
+                .contains("TOOL_OUTCOME_UNKNOWN")
+        );
+        assert!(
+            repaired.get("recovery_code").is_none(),
+            "内部元数据发给端点前必须剥离"
+        );
+
+        // 3. 运行时上下文（memory + plan_mode）在第 1 步以 <system-reminder> 注入 1 次，
+        //    第 2 步内容未变绝不重复注入（保 KV Cache）
+        let count_reminders = |arr: &[Value]| {
+            arr.iter()
+                .filter(|m| {
+                    m["role"] == "user"
+                        && m["content"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("<system-reminder>"))
+                })
+                .count()
+        };
+        assert_eq!(count_reminders(m0), 1);
+        let m1 = bodies[1]["messages"].as_array().unwrap();
+        assert_eq!(
+            count_reminders(m1),
+            1,
+            "未变时第二步不能重复追加 runtime-context"
+        );
     }
 }

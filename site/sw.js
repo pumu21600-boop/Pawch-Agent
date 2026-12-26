@@ -1,11 +1,11 @@
-const CACHE = 'pawch-site-v20261220k';
+const CACHE = 'pawch-site-v20261225a';
 const PRECACHE = [
   './',
   './index.html',
   './guide.html',
   './changelog.html',
-  './assets/css/style.css?v=20261220g',
-  './assets/js/main.js?v=20261211d',
+  './assets/css/style.css?v=20261225a',
+  './assets/js/main.js?v=20261225a',
   './assets/js/hero-aether.bundle.js?v=20261220k',
   './assets/img/pawch-icon.svg',
 ];

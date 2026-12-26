@@ -245,7 +245,10 @@ pub fn digest_of(f: &SessionFile) -> String {
     let users: Vec<&serde_json::Value> = f
         .messages
         .iter()
-        .filter(|m| m.get("role").and_then(serde_json::Value::as_str) == Some("user"))
+        .filter(|m| {
+            m.get("role").and_then(serde_json::Value::as_str) == Some("user")
+                && !crate::session::is_model_only(m)
+        })
         .collect();
     for m in users.iter().take(4) {
         let raw = msg_text(m);
@@ -287,11 +290,10 @@ pub fn snippet_of(f: &SessionFile) -> String {
     {
         return clip(sm, SNIPPET_MAX);
     }
-    if let Some(m) = f
-        .messages
-        .iter()
-        .find(|m| m.get("role").and_then(serde_json::Value::as_str) == Some("user"))
-    {
+    if let Some(m) = f.messages.iter().find(|m| {
+        m.get("role").and_then(serde_json::Value::as_str) == Some("user")
+            && !crate::session::is_model_only(m)
+    }) {
         return clip(strip_projection(&msg_text(m)), SNIPPET_MAX);
     }
     String::new()

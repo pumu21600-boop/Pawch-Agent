@@ -482,6 +482,36 @@ async fn truncate_expect_guard_refuses_wrong_target() {
     let f = state.session.get(sid).expect("会话还在");
     assert_eq!(f.messages.len(), 2, "只删了引导那条: {}", f.messages.len());
 
+    // 含 model_only 内部提醒消息时：expect 核对与 truncate 都必须跳过 model_only，
+    // 否则编辑重发/回滚会在 model_only 之后的任意用户消息报「消息序号和会话文件对不上」。
+    let sid2 = "truncate-expect-model-only";
+    let msgs2 = vec![
+        json!({"id":"u1","role":"user","content":"第一问"}),
+        json!({"id":"r1","role":"user","content":"<system-reminder>内部上下文</system-reminder>","model_only":true}),
+        json!({"id":"a1","role":"assistant","content":"第一答"}),
+        json!({"id":"u2","role":"user","content":"第二问"}),
+        json!({"id":"a2","role":"assistant","content":"第二答"}),
+    ];
+    state.session.save(sid2, &msgs2, None).expect("写会话");
+    let (status, v) = post_json(
+        &app,
+        "/api/sessions/truncate",
+        json!({"id": sid2, "mode": "rollback", "user_index": 1, "expect": "第二问"}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "跳过 model_only 后第 1 条用户消息正是「第二问」，必须放行: {v}"
+    );
+    let f2 = state.session.get(sid2).expect("会话还在");
+    assert_eq!(
+        f2.messages.len(),
+        3,
+        "应只截断 u2 及之后: {:?}",
+        f2.messages
+    );
+
     // 不带 expect（旧客户端/兼容路径）→ 照旧放行
     let (status, _) = post_json(
         &app,

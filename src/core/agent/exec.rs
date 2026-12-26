@@ -153,3 +153,20 @@ pub(crate) fn tools_def_for(params: &ChatParams) -> Option<Value> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_utf16_suffix_handles_cjk_and_surrogate_pairs() {
+        let mut s = "你好🚀world".to_string();
+        // "world" = 5 UTF-16 units, "🚀" = 2 UTF-16 units
+        truncate_utf16_suffix(&mut s, 5);
+        assert_eq!(s, "你好🚀");
+        truncate_utf16_suffix(&mut s, 2);
+        assert_eq!(s, "你好");
+        truncate_utf16_suffix(&mut s, 100);
+        assert_eq!(s, "");
+    }
+}

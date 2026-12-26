@@ -1,52 +1,97 @@
 use super::*;
 
-/// 页面结构抽取：可交互元素（elements，带 ref/selector/rect/inViewport/parentRef/disabled/
-/// checked）+ 语义正文节点（dom，不占 ref）。双结构移植自 ZCode browserSnapshotSchema——
-/// 正文节点不消耗 action ref 预算；截断时先保证模型看到页面语义。
+/// 页面结构深度抽取（支持 Open Shadow DOM + 同源 iframe + cursor:pointer 识别 + ARIA 状态）：
+/// - `elements`（可交互元素，带 ref/selector/rect/inViewport/parentRef/disabled/checked/
+///   expanded/selected/invalid/scrollable），并同步登记到隔离世界 `globalThis.__pawchRefs`
+///   供跨 Shadow DOM / 同源 iframe 的 O(1) 定位、选择、上传、标注使用。
+/// - `dom`（语义正文节点，不占 action ref）。
 pub(crate) const SNAPSHOT_JS: &str = r#"((MAXN_IN, INCLUDE_HIDDEN) => {
-  const MAXN = MAXN_IN || 400, MAXTEXT = 120, MAXDEPTH = 24;
+  const MAXN = MAXN_IN || 400, MAXTEXT = 120, MAXDEPTH = 28;
   const out = [];
+  const dom = [];
+  const refMap = Object.create(null);
+  const seenInteractive = new WeakSet();
   let seq = 0;
-  document.querySelectorAll('[data-agent-ref]').forEach((el) => {
-    const n = parseInt(el.getAttribute('data-agent-ref').slice(1), 10);
-    if (!isNaN(n) && n > seq) seq = n;
-  });
-  const INTERACTIVE = 'a[href],button,input,textarea,select,[role],[onclick],[tabindex],summary,details,label,[contenteditable]';
-  const skip = new Set(['script','style','noscript','template','svg','path','head','meta','link','iframe','canvas']);
-  const SEMANTIC = ['p','li','td','th','label','blockquote','figcaption','dd','dt','summary','span','h1','h2','h3','h4','h5','h6','pre','code','strong','em','b','i','a'];
-  const inView = (el) => {
-    const r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return false;
-    return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+
+  const INTERACTIVE_SEL = 'a[href],button,input,textarea,select,[role],[onclick],[tabindex],summary,details,label,[contenteditable]';
+  const SKIP_TAGS = new Set(['script','style','noscript','template','svg','path','head','meta','link','canvas']);
+  const CONTAINER_SKIP_CURSOR = new Set(['html','body','main','section','article','header','footer','nav','ul','ol','form','table','tbody','thead']);
+  const SEMANTIC = new Set(['p','li','td','th','label','blockquote','figcaption','dd','dt','summary','span','h1','h2','h3','h4','h5','h6','pre','code','strong','em','b','i','a']);
+
+  // 先扫描已有 data-agent-ref 保持编号单调稳定（跨 Shadow DOM 与同源 iframe）
+  const scanExistingSeq = (root) => {
+    if (!root) return;
+    const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (let i = 0; i < all.length; i++) {
+      const el = all[i];
+      const existing = el.getAttribute && el.getAttribute('data-agent-ref');
+      if (existing && existing[0] === 'e') {
+        const n = parseInt(existing.slice(1), 10);
+        if (!isNaN(n) && n > seq) seq = n;
+      }
+      if (el.shadowRoot) scanExistingSeq(el.shadowRoot);
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument && el.contentDocument.documentElement) {
+            scanExistingSeq(el.contentDocument);
+          }
+        } catch (e) {}
+      }
+    }
   };
-  const roleOf = (el) => {
-    const r = el.getAttribute('role'); if (r) return r;
+  scanExistingSeq(document);
+
+  const inViewRect = (r, offX, offY) => {
+    if (r.width <= 0 || r.height <= 0) return false;
+    const l = r.left + offX, t = r.top + offY, rr = r.right + offX, b = r.bottom + offY;
+    return b > 0 && rr > 0 && t < innerHeight && l < innerWidth;
+  };
+
+  const roleOf = (el, pointerFallback) => {
+    const r = el.getAttribute && el.getAttribute('role');
+    if (r) return r;
     const t = el.tagName.toLowerCase();
     if (t === 'a') return 'link';
-    if (t === 'button' || (t === 'input' && (el.type === 'button' || el.type === 'submit'))) return 'button';
+    if (t === 'button' || (t === 'input' && (el.type === 'button' || el.type === 'submit' || el.type === 'reset'))) return 'button';
+    if (t === 'input' && (el.type === 'checkbox')) return 'checkbox';
+    if (t === 'input' && (el.type === 'radio')) return 'radio';
+    if (t === 'input' && (el.type === 'file')) return 'file';
     if (t === 'input' || t === 'textarea') return 'textbox';
     if (t === 'select') return 'combobox';
     if (/^h[1-6]$/.test(t)) return 'heading';
     if (t === 'img') return 'image';
+    if (pointerFallback) return 'clickable';
     return null;
   };
+
   const nameOf = (el) => {
-    let s = el.getAttribute('aria-label') || el.getAttribute('placeholder')
-      || el.getAttribute('title') || el.getAttribute('alt') || '';
+    let s = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt'))) || '';
     return s.trim().slice(0, MAXTEXT);
   };
+
   const directText = (el) => {
     let s = '';
     for (const n of el.childNodes) if (n.nodeType === 3) s += n.textContent;
     return s.replace(/\s+/g, ' ').trim();
   };
-  const depthOf = (el) => { let d = 0, p = el.parentElement; while (p && d < MAXDEPTH) { d++; p = p.parentElement; } return d; };
+
+  const compactInnerText = (el) => {
+    try {
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return t.slice(0, MAXTEXT);
+    } catch (e) { return ''; }
+  };
+
   const parentRefOf = (el) => {
-    let p = el.parentElement;
-    while (p) { const r = p.getAttribute && p.getAttribute('data-agent-ref'); if (r) return r; p = p.parentElement; }
+    let p = el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
+    while (p) {
+      const r = p.getAttribute && p.getAttribute('data-agent-ref');
+      if (r) return r;
+      p = p.parentElement || (p.getRootNode && p.getRootNode().host) || null;
+    }
     return null;
   };
-  // 有界稳定 selector：id / data-testid / aria-label / name / 标签+nth-of-type
+
   const selOf = (el) => {
     try {
       if (el.id) return '#' + CSS.escape(el.id);
@@ -64,55 +109,148 @@ pub(crate) const SNAPSHOT_JS: &str = r#"((MAXN_IN, INCLUDE_HIDDEN) => {
       return path;
     } catch (e) { return el.tagName.toLowerCase(); }
   };
-  const pushEl = (el) => {
-    if (out.length >= MAXN) return;
+
+  const isScrollable = (el, win) => {
+    try {
+      if (el.scrollHeight <= el.clientHeight + 12 && el.scrollWidth <= el.clientWidth + 12) return false;
+      if (el.clientHeight < 40 && el.clientWidth < 40) return false;
+      const cs = (win || window).getComputedStyle(el);
+      return /(auto|scroll|overlay)/.test((cs.overflowY || '') + ' ' + (cs.overflowX || ''));
+    } catch (e) { return false; }
+  };
+
+  let styleBudget = 500;
+  const isPointerClickable = (el, tag, win) => {
+    if (styleBudget <= 0) return false;
+    if (CONTAINER_SKIP_CURSOR.has(tag)) return false;
+    if (el.children && el.children.length > 5) return false;
+    const label = nameOf(el) || directText(el) || (el.children.length <= 2 ? compactInnerText(el) : '');
+    if (!label && tag !== 'img') return false;
+    if (label.length > 80) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8 || r.width > innerWidth * 0.95 || r.height > innerHeight * 0.85) return false;
+    styleBudget--;
+    try {
+      const cs = (win || window).getComputedStyle(el);
+      if (cs.cursor !== 'pointer' || cs.visibility === 'hidden' || cs.pointerEvents === 'none') return false;
+      // 避免把已包裹标准可交互子元素的容器重复标成 clickable
+      if (el.querySelector && el.querySelector('a[href],button,input,select,textarea,[role="button"],[role="link"]')) return false;
+      return true;
+    } catch (e) { return false; }
+  };
+
+  const pushEl = (el, depth, offX, offY, win, pointerFallback) => {
+    if (out.length >= MAXN || seenInteractive.has(el)) return;
+    seenInteractive.add(el);
     const tag = el.tagName.toLowerCase();
     const rect = el.getBoundingClientRect();
     let ref = el.getAttribute('data-agent-ref');
-    if (!ref) { seq += 1; ref = 'e' + seq; el.setAttribute('data-agent-ref', ref); }
+    if (!ref) { seq += 1; ref = 'e' + seq; try { el.setAttribute('data-agent-ref', ref); } catch (e) {} }
+    refMap[ref] = { el, offX, offY };
+
+    const ariaExp = el.getAttribute('aria-expanded');
+    const expanded = ariaExp === 'true' ? true : ariaExp === 'false' ? false : (tag === 'details' ? !!el.open : null);
+    const ariaSel = el.getAttribute('aria-selected');
+    const ariaCur = el.getAttribute('aria-current');
+    const selected = (ariaSel === 'true' || ariaCur === 'page' || ariaCur === 'true')
+      ? true : (ariaSel === 'false' ? false : null);
+    let invalid = el.getAttribute('aria-invalid') === 'true';
+    if (!invalid && (tag === 'input' || tag === 'textarea' || tag === 'select')) {
+      try { if (el.validity && el.validity.valid === false) invalid = true; } catch (e) {}
+    }
+    const text = directText(el) || ((tag === 'button' || tag === 'a' || pointerFallback || el.getAttribute('role') === 'button' || el.getAttribute('role') === 'tab' || el.getAttribute('role') === 'menuitem') ? compactInnerText(el) : '');
+
     out.push({
-      ref, tag, role: roleOf(el),
+      ref,
+      tag,
+      role: roleOf(el, pointerFallback),
       name: nameOf(el),
-      text: directText(el).slice(0, MAXTEXT),
+      text: text.slice(0, MAXTEXT),
       value: (tag === 'input' || tag === 'textarea' || tag === 'select') ? String(el.value ?? '').slice(0, MAXTEXT) : null,
       href: tag === 'a' && el.href ? el.href.slice(0, 200) : null,
       disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
-      checked: (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) ? !!el.checked : null,
+      checked: (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio'))
+        ? !!el.checked
+        : (el.getAttribute('aria-checked') === 'true' ? true : el.getAttribute('aria-checked') === 'false' ? false : null),
+      expanded,
+      selected,
+      invalid,
+      scrollable: isScrollable(el, win),
       selector: selOf(el),
-      rect: [Math.round(rect.x), Math.round(rect.y), Math.round(rect.width), Math.round(rect.height)],
-      inViewport: inView(el),
+      rect: [Math.round(rect.x + offX), Math.round(rect.y + offY), Math.round(rect.width), Math.round(rect.height)],
+      inViewport: inViewRect(rect, offX, offY),
       parentRef: parentRefOf(el),
-      depth: depthOf(el),
+      depth,
     });
   };
-  document.querySelectorAll(INTERACTIVE).forEach((el) => {
-    const tag = el.tagName.toLowerCase();
-    if (skip.has(tag)) return;
-    if (!INCLUDE_HIDDEN && !el.getClientRects().length) return; // 不可见（display:none / 零尺寸）
-    pushEl(el);
-  });
-  const dom = [];
-  const domPush = (el, depth) => {
-    if (!el || dom.length >= MAXN || depth > MAXDEPTH) return;
-    const tag = el.tagName.toLowerCase();
-    if (skip.has(tag)) return;
-    const text = directText(el);
-    if (SEMANTIC.includes(tag) && text) {
-      dom.push({
-        tag, depth, text: text.slice(0, MAXTEXT),
-        ref: el.getAttribute('data-agent-ref') || null,
-        role: el.getAttribute('role') || null,
-        name: nameOf(el),
-        inViewport: inView(el),
-      });
+
+  const walk = (el, depth, offX, offY, win) => {
+    if (!el || depth > MAXDEPTH) return;
+    if (out.length >= MAXN && dom.length >= MAXN) return;
+    const tag = el.tagName ? el.tagName.toLowerCase() : '';
+    if (!tag || SKIP_TAGS.has(tag)) return;
+
+    if (tag === 'iframe') {
+      try {
+        const cdoc = el.contentDocument;
+        const cwin = el.contentWindow;
+        if (cdoc && cdoc.body) {
+          const ir = el.getBoundingClientRect();
+          if (INCLUDE_HIDDEN || (ir.width > 0 && ir.height > 0)) {
+            walk(cdoc.body, depth + 1, offX + ir.left, offY + ir.top, cwin || win);
+          }
+        }
+      } catch (e) {}
+      return;
     }
-    for (const c of el.children) domPush(c, depth + 1);
+
+    const visible = INCLUDE_HIDDEN || (el.getClientRects && el.getClientRects().length > 0);
+    if (visible && out.length < MAXN) {
+      let matched = false;
+      try { matched = !!(el.matches && el.matches(INTERACTIVE_SEL)); } catch (e) {}
+      if (matched) {
+        pushEl(el, depth, offX, offY, win, false);
+      } else if (isPointerClickable(el, tag, win)) {
+        pushEl(el, depth, offX, offY, win, true);
+      }
+    }
+
+    if (dom.length < MAXN && SEMANTIC.has(tag)) {
+      const text = directText(el);
+      if (text) {
+        const r = el.getBoundingClientRect();
+        if (INCLUDE_HIDDEN || (r.width > 0 && r.height > 0)) {
+          dom.push({
+            tag,
+            depth,
+            text: text.slice(0, MAXTEXT),
+            ref: el.getAttribute('data-agent-ref') || null,
+            role: el.getAttribute('role') || null,
+            name: nameOf(el),
+            inViewport: inViewRect(r, offX, offY),
+          });
+        }
+      }
+    }
+
+    if (el.shadowRoot && el.shadowRoot.children) {
+      for (const sc of el.shadowRoot.children) walk(sc, depth + 1, offX, offY, win);
+    }
+    if (el.children) {
+      for (const c of el.children) walk(c, depth + 1, offX, offY, win);
+    }
   };
-  domPush(document.body, 0);
+
+  if (document.body) walk(document.body, 0, 0, 0, window);
+  globalThis.__pawchRefs = refMap;
+
   return {
-    url: location.href, title: document.title,
-    elements: out, dom,
-    truncated: out.length >= MAXN, domTruncated: dom.length >= MAXN,
+    url: location.href,
+    title: document.title,
+    elements: out,
+    dom,
+    truncated: out.length >= MAXN,
+    domTruncated: dom.length >= MAXN,
   };
 })"#;
 
@@ -157,6 +295,13 @@ pub(crate) fn parse_snapshot(value: &Value) -> Result<(Vec<OutlineNode>, Vec<Dom
                     .unwrap_or(false),
                 disabled: n.get("disabled").and_then(Value::as_bool).unwrap_or(false),
                 checked: n.get("checked").and_then(Value::as_bool),
+                expanded: n.get("expanded").and_then(Value::as_bool),
+                selected: n.get("selected").and_then(Value::as_bool),
+                invalid: n.get("invalid").and_then(Value::as_bool).unwrap_or(false),
+                scrollable: n
+                    .get("scrollable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 parent_reference: n
                     .get("parentRef")
                     .and_then(Value::as_str)
@@ -206,6 +351,18 @@ pub(crate) fn render_node(n: &OutlineNode) -> String {
     }
     if n.checked == Some(true) {
         line.push_str(" 已选");
+    }
+    if let Some(exp) = n.expanded {
+        line.push_str(if exp { " 已展开" } else { " 已折叠" });
+    }
+    if n.selected == Some(true) {
+        line.push_str(" 当前选中");
+    }
+    if n.invalid {
+        line.push_str(" 校验未通过");
+    }
+    if n.scrollable {
+        line.push_str(" 可滚动");
     }
     if !n.in_viewport {
         line.push_str(" 屏外");
@@ -264,7 +421,15 @@ pub(crate) fn diff_outline(old: &[OutlineNode], new: &[OutlineNode]) -> (String,
         .iter()
         .filter_map(|n| old_map.get(n.reference.as_str()).map(|o| (o, n)))
         .filter(|(o, n)| {
-            o.text != n.text || o.name != n.name || o.value != n.value || o.href != n.href
+            o.text != n.text
+                || o.name != n.name
+                || o.value != n.value
+                || o.href != n.href
+                || o.checked != n.checked
+                || o.expanded != n.expanded
+                || o.selected != n.selected
+                || o.disabled != n.disabled
+                || o.invalid != n.invalid
         })
         .map(|(o, n)| (*o, n))
         .collect();
@@ -288,8 +453,30 @@ pub(crate) fn diff_outline(old: &[OutlineNode], new: &[OutlineNode]) -> (String,
     for (o, n) in changed.iter().take(15) {
         let before = o.value.clone().unwrap_or_else(|| o.text.clone());
         let after = n.value.clone().unwrap_or_else(|| n.text.clone());
+        let mut flags = String::new();
+        if o.checked != n.checked {
+            flags.push_str(if n.checked == Some(true) {
+                " [已选]"
+            } else {
+                " [未选]"
+            });
+        }
+        if o.expanded != n.expanded {
+            flags.push_str(if n.expanded == Some(true) {
+                " [已展开]"
+            } else {
+                " [已折叠]"
+            });
+        }
+        if o.selected != n.selected {
+            flags.push_str(if n.selected == Some(true) {
+                " [当前选中]"
+            } else {
+                " [取消选中]"
+            });
+        }
         detail.push(format!(
-            "  ~ [{}] \"{}\" → \"{}\"",
+            "  ~ [{}] \"{}\" → \"{}\"{flags}",
             n.reference,
             truncate_str(&before, 40),
             truncate_str(&after, 40)
@@ -307,18 +494,13 @@ pub(crate) fn truncate_str(s: &str, max: usize) -> String {
     }
 }
 
-/// 快照：隔离世界抽结构 → diff → 渲染（elements + dom 双结构）。
-/// max_elements/include_hidden 来自 snapshot 命令（对齐 ZCode 的同名参数）。
+/// 快照：隔离世界深度抽结构 → diff → 渲染（elements + dom 双结构）。
 pub(crate) async fn take_snapshot(
     tab: &WebTab,
     max_chars: usize,
     max_elements: Option<usize>,
     include_hidden: bool,
 ) -> Result<String, String> {
-    // 2026-10-08 修：max_elements 由模型直传、原先无 clamp——传 1e8 时 JS 仍遍历
-    // 全量 NodeList 且每元素 getClientRects/selOf（渲染器卡死），returnByValue 的
-    // 超大结果 JSON 还会整块进 Rust 堆（10s CDP 预算只限时间不限大小）。封顶 2000：
-    // 交互元素到这个量级早已不可读，工具文本本就会截断。
     const MAX_ELEMENTS_CAP: usize = 2_000;
     let expr = format!(
         "{SNAPSHOT_JS}({}, {})",
@@ -350,7 +532,6 @@ pub(crate) async fn take_snapshot(
         .unwrap_or(false);
     let (nodes, dom) = parse_snapshot(&value)?;
 
-    // ref → selector 映射落盘（ref 失效后兜底定位）
     for n in &nodes {
         tab.remember_selector(&n.reference, &n.selector).await;
     }
@@ -365,7 +546,7 @@ pub(crate) async fn take_snapshot(
         out.push_str(&detail.join("\n"));
         out.push('\n');
     }
-    out.push_str("--- 可交互元素（ref 供 click/type/fill/hover/select/check 定位；「屏外」需先 scroll）---\n");
+    out.push_str("--- 可交互元素（ref 供 click/type/fill/hover/select/check/upload_file 定位；「屏外」需先 scroll）---\n");
     out.push_str(&nodes.iter().map(render_node).collect::<Vec<_>>().join("\n"));
     if truncated {
         out.push_str("\n（元素过多，快照已截断——可用更精确的 ref 操作已知元素）");
@@ -385,25 +566,179 @@ pub(crate) async fn take_snapshot(
     Ok(crate::context::compress(&out, max_chars))
 }
 
-// —— 元素定位（语义为主，selector 兜底） ——
+// —— Set-of-Marks (SoM) 视觉标注层（screenshot { annotate: true }）——
 
-/// 定位 JS 返回：{ok, x, y, tag, name, how} 或 {ok:false}。
-/// 顺序：ref → selector → 文本/占位符语义匹配。
+/// 在页面可见可交互元素上短暂叠加高对比度编号框 `[eN]`，供多模态视觉精准对齐；
+/// 返回被标注元素的紧凑图例列表。调用方截图后必须立即执行 `SOM_HIDE_JS` 清理。
+pub(crate) const SOM_SHOW_JS: &str = r#"(() => {
+  const ID = '__pawch_som_overlay';
+  const old = document.getElementById(ID);
+  if (old) old.remove();
+  const map = globalThis.__pawchRefs || {};
+  const keys = Object.keys(map);
+  if (!keys.length) return [];
+
+  const frameOffset = (node) => {
+    let ox = 0, oy = 0;
+    try {
+      let win = node && node.ownerDocument && node.ownerDocument.defaultView;
+      while (win && win !== window) {
+        const fe = win.frameElement;
+        if (!fe) break;
+        const fr = fe.getBoundingClientRect();
+        ox += fr.left; oy += fr.top;
+        win = win.parent;
+      }
+    } catch (e) {}
+    return [ox, oy];
+  };
+
+  const host = document.createElement('div');
+  host.id = ID;
+  host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;';
+  const palette = ['#e11d48', '#2563eb', '#059669', '#d97706'];
+  const legend = [];
+  let idx = 0;
+
+  for (const ref of keys) {
+    if (legend.length >= 120) break;
+    const entry = map[ref];
+    const el = entry && entry.el;
+    if (!el || !el.isConnected) continue;
+    let r;
+    try { r = el.getBoundingClientRect(); } catch (e) { continue; }
+    if (r.width < 4 || r.height < 4) continue;
+    const [ox, oy] = frameOffset(el);
+    const x = r.left + ox, y = r.top + oy, w = r.width, h = r.height;
+    if (x + w <= 0 || y + h <= 0 || x >= innerWidth || y >= innerHeight) continue;
+
+    const color = palette[idx % palette.length];
+    idx++;
+    const box = document.createElement('div');
+    box.style.cssText =
+      'position:fixed;box-sizing:border-box;pointer-events:none;' +
+      'left:' + Math.max(0, x) + 'px;top:' + Math.max(0, y) + 'px;' +
+      'width:' + Math.min(w, innerWidth - Math.max(0, x)) + 'px;' +
+      'height:' + Math.min(h, innerHeight - Math.max(0, y)) + 'px;' +
+      'border:1.5px solid ' + color + ';border-radius:3px;' +
+      'background:transparent;';
+
+    const tag = document.createElement('span');
+    tag.textContent = ref;
+    const topInside = y < 16 ? '0px' : '-15px';
+    tag.style.cssText =
+      'position:absolute;left:-1px;top:' + topInside + ';' +
+      'padding:0 4px;border-radius:3px;font:700 10px/14px ui-monospace,Consolas,monospace;' +
+      'color:#fff;background:' + color + ';white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.45);';
+    box.appendChild(tag);
+    host.appendChild(box);
+
+    const role = el.getAttribute('role') || el.tagName.toLowerCase();
+    const label = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || el.value || '')
+      .replace(/\s+/g, ' ').trim().slice(0, 40);
+    legend.push({ ref, role, label });
+  }
+  const root = document.documentElement || document.body;
+  if (root) root.appendChild(host);
+  return legend;
+})()"#;
+
+pub(crate) const SOM_HIDE_JS: &str = r#"(() => {
+  const el = document.getElementById('__pawch_som_overlay');
+  if (el) el.remove();
+  return true;
+})()"#;
+
+// —— 元素定位（跨 Shadow DOM / 同源 iframe + 遮挡诊断）——
+
+/// 定位结果：视口中心坐标 + 目标描述 + 可选遮挡诊断（`elementsFromPoint` 检出弹窗/吸顶遮盖时有值）。
+#[derive(Clone, Debug)]
+pub(crate) struct LocatedTarget {
+    pub x: i64,
+    pub y: i64,
+    pub desc: String,
+    pub occluded_by: Option<String>,
+}
+
+/// 定位 JS 返回：{ok, x, y, tag, name, how, occluded, occluder} 或 {ok:false}。
+/// 顺序：__pawchRefs → 深度属性扫描 ref → 深度 selector → 深度文本/占位符语义匹配。
 pub(crate) const LOCATE_JS: &str = r#"((ref, selector, text, label) => {
+  const frameOffset = (node) => {
+    let ox = 0, oy = 0;
+    try {
+      let win = node && node.ownerDocument && node.ownerDocument.defaultView;
+      while (win && win !== window) {
+        const fe = win.frameElement;
+        if (!fe) break;
+        const fr = fe.getBoundingClientRect();
+        ox += fr.left; oy += fr.top;
+        win = win.parent;
+      }
+    } catch (e) {}
+    return [ox, oy];
+  };
+
+  const collectRoots = (root, acc) => {
+    if (!root) return;
+    acc.push(root);
+    const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (n.shadowRoot) collectRoots(n.shadowRoot, acc);
+      if (n.tagName === 'IFRAME') {
+        try { if (n.contentDocument) collectRoots(n.contentDocument, acc); } catch (e) {}
+      }
+    }
+  };
+
   let el = null, how = '';
-  if (ref) { try { el = document.querySelector('[data-agent-ref="' + ref + '"]'); how = 'ref'; } catch (e) {} }
-  if (!el && selector) { try { el = document.querySelector(selector); how = 'selector'; } catch (e) {} }
+  if (ref) {
+    const cached = globalThis.__pawchRefs && globalThis.__pawchRefs[ref];
+    if (cached && cached.el && cached.el.isConnected) {
+      el = cached.el;
+      how = 'ref';
+    }
+  }
+  let roots = null;
+  const getRoots = () => {
+    if (!roots) { roots = []; collectRoots(document, roots); }
+    return roots;
+  };
+  if (!el && ref) {
+    for (const r of getRoots()) {
+      const all = r.querySelectorAll ? r.querySelectorAll('[data-agent-ref]') : [];
+      for (const n of all) {
+        if (n.getAttribute('data-agent-ref') === ref) { el = n; how = 'ref'; break; }
+      }
+      if (el) break;
+    }
+  }
+  if (!el && selector) {
+    for (const r of getRoots()) {
+      try {
+        const hit = r.querySelector && r.querySelector(selector);
+        if (hit) { el = hit; how = 'selector'; break; }
+      } catch (e) {}
+    }
+  }
   const want = (text || label || '').trim().toLowerCase();
   if (!el && want) {
     const cands = [];
-    for (const el2 of document.querySelectorAll('a,button,input,textarea,select,[role],[onclick]')) {
-      const role = el2.getAttribute('role') || el2.tagName.toLowerCase();
-      const t2 = (el2.innerText || el2.value || el2.getAttribute('placeholder') || el2.getAttribute('aria-label') || el2.getAttribute('title') || '').trim().toLowerCase();
-      const hit = text ? (t2 === want || (t2.includes(want) && want.length >= 2)) : label ? (t2.includes(want) || (el2.placeholder || '').includes(want)) : false;
-      if (hit && el2.getClientRects().length > 0) {
-        let w = 0, x3 = el2;
-        while (x3) { w++; x3 = x3.parentElement; }
-        cands.push({ el: el2, w, role });
+    for (const r of getRoots()) {
+      const list = r.querySelectorAll ? r.querySelectorAll('a,button,input,textarea,select,[role],[onclick],[tabindex],[data-agent-ref]') : [];
+      for (const el2 of list) {
+        const role = el2.getAttribute('role') || el2.tagName.toLowerCase();
+        const t2 = (el2.innerText || el2.value || el2.getAttribute('placeholder') || el2.getAttribute('aria-label') || el2.getAttribute('title') || '').trim().toLowerCase();
+        const hit = text
+          ? (t2 === want || (t2.includes(want) && want.length >= 2))
+          : label
+            ? (t2.includes(want) || (el2.placeholder || '').toLowerCase().includes(want))
+            : false;
+        if (hit && el2.getClientRects().length > 0) {
+          let w = 0, x3 = el2;
+          while (x3) { w++; x3 = x3.parentElement; }
+          cands.push({ el: el2, w, role });
+        }
       }
     }
     const rank = (r) => (r === 'button' || r === 'link' || r === 'textbox' || r === 'combobox') ? 0 : 1;
@@ -412,16 +747,50 @@ pub(crate) const LOCATE_JS: &str = r#"((ref, selector, text, label) => {
     if (el) how = text ? 'text' : 'label';
   }
   if (!el) return { ok: false };
-  el.scrollIntoView({ block: 'center' });
+
+  try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
   const r = el.getBoundingClientRect();
   if (r.width <= 0 || r.height <= 0) return { ok: false };
+  const [offX, offY] = frameOffset(el);
+  const localCx = r.left + r.width / 2;
+  const localCy = r.top + r.height / 2;
+  const cx = Math.round(offX + localCx);
+  const cy = Math.round(offY + localCy);
+
+  // 遮挡检测：检查目标中心点最顶层命中节点是否不是目标或其亲缘节点
+  let occluded = false;
+  let occluder = '';
+  try {
+    const doc = el.ownerDocument || document;
+    let topEl = doc.elementFromPoint ? doc.elementFromPoint(localCx, localCy) : null;
+    while (topEl && topEl.shadowRoot && topEl.shadowRoot.elementFromPoint) {
+      const inner = topEl.shadowRoot.elementFromPoint(localCx, localCy);
+      if (!inner || inner === topEl) break;
+      topEl = inner;
+    }
+    if (topEl && topEl !== el && !el.contains(topEl) && !topEl.contains(el)) {
+      // label 关联目标 input 不算遮挡
+      const isBoundLabel = topEl.tagName === 'LABEL' && (topEl.control === el);
+      if (!isBoundLabel) {
+        occluded = true;
+        const oRef = topEl.getAttribute && topEl.getAttribute('data-agent-ref');
+        const oRole = (topEl.getAttribute && topEl.getAttribute('role')) || topEl.tagName.toLowerCase();
+        const oText = (topEl.getAttribute && (topEl.getAttribute('aria-label') || topEl.getAttribute('title')) || topEl.innerText || '')
+          .replace(/\s+/g, ' ').trim().slice(0, 40);
+        occluder = '[' + oRole + (oRef ? ' ' + oRef : '') + ']' + (oText ? ' "' + oText + '"' : '');
+      }
+    }
+  } catch (e) {}
+
   return {
     ok: true,
-    x: Math.round(r.left + r.width / 2),
-    y: Math.round(r.top + r.height / 2),
+    x: cx,
+    y: cy,
     tag: el.tagName.toLowerCase(),
-    name: (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || '').trim().slice(0, 60),
+    name: (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 60),
     how,
+    occluded,
+    occluder,
   };
 })"#;
 
@@ -440,19 +809,18 @@ pub(crate) fn modifier_mask(modifiers: &Option<Vec<KeyModifier>>) -> i64 {
     mask
 }
 
-/// 解析定位参数 → 视口坐标与目标描述。ref → selector（兜底）→ 文本语义 → 坐标。
+/// 解析定位参数 → 视口坐标、目标描述与可选遮挡提示。
 pub(crate) async fn locate(
     tab: &WebTab,
     reference: &str,
     text: &str,
     label: &str,
-) -> Result<(i64, i64, String), BrowserError> {
+) -> Result<LocatedTarget, BrowserError> {
     let reference = reference.trim();
     let text = text.trim();
     let label = label.trim();
     let mut selector = String::new();
     if !reference.is_empty() {
-        // ref 在页面上已失效时，用快照时存下的 selector 再试一次
         selector = tab.selector_for(reference).await.unwrap_or_default();
     }
     if !reference.is_empty() || !selector.is_empty() || !text.is_empty() || !label.is_empty() {
@@ -482,7 +850,20 @@ pub(crate) async fn locate(
                 .unwrap_or("")
                 .to_string();
             let how = val.get("how").and_then(Value::as_str).unwrap_or("?");
-            return Ok((x, y, format!("{tag} \"{name}\"（{how} 定位）")));
+            let occluded_by = if val.get("occluded").and_then(Value::as_bool) == Some(true) {
+                val.get("occluder")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            } else {
+                None
+            };
+            return Ok(LocatedTarget {
+                x,
+                y,
+                desc: format!("{tag} \"{name}\"（{how} 定位）"),
+                occluded_by,
+            });
         }
         if !reference.is_empty() {
             return Err(BrowserError::new(
@@ -528,8 +909,40 @@ pub(crate) async fn dispatch_click(
     Ok(())
 }
 
+/// 短暂等待 SPA DOM 变更归于安静（连续 120ms 无 DOM mutation 即返回，上限 600ms）。
+const DOM_QUIET_JS: &str = r#"new Promise((resolve) => {
+  if (!document.body || typeof MutationObserver === 'undefined') return resolve(true);
+  let settled = false;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    try { obs.disconnect(); } catch (e) {}
+    clearTimeout(quietTimer);
+    clearTimeout(capTimer);
+    resolve(true);
+  };
+  let quietTimer = setTimeout(finish, 120);
+  const capTimer = setTimeout(finish, 600);
+  const obs = new MutationObserver(() => {
+    clearTimeout(quietTimer);
+    quietTimer = setTimeout(finish, 120);
+  });
+  try {
+    obs.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+  } catch (e) { finish(); }
+})"#;
+
+pub(crate) async fn settle_dom_quiet(tab: &WebTab) {
+    let _ = tokio::time::timeout(
+        Duration::from_millis(800),
+        tab.cdp
+            .evaluate_in_isolated_world(ISOLATED_WORLD, DOM_QUIET_JS),
+    )
+    .await;
+}
+
 /// 点击后的「沉降」：多数点击不触发导航，不能死等——轮询 readyState，
-/// 没出现 loading（约 400ms 内）就返回；真导航了则等到加载完成（上限 6s）。
+/// 没出现 loading（约 360ms 内）即走 DOM quiet wait 返回；真导航了则等到加载完成（上限 6s）。
 pub(crate) async fn click_and_settle(
     tab: &WebTab,
     x: i64,
@@ -543,7 +956,7 @@ pub(crate) async fn click_and_settle(
     let mut polls = 0u32;
     loop {
         if Instant::now() > deadline {
-            break; // 兜底：导航卡住也返回（截图会拿到当前状态）
+            break;
         }
         let state = tab
             .cdp
@@ -560,29 +973,19 @@ pub(crate) async fn click_and_settle(
                     .map(str::to_string)
             });
         match state.as_deref() {
-            // 求值失败 = 上下文正在换页（旧 context 已销毁），视为导航中
             None => navigated = true,
             Some("loading") => navigated = true,
-            Some("complete") => {
-                if navigated {
-                    break; // 导航完成
-                }
-                // 连续两次 complete 且从未见 loading = 本次点击没有导航，快速返回
-                if polls >= 1 {
-                    break;
-                }
-            }
+            Some("complete") if navigated || polls >= 1 => break,
             _ => {}
         }
         polls += 1;
-        tokio::time::sleep(Duration::from_millis(180)).await;
+        tokio::time::sleep(Duration::from_millis(160)).await;
     }
     if navigated {
-        // 给新页面渲染留一点时间再截图
         tokio::time::sleep(Duration::from_millis(150)).await;
+        tab.cdp.invalidate_worlds();
+    } else {
+        settle_dom_quiet(tab).await;
     }
-    tab.cdp.invalidate_worlds();
     Ok(())
 }
-
-// —— 对工具层暴露的操作（统一命令分发）——

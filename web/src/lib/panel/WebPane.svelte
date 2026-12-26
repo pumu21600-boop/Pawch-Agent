@@ -18,14 +18,29 @@
   export let dialog = null; // 页面 JS 弹窗 { kind, message }
   export let native = false; // webNative：壳模式 + 本客户端是壳
   export let modalLive = false; // shellModalLive：弹窗让位态（面板改看帧流）
+  export let modalSrc = ''; // 壳模式弹窗让位时预解码好的帧 URL（双缓冲无闪烁切换）
   export let dragResizing = false; // 拖右面板宽度时：铺单帧静态快照，单合成器零延迟跟手
   export let showShot = false; // webShowShot：非空白页（渲染截图/帧流）
   export let shotT = 0; // 帧缓存穿透参数（根上递增）
   export let menuOpen = false; // 「⋯」菜单（仅无头模式的 HTML 下拉）
+  export let deviceMenuOpen = false; // 四态视口下拉菜单（仅无头模式的 HTML 下拉；壳模式走置顶透明 webview）
+  export let deviceMode = 'auto'; // 四态视口：auto | desktop | tablet | mobile
+  export let viewportZoom = 1; // 窄侧栏等比缩放系数（0.25..1.0）
   export let rpWidth = 420; // 面板宽度：拖宽时触发本组件 afterUpdate 重算滑杆
   export let bodyEl = null; // bind 双向到根（web-body 元素，根上量矩形用）
   export let bodyW = 0; // bind 双向到根
   export let bodyH = 0; // bind 双向到根
+
+  $: zoomPct = Math.round((viewportZoom || 1) * 100);
+  $: shotFrameMaxW = deviceMode === 'mobile' ? 390 : deviceMode === 'tablet' ? 820 : 0;
+  $: deviceTriggerTitle =
+    deviceMode === 'desktop'
+      ? (zoomPct < 100 ? `视口模式：桌面（1280px，${zoomPct}%）` : '视口模式：桌面（1280px）')
+      : deviceMode === 'tablet'
+        ? (zoomPct < 100 ? `视口模式：平板（820px，${zoomPct}%）` : '视口模式：平板（820px）')
+        : deviceMode === 'mobile'
+          ? (zoomPct < 100 ? `视口模式：手机（390px，${zoomPct}%）` : '视口模式：手机（390px）')
+          : '视口模式：自适应';
 
   // 网页页签滑杆（「和右侧边栏那一条一样」）：同 rp-strip 模式，
   // 压在 .web-tabbar 下边框线上，页签多到溢出时出现，可点可拖。
@@ -76,7 +91,6 @@
             on:click={() => dispatch('select', t)}
           >
             <span class="web-tab-title">{t.title || (t.url === 'about:blank' ? '空白页' : t.url) || '空白页'}</span>
-            {#if t.agent}<span class="web-tab-agent" title="agent 浏览器工具的工作页">agent</span>{/if}
             <span
               class="web-tab-x"
               title="关闭标签页"
@@ -116,26 +130,63 @@
       class="web-address"
       placeholder="输入网址后回车"
       bind:value={address}
-      disabled={busy}
       spellcheck="false"
       on:keydown={(e) => {
         if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') { e.preventDefault(); dispatch('go'); }
       }}
     />
-    {#if native && active && active.loading}
-      <span class="web-native-loading" title="页面加载中">●</span>
-    {/if}
     <button class="web-add" title="新建标签页" on:click={() => dispatch('newtab')}>+</button>
+    <!-- 四态视口菜单触发图标（与「⋯」一致：无玻璃无描边纯图标按钮；点击弹出玻璃质感下拉菜单，
+         壳模式走置顶透明 child webview 浮在原生网页之上，无头模式走下方 HTML 下拉） -->
+    <button
+      class="web-nav"
+      class:web-dev-active={deviceMode !== 'auto'}
+      title={deviceTriggerTitle}
+      aria-label={deviceTriggerTitle}
+      on:click={(e) => dispatch('devicetoggle', e.currentTarget)}
+    >
+      {#if deviceMode === 'desktop'}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+      {:else if deviceMode === 'tablet'}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M12 17.5h.01"/></svg>
+      {:else if deviceMode === 'mobile'}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M12 18h.01"/></svg>
+      {:else}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+      {/if}
+    </button>
     <!-- ⋯ 按钮元素上行（根上的 webToggleMenu 要按它的矩形给壳定位浮层） -->
     <button class="web-nav" title="更多" on:click={(e) => dispatch('menutoggle', e.currentTarget)}>
       <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
     </button>
+    {#if deviceMenuOpen && !native}
+      <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
+      <div class="web-menu-backdrop" on:click={() => dispatch('devicemenuclose')}></div>
+      <div class="web-menu web-device-menu">
+        <button class:active={deviceMode === 'auto'} on:click={() => { dispatch('devicemode', 'auto'); dispatch('devicemenuclose'); }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+          <span>自适应</span>
+        </button>
+        <button class:active={deviceMode === 'desktop'} on:click={() => { dispatch('devicemode', 'desktop'); dispatch('devicemenuclose'); }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+          <span>桌面</span>
+        </button>
+        <button class:active={deviceMode === 'tablet'} on:click={() => { dispatch('devicemode', 'tablet'); dispatch('devicemenuclose'); }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M12 17.5h.01"/></svg>
+          <span>平板</span>
+        </button>
+        <button class:active={deviceMode === 'mobile'} on:click={() => { dispatch('devicemode', 'mobile'); dispatch('devicemenuclose'); }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M12 18h.01"/></svg>
+          <span>手机</span>
+        </button>
+      </div>
+    {/if}
     {#if menuOpen && !native}
       <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
       <div class="web-menu-backdrop" on:click={() => dispatch('menuclose')}></div>
       <div class="web-menu">
-        <button on:click={() => dispatch('menuaction', 'open-external')}>
+        <button disabled={!active || !active.url || active.url === 'about:blank'} on:click={() => dispatch('menuaction', 'open-external')}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 14v5a2 2 0 0 1-2 2H6a2 2 0 0 1 2-2h5"/></svg>
           在默认浏览器中打开
         </button>
@@ -194,7 +245,9 @@
         class="web-shot"
         class:busy={busy}
         class:drag-snap={dragResizing}
-        src={`/api/browser/frame?id=${encodeURIComponent(active.id)}&t=${shotT}&native=0`}
+        class:modal-snap={modalLive && !dragResizing}
+        style={shotFrameMaxW && !dragResizing ? `max-width:${shotFrameMaxW}px` : ''}
+        src={(modalLive && !dragResizing && modalSrc) ? modalSrc : `/api/browser/frame?id=${encodeURIComponent(active.id)}&t=${shotT}&native=0`}
         alt="页面画面"
         draggable="false"
         on:click={(ev) => dispatch('shotclick', { el: ev.currentTarget, x: ev.clientX, y: ev.clientY })}
@@ -260,23 +313,35 @@
     bottom: -3px;
     height: 7px;
     z-index: 2;
-    cursor: pointer;
+    cursor: grab;
+    touch-action: none;
+  }
+  .web-strip-track:active {
+    cursor: grabbing;
   }
   .web-strip-thumb {
     display: block;
     height: 2px;
     margin-top: 2.5px;
-    border-radius: 1px;
-    background: var(--g4);
+    border-radius: 99px;
+    background: linear-gradient(90deg, #8ab0f5 0%, #5680d4 52%, #4269ba 100%);
+    box-shadow: 0 1px 6px rgba(74, 114, 196, 0.32);
+    transition: filter 0.16s ease, box-shadow 0.16s ease;
+  }
+  :global([data-theme='dark']) .web-strip-thumb {
+    background: #96beff;
+    box-shadow: 0 0 8px rgba(122, 166, 255, 0.85);
   }
   .web-strip-track:hover .web-strip-thumb {
-    background: var(--g6);
+    filter: brightness(1.1);
   }
   .web-tab {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     max-width: 150px;
+    height: 24px;
+    box-sizing: border-box;
     padding: 3px 6px;
     border: 1px solid var(--g3);
     border-radius: 7px;
@@ -284,6 +349,7 @@
     background: transparent;
     color: var(--g6);
     font-size: 12px;
+    line-height: 16px;
     cursor: pointer;
     white-space: nowrap;
     flex: none;
@@ -297,19 +363,13 @@
   .web-tab-title {
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 96px;
-  }
-  .web-tab-agent {
-    font-size: 10px;
-    color: var(--tint-blue-fg, #6aa9ff);
-    border: 1px solid currentColor;
-    border-radius: 4px;
-    padding: 0 3px;
-    flex: none;
+    max-width: 120px;
+    line-height: 16px;
   }
   .web-tab-x {
     opacity: 0.55;
     padding: 0 2px;
+    line-height: 16px;
   }
   .web-tab-x:hover {
     opacity: 1;
@@ -341,11 +401,20 @@
     right: 8px;
     z-index: 31;
     background: var(--glass-float);
+    backdrop-filter: blur(8px) saturate(125%);
     border: 1px solid var(--g3);
     border-radius: 9px;
     padding: 4px;
     min-width: 180px;
     box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  }
+  .web-device-menu {
+    right: 36px;
+    min-width: 132px;
+  }
+  .web-menu button.active,
+  .web-menu button.active svg {
+    color: var(--tint-blue-fg, #6aa9ff);
   }
   /* 「⋯」菜单（仅无头模式：HTML 下拉盖在截图上，z-index 正常）。
      shell 模式不用这个浮层——菜单是壳里一个透明置顶的 webview（见 webToggleMenu：
@@ -430,6 +499,9 @@
   .web-address:focus {
     border-color: var(--g5);
   }
+  .web-nav.web-dev-active {
+    color: var(--tint-blue-fg, #6aa9ff);
+  }
   .web-body {
     flex: 1;
     min-height: 0;
@@ -476,7 +548,8 @@
     cursor: pointer;
     user-select: none;
   }
-  .web-shot.drag-snap {
+  .web-shot.drag-snap,
+  .web-shot.modal-snap {
     width: 100%;
     height: 100%;
     object-fit: cover;
@@ -487,16 +560,6 @@
     position: absolute;
     inset: 0;
     cursor: default;
-  }
-  .web-native-loading {
-    color: var(--g-accent, #6cf);
-    font-size: 9px;
-    line-height: 1;
-    animation: web-pulse 1s ease-in-out infinite;
-  }
-  @keyframes web-pulse {
-    0%, 100% { opacity: 0.25; }
-    50% { opacity: 1; }
   }
   .web-shot.busy {
     opacity: 0.6;

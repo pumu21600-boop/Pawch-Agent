@@ -723,6 +723,7 @@ body.has-aether .hero-aether-shade {
   max-width: var(--max);
   margin: 0 auto;
   padding: 104px var(--pad) 0;
+  scroll-margin-top: calc(var(--nav-h) + 12px);
 }
 
 .section-head {
@@ -2470,6 +2471,10 @@ footer {
   .nav.open .nav-links a {
     padding: 12px 4px;
     border-bottom: 1px solid var(--line);
+  }
+
+  .nav.open .nav-links a:last-child {
+    border-bottom: 0;
   }
 
   .nav.open .nav-links a::after {

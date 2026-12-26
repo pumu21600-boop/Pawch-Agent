@@ -437,7 +437,10 @@ pub(super) async fn truncate_session(
             .unwrap_or_default();
         let actual = snap
             .iter()
-            .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            .filter(|m| {
+                m.get("role").and_then(Value::as_str) == Some("user")
+                    && !crate::session::is_model_only(m)
+            })
             .nth(user_index)
             .map(session_msg_text);
         let ok = matches!(&actual, Some(t) if t.trim().starts_with(&expect));
