@@ -419,6 +419,44 @@ pub(crate) const CHECK_JS: &str = r#"((sel, checked) => {
 /// 能力总闸（「插件开关就是能力总闸，关掉就是没有了」）：
 /// 「浏览器」插件被停用时 agent 一律拒动。此前只有技能被收回（agent 少了说明书），
 /// 工具本身照旧能跑——于是「停了还能用」，与用户看到的开关语义对不上。
+/// 静默渲染抓正文（供 `web_fetch` 的 JS 渲染回退专用）：
+/// 建专属后台临时标签页加载并提取 `innerText`，**不调用 `agent_activate`、不打开侧栏面板、
+/// 不切换用户当前标签页**，并在返回前（无论成功或失败）销毁临时页。
+pub(crate) async fn silent_render_page_text(
+    url: &str,
+    max_chars: usize,
+) -> Result<(String, Option<String>), String> {
+    if !capability_on() {
+        return Err(BROWSER_OFF_MSG.to_string());
+    }
+    check_url(url).map_err(String::from)?;
+    let session = ensure_session().await?;
+    session.touch();
+    let tab = create_tab(&session, "about:blank", false).await?;
+    let res = async {
+        navigate_tab(&tab, url)
+            .await
+            .map_err(|e| friendly_backend_error(&e))?;
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        let final_url = current_page_url(&tab).await;
+        let val = tab
+            .cdp
+            .evaluate_in_isolated_world(
+                ISOLATED_WORLD,
+                "document.body ? document.body.innerText : ''",
+            )
+            .await?;
+        let text = val.as_str().unwrap_or("");
+        if text.trim().is_empty() {
+            return Err("页面正文为空（可能还在加载或要求登录）".to_string());
+        }
+        Ok((truncate_str(text, max_chars), final_url))
+    }
+    .await;
+    close_tab(&session, &tab.id).await;
+    res
+}
+
 pub async fn command(args: &str, max_chars: usize) -> Result<String, String> {
     if !capability_on() {
         return Err(BROWSER_OFF_MSG.to_string());

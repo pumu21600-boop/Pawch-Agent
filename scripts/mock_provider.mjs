@@ -197,7 +197,11 @@ http
         const hasToolMsg = msgs.some((m) => m.role === 'tool');
         const hasToolsParam = Array.isArray(parsed.tools) && parsed.tools.length > 0;
         // 死循环剧本：最后一条 user 消息含「死循环」时，每轮都返回工具调用（验证步数上限）
-        const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+        // 跳过 runtime_context 注入的 <system-reminder> user 消息（如 plan_mode 切档），
+        // 避免剧本匹配误读末尾提醒文本而漏掉真实用户指令（CI plan-approve-execute 实锤）。
+        const isRuntimeReminder = (m) =>
+          typeof m?.content === 'string' && m.content.trimStart().startsWith('<system-reminder>');
+        const lastUser = [...msgs].reverse().find((m) => m.role === 'user' && !isRuntimeReminder(m));
         // 末条 user 可能是数组形态（工具截图被投递成紧随 tool 的 user 图片消息），
         // 剧本匹配只取其中的 text 块——直接 .split 会 TypeError 把 mock 进程打崩
         const userText = typeof lastUser?.content === 'string'
@@ -562,7 +566,11 @@ http
           Array.isArray(m.content)
             ? m.content.filter((b) => b.type === 'text').map((b) => b.text).join('')
             : m.content || '';
-        const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+        // 跳过 runtime_context 注入的 <system-reminder> user 消息（如 plan_mode 切档），
+        // 避免剧本匹配误读末尾提醒文本而漏掉真实用户指令（CI plan-approve-execute 实锤）。
+        const isRuntimeReminder = (m) =>
+          typeof m?.content === 'string' && m.content.trimStart().startsWith('<system-reminder>');
+        const lastUser = [...msgs].reverse().find((m) => m.role === 'user' && !isRuntimeReminder(m));
         // 当前用户消息（剥掉「项目现状」brief——它引用上一条会话首句，会把上一轮
         // 的触发词（抓取/派两个…）带进来让剧本误匹配；brief 是产品正确行为，
         // mock 只认本轮真正说的话）

@@ -247,31 +247,22 @@ pub(crate) fn needs_render_fallback(is_html: bool, text_chars: usize) -> bool {
     is_html && text_chars < RENDER_FALLBACK_MIN_CHARS
 }
 
-/// JS 渲染回退：浏览器 navigate + page_text（整页 innerText）。
-/// 浏览器插件停用/内核没起时错误原样带回——browser::command 自带能力闸人话。
-/// SSRF 闸与静态抓取同一道：浏览器本身没有内外网判别，回落前自己检。
+/// JS 渲染回退：后台静默临时标签页 navigate + page_text（整页 innerText），不弹开右侧边栏、
+/// 不切换用户当前标签页，抓完立即销毁临时页。
+/// SSRF 闸与静态抓取同一道：回落前校验初始 URL，渲染完成后再校验最终落点 URL。
 async fn web_fetch_rendered(url: &str, max_chars: usize) -> Result<String, String> {
     ensure_public_target(url).await?;
-    let nav = json!({ "method": "navigate", "url": url }).to_string();
-    // navigate 自己等 Page.loadEventFired；SPA 的 load 只是骨架，再给一小段水合时间
-    crate::browser::command(&nav, 2000).await?;
-    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let (rendered, final_url) = crate::browser::silent_render_page_text(url, max_chars).await?;
     // 最终落点校验：初始 URL 是公网，不代表页面不会 302/meta refresh/JS 跳到内网。
-    // 静态抓取逐跳校验 Location，渲染这条把跳转交给了 Chromium——这里补最后一道
-    // （2026-11-02 审计：否则恶意公网页可借它读 127.0.0.1 上的本机服务）。
-    if let Ok(sess) = crate::browser::current_session().await
-        && let Ok(tab) = crate::browser::agent_tab(&sess).await
-        && let Some(final_url) = crate::browser::current_page_url(&tab).await
+    if let Some(final_url) = final_url
         && (final_url.starts_with("http://") || final_url.starts_with("https://"))
         && let Err(e) = ensure_public_target(&final_url).await
     {
-        // 别把内网内容留在面板里：先退回空白页再报错
-        let _ = crate::browser::command(r#"{"method":"navigate","url":"about:blank"}"#, 2000).await;
         return Err(format!(
             "页面跳转到了内网/本机地址，已阻断（SSRF 防护）：{e}"
         ));
     }
-    crate::browser::command(r#"{"method":"page_text"}"#, max_chars).await
+    Ok(rendered)
 }
 
 pub(crate) async fn web_fetch(args: &str, max_chars: usize) -> Result<String, String> {
