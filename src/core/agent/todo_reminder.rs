@@ -147,7 +147,8 @@ impl TodoReminder {
     fn should_remind(&self) -> bool {
         let s = self.steps_since_update;
         s == FIRST_REMIND_STEPS
-            || (s > FIRST_REMIND_STEPS && (s - FIRST_REMIND_STEPS).is_multiple_of(REPEAT_INTERVAL_STEPS))
+            || (s > FIRST_REMIND_STEPS
+                && (s - FIRST_REMIND_STEPS).is_multiple_of(REPEAT_INTERVAL_STEPS))
     }
 
     fn build_reminder_msg(&self) -> Value {
@@ -172,7 +173,10 @@ impl TodoReminder {
             .map(|it| format!("- [{}] {}", it.status, it.content))
             .collect();
         if total_remaining > MAX_PREVIEW_ITEMS {
-            lines.push(format!("- …还有 {} 项未完成", total_remaining - MAX_PREVIEW_ITEMS));
+            lines.push(format!(
+                "- …还有 {} 项未完成",
+                total_remaining - MAX_PREVIEW_ITEMS
+            ));
         }
 
         let content = format!(
@@ -329,7 +333,9 @@ mod tests {
         let ok = [("exit=0".into(), true)];
         assert!(r.observe_step(&work, &ok).is_none());
         assert!(r.observe_step(&work, &ok).is_none());
-        let msg = r.observe_step(&work, &ok).expect("restored todo should remind");
+        let msg = r
+            .observe_step(&work, &ok)
+            .expect("restored todo should remind");
         assert!(msg["content"].as_str().unwrap().contains("步骤二"));
     }
 }
