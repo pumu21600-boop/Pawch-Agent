@@ -6,7 +6,8 @@
   // 随之走。动作事件上行。
   // 样式：聊天样式已下沉至 web/src/lib/chatview/chat.css（由 App.svelte 引入）。
   import { createEventDispatcher } from 'svelte';
-  import { md, highlightText } from '../md.js';
+  import { md, highlightText, splitContentSegments } from '../md.js';
+  import InteractiveEmbed from './InteractiveEmbed.svelte';
   import { fmtDurCn, messageParts, buildMessageBlocks, completedHasProcess, processSummary, processIsLive, toolMeta, parseToolFileEntries, parseArgs, prettyArgs, userMsgHtml, finalAnswerText, bubbleConvTags, turnChangedFiles, thinkingPreviewLine, thinkingStreamLine, extractScreenshotPath, fileTypeIconSvg } from '../chat.js';
   import { scrollFade } from '../scrollFade.js';
   import MsgCopyButton from './MsgCopyButton.svelte';
@@ -958,7 +959,22 @@
                             >{it.text}</div>
                           {:else if it.type === 'content'}
                             <!-- 完成态折叠进来的中途正文：与下方最终正文 .content 同格式 -->
-                            <div class="content process-note" on:click={(e) => dispatch('contentclick', e)}>{@html md(it.text)}</div>
+                            {#each splitContentSegments(it.text) as seg (seg.key)}
+                              {#if seg.type === 'embed'}
+                                <InteractiveEmbed
+                                  kind={seg.kind}
+                                  code={seg.code || ''}
+                                  src={seg.src || ''}
+                                  path={seg.path || ''}
+                                  title={seg.title || ''}
+                                  lang={seg.lang || 'widget'}
+                                  closed={seg.closed}
+                                  on:openpreview={(e) => dispatch('openpreview', e.detail)}
+                                />
+                              {:else}
+                                <div class="content process-note" on:click={(e) => dispatch('contentclick', e)}>{@html md(seg.text)}</div>
+                              {/if}
+                            {/each}
                           {/if}
                         {/each}
                       </div>
@@ -966,7 +982,22 @@
                   </div>
                 {:else if b.text}
                   <!-- doc-cite：agent 回复里 /api/workspace/... 的文件引用，点击落到右侧预览标签 -->
-                  <div class="content" on:click={(e) => dispatch('contentclick', e)}>{@html md(b.text)}</div>
+                  {#each splitContentSegments(b.text) as seg (seg.key)}
+                    {#if seg.type === 'embed'}
+                      <InteractiveEmbed
+                        kind={seg.kind}
+                        code={seg.code || ''}
+                        src={seg.src || ''}
+                        path={seg.path || ''}
+                        title={seg.title || ''}
+                        lang={seg.lang || 'widget'}
+                        closed={seg.closed}
+                        on:openpreview={(e) => dispatch('openpreview', e.detail)}
+                      />
+                    {:else}
+                      <div class="content" on:click={(e) => dispatch('contentclick', e)}>{@html md(seg.text)}</div>
+                    {/if}
+                  {/each}
                 {/if}
               {/each}
               {#if !m.streaming && shots.length}

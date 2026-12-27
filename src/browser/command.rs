@@ -2128,14 +2128,7 @@ async fn capture_tab_screenshot(
     });
     let st = page_state(tab).await?;
     let silent = silent == Some(true);
-    let shot_line = if silent {
-        String::new()
-    } else {
-        match save_shot_to_workspace(&bytes) {
-            Some(rel) => format!("![页面截图]({rel})\n截图已保存：{rel}\n"),
-            None => String::new(),
-        }
-    };
+    let shot_line = format_shot_line(save_shot_pair(&bytes), silent);
     let inline = if bytes.len() <= 2_000_000 {
         format!(
             "{}{}{}",
@@ -2215,11 +2208,22 @@ pub(crate) fn exec_err(e: String) -> BrowserError {
     }
 }
 
+/// 格式化截图落盘头：
+/// - `silent=true`：只输出 `截图已保存：<rel>`（供前端工具行渲染可点击文件胶囊，不带 markdown 图片链接，
+///   避免在助手气泡底部 `.msg-shots` 自动摊开大图）；
+/// - `silent=false`：同时输出 markdown 图片链接与保存路径（气泡底部收尾摊开 + 工具行胶囊）。
+fn format_shot_line(saved: Option<(String, String)>, silent: bool) -> String {
+    match saved {
+        Some((rel, _url)) if silent => format!("截图已保存：{rel}\n"),
+        Some((_rel, url)) => format!("![页面截图]({url})\n截图已保存：{url}\n"),
+        None => String::new(),
+    }
+}
+
 /// 截图落盘到工作区（2026-10-31：聊天界面显示图片）。
-/// 存到 `<workspace>/.agent/screenshots/` 下，返回可直接塞进 markdown 的**相对路径**
-/// （形如 `/api/workspace/raw?path=...`，前端 md() 的图片白名单认这个前缀）。
-/// 只用时间戳命名：同一秒重复截图会覆盖上一张，不堆垃圾文件。
-fn save_shot_to_workspace(png: &[u8]) -> Option<String> {
+/// 存到 `<workspace>/.agent/screenshots/` 下，返回 `(工作区相对路径, /api/workspace/raw?path=... URL)`。
+/// 只用时间戳命名：同一毫秒重复截图会覆盖上一张，不堆垃圾文件。
+fn save_shot_pair(png: &[u8]) -> Option<(String, String)> {
     let root = crate::tools::workspace_root();
     let dir = root.join(".agent").join("screenshots");
     if std::fs::create_dir_all(&dir).is_err() {
@@ -2234,10 +2238,16 @@ fn save_shot_to_workspace(png: &[u8]) -> Option<String> {
     if std::fs::write(&full, png).is_err() {
         return None;
     }
-    Some(format!(
+    let url = format!(
         "/api/workspace/raw?path={}",
         rel.replace('%', "%25").replace('/', "%2F")
-    ))
+    );
+    Some((rel, url))
+}
+
+#[cfg(test)]
+fn save_shot_to_workspace(png: &[u8]) -> Option<String> {
+    save_shot_pair(png).map(|(_, url)| url)
 }
 
 /// 后端类错误的人话化（navigate 超时时满屏
@@ -2629,5 +2639,20 @@ mod shot_tests {
             .unwrap_or(0);
         assert_eq!(n, 1, "应写出 1 个文件");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn silent_shot_line_emits_saved_path_without_md_image() {
+        let pair = Some((
+            ".agent/screenshots/shot-123.png".to_string(),
+            "/api/workspace/raw?path=.agent%2Fscreenshots%2Fshot-123.png".to_string(),
+        ));
+        let silent = format_shot_line(pair.clone(), true);
+        assert_eq!(silent, "截图已保存：.agent/screenshots/shot-123.png\n");
+        assert!(!silent.contains("!["), "silent 不应输出 markdown 图片链接");
+
+        let normal = format_shot_line(pair, false);
+        assert!(normal.contains("![页面截图](/api/workspace/raw?path="));
+        assert!(normal.contains("截图已保存："));
     }
 }

@@ -481,13 +481,13 @@ export function createSessionController(deps: SessionControllerDeps) {
             return Number.isFinite(t) ? t : 0;
           };
           const valid = list.filter((x) => !x.archived && x.workspace && !deps.isLegacySession(x));
-          // 重启兜底：无视 pinned 置顶排序，优先选跨工作区全局最近有消息互动的会话（open 端点会自动切回对应项目）
+          // 重启兜底（restoreSaved=true）：优先选跨工作区全局最近有消息互动的会话（open 端点会自动切回对应项目）；
+          // 显式切项目（restoreSaved=false）：只选目标项目自己的会话，绝不能跨项目打开别的会话把刚切好的项目弹回去。
           const byRecentAll = [...valid].sort((a, b) => tsOf(b) - tsOf(a));
           const mine = byRecentAll.filter((x) => sameWs(x.workspace || '', workspace));
-          const pick =
-            byRecentAll.find((x) => (x.count || 0) > 0) ||
-            mine[0] ||
-            byRecentAll[0];
+          const pick = restoreSaved
+            ? byRecentAll.find((x) => (x.count || 0) > 0) || mine[0] || byRecentAll[0]
+            : mine.find((x) => (x.count || 0) > 0) || mine[0];
           if (pick) await loadSession(pick.id);
         }
       }
@@ -704,9 +704,13 @@ export function createSessionController(deps: SessionControllerDeps) {
     } catch {}
   }
 
-  async function startNewSession() {
+  async function startNewSession(targetWorkspace?: string) {
     const seq = ++loadSessionSeq;
     if (deps.getState().streams['@new']) return;
+    const wsOverride =
+      typeof targetWorkspace === 'string' && targetWorkspace.trim()
+        ? targetWorkspace.trim()
+        : '';
     setCurSession(null);
     deps.setCurrentTitle('');
     deps.setDockCp(null);
@@ -718,14 +722,19 @@ export function createSessionController(deps: SessionControllerDeps) {
         ok?: boolean;
         id?: string;
         title?: string;
+        workspace?: string;
         error?: string;
-      }>('/api/sessions/new');
+      }>('/api/sessions/new', wsOverride ? { workspace: wsOverride } : undefined);
       if (seq !== loadSessionSeq) return;
       if (r.ok && r.id) {
         rekey('@new', r.id);
         resetSessionScopedUi({ resetPanels: true, clearPreviewCache: true });
         deps.setCurrentTitle(r.title || '');
-        const ws = deps.getState().workspace;
+        const createdWs = (r.workspace || wsOverride || deps.getState().workspace || '').trim();
+        if (createdWs && createdWs !== deps.getState().workspace) {
+          await deps.loadSettings();
+        }
+        const ws = createdWs || deps.getState().workspace;
         if (ws) {
           const flags = { ...deps.getState().expandedFlags, [ws]: true };
           deps.setExpandedFlags(flags);
@@ -863,7 +872,7 @@ export function createSessionController(deps: SessionControllerDeps) {
     }
   }
 
-  async function applyWorkspace(path: string) {
+  async function applyWorkspace(path: string, opts?: { autoPick?: boolean }) {
     try {
       const d = await apiPost<{ error?: string }>('/api/workspace', { path });
       if (d?.error) throw new Error(d.error);
@@ -908,7 +917,7 @@ export function createSessionController(deps: SessionControllerDeps) {
       restoreUsage('@new');
 
       await deps.loadSettings();
-      await loadSessions(true);
+      await loadSessions(opts?.autoPick !== false);
 
       const ws = deps.getState().workspace;
       const flags = ws

@@ -52,8 +52,8 @@ export interface WorkspaceProjectsDeps {
     currentTitle: string;
   }>) => void;
   normPath: (p: string) => string;
-  applyWorkspace: (path: string) => Promise<unknown>;
-  startNewSession: () => Promise<unknown>;
+  applyWorkspace: (path: string, opts?: { autoPick?: boolean }) => Promise<unknown>;
+  startNewSession: (workspace?: string) => Promise<unknown>;
   confirmAsk: (msg: string, alertOnly?: boolean) => Promise<boolean>;
   loadSessions: () => Promise<unknown>;
   loadSettings: () => Promise<unknown>;
@@ -77,17 +77,17 @@ export function createWorkspaceProjectsController(deps: WorkspaceProjectsDeps) {
     localStorage.setItem('projExpanded', JSON.stringify(next));
   }
 
-  async function switchProject(path: string) {
+  async function switchProject(path: string, opts?: { autoPick?: boolean }) {
     if (deps.normPath(path).toLowerCase() === deps.normPath(deps.getState().workspace).toLowerCase()) return;
-    await deps.applyWorkspace(path);
+    await deps.applyWorkspace(path, opts);
   }
 
-  async function newSessionInProject(path: string, active: boolean) {
-    if (!active) {
-      await switchProject(path);
+  async function newSessionInProject(path: string, _active?: boolean) {
+    if (deps.normPath(deps.getState().workspace).toLowerCase() !== deps.normPath(path).toLowerCase()) {
+      await switchProject(path, { autoPick: false });
       if (deps.normPath(deps.getState().workspace).toLowerCase() !== deps.normPath(path).toLowerCase()) return;
     }
-    await deps.startNewSession();
+    await deps.startNewSession(path);
   }
 
   function enterManage() {

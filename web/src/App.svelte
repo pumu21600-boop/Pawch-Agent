@@ -776,19 +776,27 @@
   let lastAutoScrollHeight = 0;
   afterUpdate(() => {
     const dragging = resizing || rpResizing || termResizing;
-    // 打开会话（key 变化）：强制到最底并恢复钉底，估位落定前持续校正。
-    // 必须在锚定/钉底分支之前——换会话时旧视口状态（含 chatPinned）一律作废。
-    if (pendingJumpBottom && chatBody) {
+    // 打开会话（key 变化）或从空占位首次填满历史消息：强制到最底并恢复钉底，
+    // 估位落定前持续校正。必须在锚定/钉底分支之前——换会话时旧视口状态（含 chatPinned）一律作废。
+    // 注：loadSession 拉回历史后可能直接走 setMsgs() 而不经过 syncCur()，所以这里必须
+    // 独立再判一次 `k !== lastRenderedKey || (lastRenderedEmpty && messages.length > 0)`，
+    // 否则 pendingJumpBottom 会在空态帧被提前消费掉，导致长对话仅靠单帧 rAF 停在半截。
+    const curK = curKey();
+    const needOpenBottom =
+      pendingJumpBottom ||
+      curK !== lastRenderedKey ||
+      (lastRenderedEmpty && messages.length > 0);
+    if (needOpenBottom && chatBody) {
       pendingJumpBottom = false;
       chatPinned = true;
       lastAutoScrollMsgs = messages;
       chatBody.scrollTop = chatBody.scrollHeight;
       lastAutoScrollHeight = chatBody.scrollHeight;
       syncScrollTop();
-      // 只在 scrollHeight 实际变化时补齐底部（不每帧强写造成 reflow 卡顿）
-      settleScrollAnchor({ bottom: true, ids: [] }, curKey(), 1500, false);
+      // 持续校正直到 content-visibility 估位 / 图片 / 内嵌 HTML 高度落定（用户主动滚动即中止）
+      settleScrollAnchor({ bottom: true, ids: [] }, curK, 2500, false);
     }
-    lastRenderedKey = curKey();
+    lastRenderedKey = curK;
     lastRenderedEmpty = messages.length === 0;
     // 结构更新（压缩重建/回滚/编辑）的视口锚定：在 DOM 更新后、绘制前把
     // 更新前那条可见消息放回同一位置。这比「整表重建后按高度差猜、再钉底」稳：
@@ -3298,8 +3306,8 @@
       if ('currentTitle' in patch) currentTitle = patch.currentTitle;
     },
     normPath,
-    applyWorkspace: (p) => applyWorkspace(p),
-    startNewSession: () => startNewSession(),
+    applyWorkspace: (p, opts) => applyWorkspace(p, opts),
+    startNewSession: (ws) => startNewSession(ws),
     confirmAsk: (msg, okOnly) => confirmAsk(msg, okOnly),
     loadSessions: () => loadSessions(),
     loadSettings: () => loadSettings(),
@@ -4283,7 +4291,7 @@
     {currentSessionId}
     galaxy={true}
     {settingsOpen}
-    on:newchat={startNewSession}
+    on:newchat={() => startNewSession()}
     on:collapse={() => (sidebarCollapsed = true)}
     on:toggle-project={(e) => toggleProjectRow(e.detail)}
     on:reorder-projects={(e) => reorderProjects(e.detail)}

@@ -335,13 +335,17 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
         }
       }
     };
-    const hasPendingImages = (el: HTMLElement) => {
+    const hasPendingMedia = (el: HTMLElement) => {
       if (!a.bottom) return false;
       for (const img of el.querySelectorAll('img')) {
         if (!img.complete) return true;
       }
+      // 内嵌交互式 HTML 仍在拉取或生成时，继续等它撑开最终高度
+      if (el.querySelector('.md-embed-state')) return true;
       return false;
     };
+    const isOffBottom = (el: HTMLElement) =>
+      a.bottom && el.scrollTop + el.clientHeight < el.scrollHeight - 2;
     const onMediaLoad = () => {
       const curBody = deps.getState().chatBody;
       if (token !== scrollSettleToken || key !== deps.curKey() || !curBody) {
@@ -420,7 +424,7 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
             cleanup();
             return;
           }
-          if (curBody.scrollHeight !== lastH) {
+          if (curBody.scrollHeight !== lastH || isOffBottom(curBody)) {
             applyScrollAnchor(a);
             lastH = curBody.scrollHeight;
             stable = 0;
@@ -437,11 +441,11 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
       }
       observeChildren(curBody);
       const curH = curBody.scrollHeight;
-      if (curH !== lastH) {
+      if (curH !== lastH || isOffBottom(curBody)) {
         applyScrollAnchor(a);
         stable = 0;
         lastH = curH;
-      } else if (!keep && !hasPendingImages(curBody)) {
+      } else if (!keep && !hasPendingMedia(curBody)) {
         if (++stable >= (ro ? 18 : 10)) {
           cleanup();
           return;

@@ -187,10 +187,45 @@ pub struct SessionOpenRequest {
     pub id: String,
 }
 
-/// POST /api/sessions/new —— 新建一条空会话并立即落盘（当前项目下），
+#[derive(Debug, Default, Deserialize)]
+pub struct NewSessionRequest {
+    #[serde(default)]
+    pub workspace: Option<String>,
+}
+
+/// POST /api/sessions/new —— 新建一条空会话并立即落盘（指定项目或当前项目下），
 /// 侧栏马上能见到该会话；首条消息随后写入同一条。同工作区已有空会话则复用。
-pub(super) async fn new_session(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
-    let ws = crate::tools::workspace_root().display().to_string();
+pub(super) async fn new_session(
+    State(state): State<AppState>,
+    body: Option<Json<NewSessionRequest>>,
+) -> (StatusCode, Json<Value>) {
+    let requested = body
+        .and_then(|Json(r)| r.workspace)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let ws = if let Some(target) = requested {
+        let p = std::path::PathBuf::from(&target);
+        if !p.is_dir() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("项目目录不存在：{target}") })),
+            );
+        }
+        let canon = canon_workspace(p);
+        let canon_str = canon.display().to_string();
+        let cur = crate::tools::workspace_root().display().to_string();
+        if !same_workspace(&cur, &canon_str)
+            && let Err(e) = apply_workspace(&state, &canon)
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("切换项目失败：{e}") })),
+            );
+        }
+        canon_str
+    } else {
+        crate::tools::workspace_root().display().to_string()
+    };
     match state
         .session
         .create_empty(&ws, crate::session::PLACEHOLDER_TITLE)

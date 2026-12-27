@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { md, highlightText } from '../src/lib/md.js';
+import { md, highlightText, splitContentSegments, normalizeEmbedSrc } from '../src/lib/md.js';
 
 test('HTML 一律转义，模型输出里的 script 不会被执行', () => {
   const html = md('<script>alert(1)</script>');
@@ -116,6 +116,59 @@ test('工具结果块：报错整行标红、分隔横幅压灰、git 状态标�
   assert.ok(out.includes('<span class="tk-val">128</span>'), out);
   // 结果也必须上色（用户复验：结果没颜色不行）
   assert.ok(out.includes('tk-'), out);
+});
+
+test('splitContentSegments：识别 widget/html-embed/interactive/ui 围栏块与前后正文', () => {
+  const src = [
+    '先看一个演示：',
+    '',
+    '```widget title="计数器"',
+    '<!DOCTYPE html><html><head><title>Ignored</title></head><body><button>+1</button></body></html>',
+    '```',
+    '',
+    '结束说明。',
+  ].join('\n');
+  const segs = splitContentSegments(src);
+  assert.equal(segs.length, 3);
+  assert.equal(segs[0].type, 'md');
+  assert.ok(segs[0].text.includes('先看一个演示'));
+  assert.equal(segs[1].type, 'embed');
+  assert.equal(segs[1].kind, 'inline');
+  assert.equal(segs[1].closed, true);
+  assert.equal(segs[1].title, '计数器');
+  assert.ok(segs[1].code.includes('<button>+1</button>'));
+  assert.equal(segs[2].type, 'md');
+  assert.ok(segs[2].text.includes('结束说明'));
+});
+
+test('splitContentSegments：流式未闭合的 widget 围栏标 closed=false，不提前挂载', () => {
+  const segs = splitContentSegments('说明\n```html-embed\n<div>生成中');
+  assert.equal(segs.length, 2);
+  assert.equal(segs[1].type, 'embed');
+  assert.equal(segs[1].closed, false);
+  assert.equal(segs[1].lang, 'html-embed');
+});
+
+test('splitContentSegments：普通 html/markdown 代码块里的示例不会被误解析', () => {
+  const src = '````markdown\n```widget\n<div>example</div>\n```\n<agent-embed src="demo.html" />\n````';
+  const segs = splitContentSegments(src);
+  assert.equal(segs.length, 1);
+  assert.equal(segs[0].type, 'md');
+});
+
+test('splitContentSegments：支持 <agent-embed> 文件内嵌并拦截危险 src', () => {
+  const ok = splitContentSegments('前文\n<agent-embed src="/api/workspace/raw?path=charts/demo.html" title="图表" />\n后文');
+  assert.equal(ok.length, 3);
+  assert.equal(ok[1].type, 'embed');
+  assert.equal(ok[1].kind, 'file');
+  assert.equal(ok[1].closed, true);
+  assert.equal(ok[1].path, 'charts/demo.html');
+  assert.equal(ok[1].title, '图表');
+
+  assert.equal(normalizeEmbedSrc('javascript:alert(1)'), null);
+  assert.equal(normalizeEmbedSrc('data:text/html,<script>alert(1)</script>'), null);
+  assert.equal(normalizeEmbedSrc('https://evil.example/a.html'), null);
+  assert.equal(normalizeEmbedSrc('./demo.html'), '/api/workspace/raw?path=demo.html');
 });
 
 test('图片语法：渲染成 img，且必须先于链接规则（不留孤立感叹号）', () => {

@@ -32,6 +32,7 @@ mod plan;
 mod repeat_guard;
 mod runtime_context;
 mod summary;
+mod todo_reminder;
 mod tool_recovery;
 
 pub(crate) use checkpoint::*;
@@ -1254,6 +1255,7 @@ pub async fn run_task(
     // 上限本只该防死循环，而防死循环有取消标志/连续相同工具调用熔断/花费硬闸三道缰绳，
     // 不该由它把长任务拦腰砍断）。非 0 时是硬上限：撞顶即止并抛 StepLimit（前端提示可回「继续」）。
     let mut repeat_guard = repeat_guard::RepeatToolGuard::new();
+    let mut todo_reminder = todo_reminder::TodoReminder::restore(&msgs);
     // 硬验收门：追踪本轮修改过但尚未在修改后验证的源码文件（最多拦 1 次，防死循环）
     let mut unverified_code_files: Vec<String> = Vec::new();
     let mut completion_gate_fired = false;
@@ -2533,6 +2535,20 @@ pub async fn run_task(
                 "检测到连续 {} 次相同工具调用（{}），已自动提醒模型换思路",
                 streak, tool
             )));
+        }
+        // 任务清单进度提醒：建单后若连续多步未更新且仍有未完成项，追加 model_only 提醒，
+        // 避免模型埋头干完所有事才在收尾一次性打勾。
+        if let Some(todo_msg) = todo_reminder.observe_step(&turn.tool_calls, &results) {
+            observability::event(
+                EventType::State,
+                json!({
+                    "kind": "agent.todo_reminder",
+                    "step": step,
+                    "steps_since_todo": todo_reminder.steps_since_update(),
+                    "remaining": todo_reminder.remaining_count(),
+                }),
+            );
+            msgs.push(todo_msg);
         }
         // 会话落盘：本步工具回填完毕，状态常驻磁盘
         on_event(AgentEvent::Snapshot {

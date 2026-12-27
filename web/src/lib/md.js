@@ -251,3 +251,219 @@ export function md(src) {
     });
   return t;
 }
+
+// —— 对话区可交互动态 HTML 分段解析（Generative UI）——
+// 为什么不在 md() 里直接拼 <iframe>：流式渲染时每次新 token 都会重算 {@html}，
+// 导致 iframe 反复重建、闪烁、丢失滑杆/图表等交互状态。这里把正文拆成有序片段，
+// 让 Svelte 用稳定 key 单独挂载 <InteractiveEmbed />，普通 markdown 仍走 md()。
+const EMBED_LANGS = new Set(['widget', 'html-embed', 'interactive', 'ui']);
+const EMBED_TAG_OPEN_RE = /<agent-embed\b([^>]*)>/i;
+
+function extractHtmlTitle(code) {
+  const m = String(code || '').match(/<title[^>]*>([^<]{1,80})<\/title>/i);
+  return m ? m[1].trim() : '';
+}
+
+function parseEmbedAttrs(rawAttrs) {
+  const attrs = {};
+  const re = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  let m;
+  while ((m = re.exec(String(rawAttrs || '')))) {
+    attrs[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? '';
+  }
+  return attrs;
+}
+
+/**
+ * 校验 <agent-embed src="..."> 是否安全：仅放行站内 /api/workspace/raw?path=...
+ * 或工作区相对路径（不含协议、不越级出 ..），统一归一化成 /api/workspace/raw?path=...。
+ */
+export function normalizeEmbedSrc(rawSrc) {
+  const s = String(rawSrc || '').trim();
+  if (!s) return null;
+  if (/^(javascript|data|vbscript|blob|file):/i.test(s)) return null;
+  if (/^https?:\/\//i.test(s) || s.startsWith('//')) return null;
+  if (s.startsWith('/api/workspace/raw')) {
+    try {
+      const u = new URL(s, 'http://localhost');
+      const p = (u.searchParams.get('path') || '').trim();
+      if (!p || p.includes('\0')) return null;
+      return `/api/workspace/raw?path=${encodeURIComponent(p)}`;
+    } catch {
+      return null;
+    }
+  }
+  if (s.startsWith('file:///')) return null;
+  // 去掉开头的 ./，拒绝绝对路径或其他 /api/ 路径
+  const rel = s.replace(/^\.\//, '');
+  if (!rel || rel.startsWith('/') || rel.includes('\0')) return null;
+  if (/^[a-zA-Z]+:/.test(rel)) return null;
+  return `/api/workspace/raw?path=${encodeURIComponent(rel)}`;
+}
+
+/**
+ * 将助手消息文本拆分为 `{ type: 'md', text, key }` 与
+ * `{ type: 'embed', kind: 'inline'|'file', ... , closed, key }` 片段。
+ * 逐行状态机扫描，保证普通围栏代码块（如 ```markdown / ```html）内部出现的
+ * `<agent-embed>` 或 ```` ```widget ```` 字面示例不会被误解析成嵌入框。
+ */
+export function splitContentSegments(src) {
+  const input = String(src ?? '');
+  if (!input) return [];
+  // 快速通道：没有可疑标记就直接返回单个 md 片段，零开销
+  if (!/```|<agent-embed\b/i.test(input)) {
+    return [{ type: 'md', text: input, key: 'md-0' }];
+  }
+
+  const lines = input.split('\n');
+  const segments = [];
+  let mdBuf = [];
+  let embedIdx = 0;
+
+  const flushMd = () => {
+    if (!mdBuf.length) return;
+    const text = mdBuf.join('\n');
+    mdBuf = [];
+    if (text.trim()) {
+      segments.push({ type: 'md', text, key: `md-${segments.length}` });
+    }
+  };
+
+  let i = 0;
+  let inOtherFence = false;
+  let otherFenceChar = '';
+  let otherFenceLen = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // 1) 普通代码块内：原样放进 mdBuf，直到遇到闭合围栏
+    if (inOtherFence) {
+      mdBuf.push(line);
+      const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (closeMatch && closeMatch[1][0] === otherFenceChar && closeMatch[1].length >= otherFenceLen) {
+        inOtherFence = false;
+      }
+      i++;
+      continue;
+    }
+
+    // 2) 检查围栏代码块起始
+    const fenceMatch = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*([\w-]+)?[ \t]*(.*)$/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const lang = (fenceMatch[2] || '').toLowerCase();
+      const rest = (fenceMatch[3] || '').trim();
+      if (EMBED_LANGS.has(lang)) {
+        // 找到可交互 HTML 围栏块
+        flushMd();
+        const codeLines = [];
+        let closed = false;
+        let j = i + 1;
+        while (j < lines.length) {
+          const ln = lines[j];
+          const cm = ln.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
+          if (cm && cm[1][0] === marker[0] && cm[1].length >= marker.length) {
+            closed = true;
+            j++;
+            break;
+          }
+          codeLines.push(ln);
+          j++;
+        }
+        const code = codeLines.join('\n');
+        const titleMatch = rest.match(/title\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))/i);
+        const title = (titleMatch && (titleMatch[1] || titleMatch[2] || titleMatch[3])) || extractHtmlTitle(code) || '';
+        const idx = embedIdx++;
+        segments.push({
+          type: 'embed',
+          kind: 'inline',
+          lang,
+          code,
+          title,
+          closed,
+          key: `embed-inline-${idx}-${lang}`,
+        });
+        i = j;
+        continue;
+      } else {
+        inOtherFence = true;
+        otherFenceChar = marker[0];
+        otherFenceLen = marker.length;
+        mdBuf.push(line);
+        i++;
+        continue;
+      }
+    }
+
+    // 3) 检查单行 <agent-embed ... /> 或 <agent-embed ...></agent-embed>
+    const tagMatch = line.match(EMBED_TAG_OPEN_RE);
+    if (tagMatch) {
+      const fullIdx = tagMatch.index || 0;
+      const before = line.slice(0, fullIdx);
+      const afterOpen = line.slice(fullIdx + tagMatch[0].length);
+      const attrs = parseEmbedAttrs(tagMatch[1]);
+      const selfClosing = /\/\s*>$/.test(tagMatch[0]);
+      const closeInSameLine = afterOpen.match(/<\/agent-embed\s*>/i);
+
+      let restAfter = '';
+      let closed = false;
+      if (selfClosing) {
+        closed = true;
+        restAfter = afterOpen;
+      } else if (closeInSameLine) {
+        closed = true;
+        restAfter = afterOpen.slice((closeInSameLine.index || 0) + closeInSameLine[0].length);
+      } else {
+        // 如果行内没闭合，向后最多看是否有 </agent-embed>
+        let j = i + 1;
+        while (j < lines.length && j - i <= 20) {
+          const cm = lines[j].match(/<\/agent-embed\s*>/i);
+          if (cm) {
+            closed = true;
+            restAfter = lines[j].slice((cm.index || 0) + cm[0].length);
+            i = j;
+            break;
+          }
+          j++;
+        }
+      }
+
+      const normSrc = normalizeEmbedSrc(attrs.src);
+      if (normSrc) {
+        if (before.trim()) mdBuf.push(before);
+        flushMd();
+        const idx = embedIdx++;
+        const rawPath = (() => {
+          try {
+            return new URL(normSrc, 'http://localhost').searchParams.get('path') || '';
+          } catch {
+            return '';
+          }
+        })();
+        segments.push({
+          type: 'embed',
+          kind: 'file',
+          src: normSrc,
+          path: rawPath,
+          title: attrs.title || rawPath.split(/[\\/]/).pop() || '',
+          closed,
+          key: `embed-file-${idx}-${rawPath || normSrc}`,
+        });
+        if (restAfter.trim()) mdBuf.push(restAfter);
+        i++;
+        continue;
+      }
+      // 不合法 src 时当作普通文本走 md()（会被转义，安全）
+      mdBuf.push(line);
+      i++;
+      continue;
+    }
+
+    mdBuf.push(line);
+    i++;
+  }
+
+  flushMd();
+  return segments.length ? segments : [{ type: 'md', text: input, key: 'md-0' }];
+}

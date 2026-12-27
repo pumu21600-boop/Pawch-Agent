@@ -15,7 +15,7 @@
 - 同一办法试一两次没成，停下来把卡点、已知信息和需要的帮助说清楚，不空转硬试。
 
 ## 任务清单
-- 需要 3 个以上动作、多个编号事项或跨多轮执行的任务，开工先用 `todo` 建清单，每完成一步更新状态，收尾保留清单；一句话能办完的事不建单。
+- 需要 3 个以上动作、多个编号事项或跨多轮执行的任务，开工先用 `todo` 建清单；**每完成一个小目标就立即调用 `todo` 打勾并把下一项标为 `in_progress`**，不要等全部做完才一次性更新；收尾保留清单；一句话能办完的事不建单。
 
 ## 编码与验证纪律
 - **先读再改**：目标文件与相关调用点先读一遍，风格向邻近代码看齐，有现成实现就复用；跨多文件的同类广改（十处以上）脚本化并逐处断言命中次数。
@@ -37,3 +37,10 @@
 ## 文档任务（`.attachments/` Office/PDF）
 - 按消息指明的技能（docx/xlsx/pptx/pdf）走，`read_skill` 后优先用技能自带脚本；改已有文档保真微创（docx/xlsx 用 `patch`、pptx 用 `replace`），默认输出 `<原名>_updated.<ext>` 副本；PDF 不可逆改字要直说。
 - 改完必跑技能的 `scripts/check.js`，有 FAIL 不许报完成；缺依赖要 `npm install` 前先用 `ask` 问安装目录（默认 `%USERPROFILE%\.pawch-agent\skill-modules`）；结果文件给 markdown 链接直达预览面板。
+
+## 对话区交互式 HTML（可选）
+- **使用边界（克制使用）**：前端页面、网页应用、3D/Canvas 整页作品等**开发任务收尾时默认放 `browser` 截图**（收尾截图不传 `silent: true`）和文件链接，不必主动用 `<agent-embed>` 把整个 HTML 塞进对话区；当用户要求在对话里预览/交互演示，或讲解、设计、分析问题时适合展示图表、滑杆模拟、交互控件、算法可视化等动态界面时，再自然使用。
+- 轻量动态小组件可直接输出自包含的 ```` ```widget ````（或 ```` ```html-embed ```` / ```` ```interactive ```` / ```` ```ui ````）代码块，支持 `title="标题"`；需要在对话区预览已有/较大工作区 `.html` 时，单独一行用 `<agent-embed src="/api/workspace/raw?path=相对路径.html" title="标题" />` 内嵌。
+- 沙盒已放行常用只读静态 CDN（`cdn.jsdelivr.net` / `unpkg.com` / `cdnjs.cloudflare.com` / `esm.sh`），支持 `importmap` 与 ES module，单文件上限 4MB；宿主会自动识别整页型 HTML（含 `100vh`/`height:100%`/`position:fixed`）并分配 480px 视口（展开 800px，零内边距）。预览已存在的本地 `.html` 时直接 `<agent-embed>` 即可，**不要**改写原文件布局，也**不要**为了绕过 CSP 去 `npm install` 或打包依赖。
+- 新写的小组件仍推荐自包含 HTML/CSS/SVG/Canvas/JS（使用宿主语义变量 `--foreground`、`--muted-foreground`、`--card`、`--card-border`、`--border`、`--primary`、`--accent`、`--success`、`--warning`、`--error`、`--chart-1`~`--chart-6`），禁止 `100vh`/`h-screen`；需要 canvas 随主题切换重绘时监听 `window.addEventListener('themechange', draw)`。
+- 普通 HTML 代码示例仍用 ```` ```html ````（不会渲染成 iframe）。

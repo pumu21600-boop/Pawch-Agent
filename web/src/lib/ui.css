@@ -1521,7 +1521,7 @@ select option:checked {
   .g-box, .model-card, .mcp-card, .ctx-card, .ctx-file-list, .ability-list, .model-list,
   .folders-row, .ws-current, .ws-chip, .theme-opt, .plug-row, .exp-badge, .list-box,
   .stats-box, .git-box, .s-card, .approval-box, .cleanup-list, .subagent-list, .computer-log,
-  .af-list, .trace-list, .rp-open-list, .box, .list, .att-zoom, .rp-zoom, .att-chip, .chip-pill, .guided-chip, .msg-att-file, .conv-tag, .gh-tag, .imp-tag, .ask-opt:not(.sel), .md-codeblock, .md-toolcall, .turn-changes, .wt-btn,
+  .af-list, .trace-list, .rp-open-list, .box, .list, .att-zoom, .rp-zoom, .att-chip, .chip-pill, .guided-chip, .msg-att-file, .conv-tag, .gh-tag, .imp-tag, .ask-opt:not(.sel), .md-codeblock, .md-embed, .md-toolcall, .turn-changes, .wt-btn,
   .error-bubble, .rv-warn, .mem-conflict, .sdk-err, .web-loading,
   .gx-results, .gx-card, .gx-rail,
   .think-states, .seg, .rp-tab, .web-tab, .jump-bottom, .think-jump, .tool-jump, .image-modal-close
@@ -1548,7 +1548,7 @@ select option:checked {
   .g-box, .model-card, .mcp-card, .ctx-card, .ctx-file-list, .ability-list, .model-list,
   .folders-row, .ws-current, .ws-chip, .theme-opt, .plug-row, .exp-badge, .list-box,
   .stats-box, .git-box, .s-card, .approval-box, .cleanup-list, .subagent-list, .computer-log,
-  .af-list, .trace-list, .rp-open-list, .box, .list, .att-zoom, .rp-zoom, .att-chip, .chip-pill, .guided-chip, .msg-att-file, .conv-tag, .gh-tag, .imp-tag, .ask-opt:not(.sel), .md-codeblock, .md-toolcall, .turn-changes, .wt-btn,
+  .af-list, .trace-list, .rp-open-list, .box, .list, .att-zoom, .rp-zoom, .att-chip, .chip-pill, .guided-chip, .msg-att-file, .conv-tag, .gh-tag, .imp-tag, .ask-opt:not(.sel), .md-codeblock, .md-embed, .md-toolcall, .turn-changes, .wt-btn,
   .error-bubble, .rv-warn, .mem-conflict, .sdk-err, .web-loading,
   .gx-results, .gx-card, .gx-rail,
   .think-states, .seg, .rp-tab, .web-tab, .jump-bottom, .think-jump, .tool-jump, .image-modal-close
