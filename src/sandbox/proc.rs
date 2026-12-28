@@ -29,8 +29,8 @@ use windows_sys::Win32::{
             CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
             GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-            PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-            TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+            PROCESS_INFORMATION, ResumeThread, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES,
+            STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -244,7 +244,8 @@ pub(crate) fn spawn(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
         attrs.only_inherit(&handles)?;
         let mut six: STARTUPINFOEXW = mem::zeroed();
         six.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-        six.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        six.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        six.StartupInfo.wShowWindow = 0; // SW_HIDE：隐藏窗口但不走 CREATE_NO_WINDOW
         six.StartupInfo.hStdInput = nul.get();
         six.StartupInfo.hStdOutput = out_w.get();
         six.StartupInfo.hStdError = err_w.get();
@@ -269,6 +270,15 @@ pub(crate) fn spawn(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
             Vec::new()
         };
 
+        // Win10 / Windows Server 下受限 token（带 SidsToRestrict 白名单）叠加 CREATE_NO_WINDOW
+        // 会导致无窗口 conhost.exe 初始化失败，cmd.exe 在 DllMain 阶段直接 exit 0xC0000142
+        // （GitHub Windows runner 16 组矩阵实锤：仅去掉 CREATE_NO_WINDOW 即恢复 exit=0）。
+        // 受限模式改用上面的 STARTF_USESHOWWINDOW + SW_HIDE(0) 隐藏窗口。
+        let mut creation_flags =
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
+        if !spec.restricted {
+            creation_flags |= CREATE_NO_WINDOW;
+        }
         let mut pi: PROCESS_INFORMATION = mem::zeroed();
         if CreateProcessAsUserW(
             token.handle(),
@@ -277,10 +287,7 @@ pub(crate) fn spawn(spec: &SandboxSpec) -> anyhow::Result<SandboxChild> {
             ptr::null(),
             ptr::null(),
             1, // bInheritHandles=1 但配合 HANDLE_LIST，只继承上面列出的三个句柄
-            EXTENDED_STARTUPINFO_PRESENT
-                | CREATE_SUSPENDED
-                | CREATE_NO_WINDOW
-                | CREATE_UNICODE_ENVIRONMENT,
+            creation_flags,
             if spec.restricted {
                 env.as_ptr() as *const c_void
             } else {
