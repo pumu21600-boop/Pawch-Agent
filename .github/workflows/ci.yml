@@ -42,14 +42,17 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       # 沙箱探针的 find_hog() 依赖 target/debug/sandbox_hog.exe，
-      # 而 cargo test / clippy 都不产普通 bin，必须显式构建（否则 CI 干净环境必挂）
+      # 而 cargo test / clippy 都不产普通 bin，必须显式构建并导出 PAWCH_AGENT_HOG_EXE。
       - name: 构建二进制（沙箱探针依赖 target/debug 产物）
-        run: cargo build --bins
+        shell: pwsh
+        run: |
+          cargo build --bins
+          $found = Get-ChildItem -Path target -Filter 'sandbox_hog.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $found) { throw "未在 target 下找到 sandbox_hog.exe" }
+          Write-Host "[ci] sandbox_hog=$($found.FullName)"
+          "PAWCH_AGENT_HOG_EXE=$($found.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       # 沙箱探针要真拉起受限进程（内存上限探针 60s），单独给时间预算。
-      # 托管 runner 起不了受限 token 子进程（cmd/git 未执行即 exit 0xC0000142），
-      # 探针测试会宿主自检后跳过并留原因（probes::restricted_host_limitation），本机仍全量执行。
-      # 跳过这件事必须看得见：下一步把原因写进 job summary，别让人误以为探针全跑了。
       - name: 测试（全量，不 fail-fast）
         run: cargo test --no-fail-fast
         timeout-minutes: 25
