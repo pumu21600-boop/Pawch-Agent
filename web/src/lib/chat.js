@@ -736,38 +736,39 @@ export function processSummary(items, workMs = 0) {
 // 不把原始 snake_case 工具名或原始 JSON 糊在对话流里，展开详情才看完整参数与输出。
 const TOOL_RULES = [
   [/^(write_file|write)$/i, '写入', 'write'],
-  [/^(edit_file|edit)$/i, '修改', 'write'],
+  [/^(edit_file|edit)$/i, '修改', 'edit'],
   [/^(read_file|read)$/i, '读取', 'read'],
-  [/^read_page$/i, '读取', 'read'],
+  [/^read_page$/i, '读取', 'read_page'],
   [/^search$/i, '搜索', 'search'],
-  [/^code_index$/i, '索引', 'search'],
+  [/^code_index$/i, '索引', 'code_index'],
   [/^(list_dir|list_files|glob|search_files)$/i, '列出', 'folder'],
   [/^(shell|bash|run_command|exec)$/i, '运行', 'terminal'],
-  [/^web_search$/i, '搜网页', 'globe'],
-  [/^web_fetch$/i, '读网页', 'globe'],
+  [/^web_search$/i, '搜网页', 'web_search'],
+  [/^web_fetch$/i, '读网页', 'web_fetch'],
   [/^browser/i, '浏览器', 'browser'],
-  [/^memory/i, '记忆', 'brain'],
+  [/^memory/i, '记忆', 'memory'],
   [/^schedule/i, '定时任务', 'calendar'],
-  [/^subagent_stop$/i, '停止子代理', 'bot'],
+  [/^subagent_stop$/i, '停止子代理', 'subagent_stop'],
   [/^spawn_subagent|^subagent/i, '子代理', 'bot'],
   [/^computer/i, '操作电脑', 'screen'],
-  [/^android/i, '操作手机', 'screen'],
-  [/^self_status$/i, '查看状态', 'screen'],
+  [/^android/i, '操作手机', 'android'],
+  [/^self_status$/i, '查看状态', 'status'],
   [/^xlsx/i, 'Excel', 'sheet'],
   [/^pptx/i, 'PPT', 'slides'],
   [/^docx/i, 'Word', 'doc'],
   [/^pdf/i, 'PDF', 'doc'],
   [/^git/i, 'Git', 'git'],
-  [/^mcp__/i, 'MCP', 'plug'],
-  [/^wasm__/i, '插件', 'plug'],
-  [/^read_skill$/i, '读取技能', 'read'],
-  [/^skill$/i, '技能', 'doc'],
-  [/^plugin$/i, '插件', 'plug'],
-  [/^session$/i, '会话', 'doc'],
-  [/^settings$/i, '设置', 'tool'],
-  [/^auto$/i, '操作界面', 'screen'],
+  [/^mcp__/i, 'MCP', 'mcp'],
+  [/^wasm__/i, '插件', 'wasm'],
+  [/^read_skill$/i, '读取技能', 'read_skill'],
+  [/^skill$/i, '技能', 'skill'],
+  [/^plugin$/i, '插件', 'plugin'],
+  [/^session$/i, '会话', 'session'],
+  [/^settings$/i, '设置', 'settings'],
+  [/^auto$/i, '操作界面', 'auto'],
   [/^batch$/i, '批量', 'tool'],
   [/^todo$/i, '任务清单', 'list'],
+  [/^task$/i, '后台任务', 'task'],
   [/^ask$/i, '提问', 'help'],
 ];
 
@@ -1342,30 +1343,66 @@ export function prettyArgs(args, limit = 6000) {
 /// 静态 SVG（只来自本模块的固定字符串，不含任何用户输入）
 export function toolIcon(kind) {
   const wrap = (body) =>
-    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
   switch (kind) {
     case 'write':
-      return wrap('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>');
+      return wrap('<path d="M4 20l1-4.5L15.5 5a2.1 2.1 0 0 1 3 3L8 18.5zM13.5 7l3 3M13 20h7"/>');
+    case 'edit':
+      return wrap('<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M18.3 2.7a2.1 2.1 0 0 1 3 3L12.2 14.8l-3.7 1 1-3.7Z"/><path d="M16.2 4.8l3 3"/>');
     case 'read':
-      return wrap('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/>');
+      return wrap('<path d="M10 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v2M14 3v5h5M11.5 17.5c1.4-2.5 3.2-3.7 5-3.7s3.6 1.2 5 3.7c-1.4 2.5-3.2 3.7-5 3.7s-3.6-1.2-5-3.7zM16.5 17.5h.01"/>');
+    case 'read_page':
+      return wrap('<path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M8 8.5h8M8 12h8M8 15.5h5"/>');
+    case 'read_skill':
+      return wrap('<path d="M12 7v13.5M3 4.5c4-.5 7 .5 9 2.5 2-2 5-3 9-2.5v13.5c-4-.5-7 .5-9 2.5-2-2-5-3-9-2.5zM6 9l3 .7M6 12.5l3 .7M18 9l-3 .7M18 12.5l-3 .7"/>');
     case 'search':
-      return wrap('<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>');
+      return wrap('<circle cx="10.5" cy="10.5" r="7.5"/><path d="M16 16l5 5M9 8l-2.5 2.5L9 13M12 8l2.5 2.5L12 13"/>');
+    case 'code_index':
+      return wrap('<path d="M6.5 6 2.5 12l4 6M17.5 6l4 6-4 6M9.5 8.5h5M9.5 12h3M9.5 15.5h5"/>');
     case 'folder':
       return wrap('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>');
     case 'terminal':
-      return wrap('<path d="m5 7 5 5-5 5"/><path d="M13 17h6"/>');
+      return wrap('<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M13 15h4"/>');
+    case 'task':
+      return wrap('<rect x="3" y="8" width="14" height="13" rx="2"/><path d="M7 8V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M8.5 12v5l4-2.5z"/>');
+    case 'web_search':
+      return wrap('<path d="M19 10a8 8 0 1 0-9 8.9M3 11h7M11 3c-5 4.5-5 11-.7 15.8M11 3c2 1.8 3.1 3.9 3.4 6.2M19 19l2.5 2.5"/><circle cx="16" cy="16" r="4"/>');
+    case 'web_fetch':
+      return wrap('<path d="M21 10a9 9 0 1 0-11 10.8M3.5 9h17M3.5 15H10M12 3c-5 5-5 12 0 18M12 3c2 2 3.2 4.5 3.5 7M18 13v8M14.5 17.5 18 21l3.5-3.5"/>');
     case 'globe':
       return wrap('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.3 3.9 5.1 3.9 8.5s-1.3 6.2-3.9 8.5c-2.6-2.3-3.9-5.1-3.9-8.5s1.3-6.2 3.9-8.5Z"/>');
     case 'browser':
-      return wrap('<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M3 9h18"/><path d="M7 6.7h.01M10 6.7h.01"/>');
+      return wrap('<path d="M20 10a8.5 8.5 0 1 0-10 10M3 11h9M11 3c-4 4-4 12 0 17M11 3c2 2 3 4.5 3 7M13 13l8.5 3-3.7 1.5-1.5 3.7z"/>');
+    case 'memory':
     case 'brain':
-      return wrap('<path d="M12 5.5a3 3 0 0 0-3 3c0 .7.2 1.3.6 1.8a2.7 2.7 0 0 0 1 4.9h2.8a2.7 2.7 0 0 0 1-4.9c.4-.5.6-1.1.6-1.8a3 3 0 0 0-3-3Z"/><path d="M9.5 18.5h5"/>');
+      return wrap('<path d="m12.8 3.2 7.2 3.6a1 1 0 0 1 0 1.8l-7.2 3.6a1.8 1.8 0 0 1-1.6 0L4 8.6a1 1 0 0 1 0-1.8l7.2-3.6a1.8 1.8 0 0 1 1.6 0Z"/><path d="m3.8 12.6 7.4 3.7a1.8 1.8 0 0 0 1.6 0l7.4-3.7"/><path d="m3.8 16.8 7.4 3.7a1.8 1.8 0 0 0 1.6 0l7.4-3.7"/>');
     case 'calendar':
       return wrap('<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M8 3v4M16 3v4M3.5 10h17"/>');
     case 'bot':
-      return wrap('<rect x="4" y="8" width="16" height="11" rx="2.5"/><path d="M12 5v3M8.5 12.5h.01M15.5 12.5h.01"/>');
+      return wrap('<rect x="3" y="9" width="13" height="11" rx="3"/><path d="M9.5 9V6M7.5 14v1.5M11.5 14v1.5"/><path d="M19 3v6M16 6h6"/>');
+    case 'subagent_stop':
+      return wrap('<rect x="3" y="9" width="13" height="11" rx="3"/><path d="M9.5 9V6M7.5 14v1.5M11.5 14v1.5"/><rect x="16.5" y="3.5" width="5" height="5" rx="1" fill="currentColor"/>');
     case 'screen':
-      return wrap('<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/>');
+      return wrap('<rect x="3" y="3" width="18" height="13" rx="2"/><path d="M8.5 21h7M12 16v5M10 6.5l5.5 2.5-2.5 1-1 2.5z"/>');
+    case 'android':
+      return wrap('<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 5.5h3"/><circle cx="12" cy="13.5" r="3"/><path d="M12 13.5h.01"/>');
+    case 'status':
+      return wrap('<path d="M3 12h4l2.5-7 5 14 2.5-7h4"/>');
+    case 'auto':
+      return wrap('<path d="M10 20H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6M13 13l8.5 3-3.7 1.5-1.5 3.7z"/><rect x="6.5" y="6.5" width="8" height="3.5" rx="1.5"/>');
+    case 'settings':
+      return wrap('<circle cx="12" cy="12" r="3"/><path d="M10.3 2.8h3.4l.5 2.5 1.8 1 2.4-.8 1.7 3-1.9 1.7v3.6l1.9 1.7-1.7 3-2.4-.8-1.8 1-.5 2.5h-3.4l-.5-2.5-1.8-1-2.4.8-1.7-3 1.9-1.7v-3.6L3.9 8.5l1.7-3 2.4.8 1.8-1z"/>');
+    case 'session':
+      return wrap('<path d="M14 9a2 2 0 0 1-2 2H6l-3 3V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2Z"/><path d="M18 9h1a2 2 0 0 1 2 2v10l-3-3h-7a2 2 0 0 1-2-2v-1"/>');
+    case 'skill':
+      return wrap('<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="M10 2v7l2.5-1.8L15 9V2"/>');
+    case 'plugin':
+      return wrap('<path d="M20.5 7.8a1.8 1.8 0 0 0-.9-1.55l-6.7-3.85a1.8 1.8 0 0 0-1.8 0L4.4 6.25a1.8 1.8 0 0 0-.9 1.55v8.4a1.8 1.8 0 0 0 .9 1.55l6.7 3.85a1.8 1.8 0 0 0 1.8 0l6.7-3.85a1.8 1.8 0 0 0 .9-1.55Z"/><path d="m3.8 7.1 8.2 4.7 8.2-4.7M12 21.6V11.8"/>');
+    case 'wasm':
+      return wrap('<path d="M9 6V4.5a2 2 0 1 1 4 0V6h4a1 1 0 0 1 1 1v4h1.5a2 2 0 1 1 0 4H18v4a1 1 0 0 1-1 1h-4v-1.5a2 2 0 1 0-4 0V20H5a1 1 0 0 1-1-1v-4h1.5a2 2 0 1 0 0-4H4V7a1 1 0 0 1 1-1z"/>');
+    case 'mcp':
+    case 'plug':
+      return wrap('<path d="M12 21.5v-4.5"/><path d="M9 8V3M15 8V3"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>');
     case 'sheet':
       return wrap('<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 9h17M9 9v11M15 9v11"/>');
     case 'slides':
@@ -1373,13 +1410,11 @@ export function toolIcon(kind) {
     case 'doc':
       return wrap('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 16.5h4"/>');
     case 'git':
-      return wrap('<circle cx="6.5" cy="6" r="2.2"/><circle cx="6.5" cy="18" r="2.2"/><circle cx="17.5" cy="12" r="2.2"/><path d="M6.5 8.2v7.6M8.7 6h4.1a2.5 2.5 0 0 1 2.5 2.5v1.3"/>');
-    case 'plug':
-      return wrap('<path d="M12 3v4M8 3v4M16 3v4"/><path d="M6 7h12v4a6 6 0 0 1-6 6 6 6 0 0 1-6-6Z"/><path d="M12 17v4"/>');
+      return wrap('<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4.5-4 5.5-9.5 6.5"/>');
     case 'list':
-      return wrap('<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>');
+      return wrap('<path d="M3.5 6 5 7.5l3-3M3.5 12 5 13.5l3-3M11 6h10M11 12h10M11 18h10"/><circle cx="5.5" cy="18" r="1.8"/>');
     case 'help':
-      return wrap('<circle cx="12" cy="12" r="9"/><path d="M9.4 9.2a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.2-2.6 3.6"/><path d="M12 17h.01"/>');
+      return wrap('<path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 21l2-5.5A8.5 8.5 0 1 1 21 11.5zM9.8 9.2a2.3 2.3 0 1 1 3.3 2.1c-.7.4-1.1.8-1.1 1.6M12 16h.01"/>');
     default:
       return wrap('<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.4 2.4-2.4-2.4Z"/>');
   }

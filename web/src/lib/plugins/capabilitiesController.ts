@@ -16,7 +16,7 @@ const EXT_ICONS: Record<string, string> = {
 };
 
 const EXT_ICON_FALLBACK =
-  '<path d="M9 3.5v3.5M15 3.5v3.5"/><path d="M6.5 7h11v3.4a5.5 5.5 0 0 1-11 0z"/><path d="M12 15.9v4.6"/>';
+  '<path d="M9 6V4.5a2 2 0 1 1 4 0V6h4a1 1 0 0 1 1 1v4h1.5a2 2 0 1 1 0 4H18v4a1 1 0 0 1-1 1h-4v-1.5a2 2 0 1 0-4 0V20H5a1 1 0 0 1-1-1v-4h1.5a2 2 0 1 0 0-4H4V7a1 1 0 0 1 1-1z"/>';
 
 export const RP_TAB_ICONS: Record<string, string> = {
   artifacts:

@@ -28,6 +28,7 @@ mod skill;
 pub(crate) mod auto;
 // ask 的 decide 被 /api/ask 端点调用（server/gate.rs）
 pub(crate) mod ask;
+mod task;
 mod todo;
 mod web;
 
@@ -455,9 +456,9 @@ fn builtin_tools() -> Vec<ToolSpec> {
         ToolSpec {
             name: "shell",
             description: if cfg!(windows) {
-                "在沙箱中执行一条 Windows 命令（工作目录=当前工作区根，见系统提示「工作区」）。默认走 cmd /C；遇到多行脚本、管道筛选、中文路径或嵌套引号时优先传 shell=\"powershell\"（底层已自动走 -EncodedCommand 并内置 UTF-8 编码与 $ProgressPreference='SilentlyContinue'，直接写核心命令即可，无需再手写 chcp / OutputEncoding / ProgressPreference 前缀）。按路径/后缀找工作区文件优先用 code_index(action=\"files\")。注意：命令结束时本命令拉起的全部进程会被清理（GUI 应用会当场关掉）——开应用用 computer 的 launch，别用 start/Start-Process。"
+                "在沙箱中执行一条 Windows 命令（工作目录=当前工作区根，见系统提示「工作区」）。默认走 cmd /C；遇到多行脚本、管道筛选、中文路径或嵌套引号时优先传 shell=\"powershell\"（底层已自动走 -EncodedCommand 并内置 UTF-8 编码与 $ProgressPreference='SilentlyContinue'，直接写核心命令即可，无需再手写 chcp / OutputEncoding / ProgressPreference 前缀）。长耗时命令（编译/打包/全量测试/下载）可传 background=true 转后台运行，完成后系统会自动唤醒你，无需轮询；起常驻服务（如 npm run dev）传 is_daemon=true。按路径/后缀找工作区文件优先用 code_index(action=\"files\")。注意：非后台命令结束时拉起的全部进程会被清理——开 GUI 应用用 computer 的 launch。"
             } else {
-                "在当前工作区根目录下执行一条 Unix shell 命令（默认 bash -c，缺失时回退 sh -c）。支持管道、多行脚本、环境变量与标准 POSIX 工具；输出有超时与进程组整树击杀保护。"
+                "在当前工作区根目录下执行一条 Unix shell 命令（默认 bash -c，缺失时回退 sh -c）。支持管道、多行脚本、环境变量与标准 POSIX 工具；长耗时命令可传 background=true 转后台运行并在完成后自动唤醒，常驻服务传 is_daemon=true。"
             },
             parameters: if cfg!(windows) {
                 json!({
@@ -465,7 +466,11 @@ fn builtin_tools() -> Vec<ToolSpec> {
                     "properties": {
                         "command": { "type": "string", "description": "要执行的命令，如 git status 或 cargo build" },
                         "shell": { "type": "string", "enum": ["cmd", "powershell"], "description": "可选：执行器（默认 cmd；多行/管道/中文/复杂引号推荐 powershell）" },
-                        "timeout_ms": { "type": "integer", "description": "可选：超时毫秒（上限 300000，默认取配置）" }
+                        "timeout_ms": { "type": "integer", "description": "可选：同步命令超时毫秒（上限 300000，默认取配置）" },
+                        "background": { "type": "boolean", "description": "可选：true=先等 wait_ms，未完则转后台运行，结束后自动唤醒（适合编译/打包/全量测试）" },
+                        "is_daemon": { "type": "boolean", "description": "可选：true=常驻后台服务（如 dev server），不限时且退出不自动唤醒" },
+                        "wait_ms": { "type": "integer", "description": "可选：background=true 时的同步等待毫秒数（200~10000，默认 1500）" },
+                        "label": { "type": "string", "description": "可选：后台任务简短标签（展示在状态条与唤醒消息里）" }
                     },
                     "required": ["command"]
                 })
@@ -475,12 +480,30 @@ fn builtin_tools() -> Vec<ToolSpec> {
                     "properties": {
                         "command": { "type": "string", "description": "要执行的 shell 命令，如 git status 或 pytest" },
                         "shell": { "type": "string", "enum": ["bash", "sh"], "description": "可选：执行器（默认 bash）" },
-                        "timeout_ms": { "type": "integer", "description": "可选：超时毫秒（上限 300000，默认取配置）" }
+                        "timeout_ms": { "type": "integer", "description": "可选：同步命令超时毫秒（上限 300000，默认取配置）" },
+                        "background": { "type": "boolean", "description": "可选：true=先等 wait_ms，未完则转后台运行，结束后自动唤醒" },
+                        "is_daemon": { "type": "boolean", "description": "可选：true=常驻后台服务（如 dev server），退出不自动唤醒" },
+                        "wait_ms": { "type": "integer", "description": "可选：background=true 时的同步等待毫秒数（200~10000，默认 1500）" },
+                        "label": { "type": "string", "description": "可选：后台任务简短标签" }
                     },
                     "required": ["command"]
                 })
             },
             danger_level: 2,
+        },
+        ToolSpec {
+            name: "task",
+            description: "管理当前会话由 shell(background=true / is_daemon=true) 启动的异步后台任务：list 列出任务、status/logs 查看状态与最新输出、kill 终止任务整棵进程树。非 daemon 任务结束后系统会自动唤醒你，不要循环调用 logs 轮询。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "status", "logs", "kill"], "description": "操作类型（默认 list）" },
+                    "task_id": { "type": "string", "description": "目标任务 id（如 bg-1；status/logs/kill 必填）" },
+                    "tail_lines": { "type": "integer", "description": "可选：logs/status 返回最后多少行输出（默认 60）" }
+                },
+                "required": ["action"]
+            }),
+            danger_level: 0,
         },
         ToolSpec {
             name: "git",
@@ -976,6 +999,8 @@ pub(crate) async fn execute_one(
         "memory" => memory::run(args).await,
         // 2026-11-03：任务清单（ZCode TodoWrite 同款，整表替换，渲染进对话流）
         "todo" => todo::run(args).await,
+        // 异步后台任务管理（list / status / logs / kill）
+        "task" => task::run(args).await,
         // 2026-11-03：阻塞式提问（ZCode AskUserQuestion 同款，挂起等用户决策）
         "ask" => ask::run(args, cfg).await,
         other => Err(format!("未知工具: {other}")),

@@ -8,7 +8,7 @@ name: CI
 
 on:
   push:
-    branches: [dev, main]
+    branches: [main]
   pull_request:
   workflow_call:
   workflow_dispatch:
@@ -19,6 +19,7 @@ env:
 jobs:
   rust:
     name: Rust（clippy + 测试）
+    if: github.repository != 'pumu21600-boop/pawch-agent-internal'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -83,6 +84,7 @@ jobs:
 
   frontend:
     name: 前端（单测 + 构建）
+    if: github.repository != 'pumu21600-boop/pawch-agent-internal'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -165,6 +167,7 @@ jobs:
   # 供应链审计（D7）：已知漏洞 / 许可证白名单 / 依赖来源。策略见仓库根 deny.toml。
   supply-chain:
     name: 供应链（cargo deny）
+    if: github.repository != 'pumu21600-boop/pawch-agent-internal'
     # 必须跑 Windows：rust-toolchain.toml 钉的是 stable-x86_64-pc-windows-msvc，
     # Linux runner 上 rustup 会直接报 `target tuple in channel name` 退出（不是 deny 的结论）。
     runs-on: windows-latest
@@ -190,6 +193,7 @@ jobs:
   # webview），但它不参与根 crate 的 clippy/test——这里补齐格式、clippy 与构建门禁。
   desktop:
     name: 桌面壳（fmt + clippy + 构建）
+    if: github.repository != 'pumu21600-boop/pawch-agent-internal'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -217,6 +221,7 @@ jobs:
   # 安装器独立 crate 完整门禁（fmt + clippy + 单测）
   installer:
     name: 安装器（fmt + clippy + 测试）
+    if: github.repository != 'pumu21600-boop/pawch-agent-internal'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

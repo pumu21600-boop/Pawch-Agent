@@ -2,6 +2,7 @@
 
 pub mod android;
 pub mod artifacts;
+pub mod bg_tasks;
 pub mod bootstrap;
 pub mod browser;
 pub mod compact;

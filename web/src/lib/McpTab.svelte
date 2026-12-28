@@ -435,7 +435,7 @@
               {#each g.items as sv (sv.name)}
                 <div class="list-item">
                   <div class="plug-row">
-                    <div class="plug-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.4"/><circle cx="5" cy="6" r="1.8"/><circle cx="19" cy="6" r="1.8"/><circle cx="12" cy="20" r="1.8"/><path d="M6.4 7.2 10 10.5M17.6 7.2 14 10.5M12 14.4v3.8"/></svg></div>
+                    <div class="plug-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21.5v-4.5"/><path d="M9 8V3M15 8V3"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg></div>
                     <div class="plug-meta">
                       <div class="plug-title">{sv.name}</div>
                       <div class="plug-desc">

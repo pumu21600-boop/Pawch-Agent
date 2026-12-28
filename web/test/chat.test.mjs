@@ -504,7 +504,7 @@ test('toolMeta：不把原始 JSON 糊到脸上，返回精炼动词、文件胶
   assert.equal(w.subject, 'main.js');
   assert.equal(w.rawSubject, 'src/main.js');
   assert.ok(w.fileIconSvg.includes('#e5c05b'), 'JS 文件胶囊应使用 JS 图标配色');
-  assert.ok(w.iconSvg.includes('M12 20h9'), '写入/修改工具左侧应保留铅笔图标');
+  assert.ok(w.iconSvg.includes('M4 20l1-4.5'), '写入工具左侧应使用新版铅笔图标');
   const r = toolMeta('read_file', '{"path":"web/src/lib/chatview/ChatMessages.svelte","start_line":45,"end_line":90}');
   assert.equal(r.label, '读取');
   assert.equal(r.isFile, true);
@@ -512,7 +512,7 @@ test('toolMeta：不把原始 JSON 糊到脸上，返回精炼动词、文件胶
   assert.equal(r.rawSubject, 'web/src/lib/chatview/ChatMessages.svelte');
   assert.equal(r.range, '#L45-90');
   assert.ok(r.fileIconSvg.includes('#ff6a3d'), 'Svelte 文件胶囊应使用橙色 Svelte 图标');
-  assert.ok(r.iconSvg.includes('M14 3H7a2'), '读取工具左侧应保留文档图标');
+  assert.ok(r.iconSvg.includes('M10 21H7a2'), '读取工具左侧应使用新版文档+眼睛图标');
   const rSingle = toolMeta('read_file', '{"path":"src/main.rs","start_line":12}');
   assert.equal(rSingle.subject, 'main.rs');
   assert.equal(rSingle.range, '#L12');

@@ -214,6 +214,7 @@ export interface SessionControllerDeps {
   truncateRequest: (key: string, userIndex: number, kind: string, cp: string, summary: string) => Promise<void>;
   tick: () => Promise<void>;
   truncateViewBefore: (key: string, id: string) => boolean;
+  restoreToComposer?: (m: UiMsg) => Promise<void> | void;
   pushMsg: (key: string, msg: UiMsg) => void;
   nextId: () => string;
   contentText: (c: unknown) => string;
@@ -837,6 +838,7 @@ export function createSessionController(deps: SessionControllerDeps) {
       if (deps.truncateViewBefore(key, m.id)) {
         deps.setSelfTruncated(key, Date.now());
         if (wasPinned) deps.setChatPinned(true);
+        void deps.restoreToComposer?.(m);
         void loadSessions();
       } else if (deps.getState().scrollFreeze) {
         deps.setScrollFreeze(null);

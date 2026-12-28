@@ -312,6 +312,7 @@ pub(super) async fn clear_session(
             if let Some(wt) = wt_to_clean {
                 let _ = crate::worktree::remove_worktree(&wt, true);
             }
+            crate::bg_tasks::global().kill_session(id);
             // A3：删会话即撤销其「会话内同类允许」记忆（仅内存，从不落盘）
             if let Ok(mut m) = state.approved_scopes.lock() {
                 m.remove(id);

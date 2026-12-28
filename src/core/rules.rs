@@ -87,6 +87,8 @@ const KNOWN_TOOLS: &[&str] = &[
     "android",
     // 2026-11-03 任务清单（ZCode TodoWrite 同款：只动会话内清单状态，恒 Safe）
     "todo",
+    // 异步后台任务管理（list/status/logs 只读 Safe，kill 按 Normal）
+    "task",
     // 2026-11-03 阻塞式提问（ZCode AskUserQuestion 同款：向用户要决策，无副作用）
     "ask",
 ];
@@ -471,6 +473,14 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
         // 清单状态；ask 的「挂起等回答」是交互语义（ZCode 里走 userInteraction 通道），
         // 不是权限闸——审批恒免，挂起实现在工具内部。
         "todo" => (RiskLevel::Safe, "更新任务清单（仅会话状态）".into()),
+        "task" => {
+            let act = args.get("action").and_then(Value::as_str).unwrap_or("list");
+            if matches!(act, "kill" | "stop") {
+                (RiskLevel::Normal, "停止后台任务进程".into())
+            } else {
+                (RiskLevel::Safe, "查看后台任务状态/日志".into())
+            }
+        }
         "ask" => (RiskLevel::Safe, "向用户提问（无副作用）".into()),
 
         // 写文件 / 局部修改：同一套「敏感文件 > 遍历 > 越界 > 常规」判定（参数名同为 path）

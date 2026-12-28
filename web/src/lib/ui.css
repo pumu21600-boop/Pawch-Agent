@@ -343,7 +343,7 @@ body.has-wallpaper::before {
   .term-clear,
   .wd,
   .msg-att-file-act, .rp-btn,
-  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open, .bp-btn:not(.danger),
   .plugin-entry
 ) {
   position: relative;
@@ -375,7 +375,7 @@ body.has-wallpaper::before {
   .term-clear,
   .wd,
   .msg-att-file-act, .rp-btn,
-  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open, .bp-btn:not(.danger),
   .plugin-entry
 )::before {
   content: "";
@@ -402,7 +402,7 @@ body.has-wallpaper::before {
   .term-clear,
   .wd,
   .msg-att-file-act, .rp-btn,
-  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open, .bp-btn:not(.danger),
   .plugin-entry
 )::after {
   content: "";
@@ -430,7 +430,7 @@ body.has-wallpaper::before {
   .term-clear,
   .wd,
   .msg-att-file-act, .rp-btn,
-  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open, .bp-btn:not(.danger),
   .plugin-entry
 ):hover:not(:disabled) {
   transform: scale(1.022);
@@ -457,7 +457,7 @@ body.has-wallpaper::before {
   .term-clear,
   .wd,
   .msg-att-file-act, .rp-btn,
-  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open, .bp-btn:not(.danger),
   .plugin-entry
 ):hover:not(:disabled)::before,
 #app :is(
@@ -475,7 +475,7 @@ body.has-wallpaper::before {
   .term-clear,
   .wd,
   .msg-att-file-act, .rp-btn,
-  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open, .bp-btn:not(.danger),
   .plugin-entry
 ):hover:not(:disabled)::after {
   opacity: 1;
@@ -495,7 +495,7 @@ body.has-wallpaper::before {
   .term-clear,
   .wd,
   .msg-att-file-act, .rp-btn,
-  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open, .bp-btn:not(.danger),
   .plugin-entry
 ):active:not(:disabled) {
   transform: scale(0.988);
@@ -520,7 +520,7 @@ body.has-wallpaper::before {
   .term-clear,
   .wd,
   .msg-att-file-act, .rp-btn,
-  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open, .bp-btn:not(.danger),
   .plugin-entry
 ) {
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -547,7 +547,7 @@ body.has-wallpaper::before {
   .term-clear,
   .wd,
   .msg-att-file-act, .rp-btn,
-  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open, .bp-btn:not(.danger),
   .plugin-entry
 )::before {
   background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(130, 180, 255, 0.035) 55%, rgba(130, 180, 255, 0.05) 100%);
@@ -567,7 +567,7 @@ body.has-wallpaper::before {
   .term-clear,
   .wd,
   .msg-att-file-act, .rp-btn,
-  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open, .bp-btn:not(.danger),
   .plugin-entry
 )::after {
   background: linear-gradient(90deg, transparent, rgba(220, 236, 255, 0.55), transparent);
@@ -587,7 +587,7 @@ body.has-wallpaper::before {
   .term-clear,
   .wd,
   .msg-att-file-act, .rp-btn,
-  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open,
+  .queued-send, .composer-edit-cancel, .compact-retry, .subagent-item-open, .bp-btn:not(.danger),
   .plugin-entry
 ):hover:not(:disabled) {
   border-color: rgba(185, 214, 255, 0.42);
@@ -605,7 +605,7 @@ body.has-wallpaper::before {
   font-weight: 560;
 }
 .btn.danger,
-#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel) {
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel, .bp-btn.danger) {
   position: relative;
   color: var(--tint-red-fg);
   border: 1px solid rgba(185, 38, 30, 0.40);
@@ -621,7 +621,7 @@ body.has-wallpaper::before {
   transition: border-color 0.32s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.34s cubic-bezier(0.16, 1, 0.3, 1), color 0.28s ease, transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .btn.danger::before,
-#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel)::before {
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel, .bp-btn.danger)::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -632,7 +632,7 @@ body.has-wallpaper::before {
   transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .btn.danger::after,
-#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel)::after {
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel, .bp-btn.danger)::after {
   content: "";
   position: absolute;
   inset: 1px 10% auto 10%;
@@ -644,7 +644,7 @@ body.has-wallpaper::before {
   transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .btn.danger:hover:not(:disabled),
-#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel):hover:not(:disabled) {
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel, .bp-btn.danger):hover:not(:disabled) {
   transform: scale(1.022);
   border-color: rgba(185, 38, 30, 0.72);
   background-color: transparent;
@@ -653,18 +653,18 @@ body.has-wallpaper::before {
     0 5px 14px -3px rgba(185, 38, 30, 0.24);
 }
 .btn.danger:hover:not(:disabled)::before,
-#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel):hover:not(:disabled)::before,
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel, .bp-btn.danger):hover:not(:disabled)::before,
 .btn.danger:hover:not(:disabled)::after,
-#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel):hover:not(:disabled)::after {
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel, .bp-btn.danger):hover:not(:disabled)::after {
   opacity: 1;
 }
 .btn.danger:active:not(:disabled),
-#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel):active:not(:disabled) {
+#app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel, .bp-btn.danger):active:not(:disabled) {
   transform: scale(0.988);
   transition-duration: 0.24s;
 }
 [data-theme='dark'] .btn.danger,
-[data-theme='dark'] #app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel) {
+[data-theme='dark'] #app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel, .bp-btn.danger) {
   border: 1px solid rgba(255, 140, 140, 0.28);
   border-top-color: rgba(255, 185, 185, 0.36);
   border-bottom-color: rgba(255, 120, 120, 0.18);
@@ -675,11 +675,11 @@ body.has-wallpaper::before {
     0 2px 8px -2px rgba(0, 0, 0, 0.38);
 }
 [data-theme='dark'] .btn.danger::after,
-[data-theme='dark'] #app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel)::after {
+[data-theme='dark'] #app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel, .bp-btn.danger)::after {
   background: linear-gradient(90deg, transparent, rgba(255, 200, 200, 0.45), transparent);
 }
 [data-theme='dark'] .btn.danger:hover:not(:disabled),
-[data-theme='dark'] #app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel):hover:not(:disabled) {
+[data-theme='dark'] #app :is(.m-btn.danger, .rv-btn.rv-undo, .rv-fileundo, .subagent-item-cancel, .bp-btn.danger):hover:not(:disabled) {
   border-color: rgba(255, 140, 140, 0.54);
   border-top-color: rgba(255, 200, 200, 0.68);
   box-shadow:

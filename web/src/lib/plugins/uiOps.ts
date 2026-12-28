@@ -88,6 +88,8 @@ export interface UiOpsDeps extends Omit<SubagentOpsDeps, 'getState'> {
   loadSettings: () => Promise<void> | void;
   loadSkills: () => Promise<void> | void;
   loadMcp: () => Promise<void> | void;
+  loadBgTasks?: () => Promise<void> | void;
+  wakeFromBgTask?: (sessionId: string, message: string) => Promise<void> | void;
   usageFromServer: (u: Record<string, unknown>) => UiOpsUsageSnapshot;
   setServerUsage: (v: Record<string, UiOpsUsageSnapshot>) => void;
   setUsageBySession: (v: Record<string, UiOpsUsageSnapshot>) => void;
@@ -393,6 +395,29 @@ export function createUiOps(deps: UiOpsDeps): Record<string, UiOpEntry> {
         void deps.loadSettings();
         void deps.loadSkills();
         void deps.loadMcp();
+      },
+    },
+    bg_tasks_changed: {
+      kind: 'bg_tasks_changed',
+      title: '（内部）后台任务列表变更',
+      risk: 'safe',
+      internal: true,
+      args: 'session_id: 所属会话',
+      run() {
+        void deps.loadBgTasks?.();
+      },
+    },
+    bg_task_wake: {
+      kind: 'bg_task_wake',
+      title: '（内部）后台任务完成自动唤醒',
+      risk: 'safe',
+      internal: true,
+      args: 'session_id: 会话 id, message: 唤醒正文',
+      run(m) {
+        void deps.loadBgTasks?.();
+        if (m.session_id && m.message) {
+          void deps.wakeFromBgTask?.(String(m.session_id), String(m.message));
+        }
       },
     },
     usage_changed: {

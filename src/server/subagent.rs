@@ -925,22 +925,32 @@ impl SubagentDispatcher {
             }),
         );
         match result {
-            Ok(r) => format!(
-                "{}[子代理结果·{}] 状态 {} · 用时 {:.1}s · 输入 token {}\n{}",
-                seat_notice
-                    .as_deref()
-                    .map(|n| format!("（{n}）\n"))
-                    .unwrap_or_default(),
-                label,
-                r.status,
-                r.duration_ms as f64 / 1000.0,
-                r.prompt_tokens,
-                if r.answer.trim().is_empty() {
-                    "（子代理没有产出文字）"
+            Ok(r) => {
+                let err_detail = r.error.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let body = if !r.answer.trim().is_empty() {
+                    if let Some(e) = err_detail {
+                        format!("{}\n[错误] {e}", r.answer.trim())
+                    } else {
+                        r.answer.trim().to_string()
+                    }
+                } else if let Some(e) = err_detail {
+                    format!("[错误] {e}")
                 } else {
-                    r.answer.trim()
-                }
-            ),
+                    "（子代理没有产出文字）".to_string()
+                };
+                format!(
+                    "{}[子代理结果·{}] 状态 {} · 用时 {:.1}s · 输入 token {}\n{}",
+                    seat_notice
+                        .as_deref()
+                        .map(|n| format!("（{n}）\n"))
+                        .unwrap_or_default(),
+                    label,
+                    r.status,
+                    r.duration_ms as f64 / 1000.0,
+                    r.prompt_tokens,
+                    body
+                )
+            }
             Err((_c, m)) => format!("[子代理失败] {m}"),
         }
     }

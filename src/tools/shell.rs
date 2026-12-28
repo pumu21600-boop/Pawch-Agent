@@ -42,6 +42,16 @@ pub(crate) async fn run_in_sandbox(
     } else if cfg!(unix) && out.exit_code == Some(141) && !out.timed_out {
         "exit=141 timed_out=false (SIGPIPE: 下游提前关闭管道，如 `cmd | head`，通常不是命令失败)\n"
             .to_string()
+    } else if cfg!(windows)
+        && out.exit_code == Some(0xC000_0142)
+        && !out.timed_out
+        && out.stdout.trim().is_empty()
+        && out.stderr.trim().is_empty()
+    {
+        format!(
+            "exit={} (0xC0000142 / STATUS_DLL_INIT_FAILED) timed_out=false\n提示：子进程在 DLL 初始化阶段即退出，并非命令本身报错。通常发生在受限沙箱 token 与当前 Windows 环境的窗口站/桌面或系统策略冲突；可尝试切到「完全访问」绕行，或在 config.toml [sandbox] 中测试 mode = \"appcontainer\"。\n",
+            out.exit_code.unwrap_or(0)
+        )
     } else {
         format!(
             "exit={} timed_out={}\n",
@@ -92,6 +102,86 @@ pub(crate) async fn shell(args: &str, cfg: &ExecConfig) -> Result<String, String
     if command.trim().is_empty() {
         return Err("command 为空".to_string());
     }
+    let is_daemon = v.get("is_daemon").and_then(Value::as_bool).unwrap_or(false);
+    let background = is_daemon
+        || v.get("background")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    if background {
+        let shell_kind = v
+            .get("shell")
+            .and_then(Value::as_str)
+            .unwrap_or(if cfg!(windows) { "cmd" } else { "bash" })
+            .trim()
+            .to_ascii_lowercase();
+        let label = v
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let wait_ms = v
+            .get("wait_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(if is_daemon { 500 } else { 1500 });
+        let session_id = crate::core::agent::current_tool_session().unwrap_or_default();
+        let req = crate::bg_tasks::BgSpawnReq {
+            session_id: session_id.clone(),
+            workspace: cfg.workspace.clone(),
+            command: command.to_string(),
+            shell_kind,
+            label,
+            is_daemon,
+            wait_ms,
+            max_duration_secs: if is_daemon { 0 } else { 1800 },
+            limits: SandboxLimits {
+                timeout_ms: cfg.sandbox.timeout_ms,
+                memory_mb: cfg.sandbox.memory_mb,
+                active_processes: cfg.sandbox.active_processes,
+                cpu_percent: cfg.cpu_percent,
+            },
+        };
+        let mgr = crate::bg_tasks::global();
+        let outcome = spawn_blocking(move || mgr.spawn_and_wait(req))
+            .await
+            .map_err(|e| format!("后台任务调度失败: {e}"))??;
+        return match outcome {
+            crate::bg_tasks::BgSpawnOutcome::Finished {
+                exit_code, output, ..
+            } => {
+                let mut text = format!("exit={exit_code} timed_out=false\n");
+                if !output.trim().is_empty() {
+                    text.push_str("--- output ---\n");
+                    text.push_str(output.trim_end());
+                    text.push('\n');
+                }
+                Ok(cap_named("shell", text.trim_end(), cfg.max_chars))
+            }
+            crate::bg_tasks::BgSpawnOutcome::Running {
+                summary,
+                initial_output,
+            } => {
+                crate::server::ui_events::emit(serde_json::json!({
+                    "kind": "bg_tasks_changed",
+                    "session_id": summary.session_id,
+                }));
+                let hint = if summary.is_daemon {
+                    "常驻服务已在后台运行（不会自动唤醒；用 task(action=\"logs\") 看输出或 task(action=\"kill\") 停止）。"
+                } else {
+                    "任务已在后台运行，完成后系统会自动唤醒你继续处理，无需 sleep 轮询；可先结束本轮或处理其他独立工作。"
+                };
+                let mut text = format!(
+                    "background_task_started id={} daemon={} log={}\n{hint}",
+                    summary.id, summary.is_daemon, summary.log_path
+                );
+                if !initial_output.trim().is_empty() {
+                    text.push_str("\n--- 初始输出 ---\n");
+                    text.push_str(initial_output.trim_end());
+                }
+                Ok(cap_named("shell", &text, cfg.max_chars))
+            }
+        };
+    }
+
     let timeout_ms = v
         .get("timeout_ms")
         .and_then(Value::as_u64)

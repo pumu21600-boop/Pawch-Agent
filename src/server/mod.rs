@@ -47,6 +47,7 @@ pub(crate) use crate::core::agent::{self, AgentEvent, LoopOutcome};
 mod android;
 pub(crate) mod attachments; // 输入框附件用系统程序打开（文档类预览兜底，2026-11-10）
 pub mod auth;
+mod bg_tasks;
 pub(crate) mod chat; // 截图落盘要调用 ensure_attachments_ignored（core/agent/image_replay）
 mod client_log; // 前端未捕获异常 / Promise 拒绝上报（2026-11-13 埋点补齐）
 pub(crate) mod compact; // 2026-11-07 收尾静默压缩（触发判定 + 后台任务）
@@ -194,6 +195,7 @@ static SHARED_STATE: std::sync::OnceLock<AppState> = std::sync::OnceLock::new();
 
 /// main 启动时安装共享句柄。
 pub fn install_shared_state(state: AppState) {
+    bg_tasks::init_wakeup_hook(state.clone());
     let _ = SHARED_STATE.set(state);
 }
 
@@ -253,6 +255,10 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route("/api/schedules/cron-text", get(cron_text))
         // 完成记录 × 掉一条（落盘；壳重启/弹窗重开都不复活）
         .route("/api/schedules/notice", delete(dismiss_schedule_notice))
+        // 异步后台任务：列表 / 日志 / 终止
+        .route("/api/bg-tasks", get(bg_tasks::list_bg_tasks))
+        .route("/api/bg-tasks/logs", get(bg_tasks::bg_task_logs))
+        .route("/api/bg-tasks/kill", post(bg_tasks::kill_bg_task))
         .route("/api/session", get(get_session).delete(clear_session))
         .route("/api/session/worktree", get(git::session_worktree_status))
         .route(

@@ -747,7 +747,9 @@
   color: var(--g7);
 }
 
-.tool-row.running .tool-name {
+.tool-row.running .tool-name,
+.tool-row.running .tool-subject,
+.tool-row.running .tool-range {
   background: linear-gradient(
     90deg,
     var(--g5) 0%,
@@ -760,6 +762,34 @@
   background-clip: text;
   color: transparent;
   animation: tool-text-shimmer 1.5s linear infinite;
+}
+
+.tool-row .tool-ico .lead-idle,
+.tool-row .tool-name,
+.tool-row .tool-subject,
+.tool-row .tool-range {
+  transition: color 0.28s ease, opacity 0.28s ease;
+}
+
+.tool-row:not(.running):not(:hover) .tool-subject {
+  color: var(--g5);
+}
+
+.tool-row.running .tool-ico .lead-idle {
+  animation: tool-ico-pulse 1.5s linear infinite;
+}
+
+@keyframes tool-ico-pulse {
+  0%,
+  100% {
+    color: var(--g5);
+    opacity: 0.72;
+  }
+  45%,
+  55% {
+    color: var(--brand-text);
+    opacity: 1;
+  }
 }
 
 .tool-row.fail {

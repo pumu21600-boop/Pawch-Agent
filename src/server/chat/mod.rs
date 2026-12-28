@@ -99,6 +99,9 @@ pub struct ChatRequest {
     /// 可选：为本会话启用 Git Worktree 隔离分支（同仓库并发改代码防冲突）
     #[serde(default)]
     pub worktree: bool,
+    /// 可选：内部自动唤醒消息（如后台任务完成），仅模型可见、前端不渲染用户气泡
+    #[serde(default)]
+    pub model_only: bool,
 }
 
 fn now_ms() -> u64 {
@@ -347,6 +350,13 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
         _ => {
             if message.is_empty() {
                 vec![]
+            } else if req.model_only {
+                vec![json!({
+                    "role": "user",
+                    "content": message,
+                    "model_only": true,
+                    "kind": "bg_task_wake",
+                })]
             } else {
                 vec![json!({ "role": "user", "content": message })]
             }

@@ -380,7 +380,7 @@
                 {#each g.items as s (s.name)}
                   <div class="list-item">
                     <div class="plug-row" class:off={s.enabled === false}>
-                      <div class="plug-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5z"/></svg></div>
+                      <div class="plug-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="M10 2v7l2.5-1.8L15 9V2"/></svg></div>
                       <div class="plug-meta">
                         <div class="plug-title">{s.name}</div>
                         <div class="plug-desc">{s.description || '（无描述）'}</div>

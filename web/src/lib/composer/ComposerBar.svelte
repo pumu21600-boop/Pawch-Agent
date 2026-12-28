@@ -452,7 +452,7 @@
         {#if abilityTab === 'skill'}
           {#each skillRows as sk (sk.name)}
             <button class="ability-row" title={sk.description || sk.name} on:click={() => dispatch('insertref', { ref: `/${sk.name} `, kind: 'skill' })}>
-              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 5.5 13.5H11l-1 8L18.5 10H13l1-7.5Z"/></svg></span>
+              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="M10 2v7l2.5-1.8L15 9V2"/></svg></span>
               <span class="ability-name">{sk.name}</span>
               {#if sk.description}<span class="ability-meta">{sk.description}</span>{/if}
             </button>
@@ -462,14 +462,14 @@
         {:else if abilityTab === 'mcp'}
           {#each mcpRows as srv (srv.name)}
             <button class="ability-row" title={srv.transport + ` · ${srv.tools.length} 个工具`} on:click={() => dispatch('insertref', { ref: `/mcp__${srv.name} `, kind: 'mcp' })}>
-              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0Z"/><path d="M12 16v5"/></svg></span>
+              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21.5v-4.5"/><path d="M9 8V3M15 8V3"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg></span>
               <span class="ability-name">{srv.name}</span>
               <span class="ability-meta">{srv.tools.length} 个工具</span>
             </button>
           {/each}
           {#each wasmRows as t (t.stem + ':' + t.name)}
             <button class="ability-row" title="WASM 工具" on:click={() => dispatch('insertref', { ref: `/wasm__${t.stem}__${t.name} `, kind: 'mcp' })}>
-              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0Z"/><path d="M12 16v5"/></svg></span>
+              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6V4.5a2 2 0 1 1 4 0V6h4a1 1 0 0 1 1 1v4h1.5a2 2 0 1 1 0 4H18v4a1 1 0 0 1-1 1h-4v-1.5a2 2 0 1 0-4 0V20H5a1 1 0 0 1-1-1v-4h1.5a2 2 0 1 0 0-4H4V7a1 1 0 0 1 1-1z"/></svg></span>
               <span class="ability-name">{t.name}</span>
               <span class="ability-meta">WASM</span>
             </button>
@@ -486,7 +486,7 @@
               title={psk.length ? `${e.title || e.name}：插入技能引用 /${ref}` : `${e.title || e.name}：插入插件引用 /${ref}`}
               on:click={() => dispatch('insertref', { ref: `/${ref} `, kind: 'plugin', icon: menuExtIcon(e.name) })}
             >
-              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html menuExtIcon(e.name)}</svg></span>
+              <span class="ability-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{@html menuExtIcon(e.name)}</svg></span>
               <span class="ability-name">{e.title || e.name}</span>
               {#if psk.length}<span class="ability-meta">{psk.length} 个技能</span>{/if}
             </button>

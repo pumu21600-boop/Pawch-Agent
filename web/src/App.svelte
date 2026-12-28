@@ -112,9 +112,11 @@
   import PreviewPane from './lib/panel/PreviewPane.svelte';
   import GitPane from './lib/panel/GitPane.svelte';
   import SubagentPane from './lib/panel/SubagentPane.svelte';
+  import BgTaskPane from './lib/panel/BgTaskPane.svelte';
   import WebPane from './lib/panel/WebPane.svelte';
   import PluginHostPane from './lib/panel/PluginHostPane.svelte';
   import TodoDock from './lib/composer/TodoDock.svelte';
+  import BgTasksModal from './lib/modals/BgTasksModal.svelte';
   import ApprovalDock from './lib/composer/ApprovalDock.svelte';
   import ComposerChips from './lib/composer/ComposerChips.svelte';
   import ComposerField from './lib/composer/ComposerField.svelte';
@@ -2848,7 +2850,90 @@
     drainOutbox,
     reconcileServerQueued,
     attachLiveSession,
+    wakeFromBgTask,
   } = streamCtrl;
+
+  // —— 当前会话的异步后台任务胶囊 + 弹窗（与子代理、电脑操作同级形态）——
+  const BG_TASKS_DISMISSED_KEY = 'pawchBgTasksDismissed';
+  function loadBgTasksDismissed() {
+    try {
+      const a = JSON.parse(localStorage.getItem(BG_TASKS_DISMISSED_KEY) || '[]');
+      return Array.isArray(a) ? a.filter((x) => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+  let bgTasks = [];
+  let bgTasksModalOpen = false;
+  let bgTasksChipHidden = [];
+  let bgTasksDismissed = loadBgTasksDismissed();
+  async function loadBgTasks() {
+    const sid = currentSessionId || '';
+    if (!sid) {
+      bgTasks = [];
+      return;
+    }
+    try {
+      const r = await apiGet(`/api/bg-tasks?session=${encodeURIComponent(sid)}`);
+      const next = Array.isArray(r?.tasks) ? r.tasks : [];
+      const key = sid || '@new';
+      if (next.some((t) => t && t.status === 'running') && bgTasksChipHidden.includes(key)) {
+        bgTasksChipHidden = bgTasksChipHidden.filter((k) => k !== key);
+      }
+      bgTasks = next;
+    } catch {}
+  }
+  async function killBgTask(id) {
+    if (!id) return;
+    try {
+      await apiPost('/api/bg-tasks/kill', { id });
+      await loadBgTasks();
+    } catch {}
+  }
+  function dismissBgTask(id) {
+    if (!id) return;
+    if (!bgTasksDismissed.includes(id)) {
+      const next = [...bgTasksDismissed, id].slice(-200);
+      bgTasksDismissed = next;
+      try {
+        localStorage.setItem(BG_TASKS_DISMISSED_KEY, JSON.stringify(next));
+      } catch {}
+    }
+    const key = 'bgtask:' + id;
+    if (rpTabs.some((t) => t.key === key)) closeRpTab(key);
+  }
+  function dismissBgTasksChip() {
+    const key = currentSessionId || '@new';
+    if (!bgTasksChipHidden.includes(key)) {
+      bgTasksChipHidden = [...bgTasksChipHidden, key];
+    }
+  }
+  function openBgTaskTab(t) {
+    if (!t || !t.id) return;
+    const key = 'bgtask:' + t.id;
+    if (!rpTabs.some((x) => x.key === key)) {
+      rpTabs = [
+        ...rpTabs,
+        {
+          key,
+          kind: 'bgtask',
+          taskId: t.id,
+          title: t.label || t.id,
+          snapshot: { ...t },
+        },
+      ];
+    }
+    rightPanelOpen = true;
+    terminalOpen = false;
+    activateRpTab(key);
+  }
+  $: if (currentSessionId !== undefined) {
+    void loadBgTasks();
+  }
+  $: bgTaskPanelRows = bgTasks.filter((t) => t && !bgTasksDismissed.includes(t.id));
+  $: bgTasksActive = bgTaskPanelRows.filter((t) => t && t.status === 'running');
+  $: bgTasksStripVisible = bgTasksActive.length > 0 && !bgTasksChipHidden.includes(currentSessionId || '@new');
+  $: bgTasksChipVisible = !bgTasksActive.length && bgTaskPanelRows.length > 0 && !bgTasksChipHidden.includes(currentSessionId || '@new');
   // —— 消息操作（回滚/编辑/删除/多选）——
   function fmtMs(ms) {
     if (ms == null) return '—';
@@ -2942,6 +3027,7 @@
     truncateViewBefore,
     attachmentsForComposer,
     beginEdit,
+    restoreToComposer,
     cancelComposerEdit,
     saveComposerEdit,
     enterSelect,
@@ -3077,6 +3163,7 @@
     truncateRequest: (k, ui, kind, cp, sum) => truncateRequest(k, ui, kind, cp, sum),
     tick,
     truncateViewBefore: (k, id) => truncateViewBefore(k, id),
+    restoreToComposer: (m) => restoreToComposer(m),
     pushMsg: (k, msg) => pushMsg(k, msg),
     nextId: () => nextId(),
     contentText,
@@ -3711,6 +3798,8 @@
     loadSettings,
     loadSkills,
     loadMcp,
+    loadBgTasks,
+    wakeFromBgTask,
     usageFromServer,
     setServerUsage: (v) => (serverUsage = v),
     setUsageBySession: (v) => (usageBySession = v),
@@ -3886,7 +3975,7 @@
 
   // 全局事件流（/api/ui/events）：连接生命周期在 lib/events.js，这里只给回调。
   connectUiEvents({
-    onOpen: () => { loadExt(); loadSettings(); loadSubagentHistory(); },
+    onOpen: () => { loadExt(); loadSettings(); loadSubagentHistory(); loadBgTasks(); },
     onEvent: async (m) => {
       // 查表执行（UI_OPS 通用入口）：新界面事件只在前端注册表加一行，后端 fire_event
       // 白名单/本处都不再为它写分支。未登记的 kind 静默忽略（老服务推的/别的来源）；
@@ -4457,11 +4546,22 @@
            82px，命中测试全落到 composer 上）。footer 子元素自带 pointer-events:auto。
            只占一颗圆胶囊「子代理进行中 ×N」：点胶囊开卡片弹窗；× 只收起本对话提示，
            不取消子代理（取消/查看明细都在弹窗里）。电脑操作提示同一行并排，不叠上下。 -->
-      {#if subagentStripVisible || subagentChipVisible || (computerOnUi && computerHint)}
+      {#if subagentStripVisible || subagentChipVisible || (computerOnUi && computerHint) || bgTasksStripVisible || bgTasksChipVisible}
         <div class="strip-chiprow">
+          {#if bgTasksStripVisible}
+            <span class="chip-pill">
+              <button class="bg-task-chip" on:click={() => (bgTasksModalOpen = true)} title="查看后台任务详情">后台任务进行中</button>
+              <button class="chip-x" title="收起本对话的后台任务提示" aria-label="收起" on:click={dismissBgTasksChip}>×</button>
+            </span>
+          {:else if bgTasksChipVisible}
+            <span class="chip-pill">
+              <button class="bg-task-chip" on:click={() => (bgTasksModalOpen = true)} title="查看后台任务详情">后台任务</button>
+              <button class="chip-x" title="收起本对话的后台任务提示" aria-label="收起" on:click={dismissBgTasksChip}>×</button>
+            </span>
+          {/if}
           {#if subagentStripVisible}
             <span class="chip-pill">
-              <button class="subagent-chip" on:click={openSubagentPanel} title="查看子代理详情">子代理进行中 ×{subagentActive.length}</button>
+              <button class="subagent-chip" on:click={openSubagentPanel} title="查看子代理详情">子代理进行中</button>
               <button class="chip-x" title="收起本对话的子代理提示" aria-label="收起" on:click={dismissSubagentChip}>×</button>
             </span>
           {:else if subagentChipVisible}
@@ -4469,7 +4569,7 @@
                  右边 × 收起本对话的提示（和电脑操作提示条同一口径：不跨对话、刷新仍收起，
                  这个对话再有新派发会自动冒头） -->
             <span class="chip-pill">
-              <button class="subagent-chip" on:click={openSubagentPanel}>子代理 ×{subagentPanelRows.length}</button>
+              <button class="subagent-chip" on:click={openSubagentPanel}>子代理</button>
               <button class="chip-x" title="收起本对话的子代理提示" aria-label="收起" on:click={dismissSubagentChip}>×</button>
             </span>
           {/if}
@@ -4876,6 +4976,9 @@
                   on:mediaerror={() =>
                     rpSet(t.path, { error: '浏览器解不了这个音视频（编码不支持或文件已损坏；视频可转为 H.264，音频可转为 mp3 / m4a 再预览）' })}
                 />
+              {:else if t.kind === 'bgtask'}
+                {@const bgRec = bgTasks.find((r) => r.id === t.taskId) || t.snapshot}
+                <BgTaskPane task={bgRec} onKill={killBgTask} />
               {:else if t.kind === 'subagent'}
                 {@const subRec = subagentPanelRows.find((r) => r.dispatch === t.dispatch) || t.snapshot}
                 <SubagentPane
@@ -4996,13 +5099,13 @@
             aria-hidden="true"
           ></span>
           <button class:active={settingsTab === 'general'} on:click={() => pickSettingsTab('general')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg> 通用</button>
-          <button class:active={settingsTab === 'appearance'} on:click={() => pickSettingsTab('appearance')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="12.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="11" r="1.2" fill="currentColor"/></svg> 主题外观</button>
-          <button class:active={settingsTab === 'model'} on:click={() => pickSettingsTab('model')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0Z"/><path d="M12 16v5"/></svg> 模型配置</button>
-          <button class:active={settingsTab === 'roles'} on:click={() => pickSettingsTab('roles')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="8.5" r="3"/><path d="M3.5 19.5c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/><circle cx="17" cy="9.5" r="2.4"/><path d="M16 15.2c2.4.2 3.9 1.6 4.4 4"/></svg> 功能桥接</button>
-          <button class:active={settingsTab === 'memory'} on:click={() => pickSettingsTab('memory')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4.5A7.5 7.5 0 0 0 4.5 12c0 2.4 1.1 4.2 2.8 5.5.4.3.7.9.7 1.5v1.5h9V19c0-.6.3-1.2.7-1.5 1.7-1.3 2.8-3.1 2.8-5.5A7.5 7.5 0 0 0 12 4.5Z"/></svg> 记忆约定</button>
-          <button class:active={settingsTab === 'skills'} on:click={() => pickSettingsTab('skills')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 5.5 13.5H11l-1 8L18.5 10H13l1-7.5Z"/></svg> skill</button>
-          <button class:active={settingsTab === 'mcp'} on:click={() => pickSettingsTab('mcp')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7V3.5M15 7V3.5M7 7h10v4a5 5 0 0 1-10 0Z"/><path d="M12 16v5"/></svg> mcp</button>
-          <button class:active={settingsTab === 'ext'} on:click={() => pickSettingsTab('ext')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.6"/><path d="M3.5 9.5h17"/><path d="M8 14h5" stroke-linecap="round"/></svg> 插件</button>
+          <button class:active={settingsTab === 'appearance'} on:click={() => pickSettingsTab('appearance')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="17.5" cy="10.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="8.5" cy="7.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="6.5" cy="12.5" r="0.8" fill="currentColor" stroke="none"/><path d="M12 3a9 9 0 0 0 0 18c.9 0 1.5-.7 1.5-1.5 0-.4-.2-.7-.4-1-.2-.2-.4-.6-.4-1a1.5 1.5 0 0 1 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Z"/></svg> 主题外观</button>
+          <button class:active={settingsTab === 'model'} on:click={() => pickSettingsTab('model')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.8"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg> 模型配置</button>
+          <button class:active={settingsTab === 'roles'} on:click={() => pickSettingsTab('roles')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.3 8.2l3.4 7.6M16.7 8.2l-3.4 7.6"/></svg> 功能桥接</button>
+          <button class:active={settingsTab === 'memory'} on:click={() => pickSettingsTab('memory')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m12.8 3.2 7.2 3.6a1 1 0 0 1 0 1.8l-7.2 3.6a1.8 1.8 0 0 1-1.6 0L4 8.6a1 1 0 0 1 0-1.8l7.2-3.6a1.8 1.8 0 0 1 1.6 0Z"/><path d="m3.8 12.6 7.4 3.7a1.8 1.8 0 0 0 1.6 0l7.4-3.7"/><path d="m3.8 16.8 7.4 3.7a1.8 1.8 0 0 0 1.6 0l7.4-3.7"/></svg> 记忆约定</button>
+          <button class:active={settingsTab === 'skills'} on:click={() => pickSettingsTab('skills')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="M10 2v7l2.5-1.8L15 9V2"/></svg> skill</button>
+          <button class:active={settingsTab === 'mcp'} on:click={() => pickSettingsTab('mcp')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21.5v-4.5"/><path d="M9 8V3M15 8V3"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg> mcp</button>
+          <button class:active={settingsTab === 'ext'} on:click={() => pickSettingsTab('ext')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6V4.5a2 2 0 1 1 4 0V6h4a1 1 0 0 1 1 1v4h1.5a2 2 0 1 1 0 4H18v4a1 1 0 0 1-1 1h-4v-1.5a2 2 0 1 0-4 0V20H5a1 1 0 0 1-1-1v-4h1.5a2 2 0 1 0 0-4H4V7a1 1 0 0 1 1-1z"/></svg> 插件</button>
           <button class:active={settingsTab === 'schedule'} on:click={() => pickSettingsTab('schedule')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg> 定时任务</button>
           <button class:active={settingsTab === 'data'} on:click={() => pickSettingsTab('data')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg> 数据管理</button>
           <button class:active={settingsTab === 'about'} on:click={() => pickSettingsTab('about')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v6"/><circle cx="12" cy="7.8" r="1" fill="currentColor" stroke="none"/></svg> 关于</button>
@@ -5143,6 +5246,13 @@
 />
 
 <RenameModal modal={renameModal} on:close={() => (renameModal = null)} on:submit={submitRename} />
+<BgTasksModal
+  bind:open={bgTasksModalOpen}
+  tasks={bgTaskPanelRows}
+  onKill={killBgTask}
+  onDismiss={dismissBgTask}
+  onOpenTab={openBgTaskTab}
+/>
 <SubagentModal
   bind:open={subagentPanelOpen}
   rows={subagentPanelRows}
@@ -5989,7 +6099,8 @@
     border-radius: 999px;
   }
   .chip-pill .subagent-chip,
-  .chip-pill .computer-chip {
+  .chip-pill .computer-chip,
+  .chip-pill .bg-task-chip {
     background: transparent;
     border: 0;
     padding-right: 4px;
@@ -6010,7 +6121,8 @@
     color: var(--tint-red-fg);
   }
   .subagent-chip,
-  .computer-chip {
+  .computer-chip,
+  .bg-task-chip {
     background: transparent;
     border: 1px solid var(--g3);
     border-radius: 999px;
@@ -6020,7 +6132,8 @@
     cursor: pointer;
   }
   .subagent-chip:hover,
-  .computer-chip:hover {
+  .computer-chip:hover,
+  .bg-task-chip:hover {
     color: var(--tint-blue-fg);
     border-color: var(--tint-blue-fg);
   }

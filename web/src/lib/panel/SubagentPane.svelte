@@ -100,8 +100,8 @@
   .sp-err {
     color: var(--tint-red-fg, #f87171);
   }
-  /* 只读子会话：隐藏主对话操作按钮（回滚/编辑/分叉/多选/引用），保留与主对话完全一致的气泡、过程块与复制能力 */
-  :global(.sp-chat .msg-actions button:not(.msg-copy-btn)) {
-    display: none;
+  /* 只读子会话：隐藏消息下方的全部操作按钮（复制/回滚/编辑/分叉/多选/引用/详情），仅保留消息、时间与对话轨迹 */
+  :global(.sp-chat .msg-acts) {
+    display: none !important;
   }
 </style>

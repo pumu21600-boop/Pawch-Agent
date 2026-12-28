@@ -107,6 +107,8 @@ export interface StreamDeliverOpts {
   silentSteer?: boolean;
   interrupt?: boolean;
   promote?: boolean;
+  /** 内部自动唤醒（如后台任务结束）：仅模型可见，不渲染用户气泡 */
+  modelOnly?: boolean;
 }
 
 interface StreamSsePayload {
@@ -880,6 +882,11 @@ export function createStreamController(deps: StreamControllerDeps) {
             ? a.map((m) => (m.id === opts.bubbleId ? { ...m, queued: true, steered: false, interrupted: false } : m))
             : [...a, { id: userBubbleId, role: 'user', content: text, attachments: atts, convs, files, abilities, queued: true, ts: Date.now() }]
         );
+      } else if (opts.modelOnly) {
+        deps.updMsgs(key, (a) => [
+          ...a,
+          { id: asstId, role: 'assistant', content: '', thinking: '', tools: [], parts: [], streaming: true, workStartedAt: Date.now(), ts: Date.now() },
+        ]);
       } else {
         if (!hasBubble) userBubbleId = deps.nextId();
         deps.updMsgs(key, (a) => [
@@ -973,7 +980,7 @@ export function createStreamController(deps: StreamControllerDeps) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              messages: history,
+              messages: opts.modelOnly ? undefined : history,
               message: effectiveMsg,
               attachments: atts.length > 0 ? atts.map((a) => ({ name: a.name, mime: a.mime, data: a.data })) : undefined,
               config_id: sReq.composerConfigId || sReq.activeConfigId,
@@ -985,6 +992,7 @@ export function createStreamController(deps: StreamControllerDeps) {
               steer: opts.steer === true,
               interrupt: opts.interrupt === true,
               promote: opts.promote === true,
+              model_only: opts.modelOnly === true,
               workspace: skey === '@new' ? sReq.workspace || '' : '',
               worktree: !!sReq.worktreeOptIn[key] && !sReq.worktreeBySession[key],
             }),
@@ -1466,8 +1474,17 @@ export function createStreamController(deps: StreamControllerDeps) {
     } catch {}
   }
 
+  async function wakeFromBgTask(sessionId: string, message: string) {
+    const sid = String(sessionId || '').trim();
+    const msg = String(message || '').trim();
+    if (!sid || !msg) return;
+    if (deps.getState().streams[sid]) return;
+    await deliver(sid, msg, [], { modelOnly: true });
+  }
+
   return {
     send,
+    wakeFromBgTask,
     pendingRefText,
     queueOut,
     markQueued,

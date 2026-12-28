@@ -16,7 +16,7 @@ use windows_sys::Win32::{
         GetTokenInformation, LookupPrivilegeNameW, SE_PRIVILEGE_ENABLED, SID_AND_ATTRIBUTES,
         TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_PRIVILEGES, TOKEN_QUERY,
         TOKEN_USER, TokenGroups, TokenPrivileges, TokenUser, WinAuthenticatedUserSid,
-        WinBuiltinUsersSid, WinWorldSid,
+        WinBuiltinUsersSid, WinRestrictedCodeSid, WinWorldSid,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -83,9 +83,16 @@ pub(crate) fn create_restricted_token() -> anyhow::Result<TokenHandle> {
         }
         let _base_guard = HandleCloser(base);
 
-        // 受限 SID：三个内置组 + 当前用户 + 登录会话 SID，存进独立缓冲保证指针在调用期间有效
+        // 受限 SID：四个内置组（含 WinRestrictedCodeSid / S-1-5-12，部分 Win10 / Server
+        // 环境的窗口站/桌面或系统对象显式按 RESTRICTED 授权，缺失会导致 0xC0000142）
+        // + 当前用户 + 登录会话 SID，存进独立缓冲保证指针在调用期间有效
         let mut sids: Vec<Vec<u8>> = Vec::new();
-        for kind in [WinWorldSid, WinAuthenticatedUserSid, WinBuiltinUsersSid] {
+        for kind in [
+            WinWorldSid,
+            WinAuthenticatedUserSid,
+            WinBuiltinUsersSid,
+            WinRestrictedCodeSid,
+        ] {
             let mut buf = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
             let mut size = SECURITY_MAX_SID_SIZE;
             if CreateWellKnownSid(kind, ptr::null_mut(), buf.as_mut_ptr() as PSID, &mut size) == 0 {

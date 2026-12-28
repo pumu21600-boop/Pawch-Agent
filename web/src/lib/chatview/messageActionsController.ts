@@ -378,6 +378,36 @@ export function createMessageActionsController(deps: MessageActionsDeps) {
     if (curEdit && curEdit.id === m.id) deps.setState({ pendingAttachments: atts });
   }
 
+  async function restoreToComposer(m: ChatMsgItem) {
+    const nextInput = typeof m.content === 'string' ? m.content : '';
+    const nextFiles = Array.isArray(m.files) ? m.files.map((f) => ({ ...f })) : [];
+    deps.setState({
+      editTarget: null,
+      input: nextInput,
+      refTokens: tokensIn(nextInput),
+      pendingAttachments: [],
+      pendingFiles: nextFiles,
+      pendingAbilities: Array.isArray(m.abilities) ? m.abilities.map((a) => ({ ...a })) : [],
+      pendingConvs: Array.isArray(m.convs) ? bindConvTokens(m.convs, nextInput) : [],
+    });
+    const missingSizes = nextFiles.filter((f) => typeof f.size !== 'number').map((f) => f.path);
+    if (missingSizes.length && deps.hydrateFileSizes) void deps.hydrateFileSizes(missingSizes);
+    await tick();
+    deps.resetComposerHeight();
+    deps.persistComposer(deps.curKey());
+    const el = deps.getState().composerInputEl;
+    if (el) {
+      el.focus();
+      const pos = nextInput.length;
+      el.setSelectionRange(pos, pos);
+    }
+    const atts = await attachmentsForComposer(m.attachments || []);
+    if (atts.length) {
+      deps.setState({ pendingAttachments: atts });
+      deps.persistComposer(deps.curKey());
+    }
+  }
+
   function cancelComposerEdit() {
     const st = deps.getState();
     if (!st.editTarget) return;
@@ -680,6 +710,7 @@ export function createMessageActionsController(deps: MessageActionsDeps) {
     truncateViewBefore,
     attachmentsForComposer,
     beginEdit,
+    restoreToComposer,
     cancelComposerEdit,
     saveComposerEdit,
     enterSelect,

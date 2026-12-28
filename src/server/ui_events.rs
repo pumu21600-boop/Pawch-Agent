@@ -42,6 +42,11 @@ pub(crate) fn emit(v: Value) {
     let _ = bus().send(v);
 }
 
+/// 当前是否有活跃的前端 SSE 订阅者（用于后台任务结束时判断走前端流式唤醒还是无头兜底）。
+pub(crate) fn has_subscribers() -> bool {
+    bus().receiver_count() > 0
+}
+
 /// 测试专用：订一条事件流。无人订阅时发送即丢弃，不订阅就验不了「后端真推了」。
 #[cfg(test)]
 pub(crate) fn test_subscribe() -> broadcast::Receiver<Value> {

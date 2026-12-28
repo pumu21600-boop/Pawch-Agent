@@ -398,7 +398,7 @@
     // 不再把「上次完成/上次出错」顶成状态（2026-12-06 用户）。
     if (t.enabled === false) {
       if (Number(t.once_ts) > 0 && (t.last_status || '') === 'done') return { cls: 'done', text: '已完成' };
-      return { cls: '', text: '' };
+      return { cls: 'off', text: '已停用' };
     }
     return { cls: 'run', text: '待运行' };
   }
@@ -864,16 +864,17 @@
     line-height: 1.4;
     white-space: nowrap;
   }
-  .s-state.run { color: var(--g7); }
+  .s-state.run { color: var(--think-live-fg); }
   .s-state.done { color: var(--tint-green-fg); }
-  .s-state.warn { color: var(--tint-orange-fg); }
+  .s-state.warn { color: var(--tint-red-fg); }
   .s-state.err { color: var(--tint-red-fg); }
-  .s-state.off { color: var(--g5); }
+  .s-state.off { color: var(--tint-red-fg); }
   .s-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: currentColor;
+    box-shadow: 0 0 6px currentColor;
     animation: s-breathe 2.2s ease-in-out infinite;
   }
   @keyframes s-breathe {

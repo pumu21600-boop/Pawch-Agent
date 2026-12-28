@@ -11,7 +11,7 @@
 mod appcontainer;
 pub mod backend;
 #[cfg(windows)]
-mod job;
+pub(crate) mod job;
 #[cfg(windows)]
 pub mod probes;
 #[cfg(not(windows))]
