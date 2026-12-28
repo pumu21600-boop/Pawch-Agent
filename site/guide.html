@@ -287,7 +287,8 @@
             <tr><td><code>browser</code></td><td>内置浏览器：打开、快照、点击、填表、滚动、等待。优先按页面元素定位，必要时用坐标。</td></tr>
             <tr><td><code>write_file</code></td><td>新建或覆盖文件。</td></tr>
             <tr><td><code>edit_file</code></td><td>局部替换文件内容，支持原子批量替换（<code>edits</code>）、三级容错匹配与改动行预览。</td></tr>
-            <tr><td><code>shell</code></td><td>执行命令（默认 <code>cmd /C</code>，也支持原生 PowerShell <code>-EncodedCommand</code> 通道），输出回传给模型。</td></tr>
+            <tr><td><code>shell</code></td><td>执行命令（默认 <code>cmd /C</code>，也支持原生 PowerShell <code>-EncodedCommand</code> 通道）；可传入 <code>background</code> 或 <code>is_daemon</code> 放到后台运行，非开发常驻任务完成后自动唤醒继续处理。</td></tr>
+            <tr><td><code>task</code></td><td>管理后台 shell 任务：列出、查看输出日志或终止正在运行的任务。</td></tr>
             <tr><td><code>git</code></td><td>查看状态、diff、提交等常用操作。</td></tr>
             <tr><td><code>self_status</code></td><td>读取本应用自身的版本、安装与数据目录、功能开关、工作区和日志位置。</td></tr>
             <tr><td><code>subagent_spawn</code></td><td>派发子代理，独立会话跑完整轮。</td></tr>
