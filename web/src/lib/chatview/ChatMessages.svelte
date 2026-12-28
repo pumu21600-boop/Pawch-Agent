@@ -8,7 +8,7 @@
   import { createEventDispatcher } from 'svelte';
   import { md, highlightText, splitContentSegments } from '../md.js';
   import InteractiveEmbed from './InteractiveEmbed.svelte';
-  import { fmtDurCn, messageParts, buildMessageBlocks, completedHasProcess, processSummary, processIsLive, toolMeta, parseToolFileEntries, parseArgs, prettyArgs, userMsgHtml, finalAnswerText, bubbleConvTags, turnChangedFiles, thinkingPreviewLine, thinkingStreamLine, extractScreenshotPath, fileTypeIconSvg } from '../chat.js';
+  import { fmtDurCn, messageParts, buildMessageBlocks, completedHasProcess, processSummary, processIsLive, toolMeta, parseToolFileEntries, parseArgs, prettyArgs, userMsgHtml, finalAnswerText, bubbleConvTags, turnChangedFiles, thinkingPreviewLine, thinkingStreamLine, extractScreenshotPath, fileTypeIconSvg, isBgTaskWakeMsg, parseBgTaskWakeSummary } from '../chat.js';
   import { scrollFade } from '../scrollFade.js';
   import MsgCopyButton from './MsgCopyButton.svelte';
   const dispatch = createEventDispatcher();
@@ -498,7 +498,12 @@
         >
           {#each c.msgs as m (m.id)}
         {#if m.role === 'user'}
-          {#if m.steered}
+          {#if isBgTaskWakeMsg(m.content)}
+            <div class="steer-line" title="后台任务完成后系统自动唤醒">
+              <span class="steer-line-badge">后台任务</span>
+              <span class="steer-line-text">{parseBgTaskWakeSummary(m.content)}</span>
+            </div>
+          {:else if m.steered}
             <!-- 引导消息：静默轻量行（引导不打断、不占对话气泡位） -->
             <div class="steer-line" title="引导消息：不打断当时的对话，静默并入了那一轮">
               <span class="steer-line-badge">已引导</span>
@@ -694,11 +699,18 @@
                 {@const pk = `${m.id}:${m.streaming ? 'live' : 'done'}:${bi}`}
                 {@const open = processOpenMap[pk] !== undefined ? processOpenMap[pk] : !!m.streaming}
                 {#if b.kind === 'steer'}
-                  <!-- 流式中的引导：真实位置隔断（完成态跟随过程折叠成摘要徽标） -->
-                  <div class="steer-line" title="引导消息：不打断当时的对话，静默并入了那一轮">
-                    <span class="steer-line-badge">已引导</span>
-                    <span class="steer-line-text">{b.text}</span>
-                  </div>
+                  {#if isBgTaskWakeMsg(b.text)}
+                    <div class="steer-line" title="后台任务完成后系统自动唤醒">
+                      <span class="steer-line-badge">后台任务</span>
+                      <span class="steer-line-text">{parseBgTaskWakeSummary(b.text)}</span>
+                    </div>
+                  {:else}
+                    <!-- 流式中的引导：真实位置隔断（完成态跟随过程折叠成摘要徽标） -->
+                    <div class="steer-line" title="引导消息：不打断当时的对话，静默并入了那一轮">
+                      <span class="steer-line-badge">已引导</span>
+                      <span class="steer-line-text">{b.text}</span>
+                    </div>
+                  {/if}
                 {:else if b.kind === 'process'}
                   <div class="process" class:open={open} class:live={m.streaming}>
                     <button

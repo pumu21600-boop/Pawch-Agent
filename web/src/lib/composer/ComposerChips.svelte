@@ -5,6 +5,7 @@
   import { createEventDispatcher } from 'svelte';
   import { fmtBytes } from '../format.js';
   import { fileTypeIconSvg } from '../fileIcons.js';
+  import { isBgTaskWakeMsg } from '../chat.js';
   const dispatch = createEventDispatcher();
 
   export let pendingAttachments = [];
@@ -16,6 +17,7 @@
   // 2026-12-11：会话/文件/能力都挂在 chip 上（图标 + 名称），输入框里不再出现 @ / 前缀。
   // 2026-12-26：附件/引用文件/引用对话（含引用回答）/能力统一合并进同一行容器，不再按类型强制分行。
   $: chipConvs = pendingConvs;
+  $: visibleGuidedList = guidedList.filter((g) => !isBgTaskWakeMsg(g?.text));
   $: hasChips = pendingAttachments.length > 0 || pendingFiles.length > 0 || chipConvs.length > 0 || pendingAbilities.length > 0;
 </script>
 
@@ -114,10 +116,10 @@
             {/each}
           </div>
         {/if}
-        {#if guidedList.length > 0}
+        {#if visibleGuidedList.length > 0}
           <!-- 已引导标记（2026-10-22）：静默提示,不占对话气泡位;本轮结束自动消失 -->
           <div class="guided-row">
-            {#each guidedList as g, gi}
+            {#each visibleGuidedList as g, gi}
               <span class="guided-chip" title={`不打断当前操作,跑完这步就并入:${g.text}`}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/></svg>
                 已引导 · {g.text.length > 40 ? g.text.slice(0, 40) + '…' : g.text}

@@ -1777,3 +1777,21 @@ export function splitProcessItems(items, expanded = false, threshold = 9, keepTa
     visible: indexed.slice(cut),
   };
 }
+
+/** 识别后台任务完成自动唤醒的内部 `<system-reminder>` 消息。 */
+export function isBgTaskWakeMsg(text) {
+  return /^\s*<system-reminder>\s*后台任务已完成[:：]/.test(String(text || ''));
+}
+
+/** 把后台任务完成唤醒的 `<system-reminder>` 压成单行简洁摘要。 */
+export function parseBgTaskWakeSummary(text) {
+  const s = String(text || '');
+  const idMatch = s.match(/后台任务已完成[:：]\s*([^\s（(]+)(?:[（(]([^）)]*)[）)])?/);
+  const statusMatch = s.match(/状态[:：]\s*([^\n\r]+)/);
+  const id = idMatch ? idMatch[1].trim() : '';
+  const label = idMatch && idMatch[2] ? idMatch[2].trim() : '';
+  const status = statusMatch ? statusMatch[1].trim() : '';
+  const head = label ? `${id}（${label}）` : id;
+  if (head && status) return `${head} · ${status}`;
+  return head || status || '已完成';
+}

@@ -105,6 +105,7 @@ const EN = {
   '正在生成交互界面…': 'Generating interactive widget…',
   '后台任务': 'Background tasks',
   '后台任务进行中': 'Background tasks running',
+  '后台任务完成后系统自动唤醒': 'Automatically resumed after background task finished',
   '查看后台任务详情': 'View background task details',
   '收起本对话的后台任务提示': 'Hide background task pill for this chat',
   '查看后台任务日志': 'View background task logs',
