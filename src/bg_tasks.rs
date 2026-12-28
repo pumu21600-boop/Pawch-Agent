@@ -179,7 +179,8 @@ impl BgTaskManager {
     /// 启动命令并最多同步等待 `wait_ms`；超时未完则转后台并返回 `BgSpawnOutcome::Running`。
     pub fn spawn_and_wait(&self, req: BgSpawnReq) -> Result<BgSpawnOutcome, String> {
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let id = format!("bg-{seq}");
+        let short = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let id = format!("bg-{short}-{seq}");
         let _ = fs::create_dir_all(&self.log_dir);
         let log_path = self.log_dir.join(format!("{id}.log"));
         let log_file = OpenOptions::new()
