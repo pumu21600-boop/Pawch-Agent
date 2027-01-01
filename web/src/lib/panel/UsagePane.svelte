@@ -193,7 +193,10 @@
     openPrice = { ...openPrice, [i]: true }; // 新行直接展开，省一次点击
     priceDirty = true;
   }
-  function delRow(i) {
+  async function delRow(i) {
+    const prevRows = priceRows;
+    const prevOpen = openPrice;
+    const removed = priceRows[i];
     priceRows = priceRows.filter((_, x) => x !== i);
     // index 会前移：把展开态一起搬过去，别让后面的行串位
     const next = {};
@@ -203,7 +206,56 @@
       else if (n > i) next[n - 1] = v;
     }
     openPrice = next;
-    priceDirty = true;
+    // 删掉的只是刚添加、未填完的空草稿行：无需打服务端
+    if (!removed || !String(removed.provider || '').trim() || !String(removed.model || '').trim()) {
+      return;
+    }
+    // 删掉已配置的价格行：立即持久化，避免用户未再点「保存」就刷新导致被删行复生
+    const drafts = [];
+    const valid = [];
+    for (const r of priceRows) {
+      const prov = String(r.provider || '').trim();
+      const mod = String(r.model || '').trim();
+      if (!prov || !mod) {
+        drafts.push(r);
+      } else {
+        valid.push({
+          provider: prov,
+          model: mod,
+          prompt: Number(r.prompt) || 0,
+          cached: Number(r.cached) || 0,
+          completion: Number(r.completion) || 0,
+        });
+      }
+    }
+    try {
+      const r = await api('/api/usage/prices', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prices: valid, currency: 'CNY', usd_cny_rate: 1 }),
+      });
+      const echoed = Array.isArray(r.prices) ? r.prices : [];
+      const mismatch = echoed.length !== valid.length || valid.some((row, idx) => !samePrice(row, echoed[idx]));
+      await loadPrices();
+      if (drafts.length) {
+        priceRows = [...priceRows, ...drafts];
+        priceDirty = true;
+      }
+      await refreshUsage();
+      await refreshModels();
+      if (mismatch) {
+        priceMsg = '保存后读回的价格与提交的不一致：服务端可能没有写入，请重试；反复出现请重启服务';
+        priceOk = false;
+        return;
+      }
+      priceMsg = r.recomputed ? `已删除并重算历史 ${r.recomputed.records} 条` : '已删除';
+      priceOk = true;
+    } catch (e) {
+      priceRows = prevRows;
+      openPrice = prevOpen;
+      priceMsg = String(e.message || e);
+      priceOk = false;
+    }
   }
   function samePrice(a, b) {
     return !!a && !!b && a.provider === b.provider && a.model === b.model

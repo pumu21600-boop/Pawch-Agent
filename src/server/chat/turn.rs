@@ -413,7 +413,7 @@ pub(crate) fn assemble_turn_channels(
         && summary.is_none()
     {
         notices.push(format!(
-            "角色「会话摘要」配置的渠道「{n}」解析失败（配置名不存在或地址为空），已回落主渠道代跑"
+            "角色「对话压缩」配置的渠道「{n}」解析失败（配置名不存在或地址为空），已回落主渠道代跑"
         ));
     }
     // 预算降级渠道

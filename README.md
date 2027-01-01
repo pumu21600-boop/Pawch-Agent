@@ -126,11 +126,11 @@
 
 ## 界面预览
 
-![工作状态预览](docs/assets/ui-chat-v6.png)
+![工作状态预览](docs/assets/ui-chat-v7.jpg)
 
 ![记忆库星图](docs/assets/ui-galaxy-v5.jpg)
 
-![使用统计](docs/assets/ui-usage-v7.png)
+![使用统计](docs/assets/ui-usage-v8.jpg)
 
 ---
 

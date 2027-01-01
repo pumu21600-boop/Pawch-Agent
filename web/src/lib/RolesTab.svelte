@@ -92,12 +92,12 @@
       <div class="roles-box list-box">
     <div class="role-row">
       <span class="role-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{@html ROLE_ICONS.summary}</svg></span>
-      <span class="role-name">会话摘要</span>
+      <span class="role-name">对话压缩</span>
       <div class="role-ctl">
         <Select
           value={roleValue('summary')}
           accentSelected
-          title="会话摘要角色"
+          title="对话压缩角色"
           options={[
             { value: null, label: '未配置：由主力渠道代跑摘要' },
             ...withCurrent(roleValue('summary'), groups(configs)),

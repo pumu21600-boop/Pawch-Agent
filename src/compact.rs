@@ -14,7 +14,7 @@
 use serde_json::{Value, json};
 
 /// 单次压缩调用的硬超时。
-pub const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+pub const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 /// 连续失败熔断上限：渠道挂了别每轮收尾都白打一次大请求（注：`server/compact.rs` 在失败 1 次后即置为 `MAX_FAIL_STREAK` 暂停自动重试）。
 pub const MAX_FAIL_STREAK: u32 = 3;
 
@@ -576,7 +576,7 @@ pub async fn ask_summary_with_overflow_drop(
                 }
                 return Err(e);
             }
-            Err(_) => anyhow::bail!("超时（120s）"),
+            Err(_) => anyhow::bail!("超时（{}s）", COMPACT_TIMEOUT.as_secs()),
         }
     }
 }
