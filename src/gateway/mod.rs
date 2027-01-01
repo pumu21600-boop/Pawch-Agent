@@ -280,6 +280,11 @@ pub struct ChatParams {
     /// 放在 tool_result 里）；false=核心循环先找视觉角色转文字，再不行才压平成人话。
     /// 判据是**模型能力**，不是协议/渠道——协议只决定图放在哪个字段（2026-11-02 统一）。
     pub vision: bool,
+    /// 能力标记「音频解析」与「视频解析」（用于发送前媒体能力降级与 40 MiB 总预算核算）。
+    pub audio: bool,
+    pub video: bool,
+    /// 是否由配置/模型能力表显式装配（true 时按 vision/audio/video 执行发送前降级）。
+    pub capabilities_configured: bool,
     /// 提示缓存保留档（[cost] cache_retention）：决定是否发 cache_control 断点 /
     /// prompt_cache_key / 长保留 TTL。默认 Short（对齐 pi-ai 的 cacheRetention 默认档）。
     pub cache_retention: CacheRetention,
@@ -303,6 +308,9 @@ impl Default for ChatParams {
             base_url: None,
             tools_enabled: true,
             vision: false,
+            audio: false,
+            video: false,
+            capabilities_configured: false,
             cache_retention: CacheRetention::Short,
             protocol: None,
             suffix_auto: true,
@@ -1563,6 +1571,23 @@ impl Gateway {
         // 实际请求地址写回参数：回放来源指纹与 400 剥参重试共用同一份
         eff_params.base_url = Some(url.clone());
         let mut outgoing = messages.clone();
+        // 发送前媒体能力降级 + 40 MiB 总预算管控（只改动外发请求副本，不动磁盘与 UI 记录）
+        if let Some(arr) = outgoing.as_array_mut() {
+            let caps = crate::core::agent::MediaCaps {
+                vision: eff_params.vision,
+                audio: eff_params.audio,
+                video: eff_params.video,
+                enforce_caps: eff_params.capabilities_configured,
+            };
+            if let Err(msg) = crate::core::agent::enforce_media_budget(
+                arr,
+                crate::core::agent::MAX_INLINE_MEDIA_BYTES,
+                caps,
+                compat.protocol,
+            ) {
+                return Err(anyhow!(msg));
+            }
+        }
         replay::apply_outgoing_transforms(&mut outgoing, &channel.model, &compat);
         // 思考预算扩容：思考开启时上游把思考+正文算进同一个 max_tokens，用户配的
         // 「最大输出长度」会被思考吃掉导致正文莫名截断——发送值加思考余量（端点硬上限

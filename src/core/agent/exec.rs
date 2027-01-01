@@ -1,7 +1,7 @@
 use super::*;
 
-/// 执行一个工具调用——`subagent_spawn` 与 `subagent_stop` 在核心循环拦截交给派发器
-/// （子代理跑在独立会话，实现见 server/subagent.rs）；其余走工具注册表。
+/// 执行一个工具调用——`subagent`（及旧别名 `subagent_spawn` / `subagent_stop`）在核心循环拦截交给派发器
+/// （子代理全异步运行在独立会话，父轮取消不再级联取消子代理）；其余走工具注册表。
 pub(crate) async fn exec_tool_call(
     cfg: &crate::tools::ExecConfig,
     name: &str,
@@ -9,10 +9,35 @@ pub(crate) async fn exec_tool_call(
     subagents: Option<&Arc<dyn crate::core::subagent::SubagentRunner>>,
     parent_session: &str,
 ) -> Result<String, String> {
+    if crate::tools::is_tool_disabled(name) {
+        return Err(crate::tools::disabled_tool_message(name));
+    }
     // 参数体检先行（见 tool_args_guard）：截断/非法 JSON 在这里就给可操作反馈，
     // 不用等各个工具自己吐 serde 天书。
     if let Some(msg) = tool_args_guard(name, args) {
         return Err(msg);
+    }
+    if name == "subagent" {
+        let action = serde_json::from_str::<Value>(args)
+            .ok()
+            .and_then(|v| {
+                v.get("action")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "spawn".to_string());
+        return match subagents {
+            Some(runner) => match action.as_str() {
+                "spawn" => Ok(runner.run(parent_session, args).await),
+                "stop" => Ok(runner.stop(parent_session, args).await),
+                "list" => Ok(runner.list(parent_session).await),
+                other => Err(format!(
+                    "subagent 未知 action: {other:?}（可选：spawn / stop / list）"
+                )),
+            },
+            None => Err("子代理未启用（当前会话不允许派发子代理）".to_string()),
+        };
     }
     if name == "subagent_stop" {
         return match subagents {
@@ -22,31 +47,7 @@ pub(crate) async fn exec_tool_call(
     }
     if name == "subagent_spawn" {
         return match subagents {
-            Some(runner) => {
-                // 停止/「立即发送」会把本 future 直接丢弃（exec_with_cancel 的 select!）——
-                // 子代理自己跑在独立任务里，不级联取消就会继续跑到 30 分钟上限、继续花钱
-                // （2026-11-02 审计）。Drop 守卫负责这条路径；正常完成不触发。
-                struct CascadeOnDrop {
-                    runner: Arc<dyn crate::core::subagent::SubagentRunner>,
-                    parent: String,
-                    done: bool,
-                }
-                impl Drop for CascadeOnDrop {
-                    fn drop(&mut self) {
-                        if !self.done {
-                            self.runner.cancel_children(&self.parent);
-                        }
-                    }
-                }
-                let mut guard = CascadeOnDrop {
-                    runner: runner.clone(),
-                    parent: parent_session.to_string(),
-                    done: false,
-                };
-                let out = runner.run(parent_session, args).await;
-                guard.done = true;
-                Ok(out)
-            }
+            Some(runner) => Ok(runner.run(parent_session, args).await),
             None => Err("子代理派发未启用（本任务没有派发器）".to_string()),
         };
     }
@@ -145,10 +146,14 @@ pub(crate) fn short_args(args: &str, max_chars: usize) -> String {
 }
 
 /// A3：能力标记「工具调用」闭环的核心判定——tools_enabled=false 时不带
-/// tools 参数。独立成纯函数便于单测。
-pub(crate) fn tools_def_for(params: &ChatParams) -> Option<Value> {
+/// tools 参数；同时根据上下文自动剥离 `ask`（无头/子代理）与 `subagent`（子代理内）。
+pub(crate) fn tools_def_for(
+    params: &ChatParams,
+    has_ask: bool,
+    has_subagent: bool,
+) -> Option<Value> {
     if params.tools_enabled {
-        Some(Value::Array(tools::definitions()))
+        Some(Value::Array(tools::definitions_for(has_ask, has_subagent)))
     } else {
         None
     }

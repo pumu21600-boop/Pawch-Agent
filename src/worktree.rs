@@ -303,6 +303,67 @@ pub fn merge_worktree(info: &WorktreeInfo) -> Result<String, String> {
     ))
 }
 
+/// 子代理隔离 Worktree 结束时的收尾结果：
+/// - `Clean`：无任何改动，已自动清理目录与临时分支；
+/// - `Committed`：存在改动，已自动提交并保留分支，移除临时目录（绝不强行合并主工作区）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubagentWorktreeOutcome {
+    Clean,
+    Committed {
+        branch: String,
+        base_branch: String,
+        commits: usize,
+        diff_stat: String,
+    },
+}
+
+/// 子代理结束时收尾 Worktree：
+/// - 无新提交且无未提交改动 → 自动清理目录与临时分支，返回 `Clean`；
+/// - 有改动 → 自动提交到临时分支、收集相对基线的 `diff --stat`，移除目录但保留分支，不合并主工作区。
+pub fn finalize_subagent_worktree(
+    info: &WorktreeInfo,
+    label: &str,
+) -> Result<SubagentWorktreeOutcome, String> {
+    let bin = git_bin()?;
+    let wt_path = Path::new(&info.path);
+    if !wt_path.is_dir() {
+        return Ok(SubagentWorktreeOutcome::Clean);
+    }
+    let st = status(info);
+    if st.dirty_count == 0 && st.ahead_commits == 0 {
+        remove_worktree(info, true)?;
+        return Ok(SubagentWorktreeOutcome::Clean);
+    }
+    let clean_label: String = label
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(60)
+        .collect();
+    let msg = if clean_label.trim().is_empty() {
+        "chore(subagent): save isolated worktree changes".to_string()
+    } else {
+        format!("chore(subagent): {}", clean_label.trim())
+    };
+    commit_worktree_changes(&bin, wt_path, &msg)?;
+    let range = format!("{}..HEAD", info.base_branch);
+    let commits = run_git(&bin, wt_path, &["rev-list", "--count", &range])
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    if commits == 0 {
+        remove_worktree(info, true)?;
+        return Ok(SubagentWorktreeOutcome::Clean);
+    }
+    let diff_stat = run_git(&bin, wt_path, &["diff", "--stat", &range]).unwrap_or_default();
+    remove_worktree(info, false)?;
+    Ok(SubagentWorktreeOutcome::Committed {
+        branch: info.branch.clone(),
+        base_branch: info.base_branch.clone(),
+        commits,
+        diff_stat,
+    })
+}
+
 /// 清理 Worktree 目录；`delete_branch = true` 时同时删除临时分支，`false` 时先提交未保存改动再保留分支。
 pub fn remove_worktree(info: &WorktreeInfo, delete_branch: bool) -> Result<(), String> {
     let bin = git_bin()?;
@@ -457,6 +518,56 @@ mod tests {
         assert!(
             files.lines().any(|l| l.trim() == "kept.txt"),
             "保留的分支应包含未提交改动 kept.txt，实际: {files}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn finalize_subagent_worktree_cleans_or_commits_without_merging() {
+        let tmp = std::env::temp_dir().join(format!(
+            "pawch-wt-subagent-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let repo = tmp.join("repo");
+        let wts = tmp.join("worktrees");
+        if !init_repo(&repo) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+        let bin = git_bin().unwrap();
+
+        // 1) 无改动：自动清理目录与临时分支
+        let clean_info = create_worktree_at(&repo, "subclean1", &wts).unwrap();
+        let out_clean = finalize_subagent_worktree(&clean_info, "只读调研").unwrap();
+        assert_eq!(out_clean, SubagentWorktreeOutcome::Clean);
+        assert!(!Path::new(&clean_info.path).exists());
+        assert!(
+            run_git(&bin, &repo, &["rev-parse", "--verify", &clean_info.branch]).is_err(),
+            "无改动时应删除临时分支"
+        );
+
+        // 2) 有改动：自动提交并保留分支，绝不合并主工作区
+        let dirty_info = create_worktree_at(&repo, "subdirty1", &wts).unwrap();
+        std::fs::write(Path::new(&dirty_info.path).join("sub.txt"), "sub change\n").unwrap();
+        let out_dirty = finalize_subagent_worktree(&dirty_info, "实现子模块").unwrap();
+        match out_dirty {
+            SubagentWorktreeOutcome::Committed {
+                branch,
+                commits,
+                diff_stat,
+                ..
+            } => {
+                assert_eq!(branch, dirty_info.branch);
+                assert!(commits >= 1);
+                assert!(diff_stat.contains("sub.txt"), "{diff_stat}");
+            }
+            other => panic!("expected Committed, got {other:?}"),
+        }
+        assert!(!Path::new(&dirty_info.path).exists(), "临时目录应已清理");
+        assert!(!repo.join("sub.txt").exists(), "绝不强行合并主工作区");
+        assert!(
+            run_git(&bin, &repo, &["rev-parse", "--verify", &dirty_info.branch]).is_ok(),
+            "改动分支应保留供主任务审阅合并"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -201,6 +201,328 @@ pub(crate) fn hydrate_images(
     );
 }
 
+/// 单次发往模型的内联媒体总预算上限（40 MiB，与 `/api/chat` 40 MB body 限额协同）。
+pub(crate) const MAX_INLINE_MEDIA_BYTES: usize = 40 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MediaCaps {
+    pub vision: bool,
+    pub audio: bool,
+    pub video: bool,
+    /// 为 true 时严格按模型能力标记降级不支持的媒体；测试未配置能力时可设为 false 只走 40 MiB 预算。
+    pub enforce_caps: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MediaBudgetStats {
+    pub total_bytes_before: usize,
+    pub total_bytes_after: usize,
+    pub degraded_unsupported: usize,
+    pub evicted_budget: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MediaKind {
+    Image,
+    Audio,
+    Video,
+}
+
+impl MediaKind {
+    fn cn(self) -> &'static str {
+        match self {
+            MediaKind::Image => "图片",
+            MediaKind::Audio => "音频",
+            MediaKind::Video => "视频",
+        }
+    }
+}
+
+fn protocol_can_carry(proto: crate::gateway::Protocol, kind: MediaKind) -> bool {
+    use crate::gateway::Protocol;
+    matches!(
+        (proto, kind),
+        (_, MediaKind::Image)
+            | (
+                Protocol::OpenAiCompletions | Protocol::OpenAiResponses | Protocol::GoogleGemini,
+                MediaKind::Audio
+            )
+            | (
+                Protocol::OpenAiCompletions | Protocol::GoogleGemini,
+                MediaKind::Video
+            )
+    )
+}
+
+fn decoded_base64_len(raw: &str) -> usize {
+    let trimmed = raw.trim();
+    let payload = if let Some(idx) = trimmed.find(";base64,") {
+        &trimmed[idx + 8..]
+    } else if trimmed.starts_with("data:") {
+        match trimmed.find(',') {
+            Some(idx) => &trimmed[idx + 1..],
+            None => trimmed,
+        }
+    } else {
+        trimmed
+    };
+    let n = payload.as_bytes();
+    let pad = n.iter().rev().take_while(|&&c| c == b'=').count();
+    ((n.len() / 4) * 3).saturating_sub(pad.min(2))
+}
+
+fn inspect_media_part(part: &Value) -> Option<(MediaKind, usize)> {
+    match part.get("type").and_then(Value::as_str)? {
+        "image_url" => {
+            let url = part.pointer("/image_url/url").and_then(Value::as_str)?;
+            let bytes = if url.starts_with("data:") {
+                decoded_base64_len(url)
+            } else {
+                0
+            };
+            Some((MediaKind::Image, bytes))
+        }
+        "input_image" => {
+            let url = part.get("image_url").and_then(Value::as_str)?;
+            let bytes = if url.starts_with("data:") {
+                decoded_base64_len(url)
+            } else {
+                0
+            };
+            Some((MediaKind::Image, bytes))
+        }
+        "input_audio" => {
+            let data = part.pointer("/input_audio/data").and_then(Value::as_str)?;
+            Some((MediaKind::Audio, decoded_base64_len(data)))
+        }
+        "audio_url" => {
+            let url = part.pointer("/audio_url/url").and_then(Value::as_str)?;
+            let bytes = if url.starts_with("data:") {
+                decoded_base64_len(url)
+            } else {
+                0
+            };
+            Some((MediaKind::Audio, bytes))
+        }
+        "video_url" => {
+            let url = part.pointer("/video_url/url").and_then(Value::as_str)?;
+            let bytes = if url.starts_with("data:") {
+                decoded_base64_len(url)
+            } else {
+                0
+            };
+            Some((MediaKind::Video, bytes))
+        }
+        _ => None,
+    }
+}
+
+/// 取消息上按序对应的媒体落盘路径（来自 `tool_images` 或 `attachments`），供淘汰/降级占位文本引用。
+fn media_paths_for_msg(msg: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some(arr) = msg.get(TOOL_IMAGES).and_then(Value::as_array) {
+        for r in arr {
+            if let Some(p) = r.get("path").and_then(Value::as_str)
+                && !p.trim().is_empty()
+            {
+                paths.push(p.trim().to_string());
+            }
+        }
+    }
+    if let Some(arr) = msg.get("attachments").and_then(Value::as_array) {
+        for a in arr {
+            let mime = a.get("mime").and_then(Value::as_str).unwrap_or("");
+            if mime.starts_with("image/")
+                || mime.starts_with("audio/")
+                || mime.starts_with("video/")
+            {
+                if let Some(p) = a.get("path").and_then(Value::as_str)
+                    && !p.trim().is_empty()
+                {
+                    paths.push(p.trim().to_string());
+                } else if let Some(n) = a.get("name").and_then(Value::as_str)
+                    && !n.trim().is_empty()
+                {
+                    paths.push(n.trim().to_string());
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn placeholder_part(kind: MediaKind, reason: &str, path: Option<&str>) -> Value {
+    let text = match path {
+        Some(p) if !p.is_empty() => {
+            format!("[历史{}已因{}省略，原文件：{}]", kind.cn(), reason, p)
+        }
+        _ => format!("[历史{}已因{}省略]", kind.cn(), reason),
+    };
+    json!({ "type": "text", "text": text })
+}
+
+/// 发送前执行模型能力降级 + 40 MiB 内联媒体总预算管控（只改动外发请求副本，绝不动磁盘文件或 UI 历史）。
+///
+/// 规则：
+/// 1. 先按模型能力（vision/audio/video）与协议支持把不支持的媒体块降级为短文本占位；
+/// 2. 统计剩余内联媒体总字节数，未超 `max_bytes`（40 MiB）直接放行；
+/// 3. 超限时锁定最新一条真实用户消息（`role == "user"` 且非 `model_only`）的附件优先保底：
+///    - 若仅最新用户消息自身就超 `max_bytes`，立即返回错误且不发送请求；
+///    - 否则先扣掉最新用户消息，再把其余消息的媒体块按「最新 → 最旧」顺序装入剩余预算，
+///      装不下的历史媒体在外发副本中替换为带路径的短文本占位。
+pub(crate) fn enforce_media_budget(
+    msgs: &mut [Value],
+    max_bytes: usize,
+    caps: MediaCaps,
+    proto: crate::gateway::Protocol,
+) -> Result<MediaBudgetStats, String> {
+    let mut stats = MediaBudgetStats::default();
+
+    // 1) 统计降级前字节数，并按模型能力/协议先降级不支持的媒体块
+    for msg in msgs.iter_mut() {
+        let paths = media_paths_for_msg(msg);
+        let Some(parts) = msg.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let mut media_ord = 0usize;
+        for part in parts.iter_mut() {
+            let Some((kind, bytes)) = inspect_media_part(part) else {
+                continue;
+            };
+            stats.total_bytes_before = stats.total_bytes_before.saturating_add(bytes);
+            let path = paths.get(media_ord).map(String::as_str);
+            media_ord += 1;
+
+            let supported_by_cap = if !caps.enforce_caps {
+                true
+            } else {
+                match kind {
+                    MediaKind::Image => caps.vision,
+                    MediaKind::Audio => caps.audio,
+                    MediaKind::Video => caps.video,
+                }
+            };
+            let supported_by_proto = protocol_can_carry(proto, kind);
+            if !supported_by_cap || !supported_by_proto {
+                let reason = if !supported_by_cap {
+                    "当前模型未启用该媒体解析能力"
+                } else {
+                    "当前 API 协议不支持该媒体格式"
+                };
+                *part = placeholder_part(kind, reason, path);
+                stats.degraded_unsupported += 1;
+            }
+        }
+    }
+
+    // 2) 扫描剩余内联媒体块并计算总量
+    struct MediaLoc {
+        msg_idx: usize,
+        part_idx: usize,
+        media_ord: usize,
+        kind: MediaKind,
+        bytes: usize,
+    }
+    let mut locs: Vec<MediaLoc> = Vec::new();
+    let mut remaining_total = 0usize;
+    for (mi, msg) in msgs.iter().enumerate() {
+        let Some(parts) = msg.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut media_ord = 0usize;
+        for (pi, part) in parts.iter().enumerate() {
+            if let Some((kind, bytes)) = inspect_media_part(part) {
+                if bytes > 0 {
+                    locs.push(MediaLoc {
+                        msg_idx: mi,
+                        part_idx: pi,
+                        media_ord,
+                        kind,
+                        bytes,
+                    });
+                    remaining_total = remaining_total.saturating_add(bytes);
+                }
+                media_ord += 1;
+            }
+        }
+    }
+
+    if remaining_total <= max_bytes {
+        stats.total_bytes_after = remaining_total;
+        return Ok(stats);
+    }
+
+    // 3) 锁定最新一条真实用户消息（非 model_only）优先保底
+    let latest_real_user = msgs.iter().rposition(|m| {
+        m.get("role").and_then(Value::as_str) == Some("user")
+            && !m
+                .get("model_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+    });
+    let latest_user_bytes: usize = latest_real_user
+        .map(|u_idx| {
+            locs.iter()
+                .filter(|l| l.msg_idx == u_idx)
+                .map(|l| l.bytes)
+                .sum()
+        })
+        .unwrap_or(0);
+
+    if latest_user_bytes > max_bytes {
+        let mb = latest_user_bytes as f64 / (1024.0 * 1024.0);
+        let limit_mb = max_bytes as f64 / (1024.0 * 1024.0);
+        return Err(format!(
+            "当前消息附带的媒体总大小约 {mb:.1} MiB，超过 {limit_mb:.0} MiB 单次请求上限，无法发送；请精简或压缩附件后重试。"
+        ));
+    }
+
+    // 4) 预留最新真实用户消息，其余媒体按「最新 → 最旧」回填预算，装不下的淘汰
+    let mut used = latest_user_bytes;
+    let mut evict: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    for loc in locs.iter().rev() {
+        if Some(loc.msg_idx) == latest_real_user {
+            continue;
+        }
+        if used.saturating_add(loc.bytes) <= max_bytes {
+            used = used.saturating_add(loc.bytes);
+        } else {
+            evict.insert((loc.msg_idx, loc.part_idx));
+        }
+    }
+
+    // 5) 在外发副本里把淘汰块替换成带原文件路径的短文本占位
+    for loc in &locs {
+        if !evict.contains(&(loc.msg_idx, loc.part_idx)) {
+            continue;
+        }
+        let paths = media_paths_for_msg(&msgs[loc.msg_idx]);
+        let path = paths.get(loc.media_ord).map(String::as_str);
+        if let Some(parts) = msgs[loc.msg_idx]
+            .get_mut("content")
+            .and_then(Value::as_array_mut)
+            && let Some(slot) = parts.get_mut(loc.part_idx)
+        {
+            *slot = placeholder_part(loc.kind, "超过 40 MiB 媒体总预算", path);
+            stats.evicted_budget += 1;
+        }
+    }
+    stats.total_bytes_after = used;
+
+    observability::try_event(
+        EventType::State,
+        json!({
+            "kind": "media.budget_enforced",
+            "bytes_before": stats.total_bytes_before,
+            "bytes_after": stats.total_bytes_after,
+            "max_bytes": max_bytes,
+            "degraded_unsupported": stats.degraded_unsupported,
+            "evicted_budget": stats.evicted_budget,
+        }),
+    );
+    Ok(stats)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,5 +670,122 @@ mod tests {
             "本轮刚生成的数组原样保留"
         );
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    fn fake_img_part(bytes_len: usize) -> Value {
+        let raw = vec![0u8; bytes_len];
+        let uri = format!("data:image/png;base64,{}", b64(&raw));
+        json!({ "type": "image_url", "image_url": { "url": uri } })
+    }
+
+    #[test]
+    fn media_budget_degrades_unsupported_and_evicts_oldest_preserving_latest_user() {
+        let mut msgs = vec![
+            json!({
+                "role": "user",
+                "attachments": [{ "name": "old.png", "mime": "image/png", "path": ".attachments/old.png" }],
+                "content": [
+                    { "type": "text", "text": "旧图" },
+                    fake_img_part(600),
+                ]
+            }),
+            json!({
+                "role": "tool",
+                "tool_call_id": "t1",
+                "tool_images": [{ "path": ".attachments/mid.png", "mime": "image/png" }],
+                "content": [
+                    { "type": "text", "text": "中图" },
+                    fake_img_part(500),
+                ]
+            }),
+            json!({
+                "role": "user",
+                "attachments": [{ "name": "new.png", "mime": "image/png", "path": ".attachments/new.png" }],
+                "content": [
+                    { "type": "text", "text": "新图" },
+                    fake_img_part(600),
+                ]
+            }),
+        ];
+        // 预算 1200 字节：最新用户消息 600B 保底，剩余 600B 回填中图 500B（合计 1100B），淘汰最旧 600B
+        let st = enforce_media_budget(
+            &mut msgs,
+            1200,
+            MediaCaps {
+                vision: true,
+                audio: false,
+                video: false,
+                enforce_caps: true,
+            },
+            crate::gateway::Protocol::OpenAiCompletions,
+        )
+        .expect("应在保底前提下裁剪通过");
+        assert_eq!(st.evicted_budget, 1);
+        assert_eq!(st.total_bytes_after, 1100);
+        // 最旧图片已被替换成含原路径的文本占位
+        let old_p1 = &msgs[0]["content"][1];
+        assert_eq!(old_p1["type"], json!("text"));
+        assert!(
+            old_p1["text"]
+                .as_str()
+                .unwrap()
+                .contains(".attachments/old.png"),
+            "{old_p1}"
+        );
+        // 中图与最新用户图完整保留
+        assert_eq!(msgs[1]["content"][1]["type"], json!("image_url"));
+        assert_eq!(msgs[2]["content"][1]["type"], json!("image_url"));
+    }
+
+    #[test]
+    fn media_budget_errors_when_latest_user_alone_exceeds_limit() {
+        let mut msgs = vec![json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "超大附件" },
+                fake_img_part(2000),
+            ]
+        })];
+        let err = enforce_media_budget(
+            &mut msgs,
+            1000,
+            MediaCaps {
+                vision: true,
+                audio: false,
+                video: false,
+                enforce_caps: true,
+            },
+            crate::gateway::Protocol::OpenAiCompletions,
+        )
+        .unwrap_err();
+        assert!(err.contains("超过"), "{err}");
+    }
+
+    #[test]
+    fn media_budget_degrades_by_model_capability_before_counting() {
+        let mut msgs = vec![json!({
+            "role": "user",
+            "attachments": [{ "name": "pic.png", "mime": "image/png", "path": ".attachments/pic.png" }],
+            "content": [
+                { "type": "text", "text": "看图" },
+                fake_img_part(5000),
+            ]
+        })];
+        // 模型未开 vision，即使 5000 > 1000 也会先按能力降级为文本占位，不再报错
+        let st = enforce_media_budget(
+            &mut msgs,
+            1000,
+            MediaCaps {
+                vision: false,
+                audio: false,
+                video: false,
+                enforce_caps: true,
+            },
+            crate::gateway::Protocol::OpenAiCompletions,
+        )
+        .expect("降级后总媒体 0 字节应通过");
+        assert_eq!(st.degraded_unsupported, 1);
+        assert_eq!(st.total_bytes_after, 0);
+        assert_eq!(msgs[0]["content"][1]["type"], json!("text"));
     }
 }

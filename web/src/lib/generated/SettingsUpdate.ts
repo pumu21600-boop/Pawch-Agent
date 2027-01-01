@@ -95,4 +95,8 @@ browser_idle_reclaim_minutes: number | null,
 /**
  * 瞬态报错/限流/5xx 自动重试次数上限（0–20，缺省 5）
  */
-max_retries: number | null, subagent_max_concurrent: number | null, subagent_timeout_secs: number | null, };
+max_retries: number | null, subagent_max_concurrent: number | null, subagent_timeout_secs: number | null, 
+/**
+ * 全局停用的工具名列表（仅由设置 UI 读写，不向 agent settings_schema 暴露）
+ */
+disabled_tools: Array<string> | null, };

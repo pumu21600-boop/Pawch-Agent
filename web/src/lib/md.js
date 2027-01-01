@@ -163,7 +163,10 @@ export function md(src) {
     const label = (lang || 'text').toLowerCase();
     blocks.push(
       `<div class="md-codeblock"><div class="md-codehead"><span class="md-codelang">${label}</span>` +
-        `<button class="md-copy" type="button" title="复制代码">复制</button></div>` +
+        `<button class="md-copy" type="button" title="复制代码" aria-label="复制代码">` +
+        `<svg class="md-copy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+        `<rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>` +
+        `<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg></button></div>` +
         `<pre class="md-pre"><code>${highlightCode(code.replace(/\n$/, ''), label)}</code></pre></div>`
     );
     return `\u0000${blocks.length - 1}\u0000`;

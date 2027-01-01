@@ -1,6 +1,5 @@
 <script>
-  import { createEventDispatcher, onDestroy, onMount } from 'svelte';
-  import { highlightText } from '../md.js';
+  import { onDestroy, onMount } from 'svelte';
 
   export let kind = 'inline'; // 'inline' | 'file'
   export let code = '';
@@ -10,26 +9,18 @@
   export let lang = 'widget';
   export let closed = true;
 
-  const dispatch = createEventDispatcher();
   const MAX_FILE_BYTES = 4 * 1024 * 1024; // 4MB 上限，防超大文件拖死渲染
   const DEFAULT_MAX_H = 560;
-  const EXPANDED_MAX_H = 1200;
   const FULLPAGE_DEFAULT_H = 480;
-  const FULLPAGE_EXPANDED_H = 800;
   const MIN_H = 48;
 
   const embedId = `pw-embed-${Math.random().toString(36).slice(2, 10)}`;
 
   let iframeEl = null;
-  let viewMode = 'preview'; // 'preview' | 'source'
-  let expanded = false;
-  let reloadTick = 0;
   let frameHeight = 160;
-  let copied = false;
-  let copyTimer = 0;
 
-  // 轻量持久化：按内容指纹/文件路径记住用户的「预览/源码」「展开/收起」及上次测量高度，
-  // 避免重启或 reload 后状态丢失、也避免高度从 160px 跳变导致对话区滚动条往上抖一格。
+  // 轻量持久化：按内容指纹/文件路径记住上次测量高度，
+  // 避免重启或 reload 后高度从 160px 跳变导致对话区滚动条往上抖一格。
   const PREFS_KEY = 'pawch.embedPrefs.v1';
   let activePrefKey = '';
   let prefHydratedKey = '';
@@ -84,22 +75,10 @@
     prefHydratedKey = activePrefKey;
     const p = readAllPrefs()[activePrefKey];
     if (p) {
-      if (p.viewMode === 'source' || p.viewMode === 'preview') viewMode = p.viewMode;
-      if (typeof p.expanded === 'boolean') expanded = p.expanded;
-      if (Number.isFinite(p.height) && p.height >= MIN_H && p.height <= EXPANDED_MAX_H) {
+      if (Number.isFinite(p.height) && p.height >= MIN_H && p.height <= DEFAULT_MAX_H) {
         frameHeight = Math.ceil(p.height);
       }
     }
-  }
-
-  function setViewMode(next) {
-    viewMode = next;
-    savePref({ viewMode: next });
-  }
-
-  function toggleExpanded() {
-    expanded = !expanded;
-    savePref({ expanded });
   }
 
   // 文件模式加载状态
@@ -117,10 +96,9 @@
   $: effectiveCode = kind === 'file' ? fileCode : code;
   $: isFullpage = isFullpageHtml(effectiveCode);
   $: displayTitle = title || (kind === 'file' && path ? path.split(/[\\/]/).pop() : '交互界面');
-  $: maxH = expanded ? EXPANDED_MAX_H : DEFAULT_MAX_H;
   $: clampedHeight = isFullpage
-    ? (expanded ? FULLPAGE_EXPANDED_H : FULLPAGE_DEFAULT_H)
-    : Math.max(MIN_H, Math.min(maxH, frameHeight));
+    ? FULLPAGE_DEFAULT_H
+    : Math.max(MIN_H, Math.min(DEFAULT_MAX_H, frameHeight));
 
   async function loadFileHtml(url) {
     if (!url || kind !== 'file') return;
@@ -355,104 +333,28 @@
       window.removeEventListener('message', onMessage);
     }
     if (themeObserver) themeObserver.disconnect();
-    if (copyTimer) clearTimeout(copyTimer);
-  });
-
-  async function copySource() {
-    const txt = effectiveCode || '';
-    if (!txt) return;
-    let ok = false;
-    try {
-      await navigator.clipboard.writeText(txt);
-      ok = true;
-    } catch {
+    // 卸载前把 sandbox iframe 切到空白页，帮助 WebView2 更早释放 WebGL/Canvas/定时器资源，
+    // 并延迟通知桌面壳触发一次 WebView2 内存回收（合批去抖，切会话时多个 embed 只触发一次）。
+    if (iframeEl) {
       try {
-        const ta = document.createElement('textarea');
-        ta.value = txt;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        ok = document.execCommand('copy');
-        ta.remove();
+        iframeEl.removeAttribute('srcdoc');
+        iframeEl.src = 'about:blank';
       } catch {
-        ok = false;
+        // ignore detached iframe errors
       }
+      iframeEl = null;
     }
-    copied = ok;
-    if (copyTimer) clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => (copied = false), 1400);
-  }
-
-  function reloadFrame() {
-    if (kind === 'file' && src) {
-      loadedSrc = '';
-      loadFileHtml(src);
+    if (typeof window !== 'undefined' && window.agentWinApi && typeof window.agentWinApi.reclaimMemory === 'function') {
+      if (window.__pawchEmbedReclaimTimer) clearTimeout(window.__pawchEmbedReclaimTimer);
+      window.__pawchEmbedReclaimTimer = setTimeout(() => {
+        window.__pawchEmbedReclaimTimer = 0;
+        window.agentWinApi?.reclaimMemory?.().catch?.(() => {});
+      }, 1500);
     }
-    reloadTick += 1;
-  }
+  });
 </script>
 
 <div class="md-embed" class:is-streaming={!closed} on:click|stopPropagation>
-  <div class="md-embed-head">
-    <div class="md-embed-title-wrap">
-      <svg class="md-embed-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
-        <path d="M3 9h18"></path>
-        <path d="m9 14 2 2-2 2"></path>
-        <path d="M13 18h3"></path>
-      </svg>
-      <span class="md-embed-title" title={displayTitle}>{displayTitle}</span>
-      {#if !closed}
-        <span class="md-embed-badge">生成中…</span>
-      {/if}
-    </div>
-    <div class="md-embed-actions">
-      {#if closed && effectiveCode}
-        <button
-          class="md-embed-btn"
-          class:active={viewMode === 'preview'}
-          type="button"
-          on:click={() => setViewMode('preview')}
-        >预览</button>
-        <button
-          class="md-embed-btn"
-          class:active={viewMode === 'source'}
-          type="button"
-          on:click={() => setViewMode('source')}
-        >源码</button>
-        {#if viewMode === 'preview'}
-          <button
-            class="md-embed-btn"
-            type="button"
-            title="重新运行"
-            on:click={reloadFrame}
-          >刷新</button>
-          <button
-            class="md-embed-btn"
-            type="button"
-            title={expanded ? '收起高度' : '展开高度'}
-            on:click={toggleExpanded}
-          >{expanded ? '收起' : '展开'}</button>
-        {/if}
-        {#if kind === 'file' && path}
-          <button
-            class="md-embed-btn"
-            type="button"
-            title="在右侧预览打开"
-            on:click={() => dispatch('openpreview', path)}
-          >打开</button>
-        {/if}
-        <button
-          class="md-embed-btn"
-          type="button"
-          title="复制源码"
-          on:click={copySource}
-        >{copied ? '已复制' : '复制'}</button>
-      {/if}
-    </div>
-  </div>
-
   {#if !closed}
     <div class="md-embed-state">
       <span class="md-embed-spinner" aria-hidden="true"></span>
@@ -465,29 +367,27 @@
     </div>
   {:else if fileError}
     <div class="md-embed-state md-embed-err">加载失败：{fileError}</div>
-  {:else if viewMode === 'source'}
-    <pre class="md-pre md-embed-src"><code>{@html highlightText(effectiveCode, 'html')}</code></pre>
   {:else if srcdoc}
     <div class="md-embed-body">
-      {#key reloadTick}
-        <iframe
-          bind:this={iframeEl}
-          class="md-embed-frame"
-          title={displayTitle}
-          sandbox="allow-scripts"
-          referrerpolicy="no-referrer"
-          {srcdoc}
-          style="height:{clampedHeight}px"
-          on:load={pushThemeToFrame}
-        ></iframe>
-      {/key}
+      <iframe
+        bind:this={iframeEl}
+        class="md-embed-frame"
+        title={displayTitle}
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
+        {srcdoc}
+        style="height:{clampedHeight}px"
+        on:load={pushThemeToFrame}
+      ></iframe>
     </div>
   {/if}
 </div>
 
 <style>
   .md-embed {
+    position: relative;
     margin: 10px 0;
+    border: 0;
     border-radius: 10px;
     overflow: hidden;
     background: transparent;
@@ -496,99 +396,12 @@
     box-sizing: border-box;
   }
 
-  .md-embed-head {
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    min-height: 32px;
-    padding: 4px 10px;
-    background: transparent;
-  }
-
-  .md-embed-head::after {
-    content: '';
-    position: absolute;
-    left: 10px;
-    right: 10px;
-    bottom: 0;
-    height: 1px;
-    background: var(--divider-fade);
-    pointer-events: none;
-  }
-
-  .md-embed-title-wrap {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    flex: 1 1 auto;
-  }
-
-  .md-embed-ico {
-    width: 13px;
-    height: 13px;
-    flex: none;
-    color: var(--think-accent);
-    opacity: 0.9;
-  }
-
-  .md-embed-title {
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--g6);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .md-embed-badge {
-    font-size: 11px;
-    color: var(--think-accent);
-    flex: none;
-  }
-
-  .md-embed-actions {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    flex: none;
-  }
-
-  .md-embed-btn {
-    border: 0;
-    background: transparent;
-    color: var(--g5);
-    font-size: 11.5px;
-    line-height: 1;
-    padding: 4px 6px;
-    border-radius: 5px;
-    cursor: pointer;
-    transition: color 0.12s ease;
-  }
-
-  .md-embed-btn:hover {
-    color: var(--g7);
-    background: transparent;
-  }
-
-  .md-embed-btn:active,
-  .md-embed-btn:focus,
-  .md-embed-btn:focus-visible {
-    background: transparent;
-    outline: none;
-  }
-
-  .md-embed-btn.active {
-    color: var(--think-accent);
-    background: transparent;
-  }
-
   .md-embed-body {
+    position: relative;
     width: 100%;
     overflow: hidden;
     background: transparent;
+    border-radius: 10px;
   }
 
   .md-embed-frame {
@@ -626,27 +439,5 @@
     to {
       transform: rotate(360deg);
     }
-  }
-
-  .md-embed-src {
-    margin: 0;
-    padding: 10px 12px;
-    max-height: 420px;
-    overflow-y: auto;
-    overflow-x: hidden;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-    font-size: 12px;
-    line-height: 1.5;
-    background: transparent;
-    width: 100%;
-    box-sizing: border-box;
-  }
-
-  .md-embed-src code {
-    white-space: inherit;
-    overflow-wrap: inherit;
-    word-break: inherit;
   }
 </style>

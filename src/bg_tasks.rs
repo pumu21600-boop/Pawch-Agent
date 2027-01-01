@@ -43,6 +43,8 @@ pub struct BgTaskSummary {
     pub finished_at: Option<u64>,
     pub duration_ms: u64,
     pub log_path: String,
+    #[serde(default)]
+    pub branch_epoch: u64,
 }
 
 /// 拉起后台任务的入参。
@@ -60,6 +62,8 @@ pub struct BgSpawnReq {
     /// 最大运行秒数（daemon 为 0 表示不限时；非 daemon 默认 1800s）
     pub max_duration_secs: u64,
     pub limits: SandboxLimits,
+    /// 派发时刻的会话分支代次（回滚后丢弃旧分支完成通知）
+    pub branch_epoch: u64,
 }
 
 /// `spawn_and_wait` 的返回：要么在 `wait_ms` 内直接跑完，要么已转入后台。
@@ -260,6 +264,7 @@ impl BgTaskManager {
             finished_at: None,
             duration_ms: 0,
             log_path: log_path.display().to_string(),
+            branch_epoch: req.branch_epoch,
         };
 
         #[cfg(windows)]
@@ -668,6 +673,7 @@ mod tests {
                 wait_ms: 5000,
                 max_duration_secs: 30,
                 limits: test_limits(),
+                branch_epoch: 0,
             })
             .expect("spawn ok");
         match outcome {
@@ -709,6 +715,7 @@ mod tests {
                 wait_ms: 250,
                 max_duration_secs: 30,
                 limits: test_limits(),
+                branch_epoch: 0,
             })
             .expect("spawn ok");
 
@@ -766,6 +773,7 @@ mod tests {
                 wait_ms: 250,
                 max_duration_secs: 0,
                 limits: test_limits(),
+                branch_epoch: 0,
             })
             .expect("spawn ok");
         let id = match outcome {

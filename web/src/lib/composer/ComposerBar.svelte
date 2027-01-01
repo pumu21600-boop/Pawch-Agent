@@ -83,14 +83,14 @@
   $: pluginRows = enabledExts.filter((e) => abMatch(e.title || e.name, abilityNeedle));
 
     const APPROVAL_LABELS = { 'read-only': '只读', auto: '自动', 'full-access': '完全访问' };
-  // 审批档图标（收起态只显示图标；展开选择时才显示图标 + 名称）：
-  // 只读=闭锁，自动=盾牌勾，完全访问=开锁。
+  // 审批档图标（方案 F · 圆形徽标三连；收起态只显示图标，展开选择时显示图标 + 名称）：
+  // 只读 = 圆圈横杠，自动 = 圆圈对勾，完全访问 = 红色圆圈感叹号。
   const APPROVAL_ICONS = {
     'read-only':
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="9.5" rx="2"/><path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9"/></svg>',
-    auto: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2 19 6v5.2c0 4.4-3 7.6-7 9.1-4-1.5-7-4.7-7-9.1V6Z"/><path d="m9 11.6 2 2 4.2-4.4"/></svg>',
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>',
+    auto: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.3 2.3 4.7-4.8"/></svg>',
     'full-access':
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="9.5" rx="2"/><path d="M8 10.5V7.6a4 4 0 0 1 7.7-1.6"/></svg>',
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.8v5"/><circle cx="12" cy="16.2" r="0.9" fill="currentColor" stroke="none"/></svg>',
   };
   const approvalIcon = (m) => APPROVAL_ICONS[m] || APPROVAL_ICONS.auto;
 
@@ -195,7 +195,12 @@
               {#if approvalMenuOpen}
                 <div class="bar-dropdown">
                   {#each Object.entries(APPROVAL_LABELS) as [val, label]}
-                    <button class="bar-item approval-item" class:active={val === approvalEffective} on:click={() => dispatch('pickapproval', val)}>
+                    <button
+                      class="bar-item approval-item"
+                      class:active={val === approvalEffective}
+                      class:danger={val === 'full-access'}
+                      on:click={() => dispatch('pickapproval', val)}
+                    >
                       <span class="approval-opt">
                         <span class="approval-ico" aria-hidden="true">{@html approvalIcon(val)}</span>
                         <span>{label}</span>
@@ -683,6 +688,11 @@
   }
   .approval-item {
     align-items: center;
+  }
+  .approval-item.danger,
+  .approval-item.danger:hover,
+  .approval-item.danger.active {
+    color: var(--tint-red-fg);
   }
   .approval-opt {
     display: inline-flex;

@@ -8,11 +8,12 @@
   import { createEventDispatcher } from 'svelte';
   import { md, highlightText, splitContentSegments } from '../md.js';
   import InteractiveEmbed from './InteractiveEmbed.svelte';
-  import { fmtDurCn, messageParts, buildMessageBlocks, completedHasProcess, processSummary, processIsLive, toolMeta, parseToolFileEntries, parseArgs, prettyArgs, userMsgHtml, finalAnswerText, bubbleConvTags, turnChangedFiles, thinkingPreviewLine, thinkingStreamLine, extractScreenshotPath, fileTypeIconSvg, isBgTaskWakeMsg, parseBgTaskWakeSummary } from '../chat.js';
+  import { fmtDurCn, messageParts, buildMessageBlocks, completedHasProcess, processSummary, processIsLive, toolMeta, parseToolFileEntries, parseArgs, prettyArgs, userMsgHtml, finalAnswerText, bubbleConvTags, turnChangedFiles, thinkingPreviewLine, thinkingStreamLine, extractScreenshotPath, fileTypeIconSvg, isBgTaskWakeMsg, parseBgTaskWakeSummary, wakeBadgeLabel } from '../chat.js';
   import { scrollFade } from '../scrollFade.js';
   import MsgCopyButton from './MsgCopyButton.svelte';
   const dispatch = createEventDispatcher();
 
+  export let sessionKey = '';
   export let messageChunks = [];
   export let messages = [];
   export let startupError = '';
@@ -239,6 +240,20 @@
   let toolFold = {};
   // 搜索/列文件展开区：默认渲染可点击文件列表；点「原始输出」可切回原始文本
   let toolRawMap = {};
+  let lastClearedSessionKey = sessionKey;
+  $: if (sessionKey !== lastClearedSessionKey) {
+    lastClearedSessionKey = sessionKey;
+    thinkFollowMap = {};
+    thinkBoxEls = {};
+    toolFollowMap = {};
+    toolPreEls = {};
+    toolFold = {};
+    toolRawMap = {};
+    userMsgOverflow = {};
+    userMsgExpanded = {};
+    turnChangesOpen = {};
+  }
+
   function toggleToolRaw(key, cur) {
     toolRawMap = { ...toolRawMap, [key]: !cur };
   }
@@ -499,8 +514,8 @@
           {#each c.msgs as m (m.id)}
         {#if m.role === 'user'}
           {#if isBgTaskWakeMsg(m.content)}
-            <div class="steer-line" title="后台任务完成后系统自动唤醒">
-              <span class="steer-line-badge">后台任务</span>
+            <div class="steer-line" title="系统通知：后台执行完成后自动唤醒">
+              <span class="steer-line-badge">{wakeBadgeLabel(m.content)}</span>
               <span class="steer-line-text">{parseBgTaskWakeSummary(m.content)}</span>
             </div>
           {:else if m.steered}
@@ -702,8 +717,8 @@
                 {@const open = processOpenMap[pk] !== undefined ? processOpenMap[pk] : !!m.streaming}
                 {#if b.kind === 'steer'}
                   {#if isBgTaskWakeMsg(b.text)}
-                    <div class="steer-line" title="后台任务完成后系统自动唤醒">
-                      <span class="steer-line-badge">后台任务</span>
+                    <div class="steer-line" title="系统通知：后台执行完成后自动唤醒">
+                      <span class="steer-line-badge">{wakeBadgeLabel(b.text)}</span>
                       <span class="steer-line-text">{parseBgTaskWakeSummary(b.text)}</span>
                     </div>
                   {:else}
@@ -1019,7 +1034,7 @@
                 <div class="msg-shots">
                   {#each [shots[shots.length - 1]] as src}
                     <div class="tool-shot" on:click={(e) => dispatch('contentclick', e)}>
-                      <img class="md-img" {src} alt="页面截图" loading="lazy" data-md-img="1" />
+                      <img class="md-img" {src} alt="页面截图" loading="eager" data-md-img="1" />
                     </div>
                   {/each}
                 </div>
@@ -1046,7 +1061,7 @@
                       {#each tc.files as f (f.path)}
                         {@const sp = splitPathParts(f.path)}
                         {@const tcIcon = fileTypeIconSvg(f.path)}
-                        <button class="tc-row" type="button" on:click={() => dispatch('opengitdiff', { path: f.path, name: f.name, args: f.args, adds: f.adds, dels: f.dels, diffId: f.diffId || null, diffIds: f.diffIds || (f.diffId ? [f.diffId] : []), ops: f.ops || null })} title={f.path}>
+                        <button class="tc-row" type="button" on:click={() => dispatch('opengitdiff', { path: f.path, name: f.name, args: f.args, adds: f.adds, dels: f.dels, diffId: f.diffId || null, diffIds: f.diffIds || (f.diffId ? [f.diffId] : []), ops: f.ops || null, fromTurnSummary: true })} title={f.path}>
                           {#if tcIcon}
                             <span class="tc-file-ico tc-file-ft" aria-hidden="true">{@html tcIcon}</span>
                           {:else}

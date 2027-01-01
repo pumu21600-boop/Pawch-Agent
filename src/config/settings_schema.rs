@@ -202,7 +202,7 @@ pub const SCHEMA: &[SchemaEntry] = &[
         enum_values: &[],
         default: None,
         risk: "normal",
-        desc: "摘要/多模态/嵌入/降级链/子代理的专用配置名映射。逐字段改优先用点号路径 roles.<字段>；整表写按键合并（不带的字段保留现状），清空 fallbacks 用点号路径",
+        desc: "摘要/多模态/嵌入/子代理的专用配置名映射。逐字段改优先用点号路径 roles.<字段>；整表写按键合并（不带的字段保留现状）",
     },
     SchemaEntry {
         path: "features",
@@ -369,15 +369,6 @@ pub const SCHEMA: &[SchemaEntry] = &[
         default: Some("parent"),
         risk: "normal",
         desc: "parent=跟随父对话（子代理用父任务当前正在用的渠道/模型）；custom=用 roles.subagent 专用配置",
-    },
-    SchemaEntry {
-        path: "roles.fallbacks",
-        label: "降级备用配置链",
-        ty: "string_array",
-        enum_values: &[],
-        default: None,
-        risk: "normal",
-        desc: "按序降级的配置名/ id 列表",
     },
     SchemaEntry {
         path: "compact_percent",
@@ -871,18 +862,8 @@ fn apply_role_field(
             }
             Ok(())
         }
-        "fallbacks" => {
-            r.fallbacks = v
-                .as_array()
-                .ok_or("roles.fallbacks 需要字符串数组")?
-                .iter()
-                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-                .filter(|s| !s.is_empty())
-                .collect();
-            Ok(())
-        }
         other => Err(format!(
-            "未知 roles 字段 {other}（合法：summary/vision/video/audio/embedding/budget/subagent/subagent_mode/fallbacks）"
+            "未知 roles 字段 {other}（合法：summary/vision/video/audio/embedding/budget/subagent/subagent_mode）"
         )),
     }
 }
@@ -1011,7 +992,6 @@ mod tests {
             "embedding",
             "budget",
             "subagent",
-            "fallbacks",
         ] {
             assert!(roles.contains(k), "roles.{k} 不在 schema 表内");
         }

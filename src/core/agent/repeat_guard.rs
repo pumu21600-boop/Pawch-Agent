@@ -21,10 +21,8 @@ use crate::gateway::ToolCall;
 pub const KIND_REPEAT_TOOL_REMINDER: &str = "repeat_tool_reminder";
 
 /// 触发提醒的连续相同调用档位（完全对齐 DSH `repeat-tool-reminder` 默认 `[3, 5, 8]`）：
-/// 首档为温和提醒，后续档位为带工具名、次数与参数预览的详细提醒；只提醒、不硬熔断。
+/// 三档统一使用温和提醒，并提示「若为刻意操作请忽略」；只提醒、不硬熔断。
 pub(crate) const REPEAT_THRESHOLDS: [usize; 3] = [3, 5, 8];
-/// 详细提醒中引用的参数预览上限（防止大写入参数在循环中反向撑爆上下文）。
-const ARGS_PREVIEW_MAX_CHARS: usize = 500;
 
 /// 单步评估结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,15 +82,6 @@ fn serialize_canonical(v: &Value) -> String {
     }
 }
 
-fn preview_args(canonical: &str, max_chars: usize) -> String {
-    let total = canonical.chars().count();
-    if total <= max_chars {
-        return canonical.to_string();
-    }
-    let head: String = canonical.chars().take(max_chars).collect();
-    format!("{head}…(truncated, {total} chars total)")
-}
-
 /// 逐调用连续重复守卫。
 #[derive(Debug, Default)]
 pub(crate) struct RepeatToolGuard {
@@ -143,7 +132,7 @@ impl RepeatToolGuard {
 
         self.active_streaks = next_streaks;
 
-        let Some((tool, canonical_args, streak)) = worst else {
+        let Some((tool, _canonical_args, streak)) = worst else {
             return RepeatCheck::Allow;
         };
 
@@ -151,40 +140,16 @@ impl RepeatToolGuard {
             return RepeatCheck::Allow;
         }
 
-        if streak == REPEAT_THRESHOLDS[0] {
-            let text = "<system-reminder>\n\
-                 You are repeating the exact same tool call with identical arguments. \
-                 Carefully analyze the previous result before calling again: if the task is not complete, \
-                 try a different approach or different arguments instead of repeating the call.\n\
-                 </system-reminder>";
-            return RepeatCheck::RemindAfterExec {
-                tool,
-                streak,
-                detailed: false,
-                message: json!({
-                    "role": "user",
-                    "content": text,
-                    "model_only": true,
-                    "kind": KIND_REPEAT_TOOL_REMINDER,
-                }),
-            };
-        }
-
-        let preview = preview_args(&canonical_args, ARGS_PREVIEW_MAX_CHARS);
-        let text = format!(
-            "<system-reminder>\n\
-             Repeated tool call detected:\n\
-             - tool: {tool}\n\
-             - consecutive_calls: {streak}\n\
-             - arguments: {preview}\n\
-             The repeated calls are not making progress. Do not call this tool with these exact arguments again. \
-             Inspect the latest result and choose a different action, different arguments, or finish the task if enough evidence has been gathered.\n\
-             </system-reminder>"
-        );
+        // 三档（3/5/8）统一使用同一句温和提醒：侧重换个更好角度拿到结果，并明确「如为计划内操作请忽略」。
+        let text = "<system-reminder>\n\
+             You've called the same tool with identical arguments a few times in a row. \
+             If this is part of your plan (e.g., waiting for state to change or double-checking a result), feel free to continue. \
+             Otherwise, pause briefly and look at the bigger picture: is there a more direct angle, different input, or clearer evidence that would get you a better result?\n\
+             </system-reminder>";
         RepeatCheck::RemindAfterExec {
             tool,
             streak,
-            detailed: true,
+            detailed: false,
             message: json!({
                 "role": "user",
                 "content": text,
@@ -258,11 +223,9 @@ mod tests {
             } => {
                 assert_eq!(tool, "read_file");
                 assert_eq!(streak, 5);
-                assert!(detailed);
+                assert!(!detailed);
                 let txt = message["content"].as_str().unwrap();
-                assert!(txt.contains("tool: read_file"));
-                assert!(txt.contains("consecutive_calls: 5"));
-                assert!(txt.contains(r#"{"line":1,"path":"a.rs"}"#));
+                assert!(txt.contains("feel free to continue"));
             }
             other => panic!("expected detailed reminder at 5, got {other:?}"),
         }
@@ -285,7 +248,7 @@ mod tests {
             } => {
                 assert_eq!(tool, "read_file");
                 assert_eq!(streak, 8);
-                assert!(detailed);
+                assert!(!detailed);
             }
             other => panic!("expected detailed reminder at 8, got {other:?}"),
         }
@@ -324,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn detailed_reminder_truncates_large_arguments() {
+    fn reminder_stays_compact_and_gentle_for_large_arguments() {
         let huge = format!(r#"{{"body":"{}"}}"#, "a".repeat(1200));
         let mut g = RepeatToolGuard::new();
         for _ in 0..4 {
@@ -332,18 +295,18 @@ mod tests {
         }
         match g.observe_step(&[mk("write_file", &huge)]) {
             RepeatCheck::RemindAfterExec {
-                detailed: true,
+                detailed: false,
                 message,
                 ..
             } => {
                 let txt = message["content"].as_str().unwrap();
-                assert!(txt.contains("truncated"));
+                assert!(txt.contains("feel free to continue"));
                 assert!(
-                    txt.len() < 1200,
-                    "提醒文本必须有界，不能把整份大参数塞回上下文"
+                    txt.len() < 500,
+                    "提醒文本必须保持精简温和，不能把整份大参数塞回上下文"
                 );
             }
-            other => panic!("expected detailed reminder, got {other:?}"),
+            other => panic!("expected gentle reminder, got {other:?}"),
         }
     }
 }

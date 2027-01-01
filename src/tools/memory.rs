@@ -42,6 +42,20 @@ fn when(ts: &str) -> String {
     }
 }
 
+/// 旧对话结果时效提示（仅用于检索出的历史对话，不动 `profile.md`）：
+/// 距今满 1 天及以上时标注「记录于 N 天前，现状可能已变」，提醒模型核实最新状态。
+fn stale_note(ts: &str) -> String {
+    let Ok(t) = chrono::DateTime::parse_from_rfc3339(ts) else {
+        return String::new();
+    };
+    let days = (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_days();
+    if days >= 1 {
+        format!("（记录于 {days} 天前，现状可能已变）")
+    } else {
+        String::new()
+    }
+}
+
 /// 一条命中的展示行。`score` 为 0（recent）时不显示分数——没有相关性可言。
 fn line(i: usize, h: &crate::memory::library::Hit) -> String {
     let score = if h.score > 0.0 {
@@ -58,9 +72,10 @@ fn line(i: usize, h: &crate::memory::library::Hit) -> String {
             .unwrap_or_else(|| h.workspace.clone())
     };
     format!(
-        "{i}. {score}「{}」 · {ws} · {} · {} 条消息\n   {}\n   id: {}",
+        "{i}. {score}「{}」 · {ws} · {}{} · {} 条消息\n   {}\n   id: {}",
         h.title,
         when(&h.updated_at),
+        stale_note(&h.updated_at),
         h.count,
         h.snippet.replace('\n', " "),
         h.id
@@ -129,7 +144,7 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             for (i, h) in hits.iter().enumerate() {
                 out.push_str(&format!("\n\n{}", line(i + 1, h)));
             }
-            out.push_str("\n\n要看某条原文：action=read 配上面的 id；要在界面打开给用户看：session method=open 配 id。");
+            out.push_str("\n\n要看某条原文：action=read 配上面的 id；要在界面打开给用户看：manage(domain=\"session\", action=\"open\", id=\"...\")。");
             Ok(out)
         }
         // 最近会话（用户说「看看你记得什么」「最近在聊什么」）
@@ -204,9 +219,10 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
                 ));
             }
             let mut out = format!(
-                "会话「{}」（{} · {} · {} 条消息 · id: {}）原文：",
+                "会话「{}」（{}{} · {} · {} 条消息 · id: {}）原文：",
                 f.title,
                 when(&f.updated_at),
+                stale_note(&f.updated_at),
                 if f.workspace.is_empty() {
                     "未分组".to_string()
                 } else {

@@ -121,29 +121,6 @@ pub(super) fn maybe_start(state: &AppState, t: CompactTrigger) -> bool {
     let Some(f) = state.session.get(session_id) else {
         not_triggered!("会话文件读取失败")
     };
-    // 停压条件（唯一）：上一次压缩的结果仍在线的 80% 以上（记录里的 post_tokens
-    // 就是当时压完的估价，也是标记行/圆环上的数）——压完还在高位说明腾不出空间，
-    // 再压只是反复烧摘要调用。记录作废（锚点被回滚/删除）时不看它，恢复「到线就压」。
-    let record_live = f.compact.as_ref().is_some_and(|r| {
-        f.messages
-            .iter()
-            .any(|m| m.get("id").and_then(Value::as_str) == Some(r.tail_start_id.as_str()))
-    });
-    if record_live
-        && let Some(r) = f.compact.as_ref()
-        && r.post_tokens >= threshold.saturating_mul(80) / 100
-    {
-        observability::event(
-            EventType::State,
-            json!({
-                "kind": "compact.not_triggered", "session": session_id,
-                "reason": "上次压完仍 ≥ 线的 80%（不再压）",
-                "pre_tokens": pre_tokens, "window": window, "percent": percent,
-                "threshold": threshold, "post_tokens": r.post_tokens,
-            }),
-        );
-        return false;
-    }
     // 请求视图（与核心循环同一把尺子）：旧摘要消息 + tail 起的历史
     let view = build_view(&f.messages, f.compact.as_ref());
     let Some((split, summarized_last_id, tail_start_id, after_id)) =

@@ -313,6 +313,7 @@ pub(super) async fn clear_session(
                 let _ = crate::worktree::remove_worktree(&wt, true);
             }
             crate::bg_tasks::global().kill_session(id);
+            crate::server::wakeup::bump_branch_epoch(id);
             // A3：删会话即撤销其「会话内同类允许」记忆（仅内存，从不落盘）
             if let Ok(mut m) = state.approved_scopes.lock() {
                 m.remove(id);
@@ -522,6 +523,7 @@ pub(super) async fn truncate_session(
     if mode == "delete_selected" {
         return match state.session.delete_messages(id, &targets) {
             Ok(n) => {
+                crate::server::wakeup::bump_branch_epoch(id);
                 observability::event(
                     EventType::State,
                     json!({ "kind": "session.messages_deleted", "session": id, "deleted": n }),
@@ -539,6 +541,8 @@ pub(super) async fn truncate_session(
     }
     match state.session.truncate(id, user_index, mode) {
         Ok(n) => {
+            // 会话回滚/截断进入新分支：递增 branch_epoch，丢弃旧分支后台任务/子代理的延迟通知
+            crate::server::wakeup::bump_branch_epoch(id);
             // 回滚=回到该步初始状态：身份探测缓存活在会话之外，不清的话下一次
             // 「你是什么模型」会直接拿回滚前的缓存答案，表现得像秒出复用
             // （2026-10-27 真机实测：日志里只有 identity.probe_answered，没有

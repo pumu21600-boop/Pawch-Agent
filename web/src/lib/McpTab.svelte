@@ -47,8 +47,9 @@
   $: importPreview = parseMcpImportJson(importText, servers.map((s) => s.name));
   // 操作类提示只在本页停留期间有效，下次进入本页（切页签/重开设置）就清
   $: if (tab === 'mcp') mcpMsg = '';
-  // 每个 server 的工具清单默认收起
+  // 每个 server 的工具清单默认收起；单条工具描述也默认收起，点击再展开
   let toolsOpen = {};
+  let toolDescOpen = {};
   // 授权中每 3 秒刷新一次状态
   let pollTimer = null;
   $: pendingAuth = servers.some((s) => s.oauth_status?.status === 'pending');
@@ -482,9 +483,33 @@
                   {#if sv.tools?.length && toolsOpen[sv.name]}
                     <div class="mcp-detail">
                       {#each sv.tools as t}
+                        {@const tk = `${sv.name}::${t.name}`}
                         <div class="mcp-kv">
-                          <span class="mcp-k">{t.name}</span>
-                          <span class="mcp-v">{t.desc || ''}</span>
+                          {#if t.desc}
+                            <button
+                              type="button"
+                              class="mcp-k-btn"
+                              aria-expanded={!!toolDescOpen[tk]}
+                              on:click={() => (toolDescOpen = { ...toolDescOpen, [tk]: !toolDescOpen[tk] })}
+                            >
+                              <span class="mcp-k">{t.name}</span>
+                              <svg
+                                class="mcp-sub-caret"
+                                class:open={!!toolDescOpen[tk]}
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              ><path d="m6 9 6 6 6-6"/></svg>
+                            </button>
+                            {#if toolDescOpen[tk]}
+                              <div class="mcp-v-wrap">{t.desc}</div>
+                            {/if}
+                          {:else}
+                            <span class="mcp-k">{t.name}</span>
+                          {/if}
                         </div>
                       {/each}
                     </div>
@@ -615,10 +640,41 @@
   .mcp-kv {
     position: relative;
     display: flex;
-    align-items: baseline;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 12px;
+  }
+  .mcp-k-btn {
+    display: flex;
+    align-items: center;
     justify-content: space-between;
-    gap: 24px;
-    padding: 7px 12px;
+    gap: 12px;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .mcp-sub-caret {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    color: var(--g5);
+    transition: transform 0.12s;
+  }
+  .mcp-sub-caret.open {
+    transform: rotate(180deg);
+  }
+  .mcp-v-wrap {
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--g6);
+    white-space: pre-wrap;
+    word-break: break-word;
+    padding: 2px 0 2px;
   }
   .mcp-k {
     flex: none;

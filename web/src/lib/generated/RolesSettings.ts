@@ -39,8 +39,4 @@ subagent: string | null,
  * 当前轮正在跑的渠道/模型）、custom=用下方 subagent 专用配置。
  * 派发时的显式 model 参数永远优先。
  */
-subagent_mode: string | null, 
-/**
- * 降级备用配置名列表
- */
-fallbacks: Array<string>, };
+subagent_mode: string | null, };

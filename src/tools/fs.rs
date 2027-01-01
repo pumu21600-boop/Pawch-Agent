@@ -15,7 +15,7 @@ fn read_text_err(full: &std::path::Path, e: std::io::Error) -> String {
     ];
     if media.contains(&ext.as_str()) {
         return format!(
-            "「{}」是二进制/媒体文件（{}），不是文本，别用 read_file/read_page 读。图片请让用户直接发图（走多模态），文档类用对应的文档处理技能。",
+            "「{}」是二进制/媒体文件（{}），不是文本，别用 read_file 读。图片请直接用 read_file 读 PNG/JPG/WebP/GIF 或让用户发图（走多模态），文档类用对应的文档处理技能。",
             full.display(),
             ext
         );
@@ -55,6 +55,15 @@ pub(crate) fn read_file(
         .get("path")
         .and_then(Value::as_str)
         .ok_or("缺少 path 参数")?;
+    let page = v.get("page").and_then(Value::as_u64);
+    let page_size = v
+        .get("page_size")
+        .and_then(Value::as_u64)
+        .unwrap_or(200)
+        .clamp(10, 1000) as usize;
+    if page == Some(0) {
+        return Err("page 从 1 开始".to_string());
+    }
     let start_line = v
         .get("start_line")
         .and_then(Value::as_u64)
@@ -86,6 +95,7 @@ pub(crate) fn read_file(
         _ => None,
     };
     if let Some(mime) = img_mime {
+        // 图片文件直接返回多模态图像，忽略分页/行号参数
         const READ_IMAGE_MAX_BYTES: u64 = 10 * 1024 * 1024;
         if meta.len() > READ_IMAGE_MAX_BYTES {
             return Err(format!(
@@ -104,15 +114,18 @@ pub(crate) fn read_file(
             crate::computer::IMG_CLOSE
         ));
     }
+    if let Some(p) = page {
+        return read_page_streaming(&full, rel, p, page_size, max_chars);
+    }
     // 体积上限（2026-10-08 修；2026-12-26 扩展行区间流式读）：
-    // 整读仍卡死 2MB 防止撑爆内存；但若调用方显式指定了 start_line/end_line
+    // 整读仍卡死 2MB 防止撑爆内存；但若调用方显式指定了 start_line/end_line 或 page
     // （如回查 2MB~8MB 的 spill 工具落盘大输出），改为逐行流式读取目标区间，内存只占被选行。
     if meta.len() > READ_FILE_MAX_BYTES {
         if start_line.is_some() || end_line.is_some() {
             return read_file_lines_streaming(&full, rel, start_line, end_line, max_chars);
         }
         return Err(format!(
-            "文件过大（{} 字节，上限 2MB）：read_file 不整读大文件。请传 start_line/end_line 分段读，或用 read_page / search 取片段。",
+            "文件过大（{} 字节，上限 2MB）：read_file 不整读大文件。请传 page/page_size 翻页、start_line/end_line 分段读，或用 index 搜索片段。",
             meta.len()
         ));
     }
@@ -274,12 +287,21 @@ pub(crate) fn read_page(
     {
         return Err("目标是目录，不是文件".to_string());
     }
+    read_page_streaming(&full, rel, page, page_size, max_chars)
+}
+
+fn read_page_streaming(
+    full: &Path,
+    rel: &str,
+    page: u64,
+    page_size: usize,
+    max_chars: usize,
+) -> Result<String, String> {
     // 两遍流式扫描（2026-10-08 修）：第一遍逐行数总数（读完即丢，不存内容），
     // 第二遍只取目标页——内存与文件大小无关，GB 级日志也能分页读。
-    // 原先 read_to_string 整读：分页形同虚设，大文件直接把进程撑爆。
     use std::io::BufReader;
     let mut reader =
-        BufReader::new(std::fs::File::open(&full).map_err(|e| format!("读取失败: {e}"))?);
+        BufReader::new(std::fs::File::open(full).map_err(|e| format!("读取失败: {e}"))?);
     let mut buf = Vec::new();
     let mut lines_total = 0usize;
     loop {
@@ -298,7 +320,7 @@ pub(crate) fn read_page(
     let start = (page - 1) * page_size;
     let end = (start + page_size).min(lines_total);
     let mut reader =
-        BufReader::new(std::fs::File::open(&full).map_err(|e| format!("读取失败: {e}"))?);
+        BufReader::new(std::fs::File::open(full).map_err(|e| format!("读取失败: {e}"))?);
     let mut skipped = 0usize;
     while skipped < start {
         buf.clear();
@@ -317,7 +339,7 @@ pub(crate) fn read_page(
         }
         let line = String::from_utf8(buf.clone()).map_err(|_| {
             read_text_err(
-                &full,
+                full,
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "文件含非 UTF-8 字节"),
             )
         })?;

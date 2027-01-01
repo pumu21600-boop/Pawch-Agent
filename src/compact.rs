@@ -13,10 +13,6 @@
 
 use serde_json::{Value, json};
 
-/// 摘要正文的设计上限（tokens）：9 段结构给足余量，超长由模型截断。
-/// 实际请求的 max_tokens 在此之上再加思考余量（见 server/compact.rs）——
-/// 有些模型在「不发思考参数」时仍会默认思考，正文预算要扣掉思考量。
-pub const SUMMARY_MAX_TOKENS: u64 = 4000;
 /// 单次压缩调用的硬超时。
 pub const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// 连续失败熔断上限：渠道挂了别每轮收尾都白打一次大请求（注：`server/compact.rs` 在失败 1 次后即置为 `MAX_FAIL_STREAK` 暂停自动重试）。
@@ -166,25 +162,13 @@ pub fn threshold_tokens(window: u64, percent: u8) -> u64 {
     window.saturating_mul(p) / 100
 }
 
-/// 带输出余量扣减的有效压缩线（借鉴 DSH `dsh-compaction-basic` 的 `min(W * ratio, W - O - headroom)`）：
-/// 防止小窗口模型配了较大 `max_tokens` 时，在达到 `percent%` 之前就因 `input + max_tokens > window` 撞 400。
-/// 仅在 `window > output + headroom` 时向下收敛，不改变用户主动调小 `percent` 的预期。
-pub fn effective_threshold_tokens(window: u64, percent: u8, max_output_tokens: Option<u64>) -> u64 {
-    let base = threshold_tokens(window, percent);
-    if window == 0 || base == 0 {
-        return base;
-    }
-    let Some(out_max) = max_output_tokens.filter(|&v| v > 0) else {
-        return base;
-    };
-    // 安全余量按窗口的 1/16（夹在 1k..=16k），避免小窗口被大常数扣成 0
-    let headroom = (window / 16).clamp(1024, 16_384);
-    let reserve = out_max.saturating_add(headroom);
-    if window > reserve {
-        base.min(window - reserve)
-    } else {
-        base
-    }
+/// 严格按用户设置的压缩百分比计算触发阈值，不再根据 `max_output_tokens` 向下扣减输出余量。
+pub fn effective_threshold_tokens(
+    window: u64,
+    percent: u8,
+    _max_output_tokens: Option<u64>,
+) -> u64 {
+    threshold_tokens(window, percent)
 }
 
 /// 9 段结构化摘要提示词（对齐 ZCode compact 的保留纪律，中文承载）。
@@ -197,7 +181,7 @@ pub const COMPACT_PROMPT: &str = r#"你是对话历史压缩器。把上面的�
 3. 文件与代码：改过/读过哪些文件（带路径），关键代码片段保留原文
 4. 错误与修复：遇到过什么错、怎么修的；用户明确纠正过的做法要重点记录
 5. 问题解决：已解决什么、还在排查什么
-6. 全部用户消息：把所有用户消息逐条原文列出（工具结果不算用户消息）
+6. 全部用户消息：把所有用户消息逐条原文列出（工具结果与本条压缩指令本身不算用户消息）
 7. 待办：明确答应过还没做的事
 8. 当前工作：压缩前正在做什么，做到哪一步
 9. 下一步：接下来该做什么；必须与用户最近的明确要求一致，引用原话防止跑偏
@@ -476,7 +460,46 @@ fn drop_oldest_for_summary_retry(req: &mut Vec<Value>) -> bool {
     }
 }
 
-/// 调用摘要模型生成摘要；若摘要请求本身命中 400 上下文超窗且临时副本仍可缩减，
+/// 对模型产出的压缩摘要做基本结构完整性校验（非空、有效长度、至少包含 2 个编号或标题小节）。
+pub fn validate_summary_structure(text: &str) -> Result<(), String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("摘要为空".to_string());
+    }
+    if trimmed.chars().count() < 20 {
+        return Err("摘要内容过短，缺少有效交接信息".to_string());
+    }
+    let section_count = trimmed
+        .lines()
+        .filter(|line| is_summary_section_heading(line))
+        .count();
+    if section_count < 2 {
+        return Err("摘要缺少基本分节结构（至少需包含 2 个编号或标题小节）".to_string());
+    }
+    Ok(())
+}
+
+fn is_summary_section_heading(line: &str) -> bool {
+    let s = line.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if s.starts_with('#') {
+        return s.trim_start_matches('#').starts_with(' ');
+    }
+    let s = s.trim_start_matches(['*', '_', '-', '•', ' ']);
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_digit() {
+        return false;
+    }
+    matches!(chars.next(), Some('.' | '、' | ')' | '）' | ':' | '：'))
+}
+
+/// 调用摘要模型生成摘要；输出上限直接跟随当前模型的 `max_tokens`（不再写死 4000）。
+/// 若摘要请求本身命中 400 上下文超窗且临时副本仍可缩减，
 /// 通过 `drop_oldest_for_summary_retry` 按轮次或 `assistant+tool(s)` 组从最老开始丢弃并重试，直到成功或无法再缩减仍超窗报错。
 pub async fn ask_summary_with_overflow_drop(
     gateway: &crate::gateway::Gateway,
@@ -484,19 +507,24 @@ pub async fn ask_summary_with_overflow_drop(
     primary: &crate::gateway::Channel,
     summary_role: Option<&crate::gateway::Channel>,
     summarized: &[Value],
-    max_tokens: u64,
+    max_tokens: Option<u64>,
+    extra_prompt: Option<&str>,
 ) -> anyhow::Result<String> {
     let mut req = clean_for_summary(summarized);
     let ctx = crate::gateway::UsageCtx::aux(session_id, "compact");
     let target = summary_role.unwrap_or(primary);
     let ch = crate::gateway::Channel {
         params: crate::gateway::ChatParams {
-            max_tokens: Some(max_tokens),
+            max_tokens,
             thinking: None,
             cache_retention: crate::gateway::compat::CacheRetention::None,
             ..target.params.clone()
         },
         ..target.clone()
+    };
+    let prompt_text = match extra_prompt {
+        Some(hint) if !hint.trim().is_empty() => format!("{COMPACT_PROMPT}\n\n{}", hint.trim()),
+        _ => COMPACT_PROMPT.to_string(),
     };
 
     loop {
@@ -509,13 +537,13 @@ pub async fn ask_summary_with_overflow_drop(
         {
             let prev = last.get("content").and_then(Value::as_str).unwrap_or("");
             let joined = if prev.trim().is_empty() {
-                COMPACT_PROMPT.to_string()
+                prompt_text.clone()
             } else {
-                format!("{prev}\n\n---\n\n{COMPACT_PROMPT}")
+                format!("{prev}\n\n---\n\n{prompt_text}")
             };
             last["content"] = json!(joined);
         } else {
-            send_msgs.push(json!({ "role": "user", "content": COMPACT_PROMPT }));
+            send_msgs.push(json!({ "role": "user", "content": prompt_text }));
         }
         let out = tokio::time::timeout(
             COMPACT_TIMEOUT,
@@ -553,7 +581,8 @@ pub async fn ask_summary_with_overflow_drop(
     }
 }
 
-/// 摘要请求带空回重试 1 次（思考长度抖动兜底）。
+/// 摘要请求：输出上限跟随当前模型配置 `max_tokens`（不写死 4000），并做基本结构完整性校验；
+/// 若为空或结构不完整则带结构强化提示重试 1 次。
 pub async fn ask_summary_resilient(
     gateway: &crate::gateway::Gateway,
     session_id: &str,
@@ -562,36 +591,43 @@ pub async fn ask_summary_resilient(
     summary_role: Option<&crate::gateway::Channel>,
     summarized: &[Value],
 ) -> anyhow::Result<String> {
-    let budget = SUMMARY_MAX_TOKENS + SUMMARY_MAX_TOKENS.max(8192);
-    match ask_summary_with_overflow_drop(
+    let target = summary_role.unwrap_or(primary);
+    let max_tokens = target.params.max_tokens.filter(|&v| v > 0);
+    let first = ask_summary_with_overflow_drop(
         gateway,
         session_id,
         primary,
         summary_role,
         summarized,
-        budget,
+        max_tokens,
+        None,
     )
-    .await?
-    {
-        t if !t.is_empty() => Ok(t),
-        _ => {
+    .await?;
+    match validate_summary_structure(&first) {
+        Ok(()) => Ok(first),
+        Err(reason) => {
             crate::observability::event(
                 crate::observability::EventType::State,
-                json!({ "kind": "compact.empty_retry", "session": session_id, "job": job_id, "budget": budget }),
+                json!({
+                    "kind": "compact.structure_retry",
+                    "session": session_id,
+                    "job": job_id,
+                    "reason": reason,
+                    "max_tokens": max_tokens,
+                }),
             );
-            let t = ask_summary_with_overflow_drop(
+            let retry = ask_summary_with_overflow_drop(
                 gateway,
                 session_id,
                 primary,
                 summary_role,
                 summarized,
-                budget,
+                max_tokens,
+                Some("注意：上一版输出为空或缺少基本分节结构。请严格按 1.~9. 编号小节输出完整交接摘要（至少包含 2 个编号小节，禁止只输出一句确认语）。"),
             )
             .await?;
-            if t.is_empty() {
-                anyhow::bail!("摘要为空");
-            }
-            Ok(t)
+            validate_summary_structure(&retry).map_err(|r| anyhow::anyhow!("{r}"))?;
+            Ok(retry)
         }
     }
 }
@@ -970,16 +1006,28 @@ mod tests {
     }
 
     #[test]
-    fn effective_threshold_tokens_reserves_output_headroom() {
-        // 小窗口 32k 配 8192 输出上限：85% = 27200，但 32768 - (8192 + 2048) = 22528，必须向下收敛
+    fn effective_threshold_tokens_follows_percent_strictly() {
+        // 严格按百分比阈值触发，不因 max_output_tokens 向下扣减
+        assert_eq!(effective_threshold_tokens(32_768, 85, Some(8192)), 27_852);
         assert_eq!(
-            effective_threshold_tokens(32_768, 85, Some(8192)),
-            32_768 - (8192 + 2048)
+            effective_threshold_tokens(1_000_000, 80, Some(384_000)),
+            800_000
         );
-        // 大窗口 200k 配 8192 输出：85% = 170000 < 200000 - (8192 + 12500) = 179308，维持 85%
         assert_eq!(effective_threshold_tokens(200_000, 85, Some(8192)), 170_000);
-        // 未配 max_tokens 或窗口为 0：等价原 threshold_tokens
         assert_eq!(effective_threshold_tokens(100_000, 80, None), 80_000);
         assert_eq!(effective_threshold_tokens(0, 85, Some(4096)), 0);
+    }
+
+    #[test]
+    fn validate_summary_structure_enforces_non_empty_and_sections() {
+        assert!(validate_summary_structure("").is_err());
+        assert!(validate_summary_structure("好的").is_err());
+        assert!(
+            validate_summary_structure("这是一段没有分节结构的纯文本说明，超过二十个字").is_err()
+        );
+        let ok_numbered = "1. 用户原始意图：重构工具系统与子代理\n2. 当前工作：已完成后端接口";
+        assert!(validate_summary_structure(ok_numbered).is_ok());
+        let ok_markdown = "## 用户意图\n重构上下文压缩\n## 下一步\n运行回归测试并部署";
+        assert!(validate_summary_structure(ok_markdown).is_ok());
     }
 }

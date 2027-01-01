@@ -86,6 +86,7 @@ export interface UiOpsDeps extends Omit<SubagentOpsDeps, 'getState'> {
   undoCheckpoint: (cp: unknown) => Promise<void>;
   loadExt: () => Promise<void> | void;
   loadSettings: () => Promise<void> | void;
+  loadTools?: () => Promise<void> | void;
   loadSkills: () => Promise<void> | void;
   loadMcp: () => Promise<void> | void;
   loadBgTasks?: () => Promise<void> | void;
@@ -180,7 +181,7 @@ export function createUiOps(deps: UiOpsDeps): Record<string, UiOpEntry> {
       title: '开关设置弹窗',
       risk: 'safe',
       internal: false,
-      args: 'open: true/false；tab 可选（general/appearance/model/roles/memory/skills/mcp/ext/schedule）',
+      args: 'open: true/false；tab 可选（general/appearance/model/roles/tools/memory/skills/mcp/ext/schedule）',
       run(m) {
         if (m.open) {
           deps.setSettingsOpen(true);
@@ -393,6 +394,7 @@ export function createUiOps(deps: UiOpsDeps): Record<string, UiOpEntry> {
       run() {
         void deps.loadExt();
         void deps.loadSettings();
+        void deps.loadTools?.();
         void deps.loadSkills();
         void deps.loadMcp();
       },
@@ -1012,7 +1014,6 @@ export function createUiOps(deps: UiOpsDeps): Record<string, UiOpEntry> {
             if (rolesParam[k] === null) delete next[k];
             else if (typeof rolesParam[k] === 'string') next[k] = rolesParam[k];
           }
-          if (Array.isArray(rolesParam.fallbacks)) next.fallbacks = rolesParam.fallbacks.slice();
           patch.roles = next;
         }
         if (!Object.keys(patch).length) return reply(false, '没有可写的字段');

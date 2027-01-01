@@ -179,8 +179,7 @@ pub(crate) fn apply_patch(s: &mut Settings, p: &SettingsPatch) -> Result<Vec<Str
     // 2) 角色路由 / 功能开关 / 沙箱 CPU 上限——与 put_settings 同语义
     if let Some(roles) = p.roles.clone() {
         // 2026-11-10：整表 patch 改为「按键合并」——只覆盖传到的字段，其余保留现状。
-        // 旧实现直接整体替换，模型只想改摘要时会把预算/子代理/降级链静默清空。
-        // 清空 fallbacks 用点号路径 roles.fallbacks=[]（整表空数组无法区分「未传」）。
+        // 旧实现直接整体替换，模型只想改摘要时会把预算/子代理静默清空。
         let mut base = s.roles.clone().unwrap_or_default();
         if roles.summary.is_some() {
             base.summary = roles.summary;
@@ -205,9 +204,6 @@ pub(crate) fn apply_patch(s: &mut Settings, p: &SettingsPatch) -> Result<Vec<Str
         }
         if roles.subagent_mode.is_some() {
             base.subagent_mode = roles.subagent_mode;
-        }
-        if !roles.fallbacks.is_empty() {
-            base.fallbacks = roles.fallbacks;
         }
         s.roles = Some(base);
         changed.push("roles".into());
@@ -603,7 +599,7 @@ fn key_hint_of(key: Option<String>) -> String {
 /// - 启用状态发生翻转的插件若 manifest 声明了 feature（插件开关 = 功能总开关，
 ///   2026-10-02 权限放开轮的联动语义），同步写 settings.features——与 UI 的
 ///   toggle_plugin 同一套，否则「插件停了功能还在跑」。
-fn apply_disabled_plugins(s: &mut Settings, list: &[String]) -> Result<(), String> {
+pub(crate) fn apply_disabled_plugins(s: &mut Settings, list: &[String]) -> Result<(), String> {
     let known = crate::plugin::ui::scan_all(&[]);
     let mut known = known;
     known.extend(crate::plugin::wasm::scan_plugins(&[]));

@@ -102,6 +102,13 @@ pub(crate) async fn shell(args: &str, cfg: &ExecConfig) -> Result<String, String
     if command.trim().is_empty() {
         return Err("command 为空".to_string());
     }
+    // git 已并入 shell：命令涉及 git 时确保内置/探测到的 git 目录已注册进沙箱 PATH
+    if command
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .any(|tok| tok.eq_ignore_ascii_case("git"))
+    {
+        let _ = crate::tools::git_exe();
+    }
     let is_daemon = v.get("is_daemon").and_then(Value::as_bool).unwrap_or(false);
     let background = is_daemon
         || v.get("background")
@@ -124,6 +131,7 @@ pub(crate) async fn shell(args: &str, cfg: &ExecConfig) -> Result<String, String
             .and_then(Value::as_u64)
             .unwrap_or(if is_daemon { 500 } else { 1500 });
         let session_id = crate::core::agent::current_tool_session().unwrap_or_default();
+        let branch_epoch = crate::server::wakeup::current_branch_epoch(&session_id);
         let req = crate::bg_tasks::BgSpawnReq {
             session_id: session_id.clone(),
             workspace: cfg.workspace.clone(),
@@ -139,6 +147,7 @@ pub(crate) async fn shell(args: &str, cfg: &ExecConfig) -> Result<String, String
                 active_processes: cfg.sandbox.active_processes,
                 cpu_percent: cfg.cpu_percent,
             },
+            branch_epoch,
         };
         let mgr = crate::bg_tasks::global();
         let outcome = spawn_blocking(move || mgr.spawn_and_wait(req))

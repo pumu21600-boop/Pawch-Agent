@@ -7,11 +7,11 @@ description: 创建或保真修改 .pptx 并做到增量改字不动版式
 
 ## 硬约束（先读完再动手）
 
-1. **所有命令用 read_skill 返回的绝对「技能目录」路径开头**；read_file/shell 的相对路径相对**工作区**，不许拿它们读技能文件——必报 os error 2。
+1. **所有命令用 `manage(domain="skill", action="read", name="pptx")` 返回的绝对「技能目录」路径开头**；read_file/shell 的相对路径相对**工作区**，不许拿它们读技能文件——必报 os error 2。
 2. **只用 `scripts/pptx.js`，不许自造生成脚本、不许上 Python**（本机没有 Python；python-pptx 路线直接堵死）。
 3. **改已有 pptx 优先走 `replace` 保真增量改，不是 `text→spec→make` 重排**。replace 只动 ops 指定的文字/页，动画、主题、模板、母版原样保留；make 是整册重打，只用于「新建」或「用户明确接受版式重排的整册重做」。
 4. **默认交付 `<原名>_updated.pptx` 副本，保原件**；用户明说「原地改/覆盖原文件」才 out 写原路径。
-5. 不用 subagent_spawn 验证；改完 `text <输出.pptx>` 回读核对页数与文案，**再跑 `check.js` 结构验收（1.5 节）**，check 有 FAIL 就不许收尾。
+5. 不用 subagent 验证；改完 `text <输出.pptx>` 回读核对页数与文案，**再跑 `check.js` 结构验收（1.5 节）**，check 有 FAIL 就不许收尾。
 6. 依赖缺失先用 ask 工具问用户装到哪里（默认建议 `~/.pawch-agent/skill-modules`，选其他目录时跑脚本要带 `PAWCH_SKILL_MODULES=<目录>`）；装不上停下来如实报告。
 
 ## 0. 环境检测（任务第一步）
@@ -26,7 +26,7 @@ node "<技能目录>\scripts\pptx.js"
 
 ### 改已有文件（用户最常见场景）
 
-1. `read_skill("pptx")`（已做，注意返回头部的绝对技能目录）
+1. `manage(domain="skill", action="read", name="pptx")`（已做，注意返回头部的绝对技能目录）
 2. `node "<技能目录>\scripts\pptx.js" text <原文件.pptx>` 读出逐页文字（含备注），定位要改的页与文案
 3. 把 ops 写成工作区内 `ops.json`（临时文件用完即删）
 4. `node "<技能目录>\scripts\pptx.js" replace ops.json <原文件.pptx> <输出.pptx>`（输出默认给 `<原名>_updated.pptx`）

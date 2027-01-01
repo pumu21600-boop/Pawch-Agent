@@ -256,7 +256,7 @@ const TASK_SELECT: &str = "SELECT id, parent_id, session_id, child_session_id, k
 pub fn create_task_at(log_dir: &Path, task: &NewTask) -> anyhow::Result<()> {
     let mut conn = open_log_db(log_dir)?;
     let now = now_ms() as i64;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute(
         "INSERT OR REPLACE INTO tasks \
          (id, parent_id, session_id, child_session_id, kind, label, model, task_chars, \
@@ -313,7 +313,7 @@ pub fn transition_task_at(
     patch: &TaskPatch<'_>,
 ) -> anyhow::Result<bool> {
     let mut conn = open_log_db(log_dir)?;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let cur_s: Option<String> = tx
         .query_row(
             "SELECT status FROM tasks WHERE id = ?1",
@@ -503,7 +503,7 @@ pub fn list_events_at(log_dir: &Path, task_id: &str) -> anyhow::Result<Vec<TaskE
 /// 统一标记为 `incomplete`，并补记 `task.incomplete` 事件。返回受影响条数。
 pub fn mark_unfinished_incomplete_at(log_dir: &Path) -> anyhow::Result<usize> {
     let mut conn = open_log_db(log_dir)?;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let stale_ids: Vec<(String, String)> = {
         let mut stmt = tx.prepare(
             "SELECT id, status FROM tasks WHERE status IN ('queued', 'running', 'waiting_user')",
@@ -656,8 +656,8 @@ pub fn list_task_tree_at(
         };
         let mut children: Vec<TaskTreeNode> = tool_spans_for_task(log_dir, &t.id, t.started_at)
             .into_iter()
-            // subagent_spawn 工具调用由下面的真实子代理子树替代展示，避免重复行
-            .filter(|n| n.label != "subagent_spawn")
+            // subagent 派发工具调用由下面的真实子代理子树替代展示，避免重复行
+            .filter(|n| !matches!(n.label.as_str(), "subagent_spawn" | "subagent"))
             .collect();
 
         for sub in &subagents {

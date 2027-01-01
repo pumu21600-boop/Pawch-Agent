@@ -818,7 +818,6 @@ async fn run_cli() -> Result<i32> {
     let transcripts_dir = session_mgr.as_ref().map(|m| m.transcripts_dir());
     let channels = LoopChannels {
         primary,
-        fallbacks: Vec::new(),
         downgrade: None,
         vision: None,
         budget_hit: Arc::new(AtomicBool::new(false)),
@@ -884,12 +883,11 @@ async fn run_cli() -> Result<i32> {
     let session_run = session_id.clone();
     let coding_tools: Vec<&'static str> = vec![
         "read_file",
-        "search",
-        "code_index",
+        "index",
         "write_file",
         "edit_file",
         "shell",
-        "git",
+        "task",
         "todo",
     ];
     let run_fut = run_task(

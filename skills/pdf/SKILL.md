@@ -7,10 +7,10 @@ description: 提取 PDF 文本或合并拆分 PDF 并把 HTML 排版转成 PDF
 
 ## 硬约束（先读完再动手）
 
-1. **所有命令用 read_skill 返回的绝对「技能目录」路径开头**；read_file/shell 的相对路径相对**工作区**，不许拿它们读技能文件——必报 os error 2。
+1. **所有命令用 `manage(domain="skill", action="read", name="pdf")` 返回的绝对「技能目录」路径开头**；read_file/shell 的相对路径相对**工作区**，不许拿它们读技能文件——必报 os error 2。
 2. **只用 `scripts/pdf.js`，不许自造解析脚本、不许上 Python**（本机没有 Python；pypdf/reportlab 路线直接堵死）。
 3. 生成 PDF **一律走 `fromhtml`**（HTML+CSS 排版，中文用系统字体栈）；不要去拼 pdf-lib 画布——它画不了中文标准字体，拼出来是乱码/豆腐块。
-4. 不用 subagent_spawn 验证；`text <out.pdf> 2` 回抽文字就是验证。
+4. 不用 subagent 验证；`text <out.pdf> 2` 回抽文字就是验证。
 5. 依赖缺失先用 ask 工具问用户装到哪里（默认建议 `~/.pawch-agent/skill-modules`，选其他目录时跑脚本要带 `PAWCH_SKILL_MODULES=<目录>`）；装不上停下来如实报告。
 
 ## 0. 环境检测（任务第一步）

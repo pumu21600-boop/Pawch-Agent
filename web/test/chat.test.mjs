@@ -18,6 +18,10 @@ import {
   processSummary,
   processIsLive,
   toolMeta,
+  parseToolFileEntries,
+  isBgTaskWakeMsg,
+  parseBgTaskWakeSummary,
+  wakeBadgeLabel,
   fileTypeIconSvg,
   prettyArgs,
   fmtDurCn,
@@ -356,6 +360,26 @@ test('mergeAssistantRun：多步合并成一条，parts 顺序保留、toolIndex
   assert.equal(m.ts, 111);
   assert.equal(m.workMs, 5000);
   assert.deepEqual(m.stats, { total_tokens: 10 });
+  // 多步均有 stats 时：token/生成耗时整轮累加，ttft 取平均，元信息取收尾
+  const sA = {
+    role: 'assistant',
+    content: 'a',
+    stats: { model: 'm1', config: 'c1', provider_id: 'p1', prompt_tokens: 1000, completion_tokens: 100, cached_tokens: 0, ttft_ms: 400, decode_ms: 1000, gen_ms: 800 },
+  };
+  const sB = {
+    role: 'assistant',
+    content: 'b',
+    stats: { model: 'm2', config: 'c1', provider_id: 'p1', prompt_tokens: 2000, completion_tokens: 200, cached_tokens: 1990, ttft_ms: 800, decode_ms: 2000, gen_ms: 1200 },
+  };
+  const [ms] = mergeAssistantRun([sA, sB]);
+  assert.equal(ms.stats.prompt_tokens, 3000);
+  assert.equal(ms.stats.completion_tokens, 300);
+  assert.equal(ms.stats.cached_tokens, 1990);
+  assert.equal(ms.stats.decode_ms, 3000);
+  assert.equal(ms.stats.gen_ms, 2000);
+  assert.equal(ms.stats.ttft_ms, 600);
+  assert.equal(ms.stats.requests, 2);
+  assert.equal(ms.stats.model, 'm2');
   assert.equal(m.content, '先读文件。改完了。');
   assert.equal(m.thinking, '想A想B');
   assert.deepEqual(
@@ -499,14 +523,14 @@ test('partsFromStoredMessage：思考 → 正文 → 工具，工具 index 从 0
 
 test('toolMeta：不把原始 JSON 糊到脸上，返回精炼动词、文件胶囊与行号统计', () => {
   const w = toolMeta('write_file', '{"path":"src/main.js","content":"<!DOCTYPE html>"}');
-  assert.equal(w.label, '写入');
+  assert.equal(w.label, '写入文件');
   assert.equal(w.isFile, true);
   assert.equal(w.subject, 'main.js');
   assert.equal(w.rawSubject, 'src/main.js');
   assert.ok(w.fileIconSvg.includes('#e5c05b'), 'JS 文件胶囊应使用 JS 图标配色');
   assert.ok(w.iconSvg.includes('M4 20l1-4.5'), '写入工具左侧应使用新版铅笔图标');
   const r = toolMeta('read_file', '{"path":"web/src/lib/chatview/ChatMessages.svelte","start_line":45,"end_line":90}');
-  assert.equal(r.label, '读取');
+  assert.equal(r.label, '读取文件');
   assert.equal(r.isFile, true);
   assert.equal(r.subject, 'ChatMessages.svelte');
   assert.equal(r.rawSubject, 'web/src/lib/chatview/ChatMessages.svelte');
@@ -521,7 +545,7 @@ test('toolMeta：不把原始 JSON 糊到脸上，返回精炼动词、文件胶
   const rWhole = toolMeta('read_file', '{"path":"src/lib.rs"}', '1| mod a;\n2| mod b;\n3| pub fn hi() {}');
   assert.equal(rWhole.range, '#L1-3');
   const s = toolMeta('shell', '{"command":"node --version\\n&& echo hi"}');
-  assert.equal(s.label, '运行');
+  assert.equal(s.label, '运行命令');
   assert.equal(s.subject, 'node --version && echo hi');
   const b = toolMeta('browser_navigate', '{"url":"https://www.example.com/docs/"}');
   assert.equal(b.label, '打开网页');
@@ -545,7 +569,7 @@ test('toolMeta：不把原始 JSON 糊到脸上，返回精炼动词、文件胶
   assert.equal(bnShot.inlineFiles.length, 1);
   assert.equal(bnShot.inlineFiles[0].name, 'shot-456.png');
   const wf = toolMeta('web_fetch', '{"url":"https://www.ifanr.com/1703424"}');
-  assert.equal(wf.label, '读网页');
+  assert.equal(wf.label, '网页抓取');
   assert.equal(wf.subject, 'ifanr.com/1703424');
   const sr = toolMeta('search', '{"query":"fn main","context_lines":5}', 'src/main.rs:14:fn main() {\nsrc/cli.rs:88:// fn main\nsrc/lib.rs:20:fn main_loop()');
   assert.equal(sr.label, '搜索');
@@ -556,13 +580,23 @@ test('toolMeta：不把原始 JSON 糊到脸上，返回精炼动词、文件胶
   assert.equal(sr.inlineFiles[0].line, 14);
   assert.equal(sr.extraFilesCount, 1);
   const ss = toolMeta('self_status', '{}');
-  assert.equal(ss.label, '查看状态');
+  assert.equal(ss.label, '状态查询');
   const comp = toolMeta('computer', '{"action":"screen_size"}');
-  assert.equal(comp.label, '操作电脑');
+  assert.equal(comp.label, '电脑操控');
   assert.equal(comp.subject, '获取屏幕尺寸');
   const compM = toolMeta('computer', '{"method":"launch","path":"记事本"}');
-  assert.equal(compM.label, '操作电脑');
+  assert.equal(compM.label, '电脑操控');
   assert.equal(compM.subject, '启动应用 · 记事本');
+  const compShot = toolMeta('computer', '{"method":"screenshot"}', '已截图 1920×1080（内联 1280×720，全尺寸存 screenshots/computer_20261231_200900_123.png，用户可在面板看）。');
+  assert.equal(compShot.label, '电脑操控');
+  assert.equal(compShot.isFile, true);
+  assert.equal(compShot.subject, 'computer_20261231_200900_123.png');
+  assert.equal(compShot.rawSubject, 'screenshots/computer_20261231_200900_123.png');
+  const andShot = toolMeta('android', '{"method":"screenshot"}', '已截图 1080×2400（120 KB），全图存 C:\\ws\\screenshots\\android_20261231_200900.png；画面内容看下面这张图');
+  assert.equal(andShot.label, '手机操控');
+  assert.equal(andShot.isFile, true);
+  assert.equal(andShot.subject, 'android_20261231_200900.png');
+  assert.equal(andShot.rawSubject, 'C:\\ws\\screenshots\\android_20261231_200900.png');
   const gitA = toolMeta('git', '{"args":"diff web/src/App.svelte"}');
   assert.equal(gitA.label, '查看改动');
   assert.equal(gitA.subject, 'web/src/App.svelte');
@@ -574,7 +608,7 @@ test('toolMeta：不把原始 JSON 糊到脸上，返回精炼动词、文件胶
   assert.equal(unknown.subject, 'x');
   // 参数不是 JSON 时原样缩略，不崩
   const raw = toolMeta('shell', 'npm run build -- --watch');
-  assert.equal(raw.label, '运行');
+  assert.equal(raw.label, '运行命令');
   assert.equal(raw.subject, 'npm run build -- --watch');
 });
 
@@ -734,18 +768,18 @@ test('filesTouchedInMessages：会话写入记录兜底产物清单', () => {
 test('toolMeta：内置工具映射自然中文动作名与图标', () => {
   const expected = {
     search: '搜索',
-    read_page: '读取',
+    read_page: '读取文件',
     read_skill: '读取技能',
     skill: '技能',
     plugin: '插件',
     session: '会话',
     settings: '设置',
-    auto: '操作界面',
+    auto: '界面操控',
     batch: '批量',
     todo: '任务清单',
-    ask: '提问',
-    memory: '记忆',
-    computer: '操作电脑',
+    ask: '向你提问',
+    memory: '记忆管理',
+    computer: '电脑操控',
   };
   for (const [name, cn] of Object.entries(expected)) {
     const m = toolMeta(name, '{}');
@@ -1195,4 +1229,66 @@ test('fileTypeIconSvg：覆盖常见编程语言、框架、配置、文档、�
   assert.equal(tmLegacy.inlineFiles[1].path, '.gitignore');
   assert.equal(tmLegacy.inlineFiles[1].line, 4);
   assert.ok(tmLegacy.inlineFiles[1].iconSvg.includes('#f97316'), '.gitignore 应显示橙色 Git 图标，不能被 *.log 误判');
+});
+
+test('18 工具收拢后的展示：read_file 分页、index、shell 统一图标、subagent、manage 与统一系统通知', () => {
+  // read_file 带 page 显示 #P2
+  const rf = toolMeta('read_file', JSON.stringify({ path: 'logs/app.log', page: 2, page_size: 200 }));
+  assert.equal(rf.label, '读取文件');
+  assert.equal(rf.subject, 'app.log');
+  assert.equal(rf.range, '#P2');
+
+  // index(grep) 走搜索图标 + 命中文件提取；index(symbols) 走查符号 + code_index 图标
+  const ig = toolMeta('index', JSON.stringify({ query: 'wake' }), 'src/server/wakeup.rs:12:pub fn bump()');
+  assert.equal(ig.label, '代码搜索');
+  assert.equal(ig.icon, 'search');
+  assert.equal(ig.inlineFiles.length, 1);
+  assert.equal(ig.inlineFiles[0].path, 'src/server/wakeup.rs');
+  assert.equal(parseToolFileEntries('index', JSON.stringify({ action: 'grep', query: 'x' }), 'src/a.rs:3:hi').length, 1);
+
+  const isym = toolMeta('index', JSON.stringify({ action: 'symbols', query: 'WakeItem' }));
+  assert.equal(isym.label, '查符号');
+  assert.equal(isym.icon, 'search');
+
+  // shell 执行 git 命令统一使用 shell/terminal 图标与运行命令标签
+  const sg = toolMeta('shell', JSON.stringify({ command: 'git -C repo diff src/main.rs' }));
+  assert.equal(sg.icon, 'terminal');
+  assert.equal(sg.label, '运行命令');
+  assert.equal(sg.subject, 'git -C repo diff src/main.rs');
+
+  const sn = toolMeta('shell', JSON.stringify({ command: 'npm test' }));
+  assert.equal(sn.icon, 'terminal');
+  assert.equal(sn.label, '运行命令');
+
+  // subagent 三动作 + worktree 徽标
+  const sa = toolMeta('subagent', JSON.stringify({ action: 'spawn', label: '代码重构', task: '...', isolation: 'worktree' }));
+  assert.equal(sa.label, '子代理');
+  assert.equal(sa.meta, 'worktree');
+  const ss = toolMeta('subagent', JSON.stringify({ action: 'stop', label: '代码重构' }));
+  assert.equal(ss.label, '停止子代理');
+  assert.equal(ss.icon, 'bot');
+  const sl = toolMeta('subagent', JSON.stringify({ action: 'list' }));
+  assert.equal(sl.label, '查看子代理');
+
+  // manage 6 域动态映射（图标统一跟随父工具 settings）
+  assert.equal(toolMeta('manage', JSON.stringify({ domain: 'skill', action: 'read', name: 'docx' })).label, '读取技能');
+  assert.equal(toolMeta('manage', JSON.stringify({ domain: 'mcp', action: 'list' })).icon, 'settings');
+  assert.equal(toolMeta('manage', JSON.stringify({ domain: 'schedule', action: 'list' })).label, '定时任务');
+  assert.equal(toolMeta('manage', JSON.stringify({ domain: 'session', action: 'open', id: 's1' })).icon, 'settings');
+
+  // 统一系统通知解析（单条后台任务 / 单条子代理 / 合批 / 旧格式兼容）
+  const singleSub = '[系统通知 - 非用户输入]\n子代理已完成：代码审计（dispatch=d1，状态=done，耗时=3.2s，输入 token=100）\n--- 子代理结论 ---\nOK';
+  assert.equal(isBgTaskWakeMsg(singleSub), true);
+  assert.equal(wakeBadgeLabel(singleSub), '子代理');
+  assert.equal(parseBgTaskWakeSummary(singleSub), '代码审计 · done · 3.2s');
+
+  const batched = '[系统通知 - 非用户输入]\n以下 2 项后台执行已同时完成（已合并通知）：\n\n--- [1/2] 后台任务：cargo test（exited）---\nok\n\n--- [2/2] 子代理：文档核对（done）---\nok';
+  assert.equal(isBgTaskWakeMsg(batched), true);
+  assert.equal(wakeBadgeLabel(batched), '系统通知');
+  assert.equal(parseBgTaskWakeSummary(batched), '2 项已完成 · cargo test、文档核对');
+
+  const legacy = '<system-reminder>\n后台任务已完成：bg-1（构建）\n状态：exited（exit=0，耗时 1.5s）\n</system-reminder>';
+  assert.equal(isBgTaskWakeMsg(legacy), true);
+  assert.equal(wakeBadgeLabel(legacy), '后台任务');
+  assert.ok(parseBgTaskWakeSummary(legacy).includes('bg-1（构建）'));
 });

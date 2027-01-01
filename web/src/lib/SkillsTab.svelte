@@ -17,7 +17,6 @@
   const SKILL_GROUPS = [
     { label: '文档', names: ['docx', 'pptx', 'xlsx', 'pdf'] },
     { label: '浏览器', names: ['browser-use'] },
-    { label: '应用能力', names: ['builtin-capabilities'] },
     { label: 'Git / GitHub', names: ['git-commit', 'github'] },
   ];
   const GROUPED_SKILLS = new Set(SKILL_GROUPS.flatMap((g) => g.names));

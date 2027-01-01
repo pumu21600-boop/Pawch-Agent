@@ -27,7 +27,7 @@
         if (hit) return hit.closest('.rp-dl');
       }
     }
-    return root.querySelector('.rp-dl-add, .rp-dl-del');
+    return null;
   }
 
   function scrollFirstDiff(node, param) {
@@ -36,9 +36,24 @@
       const key = p ? `${p.seq || 0}:${p.hasUnified ? 1 : 0}` : '';
       if (!key || key === lastKey) return;
       lastKey = key;
-      const target = findDiffAnchorEl(node, p.diffTool);
+      const dt = p.diffTool;
+      // 完整文件 diff（Git 面板/本任务改动「审查改动」、整轮改动摘要、write_file）
+      // 一律从顶部开始看；actual scroll container 是 node（.rp-preview-diff）自身。
+      const startAtTop =
+        !dt ||
+        dt.name === 'git' ||
+        dt.name === 'write_file' ||
+        dt.fromTurnSummary ||
+        (Array.isArray(dt.diffIds) && dt.diffIds.length > 1);
+      if (startAtTop) {
+        node.scrollTop = 0;
+        return;
+      }
+      const target = findDiffAnchorEl(node, dt);
       if (target) {
         target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      } else {
+        node.scrollTop = 0;
       }
     };
     requestAnimationFrame(() => run(param));
@@ -236,8 +251,8 @@
           {/if}
         </div>
       {/if}
-    {:else if entry.loading}
-      <pre class="rp-preview">读取中…</pre>
+    {:else if entry.loading || entry.diffTool?.diffLoading}
+      <pre class="rp-preview">{entry.diffTool?.diffLoading ? '读取改动中…' : '读取中…'}</pre>
     {:else}
       {@const hasToolDiff = !!(entry.diffTool && previewKind(path) === 'text')}
       {@const diffRows = hasToolDiff

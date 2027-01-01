@@ -112,7 +112,9 @@ impl Logger {
     }
 
     /// 写一条日志：单行 JSON + 换行，写完立即 flush（落盘即完整）。
-    pub fn log(&self, event_type: EventType, payload: Value) {
+    /// 落盘前自动对敏感凭据字段与密钥模式脱敏为 `[Redacted]`，防止明文泄漏进 `agent.jsonl`。
+    pub fn log(&self, event_type: EventType, mut payload: Value) {
+        redact_value(&mut payload);
         let record = json!({
             "ts": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             "session_id": self.session_id,
@@ -383,6 +385,280 @@ fn truncate_chars(s: &str, max: usize) -> String {
     out
 }
 
+pub const REDACTED: &str = "[Redacted]";
+
+fn is_sensitive_key(key: &str) -> bool {
+    let k = key.trim().to_ascii_lowercase();
+    matches!(
+        k.as_str(),
+        "api_key"
+            | "apikey"
+            | "x-api-key"
+            | "x-goog-api-key"
+            | "authorization"
+            | "proxy-authorization"
+            | "access_token"
+            | "refresh_token"
+            | "id_token"
+            | "bearer_token"
+            | "auth_token"
+            | "client_secret"
+            | "secret_key"
+            | "private_key"
+            | "password"
+            | "passwd"
+            | "key_cipher"
+            | "cookie"
+            | "set-cookie"
+    )
+}
+
+fn is_token_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+}
+
+fn is_delim_boundary(bytes: &[u8], idx: usize) -> bool {
+    if idx == 0 {
+        return true;
+    }
+    let prev = bytes[idx - 1];
+    !(prev.is_ascii_alphanumeric() || prev == b'_')
+}
+
+fn is_jwt_at(s: &str) -> Option<usize> {
+    if !s.starts_with("eyJ") {
+        return None;
+    }
+    let b = s.as_bytes();
+    let mut end = 0usize;
+    while end < b.len() && is_token_char(b[end]) {
+        end += 1;
+    }
+    let cand = &s[..end];
+    let mut parts = cand.split('.');
+    let (Some(p1), Some(p2), Some(p3), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if p1.len() >= 10 && p2.starts_with("eyJ") && p2.len() >= 10 && p3.len() >= 8 {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+fn match_prefixed_secret(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    // 1) JWT
+    if let Some(len) = is_jwt_at(s) {
+        return Some(len);
+    }
+    // 2) AWS Access Key ID: AKIA + 16 uppercase alnum
+    if s.starts_with("AKIA")
+        && b.len() >= 20
+        && b[4..20]
+            .iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
+        let mut end = 20;
+        while end < b.len() && (b[end].is_ascii_alphanumeric() || b[end] == b'_') {
+            end += 1;
+        }
+        return Some(end);
+    }
+    // 3) Known secret prefixes
+    const PREFIXES: &[(&str, usize)] = &[
+        ("sk-proj-", 8),
+        ("sk-ant-", 8),
+        ("sk-or-v1-", 8),
+        ("sk-or-", 8),
+        ("sk-", 8),
+        ("AIza", 20),
+        ("github_pat_", 12),
+        ("ghp_", 12),
+        ("gho_", 12),
+        ("ghu_", 12),
+        ("ghs_", 12),
+        ("ghr_", 12),
+        ("xoxb-", 10),
+        ("xoxp-", 10),
+        ("xoxa-", 10),
+        ("xoxr-", 10),
+        ("xoxs-", 10),
+    ];
+    for &(pfx, min_tail) in PREFIXES {
+        if s.starts_with(pfx) {
+            let mut end = pfx.len();
+            while end < b.len() && is_token_char(b[end]) {
+                end += 1;
+            }
+            // strip trailing punctuation like '.'
+            while end > pfx.len() && b[end - 1] == b'.' {
+                end -= 1;
+            }
+            if end - pfx.len() >= min_tail {
+                return Some(end);
+            }
+        }
+    }
+    None
+}
+
+/// 对任意文本执行凭据脱敏（Bearer token、sk-xxx / AIza / ghp_ / xox- / AKIA / JWT、常见 key=value 头/查询参数）。
+pub fn redact_str(input: &str) -> String {
+    if input.is_empty() {
+        return String::new();
+    }
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+
+    while i < len {
+        let rest = &input[i..];
+
+        // 1) "Bearer <token>"（大小写不敏感）
+        if is_delim_boundary(bytes, i)
+            && rest.len() >= 7
+            && rest.as_bytes()[..6].eq_ignore_ascii_case(b"bearer")
+            && matches!(rest.as_bytes()[6], b' ' | b'\t')
+        {
+            let mut j = i + 6;
+            while j < len && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            let val_start = j;
+            while j < len
+                && !bytes[j].is_ascii_whitespace()
+                && !matches!(bytes[j], b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}')
+            {
+                j += 1;
+            }
+            let val = &input[val_start..j];
+            if val.len() >= 6 && val != REDACTED {
+                out.push_str(&input[i..val_start]);
+                out.push_str(REDACTED);
+                i = j;
+                continue;
+            }
+        }
+
+        // 2) inline key=value / header: value（api_key / x-api-key / x-goog-api-key / access_token / refresh_token / client_secret）
+        if is_delim_boundary(bytes, i) {
+            const KV_KEYS: &[&str] = &[
+                "x-goog-api-key",
+                "x-api-key",
+                "api_key",
+                "apikey",
+                "access_token",
+                "refresh_token",
+                "client_secret",
+            ];
+            let mut matched_kv = false;
+            for &k in KV_KEYS {
+                if rest.len() > k.len()
+                    && rest.as_bytes()[..k.len()].eq_ignore_ascii_case(k.as_bytes())
+                {
+                    let sep_idx = i + k.len();
+                    if sep_idx < len && matches!(bytes[sep_idx], b'=' | b':') {
+                        let mut j = sep_idx + 1;
+                        while j < len && matches!(bytes[j], b' ' | b'\t') {
+                            j += 1;
+                        }
+                        let quote = if j < len && matches!(bytes[j], b'"' | b'\'') {
+                            let q = bytes[j];
+                            j += 1;
+                            Some(q)
+                        } else {
+                            None
+                        };
+                        let val_start = j;
+                        while j < len {
+                            let c = bytes[j];
+                            if let Some(q) = quote {
+                                if c == q {
+                                    break;
+                                }
+                            } else if c.is_ascii_whitespace()
+                                || matches!(
+                                    c,
+                                    b'&' | b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}' | b'#'
+                                )
+                            {
+                                break;
+                            }
+                            j += 1;
+                        }
+                        let val = &input[val_start..j];
+                        if val.len() >= 6
+                            && val != REDACTED
+                            && !matches!(val, "null" | "true" | "false")
+                        {
+                            out.push_str(&input[i..val_start]);
+                            out.push_str(REDACTED);
+                            i = j;
+                            matched_kv = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if matched_kv {
+                continue;
+            }
+        }
+
+        // 3) 独立前缀密钥（sk-xxx / AIza... / ghp_... / AKIA... / JWT）
+        if is_delim_boundary(bytes, i)
+            && let Some(secret_len) = match_prefixed_secret(rest)
+        {
+            out.push_str(REDACTED);
+            i += secret_len;
+            continue;
+        }
+
+        // 安全推进一个 UTF-8 字符
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 递归脱敏 JSON 值：敏感字段名直接置 `[Redacted]`，其余字符串走模式脱敏。
+pub fn redact_value(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            let red = redact_str(s);
+            if red != *s {
+                *s = red;
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                redact_value(item);
+            }
+        }
+        Value::Object(map) => {
+            for (k, val) in map.iter_mut() {
+                if is_sensitive_key(k) {
+                    if let Value::String(s) = val
+                        && !s.trim().is_empty()
+                    {
+                        *s = REDACTED.to_string();
+                    } else {
+                        redact_value(val);
+                    }
+                } else {
+                    redact_value(val);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 pub mod trace;
 pub use trace::read_tasks_scoped_multi;
 
@@ -478,5 +754,50 @@ mod tests {
         assert!(cut.starts_with(&"中".repeat(10)), "保留前 10 个字符: {cut}");
         assert!(cut.ends_with("…（已截断）"));
         assert_eq!(truncate_chars("短", 10), "短", "未超限原样返回");
+    }
+
+    #[test]
+    fn logger_redacts_secrets_and_preserves_token_metrics() {
+        let dir = std::env::temp_dir().join(format!("agent-redact-{}", uuid::Uuid::new_v4()));
+        let logger = Logger::open(&dir, "agent.jsonl", "s-red".into(), 0, 0).unwrap();
+        logger.log(
+            EventType::Error,
+            json!({
+                "api_key": "sk-secret-raw-1234567890",
+                "authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefgh123456",
+                "prompt_tokens": 12345,
+                "completion_tokens": 678,
+                "message": "auth failed: Bearer tok_abcdef123456 with key sk-proj-AbCdEf1234567890 and x-api-key: mysecretvalue999",
+                "url": "https://api.example.com/v1?api_key=AIzaSyDummyKeyValue123456789012345",
+            }),
+        );
+        let raw = fs::read_to_string(dir.join("agent.jsonl")).unwrap();
+        assert!(
+            !raw.contains("sk-secret-raw"),
+            "原始 api_key 不得落盘: {raw}"
+        );
+        assert!(
+            !raw.contains("tok_abcdef123456"),
+            "Bearer token 不得落盘: {raw}"
+        );
+        assert!(!raw.contains("sk-proj-AbCdEf"), "sk- 密钥不得落盘: {raw}");
+        assert!(
+            !raw.contains("mysecretvalue999"),
+            "x-api-key 值不得落盘: {raw}"
+        );
+        assert!(
+            !raw.contains("AIzaSyDummyKey"),
+            "URL api_key 不得落盘: {raw}"
+        );
+        assert!(raw.contains("[Redacted]"), "应写入 [Redacted]: {raw}");
+        assert!(
+            raw.contains("\"prompt_tokens\":12345"),
+            "计量字段不得误伤: {raw}"
+        );
+        assert!(
+            raw.contains("\"completion_tokens\":678"),
+            "计量字段不得误伤: {raw}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -39,8 +39,10 @@ export interface ToolDiffInfo {
   diffId?: string | null;
   diffIds?: string[];
   ops?: ToolDiffInfo[];
+  fromTurnSummary?: boolean;
   seq?: number;
   unifiedDiff?: string;
+  diffLoading?: boolean;
   path?: string;
 }
 
@@ -397,18 +399,21 @@ export function createGitReviewController(deps: GitReviewDeps) {
                 ? [detail.diffId]
                 : [],
             ops: Array.isArray(detail.ops) ? detail.ops : undefined,
+            fromTurnSummary: !!detail.fromTurnSummary,
             seq: Date.now(),
           }
         : null;
-    deps.rpSet(normPath, { diffTool });
+    const ids = diffTool && diffTool.diffIds && diffTool.diffIds.length
+      ? diffTool.diffIds
+      : diffTool && diffTool.diffId
+        ? [diffTool.diffId]
+        : [];
+    deps.rpSet(normPath, {
+      diffTool: diffTool && ids.length > 0 ? { ...diffTool, diffLoading: true } : diffTool,
+    });
     deps.openPreviewTab(normPath, true);
     if (!diffTool) return;
 
-    const ids = diffTool.diffIds && diffTool.diffIds.length
-      ? diffTool.diffIds
-      : diffTool.diffId
-        ? [diffTool.diffId]
-        : [];
     if (ids.length > 0) {
       try {
         const results = await Promise.all(
@@ -420,11 +425,19 @@ export function createGitReviewController(deps: GitReviewDeps) {
           .map((r) => (r && typeof r.diff === 'string' ? r.diff.trimEnd() : ''))
           .filter(Boolean);
         const cache = deps.getState().rpPreviewCache;
-        if (diffs.length > 0 && cache[normPath]?.diffTool?.seq === diffTool.seq) {
-          deps.rpSet(normPath, { diffTool: { ...diffTool, unifiedDiff: diffs.join('\n') } });
-          return;
+        if (cache[normPath]?.diffTool?.seq === diffTool.seq) {
+          if (diffs.length > 0) {
+            deps.rpSet(normPath, { diffTool: { ...diffTool, unifiedDiff: diffs.join('\n'), diffLoading: false } });
+            return;
+          }
+          deps.rpSet(normPath, { diffTool: { ...diffTool, diffLoading: false } });
         }
-      } catch {}
+      } catch {
+        const cache = deps.getState().rpPreviewCache;
+        if (cache[normPath]?.diffTool?.seq === diffTool.seq) {
+          deps.rpSet(normPath, { diffTool: { ...diffTool, diffLoading: false } });
+        }
+      }
     }
 
     if (diffTool.name === 'write_file' && Number(diffTool.dels) > 0 && !deps.getState().gitMissing) {
@@ -479,7 +492,7 @@ export function createGitReviewController(deps: GitReviewDeps) {
       return;
     }
 
-    deps.rpSet(normPath, { diffTool: baseTool });
+    deps.rpSet(normPath, { diffTool: { ...baseTool, diffLoading: true } });
     deps.openPreviewTab(normPath, true);
 
     try {
@@ -488,7 +501,7 @@ export function createGitReviewController(deps: GitReviewDeps) {
       const cache = deps.getState().rpPreviewCache;
       if (cache[normPath]?.diffTool?.seq !== seq) return;
       if (r.ok && r.diff && r.diff.trim()) {
-        deps.rpSet(normPath, { diffTool: { ...baseTool, unifiedDiff: r.diff } });
+        deps.rpSet(normPath, { diffTool: { ...baseTool, unifiedDiff: r.diff, diffLoading: false } });
         const curDiff = deps.getState().rvDiff;
         deps.setRvDiff({ ...curDiff, [f.path]: { loading: false, text: r.diff, error: '' } });
       } else {

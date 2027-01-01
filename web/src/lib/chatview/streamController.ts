@@ -94,6 +94,8 @@ export interface StreamResumeOpts {
   asstId: string;
   after: number;
   stale?: boolean;
+  resyncRequired?: boolean;
+  latestSeq?: number;
 }
 
 export interface StreamDeliverOpts {
@@ -113,6 +115,9 @@ export interface StreamDeliverOpts {
 
 interface StreamSsePayload {
   seq?: number;
+  resync_required?: boolean;
+  oldest_seq?: number;
+  latest_seq?: number;
   session?: string;
   worktree?: unknown;
   queued?: boolean;
@@ -1033,6 +1038,11 @@ export function createStreamController(deps: StreamControllerDeps) {
             try {
               const d = JSON.parse(line.slice(6));
               evBatchN++;
+              if (resume && d.resync_required) {
+                resume.resyncRequired = true;
+                if (typeof d.latest_seq === 'number') resume.latestSeq = d.latest_seq;
+                break attachOuter;
+              }
               if (resume && d.seq && d.seq <= (resume.after || 0)) {
                 attachStale = true;
                 break attachOuter;
@@ -1431,6 +1441,28 @@ export function createStreamController(deps: StreamControllerDeps) {
         after: s.chatSeq[id] || 0,
       };
       const ok = await deliver(id, '', [], { resume });
+      if (resume.resyncRequired) {
+        try {
+          const requestedAt = Date.now();
+          const r = await apiGet<{ messages?: unknown[] }>(`/api/session?id=${encodeURIComponent(id)}`);
+          if (Array.isArray(r.messages)) {
+            const stNow = deps.getState();
+            const rebuilt = deps.withRunningCompacts(id, deps.rebuildFromSession(r.messages));
+            const rec = threadLedger.reconcileSnapshot(
+              id,
+              stNow.sessionMsgs[id] || [],
+              rebuilt,
+              requestedAt,
+              { streaming: false }
+            );
+            if (rec.applied) {
+              await deps.swapMsgsKeepScroll(id, rec.messages);
+              if (deps.getState().currentSessionId === id) deps.syncCur();
+            }
+          }
+        } catch {}
+        deps.setChatSeq((prev) => ({ ...prev, [id]: resume.latestSeq || 0 }));
+      }
       if (resume.stale) break;
       let running = false;
       try {

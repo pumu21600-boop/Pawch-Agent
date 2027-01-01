@@ -300,11 +300,23 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
     return chatBody.querySelector(`[data-mid="${esc}"]`);
   }
 
+  function hasPendingMedia(el: HTMLElement | null | undefined): boolean {
+    if (!el || typeof el.querySelectorAll !== 'function') return false;
+    for (const img of el.querySelectorAll('img')) {
+      if (!img.complete) return true;
+    }
+    // 内嵌交互式 HTML 仍在拉取或生成时，继续等它撑开最终高度
+    if (typeof el.querySelector === 'function' && el.querySelector('.md-embed-state')) return true;
+    return false;
+  }
+
   function applyScrollAnchor(a: ScrollAnchor | null) {
     const { chatBody } = deps.getState();
     if (!chatBody || !a) return;
     if (a.bottom) {
       chatBody.scrollTop = chatBody.scrollHeight;
+      lastChatScrollTop = chatBody.scrollTop;
+      lastChatScrollHeight = chatBody.scrollHeight;
       return;
     }
     const top = chatBody.getBoundingClientRect().top;
@@ -335,15 +347,7 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
         }
       }
     };
-    const hasPendingMedia = (el: HTMLElement) => {
-      if (!a.bottom) return false;
-      for (const img of el.querySelectorAll('img')) {
-        if (!img.complete) return true;
-      }
-      // 内嵌交互式 HTML 仍在拉取或生成时，继续等它撑开最终高度
-      if (el.querySelector('.md-embed-state')) return true;
-      return false;
-    };
+    const hasPendingForAnchor = (el: HTMLElement) => a.bottom && hasPendingMedia(el);
     const isOffBottom = (el: HTMLElement) =>
       a.bottom && el.scrollTop + el.clientHeight < el.scrollHeight - 2;
     const onMediaLoad = () => {
@@ -400,6 +404,7 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
         ro = null;
       }
       if (token === scrollSettleToken) {
+        if (a.bottom) syncScrollTop();
         settlingBottom = false;
         settleAbortFn = null;
       }
@@ -445,7 +450,7 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
         applyScrollAnchor(a);
         stable = 0;
         lastH = curH;
-      } else if (!keep && !hasPendingMedia(curBody)) {
+      } else if (!keep && !hasPendingForAnchor(curBody)) {
         if (++stable >= (ro ? 18 : 10)) {
           cleanup();
           return;
@@ -489,6 +494,7 @@ export function createScrollAnchorController(deps: ScrollAnchorDeps) {
     scrollToBottom,
     beginScrollFreeze,
     syncScrollFreeze,
+    hasPendingMedia,
     captureScrollAnchor,
     applyScrollAnchor,
     settleScrollAnchor,

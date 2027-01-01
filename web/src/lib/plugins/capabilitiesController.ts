@@ -29,7 +29,10 @@ export const RP_TAB_ICONS: Record<string, string> = {
   android: '<path d="M2.5 18.7a9.5 9.5 0 0 1 19 0z"/><path d="M7.2 9.1 5.4 5.3"/><path d="M16.8 9.1 18.6 5.3"/><circle cx="7.8" cy="14.3" r="1.4" fill="currentColor" stroke="none"/><circle cx="16.2" cy="14.3" r="1.4" fill="currentColor" stroke="none"/>',
   file: '<path d="M7 3.5h6.5L18 8v12.5H7z"/><path d="M13.5 3.5V8H18"/><path d="M9.5 12h5M9.5 15h5"/>',
   diff: '<rect x="3.5" y="4.5" width="7" height="15" rx="1.2"/><rect x="13.5" y="4.5" width="7" height="15" rx="1.2"/><path d="M5.3 12h3.4"/><path d="M15.3 12h3.4M17 10.3v3.4"/>',
-  subagent: '<circle cx="8" cy="7.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/><path d="M8 10v3.5a3 3 0 0 0 3 3h3"/>',
+  bgtask:
+    '<rect x="3" y="8" width="14" height="13" rx="2"/><path d="M7 8V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M8.5 12v5l4-2.5z"/>',
+  subagent:
+    '<rect x="3" y="9" width="13" height="11" rx="3"/><path d="M9.5 9V6M7.5 14v1.5M11.5 14v1.5"/><path d="M19 3v6M16 6h6"/>',
 };
 
 export interface SkillRootItem {

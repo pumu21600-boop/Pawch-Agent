@@ -175,36 +175,34 @@
 
   function buildDust() {
     const rnd = mulberry32(777);
-    const cx = (bounds.minX + bounds.maxX) / 2;
-    const cy = (bounds.minY + bounds.maxY) / 2;
-    const w = Math.max(900, (bounds.maxX - bounds.minX) * 1.8);
-    const h = Math.max(700, (bounds.maxY - bounds.minY) * 1.8);
+    // 归一化屏幕空间视差星尘（[0,1)×[0,1) 平铺）：无论 0 个会话、1 个会话还是上千会话，
+    // 无论窗口大小或缩放倍率，背景星点始终均匀铺满整块屏幕。
+    const areaScale = Math.min(2.0, Math.max(1, ((W || 1440) * (H || 900)) / (1280 * 720)));
+    const dotCount = Math.round(520 * areaScale);
+    const sparkCount = Math.round(72 * areaScale);
     dust = [];
-    // 2026-12-04 用户：多撒一些小光点装饰（细尘 780 + 微亮星屑 90）
-    // 按呼吸相位分 3 桶，绘制时每桶一次 beginPath/fill，把 ~960 次 draw call 压成 6 次，
-    // 缩放/拖拽保持锐利且零额外显存。
     dustBuckets = [
       { phase: 0, dots: [], sparks: [] },
       { phase: TAU / 3, dots: [], sparks: [] },
       { phase: (TAU * 2) / 3, dots: [], sparks: [] },
     ];
-    for (let i = 0; i < 780; i++) {
+    for (let i = 0; i < dotCount; i++) {
       const p = {
-        x: cx + (rnd() - 0.5) * w,
-        y: cy + (rnd() - 0.5) * h,
-        r: 0.5 + rnd() * 0.8,
-        a: 0.12 + rnd() * 0.26,
+        u: rnd(),
+        v: rnd(),
+        r: 0.55 + rnd() * 0.85,
+        a: 0.14 + rnd() * 0.28,
         phase: rnd() * TAU,
       };
       dust.push(p);
       dustBuckets[i % 3].dots.push(p);
     }
-    for (let i = 0; i < 90; i++) {
+    for (let i = 0; i < sparkCount; i++) {
       const p = {
-        x: cx + (rnd() - 0.5) * w,
-        y: cy + (rnd() - 0.5) * h,
+        u: rnd(),
+        v: rnd(),
         r: 1.0 + rnd() * 0.9,
-        a: 0.4 + rnd() * 0.35,
+        a: 0.42 + rnd() * 0.35,
         phase: rnd() * TAU,
         spark: true,
       };
@@ -342,7 +340,8 @@
     const { left, top, aw, ah } = viewportBox();
     const bw = Math.max(120, bounds.maxX - bounds.minX) + 120;
     const bh = Math.max(120, bounds.maxY - bounds.minY) + 120;
-    fitS = clamp(Math.min(aw / bw, ah / bh), 0.06, 4);
+    const maxS = stars.length === 1 ? 1.15 : 4;
+    fitS = clamp(Math.min(aw / bw, ah / bh), 0.06, maxS);
     camT.s = fitS;
     camT.cx = (bounds.minX + bounds.maxX) / 2 - (left + aw / 2 - W / 2) / fitS;
     camT.cy = (bounds.minY + bounds.maxY) / 2 - (top + ah / 2 - H / 2) / fitS;
@@ -393,6 +392,7 @@
     // 跨屏拖动（不同缩放比例的显示器）后 sprite 分辨率要跟着换，否则星点发糊
     if (prevDPR !== DPR && starSprites.size) buildStarSprites();
     buildGradients();
+    buildDust();
     if (!fitted && stars.length) {
       fitted = true;
       fit();
@@ -400,7 +400,7 @@
       fit();
     }
     // 改画布尺寸会清空内容：当场补一帧，避免尺寸变化后闪一下空屏
-    if (ctx && stars.length) drawFrame(performance.now());
+    if (ctx) drawFrame(performance.now());
   }
 
   // —— 数据 ——
@@ -653,38 +653,41 @@
       ctx.fillRect(0, 0, W, H);
     }
 
-    // 背景细星：分 3 桶批量绘制（每桶 1 次 Math.sin + 1~3 次 fill），避免 ~960 次独立 draw call
+    // 背景细星：归一化屏幕空间视差平铺，分 3 桶批量绘制（始终铺满整块屏幕）
+    const wrap = (v, m) => ((v % m) + m) % m;
+    const pxOff = -cam.cx * cam.s * 0.08;
+    const pyOff = -cam.cy * cam.s * 0.08;
     for (const b of dustBuckets) {
       const tw = reduceMotion ? 1 : 0.75 + 0.25 * Math.sin(t * 0.5 + b.phase);
       if (b.dots.length) {
-        ctx.fillStyle = `rgba(200,220,255,${0.24 * tw})`;
+        ctx.fillStyle = `rgba(200,220,255,${0.26 * tw})`;
         ctx.beginPath();
         for (const d of b.dots) {
-          const p = w2s(d.x, d.y);
-          if (p.x < -4 || p.x > W + 4 || p.y < -4 || p.y > H + 4) continue;
-          ctx.moveTo(p.x + d.r, p.y);
-          ctx.arc(p.x, p.y, d.r, 0, TAU);
+          const x = wrap(d.u * W + pxOff, W);
+          const y = wrap(d.v * H + pyOff, H);
+          ctx.moveTo(x + d.r, y);
+          ctx.arc(x, y, d.r, 0, TAU);
         }
         ctx.fill();
       }
       if (b.sparks.length) {
-        ctx.fillStyle = `rgba(150,190,255,${0.09 * tw})`;
+        ctx.fillStyle = `rgba(150,190,255,${0.10 * tw})`;
         ctx.beginPath();
         for (const d of b.sparks) {
-          const p = w2s(d.x, d.y);
-          if (p.x < -8 || p.x > W + 8 || p.y < -8 || p.y > H + 8) continue;
+          const x = wrap(d.u * W + pxOff, W);
+          const y = wrap(d.v * H + pyOff, H);
           const hr = d.r * 2.8;
-          ctx.moveTo(p.x + hr, p.y);
-          ctx.arc(p.x, p.y, hr, 0, TAU);
+          ctx.moveTo(x + hr, y);
+          ctx.arc(x, y, hr, 0, TAU);
         }
         ctx.fill();
-        ctx.fillStyle = `rgba(200,220,255,${0.56 * tw})`;
+        ctx.fillStyle = `rgba(200,220,255,${0.60 * tw})`;
         ctx.beginPath();
         for (const d of b.sparks) {
-          const p = w2s(d.x, d.y);
-          if (p.x < -4 || p.x > W + 4 || p.y < -4 || p.y > H + 4) continue;
-          ctx.moveTo(p.x + d.r, p.y);
-          ctx.arc(p.x, p.y, d.r, 0, TAU);
+          const x = wrap(d.u * W + pxOff, W);
+          const y = wrap(d.v * H + pyOff, H);
+          ctx.moveTo(x + d.r, y);
+          ctx.arc(x, y, d.r, 0, TAU);
         }
         ctx.fill();
       }
@@ -1126,6 +1129,8 @@
     --gx-accent: #7aa6ff;
     --gx-accent-soft: rgba(122, 166, 255, 0.14);
     --gx-accent-line: rgba(122, 166, 255, 0.36);
+    --divider-solid: rgba(255, 255, 255, 0.11);
+    --divider-fade: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.11) 22%, rgba(255, 255, 255, 0.11) 78%, transparent 100%);
     position: fixed;
     inset: 0;
     z-index: 300;

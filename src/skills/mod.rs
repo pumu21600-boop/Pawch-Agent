@@ -397,7 +397,7 @@ pub fn read_ref(name: &str, ref_name: &str) -> Result<String, String> {
     }
     fs::read_to_string(&path).map_err(|_| {
         format!(
-            "技能「{name}」没有参考资料「{ref_name}」：可用的见索引里的篇数，或 read_skill(\"{name}\") 看 SKILL.md 里的引用说明"
+            "技能「{name}」没有参考资料「{ref_name}」：可用的见 self_status(topic=\"skills\") 或 manage(domain=\"skill\", action=\"read\", name=\"{name}\") 看引用说明"
         )
     })
 }

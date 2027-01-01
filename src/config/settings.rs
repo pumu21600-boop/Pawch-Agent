@@ -123,9 +123,6 @@ pub struct RolesSettings {
     /// 派发时的显式 model 参数永远优先。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_mode: Option<String>,
-    /// 降级备用配置名列表
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub fallbacks: Vec<String>,
 }
 
 /// 内置功能开关（插件页「内置」组的可开关功能行）。缺省值见各字段（如 `cancel_on_disconnect` 默认 false，其余多为 true）——旧 settings.json
@@ -587,6 +584,11 @@ pub struct Settings {
     /// 与 disabled_plugins 同族，skills::set_disabled 进程内副本由启动与 toggle 端点灌入。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_skills: Vec<String>,
+
+    /// 用户手动关闭的工具总名单（覆盖 18 个内置工具 + 外部 MCP/WASM 工具；
+    /// 关闭时不下发 schema 并在执行入口硬拒绝，复用 features.computer 机制）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_tools: Vec<String>,
 
     /// 成本台账：展示币种 / 汇率 / 模型价格表（美元 / 1M tokens 规范存储）
     #[serde(default)]

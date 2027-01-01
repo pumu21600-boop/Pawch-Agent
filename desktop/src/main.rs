@@ -59,6 +59,8 @@ static ACTIVE_CDP_PORT: AtomicU16 = AtomicU16::new(DEFAULT_CDP_PORT);
 static MAIN_IN_LOW_MEM: AtomicBool = AtomicBool::new(false);
 /// 内存回收防抖代数：连续关标签页或新建标签页时取消旧的延迟回收任务
 static RECLAIM_GEN: AtomicU64 = AtomicU64::new(0);
+/// 前端主动触发内存回收的最小冷却时间戳（毫秒，防止频繁切会话抖动）
+static LAST_FRONTEND_RECLAIM_MS: AtomicU64 = AtomicU64::new(0);
 
 fn read_port_file(data_dir: &Path, filename: &str) -> Option<u16> {
     let text = std::fs::read_to_string(data_dir.join(filename)).ok()?;
@@ -288,6 +290,7 @@ const WIN_CTRL_JS: &str = r#"(function () {
       startResize: function (dir) { return inv('win_start_resize', { dir: dir }); },
       isMaximized: function () { return inv('win_is_maximized', {}); },
       openExternal: function (url) { return inv('open_external', { url: url }); },
+      reclaimMemory: function () { return inv('reclaim_webview_memory', {}); },
       setWebRect: function (label, x, y, w, h, zoom) {
         var args = { label: label, x: x, y: y, w: w, h: h };
         if (typeof zoom === 'number' && isFinite(zoom)) args.zoom = zoom;
@@ -409,6 +412,29 @@ fn win_start_resize(win: tauri::Window, dir: String) {
         _ => return,
     };
     let _ = win.start_resize_dragging(d);
+}
+
+/// 前端在长任务结束空闲、切换会话或卸载重型 HTML 实时预览后调用：
+/// 复用 WebView2 `MemoryUsageTargetLevel = LOW -> NORMAL` 脉冲 + 工作集裁剪，
+/// 促使渲染进程与 GPU 进程把闲置缓存页及时归还给系统（带 4 秒冷却防抖）。
+#[tauri::command]
+fn reclaim_webview_memory(app: tauri::AppHandle) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let prev = LAST_FRONTEND_RECLAIM_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(prev) < 4_000 {
+        return;
+    }
+    if LAST_FRONTEND_RECLAIM_MS
+        .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    slog("reclaim_webview_memory: requested by frontend");
+    schedule_webview_memory_reclaim(&app);
 }
 
 /// 服务 exe 路径：先看壳**同级目录**（安装器把两个 exe 放在一起，安装版走这条），
@@ -1762,6 +1788,7 @@ fn main() {
             win_start_resize,
             win_is_maximized,
             open_external,
+            reclaim_webview_memory,
             set_web_rect
         ])
         .setup(|app| {
@@ -1846,6 +1873,7 @@ fn main() {
                             {
                                 MAIN_IN_LOW_MEM.store(true, Ordering::Relaxed);
                                 set_main_webview_low_memory(&vis_app, true);
+                                schedule_webview_memory_reclaim(&vis_app);
                             }
                             thread::sleep(Duration::from_millis(500));
                         }

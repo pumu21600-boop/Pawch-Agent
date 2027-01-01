@@ -1,7 +1,6 @@
 //! 后台任务 HTTP 端点 + 退出事件自动唤醒调度。
 
 use super::*;
-use crate::core::steer::SteerMode;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct BgTasksQuery {
@@ -72,10 +71,8 @@ pub(super) async fn kill_bg_task(Json(req): Json<BgTaskKillReq>) -> (StatusCode,
 
 /// 安装后台任务完成回调（服务启动时由 `install_shared_state` 调用）：
 /// - 始终推 `bg_tasks_changed` 刷新前端状态条；
-/// - 非 daemon 且未被手动 kill 的任务完成时，自动唤醒所属会话继续执行：
-///   1) 会话正忙 → 走 `steer` 注入到当前轮下一步；
-///   2) 前端在线 → 推 `bg_task_wake` 由前端发 `model_only` 流式请求（实时可见）；
-///   3) 无前端订阅 → 兜底走 `run_headless_inner` 后台跑完收尾。
+/// - 非 daemon 且未被手动 kill 的任务完成时，交由统一 `wakeup::enqueue_notification`
+///   做 `[系统通知 - 非用户输入]` 格式化、并发完成合批与回滚防旧分支串台。
 pub(super) fn init_wakeup_hook(state: AppState) {
     let rt = tokio::runtime::Handle::try_current().ok();
     let log_dir = (*state.log_dir).clone();
@@ -102,8 +99,8 @@ pub(super) fn init_wakeup_hook(state: AppState) {
             } else {
                 tail
             };
-            let wake_msg = format!(
-                "<system-reminder>\n后台任务已完成：{}（{}）\n命令：{}\n状态：{}（{}，耗时 {:.1}s）\n日志：{}\n--- 输出尾部 ---\n{}\n</system-reminder>\n\n请基于以上后台任务结果继续完成后续工作；若任务失败请分析报错并修复。",
+            let body = format!(
+                "后台任务已完成：{}（{}）\n命令：{}\n状态：{}（{}，耗时 {:.1}s）\n日志：{}\n--- 输出尾部 ---\n{}",
                 summary.id,
                 summary.label,
                 summary.command,
@@ -127,51 +124,20 @@ pub(super) fn init_wakeup_hook(state: AppState) {
             );
 
             let state_c = state.clone();
-            let summary_c = summary.clone();
-            let dispatch = async move {
-                // 会话已被删除则放弃唤醒
-                if state_c.session.get(&sid).is_none() {
-                    return;
-                }
-                if state_c.cancel.is_active(&sid) {
-                    // 会话正在跑：直接通过 steer 注入，下一步立即可见，不撞 409
-                    state_c.steer.push(&sid, wake_msg, SteerMode::Steer);
-                    return;
-                }
-                if ui_events::has_subscribers() {
-                    ui_events::emit(json!({
-                        "kind": "bg_task_wake",
-                        "session_id": sid,
-                        "task_id": summary_c.id,
-                        "label": summary_c.label,
-                        "status": summary_c.status,
-                        "exit_code": summary_c.exit_code,
-                        "message": wake_msg,
-                    }));
-                    return;
-                }
-                // 无前端连接：兜底走无头会话完成收尾
-                let req = crate::server::headless::HeadlessRequest {
-                    message: wake_msg,
-                    session_id: sid.clone(),
-                    model: String::new(),
-                    base_url: String::new(),
-                    api_key: String::new(),
-                    approval_mode: String::new(),
-                    plan_mode: false,
-                    on_approval: String::new(),
-                    timeout_secs: 600,
-                    budget_tokens: 0,
-                    config_id: String::new(),
-                    purpose: "bg_task".to_string(),
-                    parent_session: String::new(),
-                    workspace: summary_c.workspace,
-                };
-                let _ = crate::server::headless::run_headless_inner(state_c, req).await;
+            let item = crate::server::wakeup::WakeItem {
+                session_id: sid,
+                workspace: summary.workspace.clone(),
+                kind: crate::server::wakeup::WakeKind::BgTask,
+                id: summary.id.clone(),
+                label: summary.label.clone(),
+                status: summary.status.clone(),
+                body,
+                spawn_epoch: summary.branch_epoch,
             };
-
             if let Some(h) = &rt {
-                h.spawn(dispatch);
+                h.spawn(async move {
+                    crate::server::wakeup::enqueue_notification(state_c, item);
+                });
             }
         }),
     );

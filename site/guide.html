@@ -274,25 +274,28 @@
       <!-- ===== 工具 ===== -->
       <section id="tools">
         <h2>工具</h2>
-        <p>模型通过工具操作本机。内置 25 个工具（下表列出常用工具，另含 <code>read_skill</code> / <code>computer</code> / <code>android</code> / <code>settings</code> / <code>auto</code> / <code>session</code> / <code>plugin</code> / <code>skill</code> / <code>memory</code> / <code>todo</code> / <code>ask</code>），支持原生多工具并行直出：只读与无冲突工具在同一轮可并发执行，写同一路径的调用自动串行，需要人机交互的提问/键鼠/浏览器工具顺序执行。</p>
+        <p>模型通过工具操作本机。内置工具已整合为 <strong>18 个</strong>，并可在「设置 → 工具」自由启停任意内置工具或外部 MCP / WASM 工具；支持原生多工具并行直出（单轮默认 8 路并发，同路径写操作自动串行防冲突，人机交互工具顺序执行）。</p>
         <table>
           <thead><tr><th>工具</th><th>用途</th></tr></thead>
           <tbody>
-            <tr><td><code>read_file</code></td><td>读文本文件，默认带行号，支持按行范围切片读取。</td></tr>
-            <tr><td><code>read_page</code></td><td>分页读长文件或大段输出，默认带真实文件行号。</td></tr>
-            <tr><td><code>search</code></td><td>在工作区里按内容或文件名搜索（ripgrep）。</td></tr>
-            <tr><td><code>code_index</code></td><td>工作区本地 SQLite + 中英文 FTS5 代码与多语言符号索引（后台自动预热、损坏自动重建，毫秒级检索文件、符号定义与全文）。</td></tr>
-            <tr><td><code>web_search</code></td><td>联网搜索，不需要额外 key。</td></tr>
-            <tr><td><code>web_fetch</code></td><td>抓取网页正文，带内网地址拦截。</td></tr>
-            <tr><td><code>browser</code></td><td>内置浏览器：打开、快照、点击、填表、滚动、等待。优先按页面元素定位，必要时用坐标。</td></tr>
-            <tr><td><code>write_file</code></td><td>新建或覆盖文件。</td></tr>
+            <tr><td><code>read_file</code></td><td>读取文本文件（默认带行号、支持行区间切片与分页）或图片。</td></tr>
+            <tr><td><code>write_file</code></td><td>新建或覆盖 UTF-8 文本文件。</td></tr>
             <tr><td><code>edit_file</code></td><td>局部替换文件内容，支持原子批量替换（<code>edits</code>）、三级容错匹配与改动行预览。</td></tr>
-            <tr><td><code>shell</code></td><td>执行命令（默认 <code>cmd /C</code>，也支持原生 PowerShell <code>-EncodedCommand</code> 通道）；可传入 <code>background</code> 或 <code>is_daemon</code> 放到后台运行，非开发常驻任务完成后自动唤醒继续处理。</td></tr>
-            <tr><td><code>task</code></td><td>管理后台 shell 任务：列出、查看输出日志或终止正在运行的任务。</td></tr>
-            <tr><td><code>git</code></td><td>查看状态、diff、提交等常用操作。</td></tr>
-            <tr><td><code>self_status</code></td><td>读取本应用自身的版本、安装与数据目录、功能开关、工作区和日志位置。</td></tr>
-            <tr><td><code>subagent_spawn</code></td><td>派发子代理，独立会话跑完整轮。</td></tr>
-            <tr><td><code>subagent_stop</code></td><td>停止派出的子代理：按派发、按标签或全部停止。</td></tr>
+            <tr><td><code>index</code></td><td>工作区代码检索与索引统一入口：<code>grep</code>（代码搜索）、<code>files</code>（查文件）、<code>symbols</code>（查符号）、<code>fts</code>（全文检索）、<code>stats</code>（概览）、<code>sync</code>（同步索引）。</td></tr>
+            <tr><td><code>shell</code></td><td>执行终端与 Git 命令（默认 <code>cmd /C</code>，支持原生 PowerShell <code>-EncodedCommand</code> 通道）；可传入 <code>background</code> 或 <code>is_daemon</code> 放到后台运行，完成后自动唤醒继续处理。</td></tr>
+            <tr><td><code>task</code></td><td>查看或终止由 <code>shell</code> 启动的异步后台任务。</td></tr>
+            <tr><td><code>web_search</code></td><td>联网搜索并可选并发抓取正文。</td></tr>
+            <tr><td><code>web_fetch</code></td><td>抓取网页正文（静态优先、SPA 自动回落渲染），带内网地址拦截。</td></tr>
+            <tr><td><code>todo</code></td><td>创建和更新当前会话的任务清单。</td></tr>
+            <tr><td><code>ask</code></td><td>遇到歧义或需要拍板时向用户提问（无头/子代理模式自动剔除）。</td></tr>
+            <tr><td><code>memory</code></td><td>检索历史会话记录并写入自动记忆。</td></tr>
+            <tr><td><code>subagent</code></td><td>异步派发、查看与停止独立子代理（支持可选 <code>worktree</code> 隔离）。</td></tr>
+            <tr><td><code>browser</code></td><td>内置浏览器：打开、快照、点击、填表、滚动、等待。优先按页面元素定位，必要时用坐标。</td></tr>
+            <tr><td><code>computer</code></td><td>桌面截屏、键鼠操作、控件查找与启动应用。</td></tr>
+            <tr><td><code>android</code></td><td>控制安卓模拟器启停、点击、装包与日志查看。</td></tr>
+            <tr><td><code>self_status</code></td><td>按 <code>topic</code> 切片只读查询版本、路径、设置、技能、插件、MCP、用量明细等自身状态。</td></tr>
+            <tr><td><code>auto</code></td><td>操作 Pawch 侧栏、面板、主题、设置弹窗与界面微调。</td></tr>
+            <tr><td><code>manage</code></td><td>统一管理设置、技能、插件、MCP、定时任务与会话。</td></tr>
             <tr><td><code>mcp__&lt;server&gt;__&lt;tool&gt;</code></td><td>MCP 服务提供的工具，按连接动态挂载。</td></tr>
             <tr><td><code>wasm__&lt;plugin&gt;__&lt;tool&gt;</code></td><td>插件提供的工具（WASM）。</td></tr>
           </tbody>
@@ -370,7 +373,7 @@ description: 发布前跑一遍版本号、更新日志和安装包校验
         </ul>
 
         <h3>子代理</h3>
-        <p><code>subagent_spawn</code> 把独立子任务派给子代理：它开一条独立会话跑完整轮，看不到父会话历史，且不污染左侧对话列表，结果回到父任务。派发数量不限制，超出「设置 → 通用 → 子代理」运行数量上限（默认 10）时自动进入等待并由事件即时唤醒（空位释放或取消零延迟响应），支持自定义运行超时时间（0 即表示无超时限制）；单轮并行工具的 8 路上限对子代理派发豁免，费用记在父任务账上。点击底部子代理胶囊可打开派发弹窗查看派发时间与状态（已持久化到任务账本，重启不丢），点击「打开」在右侧边栏实时流式查看执行过程，也支持中途中断或忽略记录；停止主任务会连带中断它的子代理。</p>
+        <p><code>subagent</code> 支持将独立子任务异步派发给子代理：启动后立刻返回 ID，父对话可继续空闲或处理其他问题；子代理在独立会话里跑完整轮、不污染左侧对话列表，完成后通过统一系统通知自动唤醒父对话（并发完成自动合批）。支持可选 <code>isolation: "worktree"</code> 隔离分支（结束时无改动自动清理，有改动自动提交并返回分支名与改动摘要）。取消父任务不会连带杀掉子代理，停止子代理只走 <code>subagent(action="stop")</code> 或底部状态条手动中断；超出「设置 → 通用 → 子代理」运行数量上限（默认 10）时自动排队并由事件即时唤醒。</p>
       </section>
 
       <!-- ===== 无头 ===== -->

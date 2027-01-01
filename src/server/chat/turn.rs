@@ -23,9 +23,11 @@ pub(crate) fn build_chat_params(
     p.base_url = Some(c.effective_base_url());
     // A3：能力标记「工具调用」闭环
     p.tools_enabled = caps.tools;
-    // 图片解析能力（2026-11-02 截图投递统一）：tool 结果里的截图按它决定「直接给
-    // 模型看」还是「先走视觉角色转文字」——判模型能力，不判渠道/协议
+    // 图片/音视频解析能力：用于发送前能力降级与 40 MiB 媒体总预算核算
     p.vision = caps.vision;
+    p.audio = caps.audio;
+    p.video = caps.video;
+    p.capabilities_configured = true;
     // 提示缓存保留档（[cost] cache_retention，进程级单值）：决定 cache_control 断点 /
     // prompt_cache_key / 长保留 TTL 发不发。角色/降级/摘要渠道与主渠道同一档
     p.cache_retention = gateway::cache_retention();
@@ -138,23 +140,12 @@ pub(crate) fn normalize_mode(
     (mode, None)
 }
 
-/// 一轮对话的系统提示：prompts/system.md（每轮实时读盘）+ 记忆注入块
-/// （自动记忆 profile.md → 全局约定 → 项目约定，靠后优先级高）+ 技能索引。
-/// /api/chat 与无头会话共用同一套注入，行为对齐。
-///
-/// **缓存前缀纪律**：这里出去的每个字节都必须跨轮稳定——system 是 Anthropic
-/// 三个缓存断点的第一个（system→tools→messages），system 一变，后面的 tools、
-/// messages 稳定区全部作废（断点前缀miss 是整段的，不是部分的）。「项目现状」
-/// brief 曾经放在这里末尾，结果新会话第 2 轮 system 比第 1 轮短一截 →
-/// system+tools 全段重写（e2e 实测第 2 轮命中 21%，第 3 轮起才回 99%）——
-/// 2026-10-20 起 brief 改并进首条 user 消息（见 `inject_brief_into_first_user`），
-/// 它只属于 messages 区（区小、且本就带尾部断点）。
-/// 组装本轮的 `(稳定 system 提示词, 动态运行时上下文分段)`（借鉴 DSH `RuntimeContextProjection`）：
-/// - `system` 只保留跨轮逐字节稳定的指令/工作区根/本机位置/技能与面板索引/自操作策略，
-///   保住 `system → tools → messages` 整条 KV Cache 前缀；
-/// - 易变段（多文件夹额外目录、自动记忆 `memory_md`、身份探测缓存 `identity_fact`）抽为
-///   结构化 `RuntimeContextSection`，由核心循环按 diff 追加 `<system-reminder>`，
-///   未变时零开销、压缩抹掉后自动重注入。
+/// 组装本轮的 `(system 提示词, 动态运行时上下文分段)`（不冻结）：
+/// - `system` 只保留 `prompts/system.md`（每轮实时读盘，修改后下一轮立刻生效）；
+///   版本号、安装/数据目录、工作区路径、技能索引、UI 插件列表与 `self_mod` 状态全部移除，
+///   统一改为按需调用 `self_status`（支持按 `topic` 切片查询）；
+/// - 易变段（多文件夹额外目录、项目/全局约定 + 自动记忆 `profile.md`、身份探测缓存）
+///   抽为结构化 `RuntimeContextSection`，由核心循环按 diff 追加 `<system-reminder>`。
 pub(crate) async fn turn_prompt_parts(
     state: &AppState,
     primary: &gateway::Channel,
@@ -167,27 +158,6 @@ pub(crate) async fn turn_prompt_parts(
     } else {
         Vec::new()
     };
-    let workspace_hint = format!(
-        "\n\n【工作区】当前工作区目录：{}\nread_file/write_file/shell 的相对路径、用户提到的工作区文件，都以这个目录为根。\n\
-         用户说「把工作区/项目的名字改成 X」= 改它的**显示名**（侧栏那一行字），不是改磁盘目录名：\
-         直接调 settings 工具 action=alias 配 name（path 省略=当前工作区；name 留空=恢复文件夹名）。\
-         别去动目录名，也别翻应用源码找接口。\n",
-        ws.display()
-    );
-    let skills_index = crate::skills::index_prompt();
-    let ui_index = crate::plugin::ui::index_prompt();
-    let location_hint = format!(
-        "\n【本机位置】Pawch Agent v{}；安装目录：{}；数据目录：{}。\n\
-         用户问「数据在哪 / 装在哪 / 什么版本 / 配置在哪」时直接用这里的事实回答，\
-         不要满盘搜索、也不要读应用源码找。配置文件：安装目录下的 config.toml；\
-         设置文件：数据目录下的 settings.json。\n\
-         数据目录里还有：logs/（agent.jsonl 日志）、exports/（导出备份）、skills/、plugins/、\
-         cache/、workspace/（默认工作区；当前会话的工作区见上一段）。\
-         功能开关、数量、环境、时间这些运行状态用 self_status 工具一次读全，不要翻设置文件。\n",
-        env!("CARGO_PKG_VERSION"),
-        crate::config::app_root().display(),
-        crate::config::data_root().display()
-    );
     let identity_fact = super::identity::cached(primary)
         .map(|s| {
             format!(
@@ -196,10 +166,6 @@ pub(crate) async fn turn_prompt_parts(
             )
         })
         .unwrap_or_default();
-    let selfop = selfop_policy(state);
-
-    let stable_system =
-        format!("{prompt}{workspace_hint}{location_hint}{skills_index}{ui_index}{selfop}");
 
     let mut sections: Vec<crate::core::agent::RuntimeContextSection> = Vec::new();
     if !extras.is_empty() {
@@ -230,7 +196,7 @@ pub(crate) async fn turn_prompt_parts(
         ));
     }
 
-    (stable_system, sections)
+    (prompt, sections)
 }
 
 /// 新会话第一轮的「项目现状」brief（上一条同项目会话 + 工作区未提交改动）。
@@ -378,45 +344,10 @@ pub(crate) fn strip_brief_from_first_user(messages: &mut [Value], brief: &str) {
     }
 }
 
-/// 自我管理与探索纪律（与 core/rules 的红线/闸门同一套语义）：
-/// 真机实测过翻车——用户关着「允许Pawch调整自身界面和设置」让改审批档位，agent 不知道这属于自身修改、
-/// 更不知道审批档位根本没有它的通道，于是 dir/findstr 翻十六步撞上限被砍。这块就堵
-/// 这个：先认领请求类型，再查闸/认红线，没有合法通道就直接说，不许自己造路绕。
-fn selfop_policy(state: &AppState) -> String {
-    let self_on = state
-        .settings
-        .read()
-        .map(|s| s.features.self_mod)
-        .unwrap_or(false);
-    format!(
-        "\n\n## 自我管理与探索纪律\n\
-        - 改自身（设置/渠道/插件技能启停/定时任务/会话/侧栏面板/边栏/主题/壁纸/终端/设置弹窗）\
-         由「允许Pawch调整自身界面和设置」管着：它现在{state}。没开时只回一句引导（去 设置→通用 打开「允许Pawch调整自身界面和设置」），\
-         不要翻文件系统找替代路径、不要试绕；开了才动手，红线照旧先问。\n\
-        - 红线（agent 没有任何通道可改，说了也做不到）：审批档位（read-only只读/auto自动/\
-         full-access完全访问三档，无手动 Plan 档——复杂项目直接用 todo 工具规划；档位只能由用户手动在输入框上方的档位菜单里切；config.toml 的 \
-         default_approval 是它的持久形态，改它必问）、API key（key 永不经模型之手）。\
-         其余配置（渠道指向/MCP/config.toml/价格表/插件信任）2026-10-04 起全部放开：\
-         走 settings/plugin 工具正常改，按审批档位走，改坏了可改回。\n\
-        - 查自身状态纪律：查本应用的开关/档位/面板状态只准用 `self_status` / `settings` / `auto` 工具，\
-         **禁止用 `computer` 工具扫 Pawch 自身窗口找按钮或开关**；1–2 次确认本环境没有对应能力或入口就直接说明，不许翻配置/扫屏绕圈。\n\
-        - 探索纪律：翻目录/search 找东西，同一目标两三次找不到就停下来汇报已知情况，\
-         禁止反复 dir/findstr 扫全盘；本环境没有的能力直接说没有，列用户可走的路。\n\
-        - 步数：本轮没有步数上限，也没有「相同调用自动终止」这类变相限制（都是变相步数限制，一律不要）——失控只有取消键和花费硬闸两道缰绳管着；\
-         长任务按「做实事」分批推进，别把一步拆成十步、别为验证已确认的事反复调工具。\n",
-        state = if self_on {
-            "【开着】——按当前审批档位正常放行"
-        } else {
-            "【关着】——任何改自身动作先一句引导用户去开，不许绕路"
-        },
-    )
-}
-
 /// 一轮对话的渠道组装结果（主渠道 + 角色渠道 + 降级链 + 预算降级）。
 pub(crate) struct TurnChannels {
     pub(crate) primary: gateway::Channel,
     pub(crate) summary: Option<gateway::Channel>,
-    pub(crate) fallbacks: Vec<gateway::Channel>,
     /// 预算降级渠道（[roles] budget；超 token 预算后剩余步骤改走它）
     pub(crate) downgrade: Option<gateway::Channel>,
     /// 视觉转写渠道（roles.vision；没配或专家没勾「图片解析」= None）。
@@ -485,31 +416,6 @@ pub(crate) fn assemble_turn_channels(
             "角色「会话摘要」配置的渠道「{n}」解析失败（配置名不存在或地址为空），已回落主渠道代跑"
         ));
     }
-    // / 降级链：优先 settings.roles.fallbacks，未设回落 [gateway].fallback_configs
-    let fallback_names: Vec<String> = roles
-        .map(|r| r.fallbacks.clone())
-        .filter(|f| !f.is_empty())
-        .unwrap_or_else(|| state.gateway_cfg.fallback_configs.clone());
-    let mut failed_fallbacks: Vec<String> = Vec::new();
-    let fallbacks: Vec<gateway::Channel> = fallback_names
-        .iter()
-        .filter_map(|n| match find_channel(s, n) {
-            Some(c) => Some(c),
-            None => {
-                failed_fallbacks.push(n.clone());
-                None
-            }
-        })
-        .collect();
-    // 写错的降级候选不再静默消失：降级链实际比配置的短，出故障时才发现就晚了
-    // （2026-11-10 审查）。
-    if !failed_fallbacks.is_empty() {
-        notices.push(format!(
-            "降级链里的渠道「{}」解析失败（配置名不存在或地址为空），已跳过（剩余 {} 个）",
-            failed_fallbacks.join("、"),
-            fallbacks.len()
-        ));
-    }
     // 预算降级渠道
     let budget_name = roles
         .and_then(|r| r.budget.as_deref())
@@ -562,7 +468,6 @@ pub(crate) fn assemble_turn_channels(
     TurnChannels {
         primary,
         summary,
-        fallbacks,
         downgrade,
         vision,
         notices,

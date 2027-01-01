@@ -1,6 +1,7 @@
 <script>
   import { createEventDispatcher, onMount, afterUpdate } from 'svelte';
   import { relShort } from '../format.js';
+  import { scrollFade } from '../scrollFade.js';
 
   // —— 会话侧栏（阶段 D 从 App.svelte 平移）——
   // 状态口径：会话/项目数据流与派生链（displayRows/flatSessions 等）留根
@@ -252,6 +253,42 @@
       convGliderPendingTimer = null;
     }
   }
+  $: groupedSections = (() => {
+    if (sidebarView !== 'workspace') {
+      const convs = displayRows.filter((r) => r.type === 'conv');
+      const extras = displayRows.filter((r) => r.type !== 'conv');
+      return [{ key: '__flat__', proj: null, convs, more: null, extras }];
+    }
+    const out = [];
+    for (const row of displayRows) {
+      if (row.type === 'proj') {
+        out.push({ key: row.path, proj: row, convs: [], more: null, extras: [] });
+      } else if (row.type === 'conv' && out.length && out[out.length - 1].proj) {
+        out[out.length - 1].convs.push(row);
+      } else if (row.type === 'more' && out.length && out[out.length - 1].proj) {
+        out[out.length - 1].more = row;
+      } else {
+        out.push({ key: `__extra_${out.length}`, proj: null, convs: [], more: null, extras: [row] });
+      }
+    }
+    return out;
+  })();
+
+  function rowTopInScroll(el) {
+    if (!sideScrollEl || !el) return 0;
+    const scRect = sideScrollEl.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    return elRect.top - scRect.top + sideScrollEl.scrollTop;
+  }
+
+  function isRowVisibleInCap(el) {
+    const cap = el?.closest?.('.proj-convs.capped');
+    if (!cap) return true;
+    const capRect = cap.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    return elRect.bottom > capRect.top + 4 && elRect.top < capRect.bottom - 4;
+  }
+
   function syncConvGlider() {
     if (!sideScrollEl || workCollapsed || manageMode || sidebarView !== 'workspace') {
       convGliderShow = false;
@@ -263,23 +300,26 @@
     if (convGliderPendingEl) {
       if (act === convGliderPendingEl || !convGliderPendingEl.isConnected) {
         clearPendingConvGlider();
-      } else {
-        convGliderY = convGliderPendingEl.offsetTop + (convGliderPendingEl.offsetHeight - 14) / 2;
+      } else if (isRowVisibleInCap(convGliderPendingEl)) {
+        convGliderY = rowTopInScroll(convGliderPendingEl) + (convGliderPendingEl.offsetHeight - 14) / 2;
         convGliderShow = true;
+        return;
+      } else {
+        convGliderShow = false;
         return;
       }
     }
-    if (!act) {
+    if (!act || !isRowVisibleInCap(act)) {
       convGliderShow = false;
       return;
     }
-    convGliderY = act.offsetTop + (act.offsetHeight - 14) / 2;
+    convGliderY = rowTopInScroll(act) + (act.offsetHeight - 14) / 2;
     convGliderShow = true;
     if (!convGliderReady) requestAnimationFrame(() => (convGliderReady = true));
   }
   function onConvGliderDown(e) {
     if (e.button !== 0 || !sideScrollEl) return;
-    const rows = Array.from(sideScrollEl.querySelectorAll('.conv:not(.managing)'));
+    const rows = Array.from(sideScrollEl.querySelectorAll('.conv:not(.managing)')).filter(isRowVisibleInCap);
     if (rows.length < 2) return;
     e.preventDefault();
     e.stopPropagation();
@@ -289,7 +329,7 @@
     try { target.setPointerCapture(e.pointerId); } catch {}
     const startY = convGliderY;
     const startClientY = e.clientY;
-    const ys = rows.map((el) => el.offsetTop + (el.offsetHeight - 14) / 2);
+    const ys = rows.map((el) => rowTopInScroll(el) + (el.offsetHeight - 14) / 2);
     const minY = Math.min(...ys);
     const maxY = Math.max(...ys);
 
@@ -306,7 +346,7 @@
       let nearest = null;
       let bestDist = Infinity;
       for (const el of rows) {
-        const dist = Math.abs(el.offsetTop + el.offsetHeight / 2 - barCenter);
+        const dist = Math.abs(rowTopInScroll(el) + el.offsetHeight / 2 - barCenter);
         if (dist < bestDist) {
           bestDist = dist;
           nearest = el;
@@ -319,7 +359,7 @@
           convGliderPendingTimer = null;
           syncConvGlider();
         }, 500);
-        convGliderY = nearest.offsetTop + (nearest.offsetHeight - 14) / 2;
+        convGliderY = rowTopInScroll(nearest) + (nearest.offsetHeight - 14) / 2;
         nearest.click();
       } else {
         syncConvGlider();
@@ -429,8 +469,9 @@
     <!-- host 插件的侧栏入口（install.js 通过 ctx.addSidebarRow 往这里插） -->
     <div class="plugin-side-rows" id="pawch-plugin-rows"></div>
     {#if !workCollapsed}
-    {#each displayRows as row}
-      {#if row.type === 'proj'}
+    {#each groupedSections as sec (sec.key)}
+      {#if sec.proj}
+        {@const row = sec.proj}
         <div
           class="proj"
           data-proj={row.path}
@@ -454,7 +495,7 @@
           >
             <svg class="proj-caret" class:open={!!searchQ || !!expandedFlags[row.path]} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
           </button>
-          <span class="proj-name">{row.name}{row.count ? '' : ''}</span>
+          <span class="proj-name">{row.name}</span>
           {#if row.running}<span class="conv-spin" title="这个项目里有会话正在跑" aria-label="有会话正在运行"></span>{/if}
           {#if row.path === '__legacy__'}
             <span class="proj-side">
@@ -492,9 +533,17 @@
             </div>
           {/if}
         </div>
-      {:else if row.type === 'conv'}
-        {@const s = row.s}
+      {/if}
+      {#if sec.convs.length}
         <div
+          class="proj-convs"
+          class:capped={!!sec.proj}
+          use:scrollFade
+          on:scroll={syncConvGlider}
+        >
+          {#each sec.convs as row (row.s.id)}
+            {@const s = row.s}
+            <div
           class="conv"
           data-sid={s.id}
           class:active={s.id === currentSessionId}
@@ -536,16 +585,17 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
                 删除会话
               </button>
-            </div>
-          {/if}
+              </div>
+            {/if}
+          </div>
+          {/each}
         </div>
-      {:else if row.type === 'more'}
-        <button class="expand-more" on:click={() => (showAllFlags = { ...showAllFlags, [row.path]: !row.all })}>
-          {row.all ? '收起会话' : `展开其余 ${row.rest} 个会话`}
-        </button>
-      {:else}
-        <div class="side-empty">{searchQ ? '没有匹配的会话' : '暂无会话，点上方「新对话」开始'}</div>
       {/if}
+      {#each sec.extras as row}
+        {#if row.type === 'empty'}
+          <div class="side-empty">{searchQ ? '没有匹配的会话' : '暂无会话，点上方「新对话」开始'}</div>
+        {/if}
+      {/each}
     {/each}
     {/if}
   </div>
@@ -933,6 +983,26 @@
     overflow-y: auto;
     margin: 0 -4px;
     padding: 0 4px;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .side-scroll::-webkit-scrollbar {
+    display: none;
+  }
+  /* 项目会话列表直接限高滚动（8 行≈288px），隐藏右侧原生滚动条 */
+  .proj-convs {
+    position: relative;
+    background: transparent;
+  }
+  .proj-convs.capped {
+    max-height: 288px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .proj-convs.capped::-webkit-scrollbar {
+    display: none;
   }
   .conv-glider {
     position: absolute;

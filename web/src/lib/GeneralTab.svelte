@@ -52,32 +52,6 @@
       <div class="g-sec-title">行为</div>
       <div class="g-box">
         <div class="g-item">
-          <span class="g-label">允许Pawch调整自身界面和设置</span>
-          <button
-            class="switch"
-            class:on={features.self_mod !== false}
-            role="switch"
-            aria-checked={features.self_mod !== false}
-            aria-label="调整自身界面和设置开关"
-            on:click={() => onChange('self_mod', features.self_mod === false)}
-          >
-            <span class="knob"></span>
-          </button>
-        </div>
-        <div class="g-item">
-          <span class="g-label">允许Pawch操控电脑</span>
-          <button
-            class="switch"
-            class:on={features.computer !== false}
-            role="switch"
-            aria-checked={features.computer !== false}
-            aria-label="电脑操作开关"
-            on:click={() => onChange('computer', features.computer === false)}
-          >
-            <span class="knob"></span>
-          </button>
-        </div>
-        <div class="g-item">
           <span class="g-label">网页断开时取消本轮任务</span>
           <button
             class="switch"

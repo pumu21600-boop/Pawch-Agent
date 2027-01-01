@@ -279,7 +279,7 @@ fn format_preview(
 
     match spilled_path {
         Some(path) => format!(
-            "{head_s}\n{OMITTED_MARK} {omitted} 字符{line_hint}；完整原文已保存至 {}，可用 read_file(start_line, end_line) / read_page / search 分段查看]……\n{tail_s}",
+            "{head_s}\n{OMITTED_MARK} {omitted} 字符{line_hint}；完整原文已保存至 {}，可用 read_file(start_line, end_line) / read_file(page) / index 分段查看]……\n{tail_s}",
             path.display()
         ),
         None => format!(

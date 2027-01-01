@@ -133,6 +133,7 @@
   import AppearanceTab from './lib/AppearanceTab.svelte';
   import ModelTab from './lib/ModelTab.svelte';
   import RolesTab from './lib/RolesTab.svelte';
+  import ToolsTab from './lib/ToolsTab.svelte';
   import ExtTab from './lib/ExtTab.svelte';
   import ScheduleTab from './lib/ScheduleTab.svelte';
   import DataTab from './lib/DataTab.svelte';
@@ -776,6 +777,7 @@
 
   let lastAutoScrollMsgs = null;
   let lastAutoScrollHeight = 0;
+  let lastRenderedStreaming = false;
   afterUpdate(() => {
     const dragging = resizing || rpResizing || termResizing;
     // 打开会话（key 变化）或从空占位首次填满历史消息：强制到最底并恢复钉底，
@@ -784,6 +786,8 @@
     // 独立再判一次 `k !== lastRenderedKey || (lastRenderedEmpty && messages.length > 0)`，
     // 否则 pendingJumpBottom 会在空态帧被提前消费掉，导致长对话仅靠单帧 rAF 停在半截。
     const curK = curKey();
+    const isStreaming = !!streams[curK];
+    const streamJustEnded = curK === lastRenderedKey && lastRenderedStreaming && !isStreaming;
     const needOpenBottom =
       pendingJumpBottom ||
       curK !== lastRenderedKey ||
@@ -800,6 +804,7 @@
     }
     lastRenderedKey = curK;
     lastRenderedEmpty = messages.length === 0;
+    lastRenderedStreaming = isStreaming;
     // 结构更新（压缩重建/回滚/编辑）的视口锚定：在 DOM 更新后、绘制前把
     // 更新前那条可见消息放回同一位置。这比「整表重建后按高度差猜、再钉底」稳：
     // 高度差会被 content-visibility 的估位和图片加载打乱，猜不准就会弹。
@@ -813,9 +818,9 @@
       }
     } else if (!dragging && chatPinned && chatBody) {
       const msgsChanged = messages !== lastAutoScrollMsgs;
-      const streamingGrew = !!streams[curKey()] && chatBody.scrollHeight > lastAutoScrollHeight + 1;
-      if (msgsChanged || streamingGrew) {
-        // 消息数组更新（新消息/流式正文/工具调用）或流式期间内容实际增高且用户钉底时自动滚屏；
+      const streamingGrew = isStreaming && chatBody.scrollHeight > lastAutoScrollHeight + 1;
+      if (msgsChanged || streamingGrew || streamJustEnded) {
+        // 消息数组更新（新消息/流式正文/工具调用）、流式期间内容实际增高或刚收尾（收尾截图/改动卡刚挂载）且用户钉底时自动滚屏；
         // 非流式下展开工具块、输入框打字、右侧栏操作、定时轮询等无关重绘一律不强拽滚动条。
         lastAutoScrollMsgs = messages;
         chatBody.scrollTop = chatBody.scrollHeight;
@@ -828,10 +833,15 @@
             syncScrollTop();
           }
         });
+        // 收尾阶段或新消息带未完成加载的媒体（如收尾才挂载的 .msg-shots 截图）时，
+        // 持续对齐到底直到图片/内嵌 HTML 高度落定（用户主动滚动或点击控件立即中止）。
+        if (!needOpenBottom && (streamJustEnded || (msgsChanged && hasPendingMedia(chatBody)))) {
+          settleScrollAnchor({ bottom: true, ids: [] }, curK, 2500, false);
+        }
       }
     }
     // 流式期间确保新生成的 .cv-chunk 也被 ResizeObserver 纳入跟随（异步排版/表格/图片撑高同样贴底）
-    if (chatBody && streams[curKey()]) syncStreamFollow(true);
+    if (chatBody && isStreaming) syncStreamFollow(true);
     // 单元素微调标记：Svelte 重渲染会重建节点，这里按存下的路径补盖 data-mt
     if (!dragging) stampMicroUids();
     if (!dragging) syncScrollFreeze();
@@ -886,6 +896,7 @@
     applyScrollAnchor,
     settleScrollAnchor,
     swapMsgsKeepScroll,
+    hasPendingMedia,
   } = scrollAnchorCtrl;
 
   $: if (chatPinned) hideJumpBottom();
@@ -1933,11 +1944,41 @@
   }
   let nowTick = Date.now(); // 实时计时滴答（流式期间每秒更新）
   let tickTimer = null;
+  let wasAnyStreaming = false;
+  let memoryReclaimTimer = null;
+  let lastReclaimSessionId = null;
+  function scheduleMemoryReclaim(delayMs = 2500) {
+    if (memoryReclaimTimer) clearTimeout(memoryReclaimTimer);
+    memoryReclaimTimer = setTimeout(() => {
+      memoryReclaimTimer = null;
+      if (anyStreaming) return;
+      try {
+        if (typeof performance !== 'undefined' && typeof performance.clearResourceTimings === 'function') {
+          performance.clearResourceTimings();
+        }
+      } catch {}
+      const api = winApi || (typeof window !== 'undefined' ? window.agentWinApi : null);
+      if (api && typeof api.reclaimMemory === 'function') {
+        api.reclaimMemory().catch(() => {});
+      }
+    }, delayMs);
+  }
   $: anyStreaming = Object.values(sessionMsgs).some((arr) => arr.some((m) => m.role === 'assistant' && m.streaming));
   $: if (anyStreaming && !tickTimer) tickTimer = setInterval(() => (nowTick = Date.now()), 1000);
   $: if (!anyStreaming && tickTimer) {
     clearInterval(tickTimer);
     tickTimer = null;
+  }
+  $: {
+    if (wasAnyStreaming && !anyStreaming) {
+      scheduleMemoryReclaim(2500);
+    }
+    wasAnyStreaming = anyStreaming;
+  }
+  $: if (currentSessionId !== lastReclaimSessionId) {
+    const hadPrev = lastReclaimSessionId !== null;
+    lastReclaimSessionId = currentSessionId;
+    if (hadPrev && !anyStreaming) scheduleMemoryReclaim(2000);
   }
   /// 轮收尾：停表（工作用时冻结；还开着的思考阶段也关表累加），过程块默认收起、留结尾语
   function endTurn(m) {
@@ -1999,9 +2040,31 @@
       e.preventDefault();
       const pre = copy.closest('.md-codeblock')?.querySelector('pre');
       if (!pre) return;
-      const old = copy.textContent;
-      copy.textContent = (await copyText(pre.innerText)) ? '已复制' : '复制失败';
-      setTimeout(() => (copy.textContent = old || '复制'), 1200);
+      if (!copy.dataset.origHtml) copy.dataset.origHtml = copy.innerHTML;
+      const prevTimer = Number(copy.dataset.copyTimer || 0);
+      if (prevTimer) clearTimeout(prevTimer);
+      const ok = await copyText(pre.innerText);
+      copy.classList.remove('is-copied', 'is-copy-err');
+      if (ok) {
+        copy.classList.add('is-copied');
+        copy.innerHTML =
+          '<svg class="md-copy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>';
+        copy.setAttribute('title', '已复制');
+        copy.setAttribute('aria-label', '已复制');
+      } else {
+        copy.classList.add('is-copy-err');
+        copy.setAttribute('title', '复制失败');
+        copy.setAttribute('aria-label', '复制失败');
+      }
+      copy.dataset.copyTimer = String(
+        setTimeout(() => {
+          copy.classList.remove('is-copied', 'is-copy-err');
+          if (copy.dataset.origHtml) copy.innerHTML = copy.dataset.origHtml;
+          copy.setAttribute('title', '复制代码');
+          copy.setAttribute('aria-label', '复制代码');
+          delete copy.dataset.copyTimer;
+        }, 1200)
+      );
       return;
     }
     const img = t.closest('img.md-img');
@@ -3284,8 +3347,6 @@
       confirmModal = { text, okOnly, resolve };
     });
   }
-  const CONV_PREVIEW = 5; // 项目收起态先显 5 条，其余走「展开其余 N 个会话」
-
   // 当前工作区变化时确保该工作区展开，但不自动收起其他工作区
   let lastExpandedWs = workspace;
   $: if (workspace && workspace !== lastExpandedWs) {
@@ -3456,13 +3517,7 @@
       rows.push({ type: 'proj', path, name, active, count: items.length, running: items.some((s) => runningIds.has(s.id)) });
       const expanded = !!searchQ || !!expandedFlags[path];
       if (!expanded) return;
-      const capped = searchQ
-        ? items
-        : items.slice(0, showAllFlags[path] ? items.length : CONV_PREVIEW);
-      for (const s of capped) rows.push({ type: 'conv', s });
-      if (!searchQ && items.length > CONV_PREVIEW) {
-        rows.push({ type: 'more', path, rest: items.length - CONV_PREVIEW, all: !!showAllFlags[path] });
-      }
+      for (const s of items) rows.push({ type: 'conv', s });
     };
     for (const p of projectList) pushGroup(p.path, p.name, p.active, sessionsByProject[p.path] || []);
     if (ungroupedSessions.length) pushGroup('__ungrouped__', '未分组', false, ungroupedSessions);
@@ -3545,7 +3600,7 @@
   // —— 设置分区（左侧导航）——
   // 'params' 页签已并入「模型配置」；旧 localStorage 值回退到 model
   // 2026-12-05：新增顶层「通用」（断线取消/调整自身界面和设置/电脑操作），摆第一位。
-  let settingsTab = ['general', 'appearance', 'model', 'roles', 'memory', 'skills', 'mcp', 'ext', 'schedule', 'data', 'about'].includes(localStorage.getItem('settingsTab'))
+  let settingsTab = ['general', 'appearance', 'model', 'roles', 'tools', 'memory', 'skills', 'mcp', 'ext', 'schedule', 'data', 'about'].includes(localStorage.getItem('settingsTab'))
     ? localStorage.getItem('settingsTab')
     : 'model';
   let settingsNavEl;
@@ -3620,6 +3675,7 @@
   function pickSettingsTab(t) {
     settingsTab = t;
     localStorage.setItem('settingsTab', t);
+    if (t === 'tools') loadTools();
     if (t === 'mcp' || t === 'plugins') loadMcp();
     if (t === 'skills') loadSkills();
     if (t === 'ext') { loadGitRuntime(); loadExt(); loadSandboxInfo(); loadAndroidRuntime(); }
@@ -3640,6 +3696,7 @@
 
   // 同上：技能/MCP/插件分区的数据原先只在 pickSettingsTab 的点击里拉，页签从 localStorage
   // 恢复时（上次停在「技能」再开机）打开设置看到的是空列表，点一下页签才有——照记忆分区补齐。
+  $: if (settingsOpen && settingsTab === 'tools') loadTools();
   $: if (settingsOpen && settingsTab === 'skills') loadSkills();
   $: if (settingsOpen && settingsTab === 'mcp') loadMcp();
   $: if (settingsOpen && settingsTab === 'ext') {
@@ -3658,6 +3715,30 @@
   let skillsData = [];
   let skillsRoots = [];
   let skillsLoading = false;
+  let toolsBuiltin = [];
+  let toolsExternal = [];
+  let toolsLoading = false;
+  async function loadTools() {
+    toolsLoading = true;
+    try {
+      const r = await apiGet('/api/tools');
+      if (r && r.ok) {
+        toolsBuiltin = r.builtin || [];
+        toolsExternal = r.external || [];
+      }
+    } catch {}
+    toolsLoading = false;
+  }
+  async function toggleTool(name, enabled) {
+    try {
+      const r = await apiPost('/api/tools/toggle', { name, enabled });
+      if (r && r.ok) {
+        toolsBuiltin = r.builtin || [];
+        toolsExternal = r.external || [];
+        if (name === 'computer') features = { ...features, computer: enabled };
+      }
+    } catch {}
+  }
   let mcpServers = [];
   let mcpSettingsPath = '';
   let wasmPlugins = [];
@@ -3796,6 +3877,7 @@
     undoCheckpoint,
     loadExt,
     loadSettings,
+    loadTools,
     loadSkills,
     loadMcp,
     loadBgTasks,
@@ -4299,9 +4381,6 @@
         expandedFlags = { ...expandedFlags, [groupKey]: true };
         localStorage.setItem('projExpanded', JSON.stringify(expandedFlags));
       }
-      if (idx >= CONV_PREVIEW && !showAllFlags[groupKey]) {
-        showAllFlags = { ...showAllFlags, [groupKey]: true };
-      }
     }
     tick().then(() => {
       const el = document.querySelector(`.conv[data-sid="${CSS.escape(sid)}"]`);
@@ -4493,6 +4572,7 @@
            跟随态/滚动容器 els/视频降级是组件私有随之走。动作事件上行。
            聊天样式已下沉至 web/src/lib/chatview/chat.css（由 App.svelte 引入）。 -->
       <ChatMessages
+        sessionKey={currentSessionId || '@new'}
         messageChunks={messageChunks}
         messages={messages}
         startupError={startupError}
@@ -5102,6 +5182,7 @@
           <button class:active={settingsTab === 'appearance'} on:click={() => pickSettingsTab('appearance')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="17.5" cy="10.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="8.5" cy="7.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="6.5" cy="12.5" r="0.8" fill="currentColor" stroke="none"/><path d="M12 3a9 9 0 0 0 0 18c.9 0 1.5-.7 1.5-1.5 0-.4-.2-.7-.4-1-.2-.2-.4-.6-.4-1a1.5 1.5 0 0 1 1.5-1.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8Z"/></svg> 主题外观</button>
           <button class:active={settingsTab === 'model'} on:click={() => pickSettingsTab('model')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.8"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg> 模型配置</button>
           <button class:active={settingsTab === 'roles'} on:click={() => pickSettingsTab('roles')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.3 8.2l3.4 7.6M16.7 8.2l-3.4 7.6"/></svg> 功能桥接</button>
+          <button class:active={settingsTab === 'tools'} on:click={() => pickSettingsTab('tools')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg> 工具</button>
           <button class:active={settingsTab === 'memory'} on:click={() => pickSettingsTab('memory')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m12.8 3.2 7.2 3.6a1 1 0 0 1 0 1.8l-7.2 3.6a1.8 1.8 0 0 1-1.6 0L4 8.6a1 1 0 0 1 0-1.8l7.2-3.6a1.8 1.8 0 0 1 1.6 0Z"/><path d="m3.8 12.6 7.4 3.7a1.8 1.8 0 0 0 1.6 0l7.4-3.7"/><path d="m3.8 16.8 7.4 3.7a1.8 1.8 0 0 0 1.6 0l7.4-3.7"/></svg> 记忆约定</button>
           <button class:active={settingsTab === 'skills'} on:click={() => pickSettingsTab('skills')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="M10 2v7l2.5-1.8L15 9V2"/></svg> skill</button>
           <button class:active={settingsTab === 'mcp'} on:click={() => pickSettingsTab('mcp')}><svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21.5v-4.5"/><path d="M9 8V3M15 8V3"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg> mcp</button>
@@ -5190,6 +5271,7 @@
         confirm={confirmAsk}
       />
       <RolesTab tab={settingsTab} rolesShown={true} {configs} {configLabel} bind:roles {autoSave} />
+      <ToolsTab tab={settingsTab} builtin={toolsBuiltin} external={toolsExternal} onToggle={toggleTool} />
       <MemoryTab tab={settingsTab} />
       <SkillsTab tab={settingsTab} skills={skillsData} roots={skillsRoots} loading={skillsLoading} confirm={confirmAsk} on:reload={loadSkills} />
       <McpTab tab={settingsTab} servers={mcpServers} settingsPath={mcpSettingsPath} saveMcp={(srv, original) => mcpAction('save', original || null, srv)} on:action={(e) => mcpAction(e.detail.action, e.detail.name, e.detail.server)} on:reload={loadMcp} />

@@ -1,7 +1,7 @@
-//! 工具系统（总架构 §5）—— 注册表 + 内置工具（已扩展至 25 个内置工具）。
+//! 工具系统（总架构 §5）—— 注册表 + 18 个内置工具。
 //!
-//! 审批策略（suggest/auto-edit/full-auto）在核心循环按 danger_level 判定，工具层只管执行。
-//! shell / git 是阻塞的沙箱调用，包在 spawn_blocking 里。
+//! 审批策略（read-only/auto/full-access）在核心循环按 danger_level + rules 判定，工具层只管执行。
+//! shell 是阻塞的沙箱调用，包在 spawn_blocking 里。
 
 use std::{
     path::{Path, PathBuf},
@@ -15,6 +15,8 @@ use crate::config::SandboxConfig;
 mod code_index;
 pub(crate) mod fs;
 mod git;
+mod index;
+mod manage;
 mod memory;
 pub mod persistent_bash;
 mod plugin;
@@ -305,116 +307,23 @@ fn builtin_tools() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "read_file",
-            description: "读取工作目录内一个 UTF-8 文本文件（默认带行号 `行号| 内容`，支持可选 start_line/end_line 局部切片）或图片文件（PNG/JPEG/WebP/GIF，模型支持视觉时直接看图）。路径相对于工作目录根；自动/完全访问档下也接受绝对路径（可读整台电脑）。",
+            description: "读取工作目录内一个 UTF-8 文本文件（默认带行号 `行号| 内容`，支持 start_line/end_line 切片，大文件用 page/page_size 流式分页，不要一次全读）或图片文件（PNG/JPEG/WebP/GIF，模型支持视觉时直接看图，图片会忽略行号与分页参数）。路径相对于工作目录根；自动/完全访问档下也接受绝对路径。",
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "要读取的文件路径（相对工作目录，如 README.md 或 src/main.rs；自动/完全访问档可为绝对路径）" },
-                    "start_line": { "type": "integer", "description": "可选：起始行号（从 1 开始，闭区间）" },
-                    "end_line": { "type": "integer", "description": "可选：结束行号（从 1 开始，闭区间）" }
+                    "start_line": { "type": "integer", "description": "可选：起始行号（从 1 开始，闭区间；与 page 互斥）" },
+                    "end_line": { "type": "integer", "description": "可选：结束行号（从 1 开始，闭区间）" },
+                    "page": { "type": "integer", "description": "可选：大文件流式翻页页码（从 1 开始；大文件优先用它）" },
+                    "page_size": { "type": "integer", "description": "可选：每页行数（配合 page 使用，默认 200，上限 1000）" }
                 },
                 "required": ["path"]
             }),
             danger_level: 0,
         },
         ToolSpec {
-            name: "search",
-            description: "在工作目录内按正则/关键字搜索文件内容（ripgrep 优先，缺失时纯 Rust 兜底并自动跳过二进制文件）。支持自由把握上下文行范围（context_lines / before_lines / after_lines，0–100 行，按需一次看清几行到几十行代码，省去反复 read_file）与 glob 过滤。自动/完全访问档下 path 也接受绝对路径。按文件名/符号找文件请用 code_index。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "搜索关键字或正则" },
-                    "path": { "type": "string", "description": "可选：限定搜索的子目录或文件（相对工作目录；自动/完全访问档可为绝对路径）" },
-                    "context_lines": { "type": "integer", "description": "可选：每条命中前后各附带多少行上下文（0–100，模型可按需自由取 2~50+ 行）" },
-                    "before_lines": { "type": "integer", "description": "可选：命中前附带行数（0–100）" },
-                    "after_lines": { "type": "integer", "description": "可选：命中后附带行数（0–100）" },
-                    "glob": { "type": "string", "description": "可选：文件通配符过滤（如 *.rs / src/**/*.svelte）" },
-                    "max_matches": { "type": "integer", "description": "可选：单文件最多返回命中数（默认 50，上限 200）" }
-                },
-                "required": ["query"]
-            }),
-            danger_level: 0,
-        },
-        ToolSpec {
-            name: "code_index",
-            description: "工作区代码索引（<workspace>/.agent/index.db，SQLite + FTS5 + 多语言轻量符号表，自动按文件修改时间增量同步）。面向大仓库快速摸底与定位：action=stats 看文件数/语言分布/符号数；action=files 按路径/后缀/语言找文件；action=symbols 按名称搜函数/结构体/类/接口定义及行号；action=search 走 FTS5 按相关度全文检索；action=sync 手动刷新（force=true 全量重建）。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "action": { "type": "string", "enum": ["stats", "files", "symbols", "search", "sync"], "description": "操作类型：stats=仓库概览；files=按路径/后缀/语言找文件；symbols=查符号定义；search=FTS5 全文检索；sync=增量/强制同步索引" },
-                    "query": { "type": "string", "description": "检索词：files 为路径关键字（可空）；symbols 为符号名；search 为全文检索词" },
-                    "ext": { "type": "string", "description": "可选（files）：文件后缀过滤，如 rs / ts / py" },
-                    "lang": { "type": "string", "description": "可选（files）：语言过滤，如 rust / typescript / python / go" },
-                    "kind": { "type": "string", "description": "可选（symbols）：符号类别，如 fn / struct / enum / trait / class / interface / type / mod / const / method" },
-                    "path": { "type": "string", "description": "可选（symbols / search）：限定子目录前缀，如 src/server" },
-                    "limit": { "type": "integer", "description": "可选：最多返回条数（默认 30）" },
-                    "force": { "type": "boolean", "description": "可选（sync）：是否强制全量重建（默认 false 增量同步）" }
-                },
-                "required": ["action"]
-            }),
-            danger_level: 0,
-        },
-        ToolSpec {
-            name: "web_fetch",
-            description: "抓取一个 http/https 网页并返回正文文本。默认 auto 档：先静态抓取（快），取不到正文（空/极少，JS 渲染的 SPA 骨架页）时自动回落浏览器渲染后再取。已知是 JS 渲染页可传 render=always 直接走浏览器；浏览器插件被停用时传 render=never 只要静态结果。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "url": { "type": "string", "description": "完整 URL，必须以 http:// 或 https:// 开头" },
-                    "render": { "type": "string", "enum": ["auto", "always", "never"], "description": "JS 渲染策略：auto（默认）=静态优先、空骨架回落浏览器；always=直接浏览器渲染；never=只要静态抓取" }
-                },
-                "required": ["url"]
-            }),
-            danger_level: 0,
-        },
-        ToolSpec {
-            name: "web_search",
-            description: "联网搜索：按关键词搜网页，返回前几条结果的标题/网址/摘要（不需要 key）。需要直接读网页内容时，传 fetch_top=1..3 可同一步并发抓回前几条正文（省掉多次 web_fetch 往返）。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "搜索关键词（尽量具体）" },
-                    "count": { "type": "integer", "description": "可选：返回条数（默认 6，上限 10）" },
-                    "fetch_top": { "type": "integer", "description": "可选：同一步并发抓取前 N 条结果的正文内容（0–3，默认 0 只返回摘要列表）" }
-                },
-                "required": ["query"]
-            }),
-            danger_level: 0,
-        },
-        ToolSpec {
-            name: "read_page",
-            description: "按页读取工作目录内的大文本文件（默认 200 行/页，输出带真实文件行号 `行号| 内容`）。大文件优先用本工具翻页，不要一次读全。自动/完全访问档下也接受绝对路径。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "文件路径（相对工作目录；自动/完全访问档可为绝对路径）" },
-                    "page": { "type": "integer", "description": "页码，从 1 开始" },
-                    "page_size": { "type": "integer", "description": "可选：每页行数（默认 200，上限 1000）" }
-                },
-                "required": ["path", "page"]
-            }),
-            danger_level: 0,
-        },
-        ToolSpec {
-            name: "read_skill",
-            // 2026-10-27 去产品指纹：SKILL.md/references/ 是别家 agent 技能规范的字面，
-            // 模型在 agent 形态下拿工具描述当「我是哪个产品」的指纹匹配——带这组字面
-            // 实测 3/3 自称 Claude（本端点自我认知本就漂移：还观测到 Kiro/Kimi）。
-            // 改中性措辞后 3 采样 2/3 回 Step。语义不变：磁盘布局照样是那个文件名。
-            description: "读取一个技能的完整正文文件；带 ref 参数时读该技能目录下的单篇参考资料（大技能的细节文档按需拉，不必一次全读）。自建技能见系统提示「可用技能」索引，「可用插件」节标「自带技能」的插件包文档同样按名读取；用户消息中出现 /技能名 或任务与某技能描述相关时，先调用本工具读全文再按其步骤执行。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "name": { "type": "string", "description": "技能名（见系统提示「可用技能」索引，如 deploy）" },
-                    "ref": { "type": "string", "description": "可选：该技能参考资料目录下的文件名（见技能正文里的引用说明或索引篇数提示）" }
-                },
-                "required": ["name"]
-            }),
-            danger_level: 0,
-        },
-        ToolSpec {
             name: "write_file",
-            description: "在工作目录内创建/覆盖一个 UTF-8 文本文件（自动创建父目录）。写入前无需确认与否决，按当前审批档位执行。自动/完全访问档下也接受绝对路径写工作区外（完全访问静默，自动档按高危先询问）；只读档对写操作逐次询问。【大文件必须分块】content 单次控制在 6KB 以内：先写第一块（文件末尾留一个占位标记如 <!--PART2-->），再用 edit_file 把占位标记替换成「下一块内容 + 新占位标记」，逐块续写。一次吐整篇大文件会打满输出长度、参数被截断成非法 JSON 而直接失败。",
+            description: "在工作目录内创建/覆盖一个 UTF-8 文本文件（自动创建父目录）。自动/完全访问档下也接受绝对路径写工作区外（完全访问静默，自动档按高危先询问）；只读档对写操作逐次询问。【大文件必须分块】content 单次控制在 6KB 以内：先写第一块（文件末尾留占位标记如 <!--PART2-->），再用 edit_file 把占位标记替换成「下一块内容 + 新占位标记」逐块续写，避免打满输出长度导致参数截断。",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -427,7 +336,7 @@ fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "edit_file",
-            description: "在工作目录内一个文本文件里做局部替换（改大文件、改几行时优先用它，不要用 write_file 重写全文）。支持单处替换（old_string + new_string）或原子批量替换（edits 数组，全部校验通过后一次性落盘）。匹配三级容错：精确匹配（含纯 CRLF 容错）→ 忽略行尾空白匹配 → 多行唯一缩进归一化匹配（自动对齐目标缩进）。成功后会返回改动点附近带行号预览。自动/完全访问档下也接受绝对路径。【续写大文件的标准用法】把上一块末尾留的占位标记（如 <!--PART2-->）替换成「下一块内容 + 新的占位标记」，逐块追加，单块 6KB 以内。",
+            description: "在工作目录内一个文本文件里做局部替换（改大文件、改几行时优先用它，不要用 write_file 重写全文）。支持单处替换（old_string + new_string）或原子批量替换（edits 数组，全部校验通过后一次性落盘）。匹配三级容错：精确匹配（含纯 CRLF 容错）→ 忽略行尾空白匹配 → 多行唯一缩进归一化匹配（自动对齐目标缩进）。成功后返回改动点附近带行号预览。自动/完全访问档下也接受绝对路径。",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -454,11 +363,34 @@ fn builtin_tools() -> Vec<ToolSpec> {
             danger_level: 1,
         },
         ToolSpec {
+            name: "index",
+            description: "工作区代码检索与索引统一入口：action=grep（默认）按正则/关键字搜索文件内容（ripgrep 优先，支持 context_lines/before_lines/after_lines 0–100 与 glob，自动/完全访问档 path 可为绝对路径）；action=files 按路径/后缀/语言找文件；action=symbols 按名称查函数/结构体/类/接口定义及行号；action=fts 走 SQLite FTS5 按相关度全文检索；action=stats 看仓库文件数/语言分布/符号数；action=sync 刷新代码索引（force=true 全量重建）。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["grep", "files", "symbols", "fts", "stats", "sync"], "description": "操作类型：grep（默认）=正文正则/关键字搜索；files=按路径/后缀/语言找文件；symbols=查符号定义；fts=FTS5 全文检索；stats=仓库概览；sync=增量/全量同步索引" },
+                    "query": { "type": "string", "description": "检索词：grep 为正则或关键字；files 为路径关键字（可空）；symbols 为符号名；fts 为全文检索词" },
+                    "path": { "type": "string", "description": "可选：限定子目录或文件（grep 自动/完全访问档可为绝对路径；symbols/fts 为相对子目录前缀）" },
+                    "context_lines": { "type": "integer", "description": "可选（grep）：命中前后各附带多少行上下文（0–100）" },
+                    "before_lines": { "type": "integer", "description": "可选（grep）：命中前附带行数（0–100）" },
+                    "after_lines": { "type": "integer", "description": "可选（grep）：命中后附带行数（0–100）" },
+                    "glob": { "type": "string", "description": "可选（grep）：文件通配符过滤（如 *.rs / src/**/*.svelte）" },
+                    "max_matches": { "type": "integer", "description": "可选（grep）：单文件最多返回命中数（默认 50，上限 200）" },
+                    "ext": { "type": "string", "description": "可选（files）：文件后缀过滤，如 rs / ts / py" },
+                    "lang": { "type": "string", "description": "可选（files）：语言过滤，如 rust / typescript / python / go" },
+                    "kind": { "type": "string", "description": "可选（symbols）：符号类别，如 fn / struct / enum / trait / class / interface / type / mod / const / method" },
+                    "limit": { "type": "integer", "description": "可选（files/symbols/fts）：最多返回条数（默认 30）" },
+                    "force": { "type": "boolean", "description": "可选（sync）：是否强制全量重建（默认 false）" }
+                }
+            }),
+            danger_level: 0,
+        },
+        ToolSpec {
             name: "shell",
             description: if cfg!(windows) {
-                "在沙箱中执行一条 Windows 命令（工作目录=当前工作区根，见系统提示「工作区」）。默认走 cmd /C；遇到多行脚本、管道筛选、中文路径或嵌套引号时优先传 shell=\"powershell\"（底层已自动走 -EncodedCommand 并内置 UTF-8 编码与 $ProgressPreference='SilentlyContinue'，直接写核心命令即可，无需再手写 chcp / OutputEncoding / ProgressPreference 前缀）。长耗时命令（编译/打包/全量测试/下载）可传 background=true 转后台运行，完成后系统会自动唤醒你，无需轮询；起常驻服务（如 npm run dev）传 is_daemon=true。按路径/后缀找工作区文件优先用 code_index(action=\"files\")。注意：非后台命令结束时拉起的全部进程会被清理——开 GUI 应用用 computer 的 launch。"
+                "在沙箱中执行一条 Windows 命令（工作目录=当前任务工作区根，含 git 命令：如 git status / git diff / git log，高危 git 子命令按风险分级走审批）。默认走 cmd /C；多行脚本、管道筛选、中文路径或嵌套引号优先传 shell=\"powershell\"（底层已自动走 -EncodedCommand 并内置 UTF-8 编码与 $ProgressPreference='SilentlyContinue'，直接写核心命令即可）。【Windows 严禁把 Unix 命令当本机命令用】禁止在 shell 里写 ls / cat / head / tail / grep / wc——查目录/找文件用 index(action=\"files\")、读文件用 read_file、搜内容用 index(action=\"grep\")。长耗时命令（编译/打包/全量测试/下载）可传 background=true 转后台运行，完成后系统会自动唤醒你，无需轮询；起常驻服务（如 npm run dev）传 is_daemon=true。注意：非后台命令结束时拉起的全部进程会被清理——开 GUI 应用用 computer 的 launch。"
             } else {
-                "在当前工作区根目录下执行一条 Unix shell 命令（默认 bash -c，缺失时回退 sh -c）。支持管道、多行脚本、环境变量与标准 POSIX 工具；长耗时命令可传 background=true 转后台运行并在完成后自动唤醒，常驻服务传 is_daemon=true。"
+                "在当前工作区根目录下执行一条 Unix shell 命令（含 git 命令，默认 bash -c，缺失时回退 sh -c）。支持管道、多行脚本、环境变量与标准 POSIX 工具；读文件与搜代码优先用 read_file 与 index。长耗时命令可传 background=true 转后台运行并在完成后自动唤醒，常驻服务传 is_daemon=true。"
             },
             parameters: if cfg!(windows) {
                 json!({
@@ -506,239 +438,35 @@ fn builtin_tools() -> Vec<ToolSpec> {
             danger_level: 0,
         },
         ToolSpec {
-            name: "git",
-            description: "在沙箱中对工作目录仓库执行 git 命令（如 status / log --oneline -5 / diff）。等价 shell 跑 git，但语义更明确。写操作与破坏性操作（push/clean/reset --hard/tag -d 等）按风险分级走审批，绝不静默执行。",
+            name: "web_search",
+            description: "联网搜索：按关键词搜网页，返回前几条结果的标题/网址/摘要（不需要 key）。需要直接读网页内容时，传 fetch_top=1..3 可同一步并发抓回前几条正文（省掉多次 web_fetch 往返）。",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "args": { "type": "string", "description": "git 子命令及参数，如 status 或 log --oneline -5" }
+                    "query": { "type": "string", "description": "搜索关键词（尽量具体）" },
+                    "count": { "type": "integer", "description": "可选：返回条数（默认 6，上限 10）" },
+                    "fetch_top": { "type": "integer", "description": "可选：同一步并发抓取前 N 条结果的正文内容（0–3，默认 0 只返回摘要列表）" }
                 },
-                "required": ["args"]
-            }),
-            danger_level: 2,
-        },
-        ToolSpec {
-            name: "subagent_spawn",
-            description: "派发一个子代理：在一条独立会话里跑完你给的子任务，把它的最终回答作为工具结果返回给你（你看不到它的中间过程，成本记在你这条任务上）。适用：可并行的独立调研/多方案对比/批量同类小任务（一轮里发多个 subagent_spawn 会并行跑）。注意：子代理的审批档位跟随你当前会话的档位（不能自选/升降）；它无人值守、没有用户来回答审批——命中审批的操作一律按拒绝处理并回给它自己调整。子代理失败/超时会以错误文本返回，你可重派或换路。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "task": { "type": "string", "description": "子任务：要它做什么、产出什么（说清边界，它看不到你的对话历史）" },
-                    "model": { "type": "string", "description": "覆盖模型（留空=功能桥接子代理席位，未配跟主渠道）" },
-                    "timeout_secs": { "type": "integer", "description": "整轮超时秒数（0=默认 1800）" },
-                    "label": { "type": "string", "description": "一句话标签，方便在结果里识别" }
-                },
-                "required": ["task"]
-            }),
-            danger_level: 1,
-        },
-        ToolSpec {
-            name: "subagent_stop",
-            description: "停止本任务派出去、还在排队或执行中的子代理（按 dispatch id / label / 全部；不填选择器=停本任务全部）。只取消派发，不会影响父任务已完成的结果；已经跑完的子代理无法撤销。注意：subagent_spawn 会阻塞到子代理结束，想让子代理『跑一会儿就掐掉』，就在同一条 assistant 消息里同时发 subagent_spawn 和 subagent_stop（并行执行），并用 after_ms 指定先跑多久；stop 会等最多 3 秒让刚派发的子代理登记。单独在 spawn 返回后再调通常已经没有可停的子代理。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "dispatch": { "type": "string", "description": "精确的派发 id（从子代理面板/事件里拿；可选）" },
-                    "label": { "type": "string", "description": "按派发时给的 label 匹配（包含匹配；可选）" },
-                    "all": { "type": "boolean", "description": "true=停本任务派出的全部子代理；不填 dispatch/label 时默认就是全部" },
-                    "after_ms": { "type": "integer", "description": "先等这么多毫秒再停（0–300000）；配合同批 subagent_spawn 做定时掐断" }
-                }
+                "required": ["query"]
             }),
             danger_level: 0,
         },
         ToolSpec {
-            name: "browser",
-            description: "内置浏览器（桌面壳真 WebView2 / 无头 Edge/Chrome，本进程直连 CDP 控制）——一个工具按 method 覆盖全部动作：navigate/preview_file/back/forward/reload/snapshot/click/fill/type/press/scroll/hover/select/check/drag/screenshot/set_viewport/batch/upload_file/get_errors/get_state/element_info/evaluate/page_text/wait_for/get_dialog/handle_dialog/new_tab/close/close_browser/list/activate_tab/capabilities。定位优先级：ref（快照编号，已穿透 Open Shadow DOM 与多层同源 iframe）→ text/label（语义）→ x/y（坐标），并自动带遮挡检测。工作流：navigate 后直接读返回的快照；**直接在用户当前可见页操作**——`snapshot` 与 `wait_for` 均已穿透同源 iframe，遇到异步加载的子 iframe 先 `wait_for` 再 `snapshot`，不要把 `iframe.src` 拆去后台新标签页操作（隐藏后台标签页的视频/动画会被 WebView2 节流卡住）；播放视频/触发交互必须用真实 `click`（JS `video.play()` 会被自动播放策略拦截），**禁止拿 `evaluate` 写 `setTimeout` 循环轮询或反复扒 DOM 替代 `snapshot`/`wait_for`/`get_errors`**。填多字段表单可用 batch{actions:[...]}（最多 12 步）；视觉复杂页面可用 screenshot{annotate:true,silent:true} 开启 Set-of-Marks 编号框；响应式调试用 set_viewport{preset:\"desktop\"|\"tablet\"|\"mobile\"|\"auto\"}；上传工作区文件用 upload_file{ref,files}；查报错用 get_errors；读整页正文用 page_text。用户可在右侧「网页」面板实时看到操作，不要频繁 new_tab 堆叠标签页；list 查全部标签页，tab_id 可操作指定页。**网页验证优先用本工具**：看画面用 method=screenshot（默认交付到对话，silent=true 仅内部自检），不要用 computer 截整个桌面。**验证工作区 HTML 一律 preview_file{path}**。完整纪律：read_skill(\"browser-use\")。",
-            parameters: browser_tool_parameters(),
-            danger_level: 1,
-        },
-        ToolSpec {
-            name: "computer",
-            description: "操作电脑（仅桌面应用/系统界面；页面在内置浏览器里时，看页面用 browser 的 screenshot，别截整个桌面）。**配置类动作（接 MCP、建技能、改渠道/定时任务）先走 settings/skill/配置文件，不要用本工具去设置页点 UI；本工具只做只有 GUI 才能做的桌面操作。** 截屏看屏幕 + 键鼠控制（SendInput）+ 窗口聚焦 + 启动应用。一个工具按 method 覆盖：screenshot 截虚拟屏 PNG（结果里内联图片，你直接能看见屏幕；全尺寸存工作区 screenshots/ 供用户看），配 region={x,y,w,h}（屏幕坐标）只截局部、可加 scale 放大——小控件（开关/圆点/小按钮）一律先截局部，别在整屏缩略图上估坐标；cursor/screen_size/windows 坐标与窗口清单（只读）；**find 按名字找控件（UI Automation）：给个名字片段（如 \"系统代理\"），直接返回控件及其同一行按钮/开关的精确中心坐标——找按钮/开关先用它，别在截图上估**；focus 按标题或句柄把窗口带到前台（能破解前台锁；被拒时看返回诊断）；click/move/scroll/drag 鼠标——**click 点完会回一张 2 倍放大的局部图：红色十字就是你的点击点，并告诉你这块区域点完有没有变化**；十字没压住目标，就量「十字→目标」的图上距离 ÷2 改坐标再点一次（别原地微调，也别整屏重截），verify=false 可关回执；type 灌文本（Unicode 直输，中文没问题）；key 组合键（\"ctrl+c\"、\"alt+f4\"、\"enter\"）；launch 打开应用/文档：**给应用名就行**（如 \"记事本\"、\"Chrome\"，自己会去桌面和开始菜单找），也会等窗口出现、直接带到前台并回 hwnd——一次调用就够，别再 dir/where 找路径、也别启动后先 windows 再 screenshot 摸底；进程独立存活，不受 shell 命令结束清理——**开应用用它，别用 shell 的 start/Start-Process**。坐标用屏幕绝对坐标（截图上的像素位置即坐标，内联图有缩放时按结果里的比例换算）。键盘没反应时先看返回里的焦点窗口诊断。键鼠动作按会话审批档走闸（只读档每次问）。",
+            name: "web_fetch",
+            description: "抓取一个 http/https 网页并返回正文文本。默认 auto 档：先静态抓取（快），取不到正文（空/极少，JS 渲染的 SPA 骨架页）时自动回落浏览器渲染后再取。已知是 JS 渲染页可传 render=always 直接走浏览器；浏览器插件被停用时传 render=never 只要静态结果。",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "method": {
-                        "type": "string",
-                        "enum": crate::computer::ALL_METHODS.to_vec(),
-                        "description": "命令方法（见工具说明）"
-                    },
-                    "x": { "type": "number", "description": "click/move/scroll：屏幕 x 坐标" },
-                    "y": { "type": "number", "description": "click/move/scroll：屏幕 y 坐标" },
-                    "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "click/drag：鼠标键（缺省 left）" },
-                    "clicks": { "type": "integer", "description": "click：连击次数（1-3，缺省 1）" },
-                    "dx": { "type": "number", "description": "scroll：横向滚动格数（正=右）" },
-                    "dy": { "type": "number", "description": "scroll：纵向滚动格数（正=上）" },
-                    "from": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "description": "drag：起点" },
-                    "to": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "description": "drag：终点" },
-                    "text": { "type": "string", "description": "type：要输入的文本；find：要找的控件名字片段（如 \"系统代理\"、\"发送\"）" },
-                    "combo": { "type": "string", "description": "key：组合键，如 \"ctrl+c\"、\"ctrl+shift+t\"、\"enter\"" },
-                    "title": { "type": "string", "description": "focus/find：窗口标题子串（大小写不敏感）" },
-                    "hwnd": { "type": "integer", "description": "focus/find：窗口句柄（windows 方法清单里给）" },
-                    "path": { "type": "string", "description": "launch：应用名（如 \"记事本\"、\"Chrome\"）或 .lnk/.exe 完整路径；名字会去桌面和开始菜单找" },
-                    "args": { "type": "string", "description": "launch：可选命令行参数" },
-                    "workdir": { "type": "string", "description": "launch：可选工作目录（缺省 .exe 用自身目录）" },
-                    "region": {
-                        "type": "object",
-                        "properties": {
-                            "x": { "type": "number" },
-                            "y": { "type": "number" },
-                            "w": { "type": "number" },
-                            "h": { "type": "number" }
-                        },
-                        "description": "screenshot：只截这块屏幕区域（屏幕坐标，缺省整屏）"
-                    },
-                    "scale": { "type": "integer", "description": "screenshot：局部放大倍数 1-4（缺省 1）" },
-                    "verify": { "type": "boolean", "description": "click：点完回一张 2× 局部图并报这块有没有变化（缺省 true；连点/拖选可设 false 省 token）" }
+                    "url": { "type": "string", "description": "完整 URL，必须以 http:// 或 https:// 开头" },
+                    "render": { "type": "string", "enum": ["auto", "always", "never"], "description": "JS 渲染策略：auto（默认）=静态优先、空骨架回落浏览器；always=直接浏览器渲染；never=只要静态抓取" }
                 },
-                "required": ["method"]
-            }),
-            danger_level: 1,
-        },
-        ToolSpec {
-            name: "android",
-            description: "安卓模拟器（「安卓模拟器」插件面板实时可见你操作的同一台设备）。一个工具按 method 覆盖：env 看环境（SDK 路径/AVD 清单/配置，先调它确认环境齐不齐）；state 看运行状态；list_avds 列模拟器；start 启动（可配 avd 名，首次冷启动约 40s，等待 boot 完成）；stop 关机；screenshot 截当前画面 PNG（结果内联图片你能直接看见，全图存工作区 screenshots/）；touch 点击/滑动（x,y 必填；给 x2,y2 = 从起点滑到终点，duration_ms 缺省 240）；key 发 Android keycode（4=返回 3=HOME 187=最近任务）；text 直送 ASCII 文本（中文不支持，走 clip）；clip 设/读模拟器剪贴板（中文输入路径：clip 设好后让用户在面板里长按粘贴，或 tap_text 到输入框再用粘贴键）；ui 拉界面控件树（中心坐标+可点标记+文本，找控件先调它，别在截图上估坐标）；tap_text 按控件文本直接点（如 \"设置\"）；install 装 APK（path 相对工作区或绝对路径）；launch 启动应用（package 包名，不带 activity 时自动找 launcher）；logcat 拉最近日志（查崩溃先看它，grep FATAL/AndroidRuntime）；shell 在设备上跑任意 adb shell 命令（高危，按档位审批）。工作流：start → install → launch → ui/tap_text/screenshot 自测；改了代码重装 APK 前先 force-stop。模拟器是隔离设备，shell 可以放开手脚，但 install/launch 之外别动宿主机。插件面板和你看的是同一台设备：你截图/点击时用户实时看得见。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "method": {
-                        "type": "string",
-                        "enum": crate::android::ALL_METHODS.to_vec(),
-                        "description": "命令方法（见工具说明）"
-                    },
-                    "avd": { "type": "string", "description": "start：AVD 名（缺省用设置 android.avd 或列表最后一个）" },
-                    "x": { "type": "integer", "description": "touch：设备屏幕 x（像素，screenshot/ui 返回的坐标系）" },
-                    "y": { "type": "integer", "description": "touch：设备屏幕 y" },
-                    "x2": { "type": "integer", "description": "touch：滑动终点 x（给了就当滑动）" },
-                    "y2": { "type": "integer", "description": "touch：滑动终点 y" },
-                    "duration_ms": { "type": "integer", "description": "touch：滑动时长（缺省 240）" },
-                    "keycode": { "type": "integer", "description": "key：Android keycode（4=返回 3=HOME 187=最近任务）" },
-                    "text": { "type": "string", "description": "text：ASCII 文本；clip：剪贴板内容；tap_text：要点的控件文本" },
-                    "path": { "type": "string", "description": "install：APK 路径（相对工作区或绝对路径）" },
-                    "package": { "type": "string", "description": "launch：应用包名（如 com.sgu.timetable）" },
-                    "activity": { "type": "string", "description": "launch：可选 activity（缺省自动找 launcher）" },
-                    "lines": { "type": "integer", "description": "logcat：行数（缺省 200）" },
-                    "cmd": { "type": "string", "description": "shell：adb shell 命令（如 \"pm list packages\"）" }
-                },
-                "required": ["method"]
-            }),
-            danger_level: 1,
-        },
-        ToolSpec {
-            name: "settings",
-            description: "读取或修改本应用自身的运行时设置（settings.json）与 config.toml。get：全部设置快照（key 只给尾号）。schema（只读不受闸）：全部可改路径的自描述（路径/类型/可选值/默认/风险档）——set 之前先读它，别瞎猜键名。set 配 patch（顶层键或点号子路径，如 features.cancel_on_disconnect=true、roles.summary=主力配置名）：普通键静默生效；渠道指向键（base_url/model/provider_id/active_config_id，即请求往哪个端点、用哪个模型名发出去的路由参数）同档按审批走。set_config 配 key+value 改 config.toml（保注释，重启生效）；default_approval 必问。config 配 op：new=新建渠道配置并激活；delete+id=删配置（删密钥，按档位问）。mcp op=refresh+name 重连 MCP；加/改 MCP server 用 set patch={\"mcp_servers\":[...]}（整表替换，先 get 拿现状；字段看 schema）再 mcp op=refresh name=… 验证，不要开设置页用 computer 点；workspace path 切换工作区（按档位问）；alias name 给工作区改显示名（细则见系统提示【工作区】节）；schedule_run id 立即跑定时任务（真花钱，按档位问）；memory op=reindex 重建记忆索引。范围外直接报错：api_key/clear_key（key 永不经模型之手，换 key 请用户到设置页）。审批档位 agent 没有任何通道可改，用户要切档请他去输入框上方的档位菜单手动切。第三方插件信任走 plugin 工具。除 get/schema/set_config 外受「允许Pawch调整自身界面和设置」开关闸（见系统提示「自我管理与探索纪律」）。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "action": { "type": "string", "enum": ["schema", "get", "set", "set_config", "config", "mcp", "workspace", "alias", "schedule_run", "memory"], "description": "设置动作（每个 action 配什么参数见工具说明）" },
-                    "patch": { "type": "object", "description": "set 时必填：要改的键与新值。顶层键 + 点号子路径均可（点号如 features.cancel_on_disconnect / roles.summary；合法路径全集见 action=schema）；整表替换的键（mcp_servers/schedules/roles/features）先 get 拿现状" },
-                    "key": { "type": "string", "description": "set_config：config.toml 的键路径（形如 agent.max_steps，section.field）" },
-                    "value": { "description": "set_config：新值（字符串/数字/布尔/一维数组）" },
-                    "op": { "type": "string", "enum": ["new", "delete", "refresh", "reindex"], "description": "config：new/delete；mcp：refresh；memory：reindex" },
-                    "id": { "type": "string", "description": "config=配置 id；schedule_run=任务 id；mcp=server 名" },
-                    "name": { "type": "string", "description": "mcp refresh：server 名；alias：工作区显示名（留空=恢复文件夹名）" },
-                    "path": { "type": "string", "description": "workspace：目标目录绝对路径；alias：要改别名的项目路径（省略=当前工作区）" }
-                },
-                "required": ["action"]
+                "required": ["url"]
             }),
             danger_level: 0,
         },
-        ToolSpec {
-            name: "self_status",
-            description: "读本应用自身的状态（只读）：版本、安装/数据/配置/设置路径、当前任务工作区、端口、功能开关、压缩设置、技能/插件/MCP/定时任务数量、沙箱参数、系统与 Git 环境、当前时间。用户问「数据在哪 / 装在哪 / 什么版本 / 开了哪些功能 / 环境怎样 / 现在几点」时**先调它一次拿全**，不要翻目录、读源码或反复扫盘。",
-            parameters: json!({ "type": "object", "properties": {} }),
-            danger_level: 0,
-        },
-        ToolSpec {
-            name: "auto",
-            description: "操作本应用自己的界面。语义铁律：「打开/展开」=让目标显示，「收起/关闭/隐藏」=让目标隐藏——是状态设置不是切换语义；指令含糊（没说哪个/没说方向）先问用户，猜错方向比多问一句严重。各 method 的参数配套见参数 schema。补充：面板插件停用着打不开（指路 settings 开插件）；终端与右侧面板互斥；inject_css 与设置页 CSS 注入框同路、不依赖「界面微调」开关、重开也在（clear=true 清空、append=true 追加、默认覆盖，保留原规则先 state 读 custom_css）；open_memory 入口常驻；state/list_panels 读界面状态、面板启用态与界面自报 ops 清单（kind/title/risk/args），state 里的 context={projected,window,percent} 就是当前上下文占用——回答上下文/用量问题直接读它，不要开使用统计面板；fire_event（event.kind 必填）准入=白名单∪ops 清单 safe/normal 项，投前先 state 读 ops，破坏类永远不收必须走具名方法，未登记 kind 被拒并回带可用清单——能用具名方法就用具名方法；undo_checkpoint 回滚任务改动，不可逆、任何档位必问。除 list_panels/state 外受「允许Pawch调整自身界面和设置」开关闸（见系统提示「自我管理与探索纪律」）。会话管理用 session 工具。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "method": { "type": "string", "enum": ["open_panel", "close_panel", "list_panels", "open_file", "open_memory", "open_sidebar", "close_sidebar", "open_terminal", "close_terminal", "open_settings", "close_settings", "set_theme", "open_tab", "close_tab", "state", "inject_css", "fire_event", "undo_checkpoint"], "description": "open_panel/close_panel/open_sidebar/close_sidebar 配 name/side；open_tab 配 name；close_tab 配 key；open_settings 可配 tab；set_theme 配 mode；inject_css 配 css；fire_event 配 event；undo_checkpoint 配 id；open_file 配 path；list_panels/state/open_memory 不需要额外参数" },
-                    "name": { "type": "string", "enum": ["trace", "board", "usage", "artifacts", "git", "web"], "description": "面板插件 id（trace=时间线/board=项目文件/usage=使用统计）或内置标签（artifacts=产物/git/web），按 method 区分" },
-                    "side": { "type": "string", "enum": ["left", "right"], "description": "open_sidebar/close_sidebar：left=左侧会话列表边栏，right=右侧面板边栏" },
-                    "tab": { "type": "string", "enum": ["appearance", "model", "roles", "memory", "skills", "mcp", "ext", "schedule"], "description": "open_settings：跳哪个设置页签（appearance=外观/model=模型/roles=功能桥接/memory=记忆/skills=技能/mcp/ext=插件/schedule=定时）" },
-                    "mode": { "type": "string", "enum": ["dark", "light", "system"], "description": "set_theme：dark=深色、light=浅色、system=跟随系统" },
-                    "key": { "type": "string", "description": "close_tab：标签 key（artifacts/git/web/ext:usage/file:<路径>）" },
-                    "path": { "type": "string", "description": "open_file：要预览的文件路径（工作区相对或绝对）" },
-                    "event": { "type": "object", "description": "fire_event：事件对象（kind 必填，其余字段按事件类型带，如 {\"kind\":\"theme\",\"mode\":\"light\"}）；准入规则见工具说明，投递前先 method=state 读 ops 清单" },
-                    "id": { "type": "string", "description": "undo_checkpoint：检查点 id（/api/checkpoints 可列）" }
-                },
-                "required": ["method"]
-            }),
-            danger_level: 0,
-        },
-        ToolSpec {
-            name: "session",
-            description: "会话管理：method=list 列出全部会话（id/标题/工作区/置顶归档态，只读不受闸）；new=新建会话并切过去；open+id=切换到某条会话；rename+id+title=改标题；fork+id=分叉；delete+id=删除（不可逆，必问）；pin/archive+id(+on)=置顶/归档。除 list 外受「允许Pawch调整自身界面和设置」开关闸（见系统提示「自我管理与探索纪律」）。注意：切换/新建后 agent 自己的回复仍落在原会话，结果里要向用户交代这一点。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "method": { "type": "string", "enum": ["list", "new", "open", "rename", "fork", "delete", "pin", "archive"], "description": "list/new 不需要 id；open/rename/fork/delete/pin/archive 配 id；rename 再配 title；pin/archive 可配 on（默认 true）" },
-                    "id": { "type": "string", "description": "会话 id（method=list 查）" },
-                    "title": { "type": "string", "description": "rename：新标题" },
-                    "on": { "type": "boolean", "description": "pin/archive：true=执行，false=取消（默认 true）" }
-                },
-                "required": ["method"]
-            }),
-            danger_level: 0,
-        },
-        ToolSpec {
-            name: "plugin",
-            description: "模型自产插件安装与删除（受「允许Pawch调整自身界面和设置」开关闸，见系统提示「自我管理与探索纪律」）。action=install 配 name + manifest + files（files 是 {相对路径: 文本内容} 映射，至少要有 UI 文件或工具文件；manifest 按 manifest schema v1：apiVersion=1、title、ui.mount/style/install、placements、tool_file/skills——不要写 entry/permissions/popup；模型生成的插件同样直接落位生效）：落位到插件目录即加载生效。action=remove 配 name 删除插件（连目录带文件一起删，不可恢复，判 Dangerous 必弹审批卡；只删 user 来源，内置拒删并说人话——想停用内置插件就引导用户关它的开关，别删）。删除前把插件名念给用户确认。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "action": { "type": "string", "enum": ["install", "remove"], "description": "install 配 name/manifest/files；remove 配 name" },
-                    "name": { "type": "string", "description": "install/remove：插件名（仅字母数字与 - _ .）" },
-                    "manifest": { "type": "object", "description": "install：manifest.json 内容（apiVersion=1 + title + ui/tools 声明）" },
-                    "files": { "type": "object", "description": "install：{相对路径: 文本内容}，如 {\"ui.js\": \"export function mount(){}\", \"ui.css\": \"...\"}" }
-                },
-                "required": ["action"]
-            }),
-            danger_level: 1,
-        },
-        ToolSpec {
-            name: "skill",
-            description: "技能管理正门：action=list 列出全部技能（含插件自带的，标注 source/plugin）；action=save 新建或覆盖一个技能（name + description 一句话 + content 正文：触发时机与步骤，markdown；落全局技能根，下一轮对话进系统提示索引）；action=delete 删除自建技能（插件自带技能拒删，想覆盖用 save 写同名自建版）。要创建技能就用本工具——不用也不要去文件系统里翻找，更不要开设置页用 computer 点。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "action": { "type": "string", "enum": ["list", "save", "delete"], "description": "list 不需要其他参数；save/delete 配 name，save 再配 description/content" },
-                    "name": { "type": "string", "description": "技能名（save 用它做目录名与 frontmatter name；中文可用）" },
-                    "description": { "type": "string", "description": "save：一句话描述（索引里给模型看的触发依据）" },
-                    "content": { "type": "string", "description": "save：技能正文（markdown 步骤；已有 frontmatter 的话会被保留，description 行自动同步）" }
-                },
-                "required": ["action"]
-            }),
-            danger_level: 0,
-        },
-        ToolSpec {
-            name: "memory",
-            description: "记忆两用：检索以前聊过什么 + 往自动记忆 profile.md 写条目。检索：search 配 query（语义+关键词混合，跨全部工作区）→ 标题/工作区/时间/命中片段/id；recent 配 limit（默认 10）+可选 workspace（项目名或路径片段）；similar 配 id 找相近会话；read 配 id 读原文。别翻 logs/、别解析 library.json、别读源码考古。写入：write 配 op+section——何时记/记什么/怎么提炼看系统提示「边聊边记（自动记忆）」节；op=add(text)/replace(match+text)/remove(match)/merge(match，confirm=true 表二次踩坑)；section=prefs/lessons；match 必须一字不差，不上会回带该区条目重试；含敏感信息（密钥/手机号/身份证/邮箱等）或到字符硬顶会被拒，别原样重试。只读档下每次记记忆先问用户。",
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "action": { "type": "string", "enum": ["search", "recent", "similar", "read", "write"], "description": "search 配 query；recent 可配 limit/workspace；similar/read 配 id；write 配 op+section" },
-                    "query": { "type": "string", "description": "search：关键词或自然语言描述" },
-                    "workspace": { "type": "string", "description": "recent 可选：只搜某个项目（项目名或路径片段）" },
-                    "limit": { "type": "integer", "description": "recent：返回条数（默认 10，上限 50）" },
-                    "id": { "type": "string", "description": "similar/read：会话 id（从 search/recent 结果里拿，别自己编）" },
-                    "op": { "type": "string", "enum": ["add", "replace", "remove", "merge"], "description": "write：add 加一条；replace 换一条；remove 删一条；merge 合并重复条目" },
-                    "section": { "type": "string", "enum": ["prefs", "lessons"], "description": "write：prefs=偏好区；lessons=教训区" },
-                    "text": { "type": "string", "description": "write：add/replace 的条目正文（一句话 ≤40 字，别原句照搬）" },
-                    "match": { "type": "string", "description": "write：replace/remove/merge 的目标条目原文，一字不差" },
-                    "confirm": { "type": "boolean", "description": "write：merge 可选，true=第二次踩坑（观察中→已确认）" }
-                },
-                "required": ["action"]
-            }),
-            danger_level: 0,
-        },
-        // 任务清单（ZCode TodoWrite 同款，2026-11-03）：整表替换，渲染进对话流当工作计划。
         ToolSpec {
             name: "todo",
-            description: "创建/更新当前会话的任务清单，清单会实时渲染给用户当工作计划。触发：任务需要 3 个以上动作、用户一次给了多个事项（含 1) 2) 3) 编号清单）、或要跨多轮执行/验证时，开工第一件事就建单。**每完成一个小目标就立刻调用一次更新**，把对应项标 completed、并把下一步设为 in_progress（同一时间尽量只有一项进行中，并行子代理除外）；**不要等到所有任务都做完才一次性打勾**；**全部完成后保留清单**（让用户看到完成情况），只有计划作废/换新任务时才发空清单清零。每次调用发**完整清单**（整表替换，不是增量）。",
+            description: "创建/更新当前会话的任务清单，清单会实时渲染给用户当工作计划。触发：任务需要 3 个以上动作、用户一次给了多个事项（含 1) 2) 3) 编号清单）、或要跨多轮执行/验证时，开工第一件事就建单。**每完成一个小目标就立刻调用一次更新**，把对应项标 completed、并把下一步设为 in_progress（同一时间尽量只有一项进行中，并行子代理除外）；**不要等到所有任务都做完才一次性打勾**；**全部完成后保留清单**，只有计划作废/换新任务时才发空清单清零。每次调用发**完整清单**（整表替换，不是增量）。",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -760,8 +488,6 @@ fn builtin_tools() -> Vec<ToolSpec> {
             }),
             danger_level: 0,
         },
-        // 阻塞式提问（ZCode AskUserQuestion 同款，2026-11-03；2026-11-25 补齐 1~4 题）：
-        // 挂起等用户决策。与审批门并存不混淆：审批是权限闸（这里不涉及），提问是方案决策。
         ToolSpec {
             name: "ask",
             description: "需要用户决策或意图不明确时使用：一次提出 1~4 个问题（每题 2~4 个选项）并挂起等待回答，用户也可以选 Other 自由输入、或跳过不答。只要用户的目标/产出形式不明确（如只给了文件或技能名、存在多种截然不同的做法），就不要瞎猜，先用它问清再动手；有惯例默认值或能自己查证的小细节别问，选明显合理的做法并在回答里说明。相关的几件事一次问完（1~4 题），别拆成多次调用；题目文本必须互不相同。推荐选项放第一个并在 label 末尾加「（推荐）」。仅当某题选项不互斥时才给该题开 multiSelect。",
@@ -802,6 +528,191 @@ fn builtin_tools() -> Vec<ToolSpec> {
             }),
             danger_level: 0,
         },
+        ToolSpec {
+            name: "memory",
+            description: "记忆两用：检索以前聊过什么 + 往自动记忆 profile.md 写条目。检索：search 配 query（语义+关键词混合，跨全部工作区）→ 标题/工作区/时间/命中片段/id；recent 配 limit（默认 10）+可选 workspace（项目名或路径片段）；similar 配 id 找相近会话；read 配 id 读原文。历史记录可能已过时，动手前以当前文件/代码实情为准。写入：write 配 op+section——op=add(text)/replace(match+text)/remove(match)/merge(match，confirm=true 表二次踩坑)；section=prefs/lessons；match 必须一字不差，含敏感信息或超字符上限会被拒。只读档下每次记记忆先问用户。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["search", "recent", "similar", "read", "write"], "description": "search 配 query；recent 可配 limit/workspace；similar/read 配 id；write 配 op+section" },
+                    "query": { "type": "string", "description": "search：关键词或自然语言描述" },
+                    "workspace": { "type": "string", "description": "recent 可选：只搜某个项目（项目名或路径片段）" },
+                    "limit": { "type": "integer", "description": "recent：返回条数（默认 10，上限 50）" },
+                    "id": { "type": "string", "description": "similar/read：会话 id（从 search/recent 结果里拿，别自己编）" },
+                    "op": { "type": "string", "enum": ["add", "replace", "remove", "merge"], "description": "write：add 加一条；replace 换一条；remove 删一条；merge 合并重复条目" },
+                    "section": { "type": "string", "enum": ["prefs", "lessons"], "description": "write：prefs=偏好区；lessons=教训区" },
+                    "text": { "type": "string", "description": "write：add/replace 的条目正文（一句话 ≤40 字，别原句照搬）" },
+                    "match": { "type": "string", "description": "write：replace/remove/merge 的目标条目原文，一字不差" },
+                    "confirm": { "type": "boolean", "description": "write：merge 可选，true=第二次踩坑（观察中→已确认）" }
+                },
+                "required": ["action"]
+            }),
+            danger_level: 0,
+        },
+        ToolSpec {
+            name: "subagent",
+            description: "异步子代理管理：action=spawn（默认）立即在后台独立会话派发子任务并马上返回 dispatch id，不阻塞父轮（你可以先回复用户或继续其他工作，子代理结束后系统会发 `[系统通知 - 非用户输入]` 自动唤醒你；切勿轮询）；action=stop 按 dispatch/label/all 停止仍在运行的子代理；action=list 查看当前会话派出的子代理状态。父轮取消不会连带取消已在后台跑的子代理。并行派发多个会改代码的子代理时，**强烈建议传 isolation=\"worktree\"** 为每个子代理创建独立 git worktree 避免互相覆盖（无改动自动清理；有改动自动提交并返回分支名与 diff 摘要，不强行合并主工作区）。子代理无 ask 工具且无人值守审批，派发时把目标、边界和完整验证命令写清楚。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["spawn", "stop", "list"], "description": "操作类型：spawn（默认）=后台派发子代理；stop=停止子代理；list=列出子代理状态" },
+                    "task": { "type": "string", "description": "spawn 必填：子任务说明（写清目标、范围与验证命令；它看不到父对话历史）" },
+                    "label": { "type": "string", "description": "spawn：一句话短标签；stop：按标签子串匹配" },
+                    "model": { "type": "string", "description": "spawn 可选：覆盖模型（留空=功能桥接子代理席位，未配跟主渠道）" },
+                    "timeout_secs": { "type": "integer", "description": "spawn 可选：整轮超时秒数（0=默认 1800）" },
+                    "isolation": { "type": "string", "enum": ["none", "worktree"], "description": "spawn 可选：隔离方式（默认 none；并行修改代码的多个子代理建议传 worktree 独立分支隔离）" },
+                    "dispatch": { "type": "string", "description": "stop 可选：精确派发 id" },
+                    "all": { "type": "boolean", "description": "stop 可选：true=停本会话派出的全部活跃子代理" },
+                    "after_ms": { "type": "integer", "description": "stop 可选：先等多少毫秒再停（0–300000）" }
+                }
+            }),
+            danger_level: 1,
+        },
+        ToolSpec {
+            name: "browser",
+            description: "内置浏览器（桌面壳真 WebView2 / 无头 Edge/Chrome，本进程直连 CDP 控制）——一个工具按 method 覆盖全部动作：navigate/preview_file/back/forward/reload/snapshot/click/fill/type/press/scroll/hover/select/check/drag/screenshot/set_viewport/batch/upload_file/get_errors/get_state/element_info/evaluate/page_text/wait_for/get_dialog/handle_dialog/new_tab/close/close_browser/list/activate_tab/capabilities。定位优先级：ref（快照编号，已穿透 Open Shadow DOM 与多层同源 iframe）→ text/label（语义）→ x/y（坐标），并自动带遮挡检测。直接在用户当前可见页操作；播放视频/触发交互必须用真实 click，禁止拿 evaluate 写 setTimeout 循环轮询替代 snapshot/wait_for/get_errors。网页验证优先用本工具：看画面用 screenshot（silent=true 仅内部自检），不要用 computer 截整个桌面；验证工作区 HTML 一律 preview_file{path}。完整纪律：manage(domain=\"skill\", action=\"read\", name=\"browser-use\")。",
+            parameters: browser_tool_parameters(),
+            danger_level: 1,
+        },
+        ToolSpec {
+            name: "computer",
+            description: "操作电脑（仅桌面应用/系统界面；页面在内置浏览器里时，看页面用 browser 的 screenshot，别截整个桌面）。**配置类动作（接 MCP、建技能、改渠道/定时任务）一律走 manage 工具，不要用本工具去设置页点 UI；本工具只做只有 GUI 才能做的桌面操作。** 截屏看屏幕 + 键鼠控制（SendInput）+ 窗口聚焦 + 启动应用。一个工具按 method 覆盖：screenshot 截虚拟屏 PNG（结果内联图片，全图存工作区 screenshots/），配 region={x,y,w,h} 与 scale 可局部放大；cursor/screen_size/windows 只读；**find 按名字找控件（UI Automation）**直接返回精确中心坐标；focus 聚焦窗口；click/move/scroll/drag 鼠标（click 默认返回 2× 局部回执，verify=false 可关）；type 灌文本（支持中文）；key 组合键；launch 按应用名或路径打开独立进程（不受 shell 命令结束清理——开应用用它，别用 shell 的 start/Start-Process）。键鼠动作按会话审批档走闸。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "method": {
+                        "type": "string",
+                        "enum": crate::computer::ALL_METHODS.to_vec(),
+                        "description": "命令方法（见工具说明）"
+                    },
+                    "x": { "type": "number", "description": "click/move/scroll：屏幕 x 坐标" },
+                    "y": { "type": "number", "description": "click/move/scroll：屏幕 y 坐标" },
+                    "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "click/drag：鼠标键（缺省 left）" },
+                    "clicks": { "type": "integer", "description": "click：连击次数（1-3，缺省 1）" },
+                    "dx": { "type": "number", "description": "scroll：横向滚动格数（正=右）" },
+                    "dy": { "type": "number", "description": "scroll：纵向滚动格数（正=上）" },
+                    "from": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "description": "drag：起点" },
+                    "to": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "description": "drag：终点" },
+                    "text": { "type": "string", "description": "type：要输入的文本；find：要找的控件名字片段（如 \"系统代理\"、\"发送\"）" },
+                    "combo": { "type": "string", "description": "key：组合键，如 \"ctrl+c\"、\"ctrl+shift+t\"、\"enter\"" },
+                    "title": { "type": "string", "description": "focus/find：窗口标题子串（大小写不敏感）" },
+                    "hwnd": { "type": "integer", "description": "focus/find：窗口句柄（windows 方法清单里给）" },
+                    "path": { "type": "string", "description": "launch：应用名（如 \"记事本\"、\"Chrome\"）或 .lnk/.exe 完整路径" },
+                    "args": { "type": "string", "description": "launch：可选命令行参数" },
+                    "workdir": { "type": "string", "description": "launch：可选工作目录（缺省 .exe 用自身目录）" },
+                    "region": {
+                        "type": "object",
+                        "properties": {
+                            "x": { "type": "number" },
+                            "y": { "type": "number" },
+                            "w": { "type": "number" },
+                            "h": { "type": "number" }
+                        },
+                        "description": "screenshot：只截这块屏幕区域（屏幕坐标，缺省整屏）"
+                    },
+                    "scale": { "type": "integer", "description": "screenshot：局部放大倍数 1-4（缺省 1）" },
+                    "verify": { "type": "boolean", "description": "click：点完回一张 2× 局部图并报这块有没有变化（缺省 true；连点/拖选可设 false 省 token）" }
+                },
+                "required": ["method"]
+            }),
+            danger_level: 1,
+        },
+        ToolSpec {
+            name: "android",
+            description: "安卓模拟器（「安卓模拟器」插件面板实时可见你操作的同一台设备）。一个工具按 method 覆盖：env 看环境；state 看运行状态；list_avds 列模拟器；start 启动；stop 关机；screenshot 截当前画面 PNG；touch 点击/滑动（x,y 必填，给 x2,y2 为滑动）；key 发 Android keycode（4=返回 3=HOME 187=最近任务）；text 直送 ASCII 文本；clip 设/读剪贴板；ui 拉控件树；tap_text 按控件文本点击；install 装 APK；launch 启动应用；logcat 拉日志；shell 跑 adb shell 命令。模拟器是隔离设备，工作流：start → install → launch → ui/tap_text/screenshot 自测。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "method": {
+                        "type": "string",
+                        "enum": crate::android::ALL_METHODS.to_vec(),
+                        "description": "命令方法（见工具说明）"
+                    },
+                    "avd": { "type": "string", "description": "start：AVD 名（缺省用设置 android.avd 或列表最后一个）" },
+                    "x": { "type": "integer", "description": "touch：设备屏幕 x（像素，screenshot/ui 返回的坐标系）" },
+                    "y": { "type": "integer", "description": "touch：设备屏幕 y" },
+                    "x2": { "type": "integer", "description": "touch：滑动终点 x（给了就当滑动）" },
+                    "y2": { "type": "integer", "description": "touch：滑动终点 y" },
+                    "duration_ms": { "type": "integer", "description": "touch：滑动时长（缺省 240）" },
+                    "keycode": { "type": "integer", "description": "key：Android keycode（4=返回 3=HOME 187=最近任务）" },
+                    "text": { "type": "string", "description": "text：ASCII 文本；clip：剪贴板内容；tap_text：要点的控件文本" },
+                    "path": { "type": "string", "description": "install：APK 路径（相对工作区或绝对路径）" },
+                    "package": { "type": "string", "description": "launch：应用包名（如 com.sgu.timetable）" },
+                    "activity": { "type": "string", "description": "launch：可选 activity（缺省自动找 launcher）" },
+                    "lines": { "type": "integer", "description": "logcat：行数（缺省 200）" },
+                    "cmd": { "type": "string", "description": "shell：adb shell 命令（如 \"pm list packages\"）" }
+                },
+                "required": ["method"]
+            }),
+            danger_level: 1,
+        },
+        ToolSpec {
+            name: "self_status",
+            description: "读取 Pawch 自身状态的统一只读账本（按 topic 切片返回，绝不要翻磁盘/源码猜测）：summary（默认：版本、时间、当前工作区、功能开关含 self_mod、各模块数量与当前模型）；workspace（主工作区、额外文件夹、别名）；paths（安装/数据/配置/设置路径及 data_dir 各子目录职责）；settings（完整设置/模型/角色/压缩/工具开关快照，key 只给尾号）；skills（自建技能与插件自带技能清单及参考资料篇数）；plugins（UI 与 WASM 插件启用态/工具/技能）；mcp（已配置与在线 MCP server 及工具列表）；schedules（定时任务清单与上次运行状态）；ui（内置与扩展面板/标签清单及当前界面状态）；sessions（会话清单概览）；usage（当前会话/全局按主对话、媒体理解、上下文压缩、子代理四类拆分的输入/输出/缓存输入/费用/请求数/平均首 token 延迟/平均输出速度/缓存命中率明细）；all（汇总上述全部）。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "topic": {
+                        "type": "string",
+                        "enum": self_status::TOPICS.to_vec(),
+                        "description": "可选：查询主题（默认 summary；可选 workspace / paths / settings / skills / plugins / mcp / schedules / ui / sessions / usage / all）"
+                    }
+                }
+            }),
+            danger_level: 0,
+        },
+        ToolSpec {
+            name: "auto",
+            description: "操作本应用自己的界面（只管界面，配置/技能/会话管理走 manage）。语义铁律：「打开/展开」=显示，「收起/关闭/隐藏」=隐藏，不是切换语义；指令含糊先问用户。支持：open_panel/close_panel/list_panels、open_file、open_memory、open_sidebar/close_sidebar、open_terminal/close_terminal、open_settings/close_settings、set_theme、open_tab/close_tab、state（含当前上下文占用 context={projected,window,percent} 与前端 ops 清单）、inject_css（clear=true 清空/append=true 追加/默认覆盖）、fire_event（白名单∪ops 清单非破坏项，破坏类不收）、undo_checkpoint（不可逆，任何档位必问）。除 list_panels/state 外受「允许Pawch调整自身界面和设置」开关闸（见系统提示「自我管理与探索纪律」）。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "method": { "type": "string", "enum": ["open_panel", "close_panel", "list_panels", "open_file", "open_memory", "open_sidebar", "close_sidebar", "open_terminal", "close_terminal", "open_settings", "close_settings", "set_theme", "open_tab", "close_tab", "state", "inject_css", "fire_event", "undo_checkpoint"], "description": "界面操作方法" },
+                    "name": { "type": "string", "enum": ["trace", "board", "usage", "artifacts", "git", "web"], "description": "面板插件 id（trace/board/usage）或内置标签（artifacts/git/web）" },
+                    "side": { "type": "string", "enum": ["left", "right"], "description": "open_sidebar/close_sidebar：left=左侧会话列表边栏，right=右侧面板边栏" },
+                    "tab": { "type": "string", "enum": ["general", "appearance", "model", "roles", "tools", "memory", "skills", "mcp", "ext", "schedule"], "description": "open_settings：跳哪个设置页签" },
+                    "mode": { "type": "string", "enum": ["dark", "light", "system"], "description": "set_theme：dark/light/system" },
+                    "key": { "type": "string", "description": "close_tab：标签 key（artifacts/git/web/ext:usage/file:<路径>）" },
+                    "path": { "type": "string", "description": "open_file：要预览的文件路径（工作区相对或绝对）" },
+                    "css": { "type": "string", "description": "inject_css：要注入的 CSS 内容" },
+                    "append": { "type": "boolean", "description": "inject_css：true=追加到原有手写 CSS 末尾" },
+                    "clear": { "type": "boolean", "description": "inject_css：true=清空手写 CSS" },
+                    "event": { "type": "object", "description": "fire_event：事件对象（kind 必填）" },
+                    "id": { "type": "string", "description": "undo_checkpoint：检查点 id" }
+                },
+                "required": ["method"]
+            }),
+            danger_level: 0,
+        },
+        ToolSpec {
+            name: "manage",
+            description: "本应用配置与资源的统一管理入口（按 domain + action 分发；所有只读动作不受自改闸，改动类动作受「允许Pawch调整自身界面和设置」开关闸与审批分级）：\n- domain=settings：schema / get / set(patch) / set_config(key,value) / config(op=new|delete,id) / workspace(path) / alias(name,path) / memory(op=reindex)。\n- domain=skill：list / read(name,可选 ref 读参考资料) / save(name,description,content) / delete(name)。\n- domain=plugin：list / install(name,manifest,files) / remove(name) / enable(name) / disable(name)。\n- domain=mcp：list / refresh(name) / save(server) / remove(name)。\n- domain=schedule：list / run(id) / save(task) / delete(id)。\n- domain=session：list / new / open(id) / rename(id,title) / fork(id) / delete(id) / pin(id,on) / archive(id,on)。\n注意：审批档位、API key、全局工具停用表均不可由此工具修改；改配置前先用 domain=settings action=schema 看合法路径。",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "domain": { "type": "string", "enum": ["settings", "skill", "plugin", "mcp", "schedule", "session"], "description": "管理域" },
+                    "action": { "type": "string", "description": "操作名：settings(schema/get/set/set_config/config/workspace/alias/memory)；skill(list/read/save/delete)；plugin(list/install/remove/enable/disable)；mcp(list/refresh/save/remove)；schedule(list/run/save/delete)；session(list/new/open/rename/fork/delete/pin/archive)" },
+                    "patch": { "type": "object", "description": "settings.set：要改的设置键值（顶层键或点号子路径）" },
+                    "key": { "type": "string", "description": "settings.set_config：config.toml 键路径（如 agent.max_steps）" },
+                    "value": { "description": "settings.set_config：新值" },
+                    "op": { "type": "string", "enum": ["new", "delete", "refresh", "reindex"], "description": "settings.config(new/delete) / settings.memory(reindex)" },
+                    "id": { "type": "string", "description": "配置 id / 定时任务 id / 会话 id" },
+                    "name": { "type": "string", "description": "技能名 / 插件名 / MCP server 名 / 工作区别名" },
+                    "path": { "type": "string", "description": "settings.workspace 目标目录 / settings.alias 项目路径" },
+                    "ref": { "type": "string", "description": "skill.read 可选：参考资料文件名" },
+                    "description": { "type": "string", "description": "skill.save：一句话描述" },
+                    "content": { "type": "string", "description": "skill.save：技能正文 markdown" },
+                    "title": { "type": "string", "description": "session.rename：新标题" },
+                    "on": { "type": "boolean", "description": "session.pin / archive：true=开启，false=取消" },
+                    "manifest": { "type": "object", "description": "plugin.install：manifest.json 对象" },
+                    "files": { "type": "object", "description": "plugin.install：{相对路径: 文本内容}" },
+                    "server": { "type": "object", "description": "mcp.save：MCP server 配置对象（name/transport/command/args/url/enabled 等）" },
+                    "task": { "type": "object", "description": "schedule.save：定时任务对象（name/message/cron 或 once_ts/enabled 等）" }
+                },
+                "required": ["domain", "action"]
+            }),
+            danger_level: 0,
+        },
     ]
 }
 
@@ -811,13 +722,107 @@ pub fn all() -> &'static [ToolSpec] {
 }
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
-    all().iter().find(|t| t.name == name)
+    let canon = canonical_tool_name(name);
+    all().iter().find(|t| t.name == canon)
 }
 
-/// 发给 OpenAI 兼容请求的 tools 数组（：含已启用+已确认的 MCP 动态工具）。
+/// 将旧版兼容工具名映射到当前 18 工具体系的规范名（MCP/WASM 等外部工具原样返回）。
+pub fn canonical_tool_name(name: &str) -> &str {
+    match name {
+        "read_page" => "read_file",
+        "search" | "code_index" => "index",
+        "git" => "shell",
+        "subagent_spawn" | "subagent_stop" => "subagent",
+        "read_skill" | "settings" | "skill" | "plugin" | "session" => "manage",
+        other => other,
+    }
+}
+
+/// 检查指定工具是否在全局设置中被停用（覆盖 18 内置工具、旧别名以及 MCP/WASM 总开关与单工具名）。
+pub fn is_tool_disabled(name: &str) -> bool {
+    let canon = canonical_tool_name(name);
+    if canon == "computer" && !computer_enabled() {
+        return true;
+    }
+    if canon == "android" && !crate::android::android_enabled() {
+        return true;
+    }
+    crate::config::settings::shared_settings()
+        .map(|h| {
+            h.read()
+                .map(|s| {
+                    if name.starts_with(crate::mcp::PREFIX)
+                        && s.disabled_tools.iter().any(|t| t == "mcp")
+                    {
+                        return true;
+                    }
+                    if name.starts_with(crate::plugin::wasm::PREFIX)
+                        && s.disabled_tools.iter().any(|t| t == "wasm")
+                    {
+                        return true;
+                    }
+                    s.disabled_tools.iter().any(|t| t == name || t == canon)
+                })
+                .unwrap_or(false)
+        })
+        .unwrap_or(false)
+}
+
+/// 工具被停用时的清晰拒因。
+pub fn disabled_tool_message(name: &str) -> String {
+    let canon = canonical_tool_name(name);
+    if canon == "computer" && !computer_enabled() {
+        return "电脑操作当前是关闭状态（请到 设置 → 工具 启用 computer）。需要的话请用户先打开再试。".into();
+    }
+    if canon == "android" && !crate::android::android_enabled() {
+        return crate::android::ANDROID_OFF_MSG.to_string();
+    }
+    if name.starts_with(crate::mcp::PREFIX)
+        && crate::config::settings::shared_settings()
+            .and_then(|h| {
+                h.read()
+                    .ok()
+                    .map(|s| s.disabled_tools.iter().any(|t| t == "mcp"))
+            })
+            .unwrap_or(false)
+    {
+        return "MCP 工具总开关已在设置中停用（请到 设置 → 工具 打开后再试）。".into();
+    }
+    if name.starts_with(crate::plugin::wasm::PREFIX)
+        && crate::config::settings::shared_settings()
+            .and_then(|h| {
+                h.read()
+                    .ok()
+                    .map(|s| s.disabled_tools.iter().any(|t| t == "wasm"))
+            })
+            .unwrap_or(false)
+    {
+        return "插件工具总开关已在设置中停用（请到 设置 → 工具 打开后再试）。".into();
+    }
+    format!("工具「{name}」已在设置中停用（请到 设置 → 工具 打开后再试）。")
+}
+
+/// 发给 OpenAI 兼容请求的 tools 数组（默认含 ask 与 subagent）。
 pub fn definitions() -> Vec<Value> {
+    definitions_for(true, true)
+}
+
+/// 按当前运行上下文生成 tools schema 列表：
+/// - 无头/子代理会话（`has_ask = false`）自动剥离 `ask`；
+/// - 子代理会话（`has_subagent = false`）自动剥离 `subagent`；
+/// - 被用户在「设置 → 工具」停用的内置/MCP/WASM 工具不下发 schema，硬调也会被拒。
+pub fn definitions_for(has_ask: bool, has_subagent: bool) -> Vec<Value> {
     let mut out: Vec<Value> = all()
         .iter()
+        .filter(|t| {
+            if !has_ask && t.name == "ask" {
+                return false;
+            }
+            if !has_subagent && t.name == "subagent" {
+                return false;
+            }
+            !is_tool_disabled(t.name)
+        })
         .map(|t| {
             json!({
                 "type": "function",
@@ -829,14 +834,6 @@ pub fn definitions() -> Vec<Value> {
             })
         })
         .collect();
-    // 电脑操作总闸：关着时不下发 computer 工具（模型看不到就不会去点用户的电脑）
-    if !computer_enabled() {
-        out.retain(|v| v["function"]["name"].as_str() != Some("computer"));
-    }
-    // 安卓总闸：同款（模拟器没环境时工具在，调了会给人话报错引导装环境）
-    if !crate::android::android_enabled() {
-        out.retain(|v| v["function"]["name"].as_str() != Some("android"));
-    }
     if let Some(allow) = task_tool_allowlist() {
         out.retain(|v| {
             v["function"]["name"]
@@ -850,14 +847,11 @@ pub fn definitions() -> Vec<Value> {
             };
             let short = match name.as_str() {
                 "read_file" => Some(
-                    "Read a UTF-8 text file with line numbers (optional start_line/end_line) or an image file (PNG/JPEG/WebP/GIF) directly for visual inspection.",
+                    "Read a UTF-8 text file with line numbers (start_line/end_line or page/page_size) or an image file directly.",
                 ),
-                "search" => Some(
-                    "Search file contents by regex/keyword (ripgrep), returning matching lines.",
+                "index" => Some(
+                    "Search & inspect workspace code: action=grep (default regex/ripgrep) | files | symbols | fts | stats | sync.",
                 ),
-                "code_index" => {
-                    Some("SQLite FTS5 code index: action=stats|files|symbols|search|sync.")
-                }
                 "write_file" => {
                     Some("Create or overwrite a UTF-8 text file (creates parent dirs).")
                 }
@@ -865,11 +859,11 @@ pub fn definitions() -> Vec<Value> {
                     Some("Edit a file by replacing target text (supports atomic batch edits).")
                 }
                 "shell" => Some(if cfg!(windows) {
-                    "Run a Windows command in workspace (cmd or powershell)."
+                    "Run a Windows command in workspace (cmd or powershell; includes git; avoid Unix ls/cat/head/tail/grep/wc)."
                 } else {
-                    "Run a bash/sh command in workspace with timeout and process-group kill."
+                    "Run a bash/sh command in workspace (includes git) with timeout and process-group kill."
                 }),
-                "git" => Some("Run a git command in workspace (e.g. status, diff, log)."),
+                "task" => Some("Manage background shell tasks: action=list|status|logs|kill."),
                 "todo" => Some("Track task checklist items (optional)."),
                 _ => None,
             };
@@ -879,16 +873,28 @@ pub fn definitions() -> Vec<Value> {
         }
         return out;
     }
-    out.extend(crate::mcp::tool_definitions());
-    out.extend(crate::plugin::wasm::tool_definitions());
+    out.extend(
+        crate::mcp::tool_definitions()
+            .into_iter()
+            .filter(|v| !v["function"]["name"].as_str().is_some_and(is_tool_disabled)),
+    );
+    out.extend(
+        crate::plugin::wasm::tool_definitions()
+            .into_iter()
+            .filter(|v| !v["function"]["name"].as_str().is_some_and(is_tool_disabled)),
+    );
     out
 }
 
 /// 电脑操作总闸（2026-12-05 回到 features.computer）：关 = 工具清单不下发 +
-/// 执行拒绝；开关在 设置→通用。共享设置没安装（测试/极早调用）按开处理。
+/// 执行拒绝；开关在 设置→通用 与 设置→工具 同步。共享设置没安装（测试/极早调用）按开处理。
 pub(crate) fn computer_enabled() -> bool {
     crate::config::settings::shared_settings()
-        .map(|h| h.read().map(|s| s.features.computer).unwrap_or(true))
+        .map(|h| {
+            h.read()
+                .map(|s| s.features.computer && !s.disabled_tools.iter().any(|t| t == "computer"))
+                .unwrap_or(true)
+        })
         .unwrap_or(true)
 }
 
@@ -903,6 +909,9 @@ pub(crate) async fn execute_one(
     name: &str,
     args: &str,
 ) -> Result<String, String> {
+    if is_tool_disabled(name) {
+        return Err(disabled_tool_message(name));
+    }
     // MCP 动态工具分发（进程隔离自带边界，不走本地沙箱/工作区约束）
     if name.starts_with(crate::mcp::PREFIX) {
         return crate::mcp::call_tool(name, args).await;
@@ -921,8 +930,6 @@ pub(crate) async fn execute_one(
                 .get("name")
                 .and_then(|x| x.as_str())
                 .ok_or("缺少 name 参数")?;
-            // 带 ref 读 references/ 单篇；不带读 SKILL.md 全文（生态轮：头部带技能
-            // 目录——插件技能的脚本资产要用绝对路径跑）
             match v.get("ref").and_then(|x| x.as_str()) {
                 Some(r) => crate::skills::read_ref(name, r),
                 None => crate::skills::read_for_agent(name),
@@ -942,6 +949,15 @@ pub(crate) async fn execute_one(
             }
             r
         }
+        "index" => {
+            index::run(
+                cfg.workspace.clone(),
+                args,
+                cfg.max_chars,
+                cfg.fs_unconfined,
+            )
+            .await
+        }
         "search" => search(&cfg.workspace, args, cfg.max_chars, cfg.fs_unconfined),
         "code_index" => code_index::run(cfg.workspace.clone(), args, cfg.max_chars).await,
         "web_fetch" => web_fetch(args, cfg.max_chars).await,
@@ -960,48 +976,20 @@ pub(crate) async fn execute_one(
             }
             r
         }
-        // 浏览器内核：统一 browser 工具（method 判别，统一命令协议）。
-        // Chromium 自带站点隔离即边界，不进 Windows 沙箱；审批门按 method 分级
-        // （只读 Safe / 页面操作 Normal，见 core/rules.rs）。
         "browser" => crate::browser::command(args, cfg.max_chars).await,
-        // 安卓模拟器（截图/点击/装 APK；2026-11-22 轮）。同 browser：method 判别，
-        // 审批门按 method 分级（core/rules.rs），插件停用时 definitions 已下架+此处拒绝。
-        "android" => {
-            if !crate::android::android_enabled() {
-                return Err(crate::android::ANDROID_OFF_MSG.to_string());
-            }
-            crate::android::execute(args, cfg.max_chars, &cfg.workspace).await
-        }
-        // 操作电脑（截图/键鼠/窗口；2026-10-20 第 4 轮）
-        "computer" => {
-            // 电脑操作总闸（2026-12-05 回到 设置→通用 的功能开关）：关着时工具清单里也没有它，
-            // 这里再拦一次——模型从历史上下文/批量步骤里硬调也拒绝。
-            if !computer_enabled() {
-                return Err(
-                    "电脑操作当前是关闭状态（请到 设置 → 通用 打开「允许Pawch操控电脑」）。需要的话请用户先打开再试。".into(),
-                );
-            }
-            crate::computer::execute(args, cfg.max_chars).await
-        }
-        // 本应用自身状态（只读）：路径/版本/功能开关/数量/环境，一次拿全
-        "self_status" => self_status::run(cfg),
-        // 2026-10-03 agent 自改设置：读/改 settings.json（分级与红线见 core/rules.rs）
+        "android" => crate::android::execute(args, cfg.max_chars, &cfg.workspace).await,
+        "computer" => crate::computer::execute(args, cfg.max_chars).await,
+        "self_status" => self_status::run(cfg, args),
+        "manage" => manage::run(args).await,
+        // 旧工具名向后兼容路由（不下发 schema）
         "settings" => settings::run(args).await,
-        // 2026-10-04 放开权限轮：第三方插件信任交给 agent（先审后装，force 必问）
         "plugin" => plugin::run(args).await,
-        // 2026-10-03：操作本应用界面（开/关侧栏面板标签，走 /api/ui/events 事件流）
         "auto" => auto::run(args).await,
-        // 2026-10-03：技能建/改/删正门（复用 skills::save/delete，模型不用找文件）
         "skill" => skill::run(args).await,
-        // 2026-10-03：会话管理（new/open/rename/fork/delete/pin/archive，事件驱动前端）
         "session" => session::run(args).await,
-        // 2026-10-08：记忆库检索（search/recent/similar/read，全部只读）
         "memory" => memory::run(args).await,
-        // 2026-11-03：任务清单（ZCode TodoWrite 同款，整表替换，渲染进对话流）
         "todo" => todo::run(args).await,
-        // 异步后台任务管理（list / status / logs / kill）
         "task" => task::run(args).await,
-        // 2026-11-03：阻塞式提问（ZCode AskUserQuestion 同款，挂起等用户决策）
         "ask" => ask::run(args, cfg).await,
         other => Err(format!("未知工具: {other}")),
     }
@@ -1773,9 +1761,12 @@ mod tests {
     #[tokio::test]
     async fn read_file_rejects_huge_file_and_read_page_still_pages() {
         init_logger();
-        let dir = workspace_root().join(".p8-test-readbig");
-        let _ = std::fs::remove_dir_all(&dir);
+        let ws = std::env::temp_dir().join(format!("pawch-readbig-{}", uuid::Uuid::new_v4()));
+        let dir = ws.join(".p8-test-readbig");
+        let _ = std::fs::remove_dir_all(&ws);
         std::fs::create_dir_all(&dir).ok();
+        let mut c = cfg();
+        c.workspace = ws.clone();
         // 2MB 出头，行数少而单行长——整读该拒、分页该过
         let big_line = "x".repeat(4096);
         let mut body = String::new();
@@ -1784,20 +1775,16 @@ mod tests {
             body.push('\n');
         }
         std::fs::write(dir.join("huge.log"), &body).ok();
-        let e = execute(
-            &cfg(),
-            "read_file",
-            r#"{"path":".p8-test-readbig/huge.log"}"#,
-        )
-        .await
-        .unwrap_err();
+        let e = execute(&c, "read_file", r#"{"path":".p8-test-readbig/huge.log"}"#)
+            .await
+            .unwrap_err();
         assert!(
-            e.contains("文件过大") && e.contains("read_page"),
+            e.contains("文件过大") && e.contains("page"),
             "应拒并指路: {e}"
         );
         let r = execute(
-            &cfg(),
-            "read_page",
+            &c,
+            "read_file",
             r#"{"path":".p8-test-readbig/huge.log","page":1,"page_size":10}"#,
         )
         .await
@@ -1810,8 +1797,8 @@ mod tests {
         // 空文件与无尾换行文件的语义不变
         std::fs::write(dir.join("empty.txt"), "").ok();
         let r = execute(
-            &cfg(),
-            "read_page",
+            &c,
+            "read_file",
             r#"{"path":".p8-test-readbig/empty.txt","page":1}"#,
         )
         .await
@@ -1819,8 +1806,8 @@ mod tests {
         assert!(r.contains("空文件"));
         std::fs::write(dir.join("notrail.txt"), "a\nb").ok();
         let r = execute(
-            &cfg(),
-            "read_page",
+            &c,
+            "read_file",
             r#"{"path":".p8-test-readbig/notrail.txt","page":1}"#,
         )
         .await
@@ -1829,7 +1816,7 @@ mod tests {
             r.contains("共 2 行") && r.contains("本页 1-2 行"),
             "无尾换行应算 2 行: {r}"
         );
-        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     #[tokio::test]
@@ -2008,6 +1995,87 @@ mod tests {
         assert!(write_err.contains("拒绝访问工作目录外"), "{write_err}");
 
         let _ = std::fs::remove_file(&spill_file);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn builtin_registry_has_exact_18_tools_and_strips_contextual_ones() {
+        let names: Vec<&str> = all().iter().map(|t| t.name).collect();
+        assert_eq!(names.len(), 18, "内置工具必须收拢为精确 18 个: {names:?}");
+        for expected in [
+            "read_file",
+            "write_file",
+            "edit_file",
+            "index",
+            "shell",
+            "task",
+            "web_search",
+            "web_fetch",
+            "todo",
+            "ask",
+            "memory",
+            "subagent",
+            "browser",
+            "computer",
+            "android",
+            "self_status",
+            "auto",
+            "manage",
+        ] {
+            assert!(names.contains(&expected), "缺少内置工具: {expected}");
+        }
+        // 无头/子代理剥离 ask 与 subagent
+        let stripped = definitions_for(false, false);
+        let stripped_names: Vec<&str> = stripped
+            .iter()
+            .filter_map(|v| v["function"]["name"].as_str())
+            .collect();
+        assert!(!stripped_names.contains(&"ask"), "无头/子代理应剥离 ask");
+        assert!(
+            !stripped_names.contains(&"subagent"),
+            "子代理应剥离 subagent"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_file_paging_and_index_merge_work() {
+        init_logger();
+        let ws = std::env::temp_dir().join(format!("pawch-merge-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&ws).unwrap();
+        let body: String = (1..=30).map(|i| format!("row_item_{i}\n")).collect();
+        std::fs::write(ws.join("items.txt"), &body).unwrap();
+        let mut c = cfg();
+        c.workspace = ws.clone();
+
+        // read_file(page=2, page_size=10)
+        let r = execute(
+            &c,
+            "read_file",
+            r#"{"path":"items.txt","page":2,"page_size":10}"#,
+        )
+        .await
+        .unwrap();
+        assert!(
+            r.contains("第 2/3 页") && r.contains("11| row_item_11"),
+            "{r}"
+        );
+
+        // index(action="grep") 与默认 action=grep
+        let g = execute(&c, "index", r#"{"query":"row_item_15"}"#)
+            .await
+            .unwrap();
+        assert!(g.contains("row_item_15"), "{g}");
+        let f = execute(&c, "index", r#"{"action":"files","query":"items"}"#)
+            .await
+            .unwrap();
+        assert!(f.contains("items.txt"), "{f}");
+
+        // manage(domain="skill", action="list")
+        let s = execute(&c, "manage", r#"{"domain":"skill","action":"list"}"#)
+            .await
+            .unwrap();
+        assert!(s.contains("skills"), "{s}");
+
         let _ = std::fs::remove_dir_all(&ws);
     }
 }

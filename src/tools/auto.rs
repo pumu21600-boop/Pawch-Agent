@@ -64,7 +64,7 @@ pub(crate) const DESTRUCTIVE_EVENT_KINDS: &[&str] = &["delete_session", "undo_ch
 fn event_kind_allowed(kind: &str) -> Result<(), String> {
     if DESTRUCTIVE_EVENT_KINDS.contains(&kind) {
         return Err(format!(
-            "kind「{kind}」是破坏类操作，只能走具名方法（删会话用 session 工具、撤销检查点用 undo_checkpoint）——审批分级不为它从通用通道开口子"
+            "kind「{kind}」是破坏类操作，只能走具名方法（删会话用 manage(domain=\"session\", action=\"delete\")、撤销检查点用 undo_checkpoint）——审批分级不为它从通用通道开口子"
         ));
     }
     if SAFE_EVENT_KINDS.contains(&kind) {
@@ -116,7 +116,7 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
                 .collect();
             Ok(json!({
                 "panels": list,
-                "note": "name 是插件 id（settings 工具的 disabled_plugins 用它，别写中文标题）；会话管理在 session 工具"
+                "note": "name 是插件 id（manage(domain=\"plugin\", action=\"enable\"|\"disable\") 用它，别写中文标题）；会话管理走 manage(domain=\"session\", ...)"
             })
             .to_string())
         }
@@ -137,7 +137,7 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             })?;
             if method == "open_panel" && current_disabled().iter().any(|d| d == name) {
                 return Err(format!(
-                    "面板「{title}」的插件当前是停用状态，打不开；先用 settings 工具把它从 disabled_plugins 移除（id={name}），再 open_panel"
+                    "面板「{title}」的插件当前是停用状态，打不开；先用 manage(domain=\"plugin\", action=\"enable\", name=\"{name}\") 启用后再 open_panel"
                 ));
             }
             crate::server::ui_events::emit(json!({ "kind": method, "name": name }));
@@ -197,7 +197,7 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             super::selfmod_gate()?;
             let tab = v.get("tab").and_then(|x| x.as_str()).unwrap_or("");
             let tabs = [
-                "general", "appearance", "model", "roles", "memory", "skills", "mcp", "ext", "schedule",
+                "general", "appearance", "model", "roles", "tools", "memory", "skills", "mcp", "ext", "schedule",
             ];
             let tab = match tab {
                 "" => "",
@@ -315,7 +315,7 @@ pub(crate) async fn run(args: &str) -> Result<String, String> {
             Ok(format!("已请求撤销检查点 {id} 的改动（界面会弹确认，用户点了才真做）"))
         }
         other => Err(format!(
-            "未知 method: {other:?}（open_panel / close_panel / list_panels / open_file / open_memory / open_sidebar / close_sidebar / open_terminal / close_terminal / open_settings / close_settings / set_theme / open_tab / close_tab / state / inject_css；会话管理用 session 工具）"
+            "未知 method: {other:?}（open_panel / close_panel / list_panels / open_file / open_memory / open_sidebar / close_sidebar / open_terminal / close_terminal / open_settings / close_settings / set_theme / open_tab / close_tab / state / inject_css；会话管理走 manage(domain=\"session\", ...)）"
         )),
     }
 }

@@ -200,7 +200,7 @@ impl MediaAttachment {
         let kind = self.document_kind_cn();
         if n.ends_with(".xls") || n.ends_with(".ods") {
             format!(
-                "[📄 文档附件已收到：「{}」（{kind}），已保存至工作区：.attachments/{rel_name}\n这是 Excel 老格式：{reason}，无法自动转成 .xlsx，所以「能读不能改」（无法保真修改）——\n1. 用户只是要查/汇总内容：先 read_skill(\"xlsx\")，按技能 read 命令直接读出（引擎支持 .xls/.ods）；\n2. 用户要修改：如实说明保真修改需要 .xlsx（请用 Excel/WPS 另存为 .xlsx 后再发）；若数据简单且用户接受，可读出内容用 make 重建新 .xlsx，但必须讲清「原样式/公式等格式不保真」。不要二进制硬改，不要假装完成。]",
+                "[📄 文档附件已收到：「{}」（{kind}），已保存至工作区：.attachments/{rel_name}\n这是 Excel 老格式：{reason}，无法自动转成 .xlsx，所以「能读不能改」（无法保真修改）——\n1. 用户只是要查/汇总内容：先 manage(domain=\"skill\", action=\"read\", name=\"xlsx\")，按技能 read 命令直接读出（引擎支持 .xls/.ods）；\n2. 用户要修改：如实说明保真修改需要 .xlsx（请用 Excel/WPS 另存为 .xlsx 后再发）；若数据简单且用户接受，可读出内容用 make 重建新 .xlsx，但必须讲清「原样式/公式等格式不保真」。不要二进制硬改，不要假装完成。]",
                 self.name
             )
         } else if n.ends_with(".odt") || n.ends_with(".odp") {
@@ -241,7 +241,7 @@ impl MediaAttachment {
             "这是纯文本可读的文档，直接用 read_file 读取即可".to_string()
         } else {
             format!(
-                "先 read_skill(\"{skill}\") 读取对应技能，再按技能指引的命令处理（禁止裸解 zip、禁止另造脚本、本机没有 Python）"
+                "先 manage(domain=\"skill\", action=\"read\", name=\"{skill}\") 读取对应技能，再按技能指引的命令处理（禁止裸解 zip、禁止另造脚本、本机没有 Python）"
             )
         };
         let stem = deliver_stem.unwrap_or_else(|| {
@@ -560,7 +560,7 @@ mod tests {
             "notice 要给出工作区路径"
         );
         assert!(
-            notice.contains("read_skill(\"docx\")"),
+            notice.contains("manage(domain=\"skill\", action=\"read\", name=\"docx\")"),
             "notice 要指到对应技能"
         );
         assert!(notice.contains("季度报告_updated.docx"), "默认副本交付策略");
@@ -599,7 +599,7 @@ mod tests {
         assert!(notice.contains("老格式（二进制）"), "{notice}");
         assert!(notice.contains("另存为 .docx"), "{notice}");
         assert!(
-            !notice.contains("read_skill(\"docx\")"),
+            !notice.contains("action=\"read\", name=\"docx\""),
             "无转换器时不该指技能路: {notice}"
         );
 
@@ -609,7 +609,10 @@ mod tests {
             .document_intake_notice_with(Path::new("."), "库存.xls", None)
             .await;
         assert!(notice.contains("能读不能改"), "{notice}");
-        assert!(notice.contains("read_skill(\"xlsx\")"), "{notice}");
+        assert!(
+            notice.contains("manage(domain=\"skill\", action=\"read\", name=\"xlsx\")"),
+            "{notice}"
+        );
         assert!(notice.contains("另存为 .xlsx"), "{notice}");
 
         // ODF：预览面板能看（doctext 支持），加工不行
@@ -641,7 +644,10 @@ mod tests {
         let notice = d
             .document_intake_notice_with(Path::new("."), "报告.docx", None)
             .await;
-        assert!(notice.contains("read_skill(\"docx\")"), "{notice}");
+        assert!(
+            notice.contains("manage(domain=\"skill\", action=\"read\", name=\"docx\")"),
+            "{notice}"
+        );
         assert!(!notice.contains("老格式"), "{notice}");
     }
 
@@ -662,7 +668,10 @@ mod tests {
             notice.contains("默认交付 季度报告_updated.docx"),
             "交付名按原词干: {notice}"
         );
-        assert!(notice.contains("read_skill(\"docx\")"), "{notice}");
+        assert!(
+            notice.contains("manage(domain=\"skill\", action=\"read\", name=\"docx\")"),
+            "{notice}"
+        );
     }
 
     #[test]

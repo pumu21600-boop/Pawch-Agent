@@ -23,14 +23,14 @@ pub(crate) async fn cancel(
         Json(json!({ "cancelled": true, "scope": "all", "count": count }))
     } else {
         let hit = state.cancel.cancel(session);
-        // 父任务被停 → 级联停它的全部活跃子代理（子代理跑在独立会话，标志互不相通）
-        let cascaded = subagent::cancel_children(session);
+        // 子代理全异步独立运行：取消父对话不再级联取消后台子代理
+        // （停止子代理需由模型调 subagent(action="stop") 或用户点底部胶囊手动停）
         observability::event(
             EventType::State,
-            json!({ "kind": "cancel", "scope": "session", "session": session, "active": hit, "subagents_cancelled": cascaded }),
+            json!({ "kind": "cancel", "scope": "session", "session": session, "active": hit, "subagents_cancelled": 0 }),
         );
         Json(
-            json!({ "cancelled": true, "scope": "session", "session": session, "active": hit, "subagents_cancelled": cascaded }),
+            json!({ "cancelled": true, "scope": "session", "session": session, "active": hit, "subagents_cancelled": 0 }),
         )
     }
 }
@@ -82,7 +82,7 @@ pub(crate) async fn attach(
         )
             .into_response();
     }
-    let Some((backlog, mut rx)) = super::live::attach(session, q.after) else {
+    let Some(attached) = super::live::attach(session, q.after) else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "没有正在跑的一轮" })),
@@ -90,25 +90,46 @@ pub(crate) async fn attach(
             .into_response();
     };
     let (tx, srx) = mpsc::unbounded_channel::<Result<Event, Infallible>>();
-    tokio::spawn(async move {
-        for v in backlog {
-            if tx.send(Ok(json_event(v))).is_err() {
-                return;
-            }
+    match attached {
+        super::live::LiveAttach::Gap {
+            oldest_seq,
+            latest_seq,
+        } => {
+            let _ = tx.send(Ok(json_event(json!({
+                "resync_required": true,
+                "after": q.after,
+                "oldest_seq": oldest_seq,
+                "latest_seq": latest_seq,
+            }))));
         }
-        loop {
-            match rx.recv().await {
-                Ok((_, v)) => {
+        super::live::LiveAttach::Stream(backlog, mut rx) => {
+            tokio::spawn(async move {
+                for v in backlog {
                     if tx.send(Ok(json_event(v))).is_err() {
-                        break;
+                        return;
                     }
                 }
-                // 订阅者慢消费丢了旧事件：backlog 已覆盖刷新窗口；剩下的继续看直播
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
+                loop {
+                    match rx.recv().await {
+                        Ok((_, v)) => {
+                            if tx.send(Ok(json_event(v))).is_err() {
+                                break;
+                            }
+                        }
+                        // 订阅者慢消费落队：发 resync_required 让前端拉完整会话对账，避免静默丢字
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let _ = tx.send(Ok(json_event(json!({
+                                "resync_required": true,
+                                "reason": "lagged",
+                            }))));
+                            break;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
         }
-    });
+    }
     Sse::new(UnboundedReceiverStream::new(srx)).into_response()
 }
 

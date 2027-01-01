@@ -14,6 +14,7 @@
   let usageErr = '';
   let ringRows = [];
   let ringView = 'tokens';
+  let detailView = 'main'; // 'main' | 'media' | 'compact' | 'subagent'
   let ringErr = '';
   let channels = [];
   let priceRows = [];
@@ -94,14 +95,31 @@
     refreshUsage();
   }
 
-  // —— 用量（本次对话）——
+  // —— 用量（本次对话：按 主对话 / 媒体理解 / 压缩 / 子代理 拆分）——
   $: totals = (usage && usage.totals) || {};
-  $: totalsMain = usage && usage.totals_main && usage.totals_main.requests ? usage.totals_main : totals;
-  $: inputTotal = totalsMain.prompt_tokens || 0;
-  $: hitRate = inputTotal > 0 && totalsMain.cached_tokens != null ? ((totalsMain.cached_tokens / inputTotal) * 100).toFixed(1) + '%' : '—';
-  // 旁路/压缩的 token 由后端单独汇总（只读展示，不进上面的主统计）
-  $: mediaTokens = Number(usage && usage.media_tokens) || 0;
-  $: compactTokens = Number(usage && usage.compact_tokens) || 0;
+  $: totalsOnlyMain = (usage && usage.totals_only_main) || (usage && usage.totals_main) || totals;
+  $: totalsMedia = (usage && usage.totals_media) || {};
+  $: totalsCompact = (usage && usage.totals_compact) || {};
+  $: totalsSubagent = (usage && usage.totals_subagent) || {};
+  $: hasAnyUsage =
+    (totals.requests || 0) > 0 ||
+    (totalsOnlyMain.requests || 0) > 0 ||
+    (totalsMedia.requests || 0) > 0 ||
+    (totalsCompact.requests || 0) > 0 ||
+    (totalsSubagent.requests || 0) > 0;
+  $: activeStats =
+    detailView === 'media'
+      ? totalsMedia
+      : detailView === 'compact'
+        ? totalsCompact
+        : detailView === 'subagent'
+          ? totalsSubagent
+          : totalsOnlyMain;
+  $: inputTotal = activeStats.prompt_tokens || 0;
+  $: hitRate =
+    inputTotal > 0 && activeStats.cached_tokens != null
+      ? ((activeStats.cached_tokens / inputTotal) * 100).toFixed(1) + '%'
+      : '—';
 
   // —— 占比圆环 ——
   $: ringSorted = ringRows.map((r) => ({ ...r, v: ringView === 'tokens' ? (r.prompt_tokens || 0) + (r.completion_tokens || 0) : r.cost_usd || 0 })).sort((a, b) => b.v - a.v);
@@ -235,39 +253,44 @@
 
 <div class="usage-wrap">
   <div class="usage-sec">
-    <div class="sec-title">本对话数据</div>
+    <div class="sec-title">
+      <span>本对话数据</span>
+      <span class="seg glide-tabs sec-tabs" use:glideIndicator={'.on'}>
+        <button class:on={detailView === 'main'} on:click={() => (detailView = 'main')}>主对话</button>
+        <button class:on={detailView === 'media'} on:click={() => (detailView = 'media')}>媒体理解</button>
+        <button class:on={detailView === 'compact'} on:click={() => (detailView = 'compact')}>压缩</button>
+        <button class:on={detailView === 'subagent'} on:click={() => (detailView = 'subagent')}>子代理</button>
+      </span>
+    </div>
     {#if usageErr}
       <div class="box"><div class="err">{usageErr}</div></div>
     {:else if !usage}
       <div class="box"><div class="empty">读取中…</div></div>
-    {:else if !totals.requests}
+    {:else if !hasAnyUsage}
       <div class="box"><div class="empty">本次对话还没有模型调用。</div></div>
     {:else}
       <div class="box data-grid">
-        <div class="data-cell"><span class="dk">输入</span><span class="dv">{num(inputTotal)} token</span></div>
-        <div class="data-cell"><span class="dk">请求次数</span><span class="dv">{num(totalsMain.requests)}</span></div>
-        <div class="data-cell"><span class="dk">缓存输入</span><span class="dv">{num(totalsMain.cached_tokens)} token</span></div>
-        <div class="data-cell"><span class="dk">平均首 token 延迟</span><span class="dv">{totalsMain.avg_ttft_ms != null ? num(totalsMain.avg_ttft_ms) + ' ms' : '—'}</span></div>
-        <div class="data-cell"><span class="dk">输出</span><span class="dv">{num(totalsMain.completion_tokens)} token</span></div>
-        <div class="data-cell"><span class="dk">平均输出速度</span><span class="dv">{totalsMain.avg_out_tps != null ? totalsMain.avg_out_tps.toFixed(1) + ' tps' : '—'}</span></div>
-        <div class="data-cell"><span class="dk">媒体理解</span><span class="dv">{num(mediaTokens)} token</span></div>
-        <div class="data-cell"><span class="dk">费用</span><span class="dv">{money(totals.cost_usd)}</span></div>
-        <div class="data-cell"><span class="dk">上下文压缩</span><span class="dv">{num(compactTokens)} token</span></div>
-        <div class="data-cell"><span class="dk">缓存命中率</span><span class="dv">{hitRate}</span></div>
+        <div class="data-cell"><span class="dk">输入</span><span class="dv">{num(activeStats.prompt_tokens || 0)} token</span></div>
+        <div class="data-cell"><span class="dk">请求次数</span><span class="dv">{num(activeStats.requests || 0)}</span></div>
+        <div class="data-cell"><span class="dk">输出</span><span class="dv">{num(activeStats.completion_tokens || 0)} token</span></div>
+        <div class="data-cell"><span class="dk">平均首 token 延迟</span><span class="dv">{activeStats.avg_ttft_ms != null ? num(activeStats.avg_ttft_ms) + ' ms' : '—'}</span></div>
+        <div class="data-cell"><span class="dk">缓存输入</span><span class="dv">{num(activeStats.cached_tokens || 0)} token</span></div>
+        <div class="data-cell"><span class="dk">平均输出速度</span><span class="dv">{activeStats.avg_out_tps != null ? activeStats.avg_out_tps.toFixed(1) + ' tps' : '—'}</span></div>
+        <div class="data-cell"><span class="dk">费用</span><span class="dv">{money(activeStats.cost_usd || 0)}</span></div>
+        <div class="data-cell"><span class="dk">平均缓存命中率</span><span class="dv">{hitRate}</span></div>
       </div>
     {/if}
   </div>
 
   <div class="usage-sec">
-    <div class="sec-title">各模型占比</div>
+    <div class="sec-title">
+      <span>各模型占比</span>
+      <span class="seg glide-tabs sec-tabs" use:glideIndicator={'.on'}>
+        <button class:on={ringView === 'tokens'} on:click={() => (ringView = 'tokens')}>Token</button>
+        <button class:on={ringView === 'cost'} on:click={() => (ringView = 'cost')}>费用</button>
+      </span>
+    </div>
     <div class="box ring-card">
-      <div class="ring-head">
-        <span class="ring-title">{ringView === 'cost' ? '全部对话费用' : '全部对话 Token'}</span>
-        <span class="seg glide-tabs" use:glideIndicator={'.on'}>
-          <button class:on={ringView === 'tokens'} on:click={() => (ringView = 'tokens')}>Token</button>
-          <button class:on={ringView === 'cost'} on:click={() => (ringView = 'cost')}>费用</button>
-        </span>
-      </div>
       <div class="ring-body">
         <div class="donut-box">
           <svg class="donut" viewBox="0 0 120 120" aria-hidden="true">
@@ -450,6 +473,9 @@
     font-weight: 400;
     color: var(--g5);
   }
+  .sec-tabs {
+    margin-left: auto;
+  }
   .sec-actions {
     margin-left: auto;
     display: flex;
@@ -549,16 +575,6 @@
   .ring-card {
     display: flex;
     flex-direction: column;
-  }
-  .ring-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-  }
-  .ring-title {
-    font-size: 13px;
-    color: var(--g7);
   }
   .seg {
     box-sizing: border-box;

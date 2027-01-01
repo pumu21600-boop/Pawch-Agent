@@ -480,6 +480,11 @@ pub struct Report {
     pub media_tokens: u64,
     /// 本会话上下文压缩消耗的总 token（prompt+completion；只读展示，压缩本来就不进会话主统计）
     pub compact_tokens: u64,
+    /// 分用途完整明细（输入/输出/缓存/费用/请求/首包/速度）
+    pub totals_only_main: Agg,
+    pub totals_media: Agg,
+    pub totals_compact: Agg,
+    pub totals_subagent: Agg,
     pub spend_cap_usd: f64,
     pub spend_total_usd: f64,
     /// 是否全部记录都已计价（false = 有未计价请求，界面要显式说明）
@@ -606,6 +611,10 @@ pub fn report(group: &str, range: &str, session: &str) -> Report {
     let mut groups: HashMap<String, Acc> = HashMap::new();
     let mut totals = Acc::default();
     let mut totals_main = Acc::default();
+    let mut totals_only_main = Acc::default();
+    let mut totals_media = Acc::default();
+    let mut totals_compact = Acc::default();
+    let mut totals_subagent = Acc::default();
     let mut media_tokens = 0u64;
     let mut compact_tokens = 0u64;
     let mut unpriced_total = 0u64;
@@ -624,20 +633,29 @@ pub fn report(group: &str, range: &str, session: &str) -> Report {
                 continue;
             }
         }
+        // 费用已冻结在记录里：直接取，不按当前价格回算（改价不动历史账）
+        let cost = r.cost_usd;
         // 旁路/压缩的 token 单独汇总给面板显示（只读，不进下面的主统计）。
         // 压缩记录马上会在会话口径里被跳过，所以必须在这个 continue 之前累计。
+        let is_subagent = r.purpose == "subagent"
+            || (!session.is_empty() && r.parent_session.as_deref() == Some(session))
+            || (session.is_empty() && r.parent_session.as_deref().is_some_and(|p| !p.is_empty()));
         if r.purpose == "media" {
             media_tokens += r.prompt_tokens + r.completion_tokens;
+            totals_media.add(r, cost);
         } else if r.purpose == "compact" {
             compact_tokens += r.prompt_tokens + r.completion_tokens;
+            totals_compact.add(r, cost);
+        } else if is_subagent {
+            totals_subagent.add(r, cost);
+        } else if r.purpose == "main" {
+            totals_only_main.add(r, cost);
         }
         // 会话口径（面板「本次对话用量」）只算对话本身：标题/摘要/压缩是记账杂项，
         // 不是对话消耗（2026-10-01 真机实测）；全局报表不传 session 时仍含全部用途
         if !session.is_empty() && matches!(r.purpose.as_str(), "title" | "summary" | "compact") {
             continue;
         }
-        // 费用已冻结在记录里：直接取，不按当前价格回算（改价不动历史账）
-        let cost = r.cost_usd;
         if cost.is_none() {
             unpriced_total += 1;
         }
@@ -677,6 +695,10 @@ pub fn report(group: &str, range: &str, session: &str) -> Report {
         totals_main: totals_main.finish("main"),
         media_tokens,
         compact_tokens,
+        totals_only_main: totals_only_main.finish("main"),
+        totals_media: totals_media.finish("media"),
+        totals_compact: totals_compact.finish("compact"),
+        totals_subagent: totals_subagent.finish("subagent"),
         spend_cap_usd: cap_value(),
         spend_total_usd: spend_total(),
         priced: unpriced_total == 0,

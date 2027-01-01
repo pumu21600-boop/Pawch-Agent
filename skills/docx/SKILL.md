@@ -7,10 +7,10 @@ description: 创建或保真修改 .docx 并原地覆盖且不改版式
 
 ## 硬约束（先读完这 6 条再动手，违反任一就是把事做坏）
 
-1. **所有命令用 read_skill 返回的绝对「技能目录」路径开头**（返回头部已列好资产清单）。read_file/shell 的相对路径是相对**工作区**的，绝不许拿它们读技能文件或脚本——必报 os error 2。
+1. **所有命令用 `manage(domain="skill", action="read", name="docx")` 返回的绝对「技能目录」路径开头**（返回头部已列好资产清单）。read_file/shell 的相对路径是相对**工作区**的，绝不许拿它们读技能文件或脚本——必报 os error 2。
 2. **只用本技能自带 `scripts/docx.js`，不许自己另写生成脚本、不许装其他 docx 库**。自造脚本会丢字体/结构语义，是「改完不对版」的头号原因。
 3. **「改」已有文档 = nodes 读出 → 改 spec → make 输出到原同一路径覆盖**。这就是用户视角的原地改：不新建 `xxx2.docx`、不留中间文件（除非用户明确要求保留）。
-4. **不许用 subagent_spawn 验证**——本技能的 `fonts`/`read` 就是验证工具。**本机没有 Python**，任何「用 python-pptx/Python 脚本处理」的想法都是错的，直接走本脚本。
+4. **不许用 subagent 验证**——本技能的 `fonts`/`read` 就是验证工具。**本机没有 Python**，任何「用 python-pptx/Python 脚本处理」的想法都是错的，直接走本脚本。
 5. 改完必须回读验证：动了字体就跑 `fonts`，动了内容就跑 `read`；**最稳妥是两条都跑再加 `check.js`**（下方 1.5 节），check 有 FAIL 就不许收尾。
 6. 依赖缺失时先用 ask 工具问用户装到哪里（默认建议 `~/.pawch-agent/skill-modules`，选其他目录时跑脚本要带 `PAWCH_SKILL_MODULES=<目录>`）；装不上就停下来如实报告，不要降级凑合。
 
@@ -77,7 +77,7 @@ node "<技能目录>\scripts\check.js" <输出.docx> --expect "新文本" --not 
 
 ## 1. 工作流（创建 或 改内容）
 
-1. `read_skill("docx")`（已做，注意返回头部的绝对技能目录与资产清单）
+1. `manage(domain="skill", action="read", name="docx")`（已做，注意返回头部的绝对技能目录与资产清单）
 2. **有原文件先 `nodes <原文件>`** 读成 spec JSON（含字体/层级/表格）；只想看内容用 `read`
 3. 按改动性质选路线：**换字体→setfont；只改文字/段落/样式→patch 微创；整篇重写/大改结构→改 spec → make**
 4. `node "<技能目录>\scripts\docx.js" make <spec.json> <输出.docx>` 或 patch 的输出路径

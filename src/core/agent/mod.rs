@@ -214,8 +214,6 @@ pub const PLAN_PROMPT: &str = "\
 pub struct LoopChannels {
     /// 主对话渠道（base_url/model/key/参数已从 settings+预设组装）
     pub primary: Channel,
-    /// 降级链：主渠道当轮失败时按序替换重试
-    pub fallbacks: Vec<Channel>,
     /// 任务超 token 预算后的降级渠道（[roles] budget；None=不降级，维持主渠道）
     pub downgrade: Option<Channel>,
     /// 视觉转写渠道（roles.vision；None=没配或没勾「图片解析」）。主模型没勾「图片解析」
@@ -461,18 +459,11 @@ async fn run_chain(
                 EventType::State,
                 json!({ "kind": "gateway.fallback", "step": step, "from": chain[0].model, "to": ch.model, "base_url": ch.base_url }),
             );
-            let last_err = outcome.err().map(|e| e.to_string()).unwrap_or_default();
             on_event(AgentEvent::StepReset {
                 content: streamed_content.swap(0, std::sync::atomic::Ordering::Relaxed),
                 reasoning: streamed_reasoning.swap(0, std::sync::atomic::Ordering::Relaxed),
                 tool_ids: std::mem::take(&mut last_stream_ids),
             });
-            let note = format!(
-                "主渠道调用失败（{last_err}），已切换到降级渠道「{}」",
-                ch.model
-            );
-            on_event(AgentEvent::Notice(note.clone()));
-            notices.push(note);
         }
         used = Some((*ch).clone());
         // 同渠道重试必须是「真的再发一次」：2026-11-01 实测原先这里没有循环，
@@ -917,7 +908,6 @@ async fn try_mid_turn_compact(
     msgs: &mut Vec<Value>,
     compact: &mut Option<crate::compact::CompactView>,
     anchor: &mut Option<(u64, u64)>,
-    last_compact_post: &mut Option<u64>,
     pre_tokens: u64,
     tools_schema_tokens: u64,
     count_reasoning: context::ReasoningCount,
@@ -1012,7 +1002,6 @@ async fn try_mid_turn_compact(
 
     *compact = Some(crate::compact::CompactView::from_record(&out.record));
     *anchor = None;
-    *last_compact_post = Some(out.post_tokens);
     msgs.retain(|m| m.get("kind").and_then(Value::as_str) != Some("compact_marker"));
     msgs.push(out.marker.clone());
 
@@ -1215,8 +1204,12 @@ pub async fn run_task(
         last_user["cp"] = json!(cp_id);
     }
     // A3 能力标记「工具调用」闭环：capabilities.tools=false 时不携带 tools
-    // 参数，模型无法发起新工具调用；历史消息里的 tool_calls 回放不受影响（replay 只动消息字段）。
-    let tools_def = tools_def_for(&primary.params);
+    // 参数，模型无法发起新工具调用；无头/子代理自动剥离 ask，子代理自动剥离 subagent。
+    let tools_def = tools_def_for(
+        &primary.params,
+        gate.ask_sink().is_some(),
+        channels.subagents.is_some(),
+    );
     // 工具定义随每次请求发给模型（渠道计入 prompt tokens），圆环必须算上——
     // 否则比真实用量少一大截（实测：估算 1866 vs 实际 4750，差额≈工具 Schema）
     let tools_schema_tokens = tools_def
@@ -1242,7 +1235,6 @@ pub async fn run_task(
     // 起点可由 server 从上一轮的用量快照带入（跨轮沿用样本，见 LoopChannels::prior_anchor）。
     let mut anchor: Option<(u64, u64)> = channels.prior_anchor.filter(|(p, e)| *p > 0 && *e > 0);
     let mut compact = compact;
-    let mut last_compact_post: Option<u64> = None;
     // 轮中常规预检压缩熔断：失败 1 次后本轮暂停每步自动预检摘要（避免摘要渠道异常时
     // 每跑一步工具就白等 120s），仅保留 400 上下文溢出时的最后一次抢救。
     let mut mid_turn_compact_failed = false;
@@ -1353,7 +1345,7 @@ pub async fn run_task(
             let est_total = breakdown.total();
             observability::debug(&format!("[loop] step {step} 调用模型 {}", primary.model));
 
-            let mut chain: Vec<&Channel> = Vec::with_capacity(1 + channels.fallbacks.len());
+            let mut chain: Vec<&Channel> = Vec::with_capacity(1);
             if let (true, Some(cheap)) = (
                 channels
                     .budget_hit
@@ -1379,7 +1371,6 @@ pub async fn run_task(
             } else {
                 chain.push(primary);
             }
-            chain.extend(channels.fallbacks.iter());
             let est_at_request = est_total;
             let call_started = std::time::Instant::now();
             let (outcome, chain_notices, used_channel, stream_ids) = run_chain(
@@ -1406,7 +1397,6 @@ pub async fn run_task(
                     &mut msgs,
                     &mut compact,
                     &mut anchor,
-                    &mut last_compact_post,
                     est_total,
                     tools_schema_tokens,
                     count_reasoning,
@@ -1619,7 +1609,7 @@ pub async fn run_task(
                 && !interrupt.is_set()
             {
                 completion_gate_fired = true;
-                let (gate_prompt, notice_msg) = if need_code_gate {
+                let gate_prompt = if need_code_gate {
                     let files_label = unverified_code_files.join(", ");
                     observability::event(
                         EventType::State,
@@ -1629,11 +1619,8 @@ pub async fn run_task(
                             "files": unverified_code_files,
                         }),
                     );
-                    (
-                        format!(
-                            "[验收门拦截] 你本轮修改了源码文件（{files_label}），但最后一次修改后尚未执行构建、测试或运行验证。请立即跑相应的检查/测试/预览验证后再收尾；若当前环境确实无法验证，请明确说明原因与未验证项。"
-                        ),
-                        format!("验收门：检测到 {files_label} 修改后尚未验证，已要求模型先补验证"),
+                    format!(
+                        "[验收门拦截] 你本轮修改了源码文件（{files_label}），但最后一次修改后尚未执行构建、测试或运行验证。请立即跑相应的检查/测试/预览验证后再收尾；若当前环境确实无法验证，请明确说明原因与未验证项。"
                     )
                 } else {
                     observability::event(
@@ -1643,10 +1630,7 @@ pub async fn run_task(
                             "step": step,
                         }),
                     );
-                    (
-                        "[核验门禁] 交付前最后核对一次：1) 逐条对照原任务里的所有硬约束（数值阈值、文件名、路径、字段名、输出格式、保存/退出命令、边界条件），用工具对最终产物实测确认；2) 若任务涉及脚本/算法/查询/数值计算，除给定示例外再用独立构造的边界或随机样例做一次交叉验证；3) 若发现任何偏差请直接修复并复测，全部确认无误后再简短回复完成。".to_string(),
-                        "核验门禁：已要求模型在交付前对硬约束与边界做一次最终复核".to_string(),
-                    )
+                    "[核验门禁] 交付前最后核对一次：1) 逐条对照原任务里的所有硬约束（数值阈值、文件名、路径、字段名、输出格式、保存/退出命令、边界条件），用工具对最终产物实测确认；2) 若任务涉及脚本/算法/查询/数值计算，除给定示例外再用独立构造的边界或随机样例做一次交叉验证；3) 若发现任何偏差请直接修复并复测，全部确认无误后再简短回复完成。".to_string()
                 };
                 let mut draft_msg =
                     json!({ "role": "assistant", "content": turn.content, "ts": now_ms() });
@@ -1662,8 +1646,7 @@ pub async fn run_task(
                     );
                 }
                 msgs.push(draft_msg);
-                msgs.push(json!({ "role": "user", "content": gate_prompt, "ts": now_ms() }));
-                on_event(AgentEvent::Notice(notice_msg));
+                msgs.push(json!({ "role": "user", "content": gate_prompt, "model_only": true, "ts": now_ms() }));
                 on_event(AgentEvent::Snapshot {
                     messages: snapshot_msgs(&msgs),
                 });
@@ -2102,7 +2085,7 @@ pub async fn run_task(
             for &i in &parallel {
                 let call = &turn.tool_calls[i];
                 let danger = tools::find(&call.name).map(|s| s.danger_level).unwrap_or(2);
-                if danger >= 1 && call.name != "subagent_spawn" {
+                if danger >= 1 && !matches!(call.name.as_str(), "subagent" | "subagent_spawn") {
                     checkpoint_before(&ws, &call.name, &call.arguments, gate.session_id(), mem)
                         .await;
                 }
@@ -2123,8 +2106,8 @@ pub async fn run_task(
             let interrupt = interrupt.clone();
             let sem = parallel_sem.clone();
             futs.push(Box::pin(async move {
-                // subagent_spawn 有独立的用户可控并发上限（设置→通用→子代理），不受 8 路工具闸限制
-                let _permit = if name == "subagent_spawn" {
+                // subagent 有独立的用户可控并发上限（设置→通用→子代理），不受 8 路工具闸限制
+                let _permit = if matches!(name.as_str(), "subagent" | "subagent_spawn") {
                     None
                 } else {
                     match acquire_tool_permit(&sem, cancel, &interrupt).await {
@@ -2318,7 +2301,10 @@ pub async fn run_task(
                 // 写类/执行类工具动手前先拍影子仓库检查点；失败只记日志，绝不阻断。
                 // subagent_spawn 不拍——子代理会话对自己的改动拍自己的检查点
                 // （父任务这边拍只会把子代理的改动混进父任务的基线口径）。
-                if rec_cfg.checkpoint_enabled && danger >= 1 && call.name != "subagent_spawn" {
+                if rec_cfg.checkpoint_enabled
+                    && danger >= 1
+                    && !matches!(call.name.as_str(), "subagent" | "subagent_spawn")
+                {
                     checkpoint_before(&ws, &call.name, &call.arguments, gate.session_id(), mem)
                         .await;
                 }
@@ -2531,10 +2517,6 @@ pub async fn run_task(
                 }),
             );
             msgs.push(reminder_msg);
-            on_event(AgentEvent::Notice(format!(
-                "检测到连续 {} 次相同工具调用（{}），已自动提醒模型换思路",
-                streak, tool
-            )));
         }
         // 任务清单进度提醒：建单后若连续多步未更新且仍有未完成项，追加 model_only 提醒，
         // 避免模型埋头干完所有事才在收尾一次性打勾。
@@ -2564,53 +2546,47 @@ pub async fn run_task(
                 channels.compact_percent,
                 max_output_tokens,
             );
-            let skip_high =
-                last_compact_post.is_some_and(|post| post >= threshold.saturating_mul(80) / 100);
-            if !skip_high {
-                let next_req =
-                    build_req_msgs(&msgs, compact.as_ref(), ctx_cfg.max_tool_result_chars);
-                let next_est = context::estimate_breakdown(&next_req, count_reasoning).total()
-                    + tools_schema_tokens;
-                let projected = context::projected_tokens(anchor, next_est);
-                if projected >= threshold && !mid_turn_compact_failed {
-                    match try_mid_turn_compact(
-                        gateway,
-                        channels,
-                        &mut msgs,
-                        &mut compact,
-                        &mut anchor,
-                        &mut last_compact_post,
-                        projected,
-                        tools_schema_tokens,
-                        count_reasoning,
-                        ctx_cfg,
-                        gate.session_id(),
-                        cancel,
-                        &on_event,
-                    )
-                    .await
-                    {
-                        Ok(true) => {
-                            goal::sync_compaction_anchor(
-                                &mut runtime_sections,
-                                &msgs,
-                                compact.as_ref(),
-                            );
-                            runtime_ctx.on_compacted(&msgs, compact.as_ref());
-                        }
-                        Ok(false) => {}
-                        Err(e) => {
-                            mid_turn_compact_failed = true;
-                            observability::event(
-                                EventType::Error,
-                                json!({
-                                    "kind": "compact.mid_turn_failed",
-                                    "step": step,
-                                    "session": gate.session_id(),
-                                    "error": e.to_string(),
-                                }),
-                            );
-                        }
+            let next_req = build_req_msgs(&msgs, compact.as_ref(), ctx_cfg.max_tool_result_chars);
+            let next_est = context::estimate_breakdown(&next_req, count_reasoning).total()
+                + tools_schema_tokens;
+            let projected = context::projected_tokens(anchor, next_est);
+            if projected >= threshold && !mid_turn_compact_failed {
+                match try_mid_turn_compact(
+                    gateway,
+                    channels,
+                    &mut msgs,
+                    &mut compact,
+                    &mut anchor,
+                    projected,
+                    tools_schema_tokens,
+                    count_reasoning,
+                    ctx_cfg,
+                    gate.session_id(),
+                    cancel,
+                    &on_event,
+                )
+                .await
+                {
+                    Ok(true) => {
+                        goal::sync_compaction_anchor(
+                            &mut runtime_sections,
+                            &msgs,
+                            compact.as_ref(),
+                        );
+                        runtime_ctx.on_compacted(&msgs, compact.as_ref());
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        mid_turn_compact_failed = true;
+                        observability::event(
+                            EventType::Error,
+                            json!({
+                                "kind": "compact.mid_turn_failed",
+                                "step": step,
+                                "session": gate.session_id(),
+                                "error": e.to_string(),
+                            }),
+                        );
                     }
                 }
             }
@@ -2691,10 +2667,11 @@ async fn describe_screenshot(
 /// 分组。不进并行组的包括：没批准、被计划拦截、被钩子拦截、同轮写同一路径冲突（跳过/强制串行）、以及 `is_serial_tool`。
 /// 同一轮里必须串行执行的工具：
 /// - `ask`：阻塞式提问，前端一条消息只有一个提问槽，并发会互相顶掉；
+/// - `todo`：整表覆盖当前会话清单，并发写入会导致旧状态覆盖新状态；
 /// - `computer` / `browser` / `android`：共享桌面键鼠、单浏览器页或单模拟器，
 ///   模型同轮连发多步（如 click → type → screenshot）时必须按发出顺序串行执行，避免竞态。
 fn is_serial_tool(name: &str) -> bool {
-    matches!(name, "ask" | "computer" | "browser" | "android")
+    matches!(name, "ask" | "todo" | "computer" | "browser" | "android")
 }
 
 /// 同一批次同时包含 `shell` 与文件读写工具（`read_file` / `write_file` / `edit_file`）时返回 true，
@@ -2977,17 +2954,18 @@ mod tests {
         assert!(res.is_err(), "取消应返回 Err");
     }
 
-    /// ask 与共享交互端（computer/browser/android）必须串行，其余工具直接并行。
+    /// ask、todo 与共享交互端（computer/browser/android）必须串行，其余工具直接并行。
     #[test]
     fn ask_is_serial() {
         assert!(is_serial_tool("ask"));
+        assert!(is_serial_tool("todo"));
         assert!(is_serial_tool("computer"));
         assert!(is_serial_tool("browser"));
         assert!(is_serial_tool("android"));
         assert!(!is_serial_tool("read_file"));
         assert!(!is_serial_tool("write_file"));
         assert!(!is_serial_tool("edit_file"));
-        assert!(!is_serial_tool("search"));
+        assert!(!is_serial_tool("index"));
     }
 
     /// 同一路径两次写（含 edit_file）必须串行：并行会互相覆盖、静默丢改动。
@@ -3052,10 +3030,22 @@ mod tests {
     fn tools_def_follows_capability_mark() {
         // A3：capabilities.tools=false → 请求不携带 tools 参数
         let mut p = ChatParams::default();
-        assert!(tools_def_for(&p).is_some(), "默认（tools=true）携带 tools");
+        assert!(
+            tools_def_for(&p, true, true).is_some(),
+            "默认（tools=true）携带 tools"
+        );
+        let stripped = tools_def_for(&p, false, false).unwrap();
+        let names: Vec<&str> = stripped
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["function"]["name"].as_str())
+            .collect();
+        assert!(!names.contains(&"ask"));
+        assert!(!names.contains(&"subagent"));
         p.tools_enabled = false;
         assert!(
-            tools_def_for(&p).is_none(),
+            tools_def_for(&p, true, true).is_none(),
             "勾掉「工具调用」后不再携带 tools；历史 tool_calls 回放不受影响"
         );
     }
@@ -3221,7 +3211,6 @@ mod tests {
         );
         let channels = LoopChannels {
             primary: ch,
-            fallbacks: Vec::new(),
             downgrade: None,
             vision: None,
             budget_hit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -3445,7 +3434,6 @@ mod tests {
         );
         let channels = LoopChannels {
             primary: ch,
-            fallbacks: Vec::new(),
             downgrade: None,
             vision: None,
             budget_hit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -3632,7 +3620,6 @@ mod tests {
         );
         let channels = LoopChannels {
             primary: ch,
-            fallbacks: Vec::new(),
             downgrade: None,
             vision: None,
             budget_hit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -3817,7 +3804,6 @@ mod tests {
         );
         let channels = LoopChannels {
             primary: ch,
-            fallbacks: Vec::new(),
             downgrade: None,
             vision: None,
             budget_hit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -3956,7 +3942,6 @@ mod tests {
         );
         let channels = LoopChannels {
             primary: ch,
-            fallbacks: Vec::new(),
             downgrade: None,
             vision: None,
             budget_hit: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -4051,10 +4036,11 @@ mod tests {
             "应执行完 8 次工具步骤 + 第 9 次正常收尾"
         );
         let ns = notices.lock().unwrap();
-        assert_eq!(ns.len(), 3, "仅在 3/5/8 三档触发提醒，实际: {ns:?}");
-        assert!(ns[0].contains("连续 3 次"));
-        assert!(ns[1].contains("连续 5 次"));
-        assert!(ns[2].contains("连续 8 次"));
+        assert_eq!(
+            ns.len(),
+            0,
+            "重复工具提醒改为静默 model_only，不向前端发送 Notice，实际: {ns:?}"
+        );
     }
 
     /// 快照剥离截图：多模态 tool 消息落盘时只留文本（base64 不上会话文件）。
@@ -4229,6 +4215,13 @@ mod tests {
             let out = format!("stop:{parent}:{args}");
             Box::pin(async move { out })
         }
+        fn list(
+            &self,
+            parent: &str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + '_>> {
+            let out = format!("list:{parent}");
+            Box::pin(async move { out })
+        }
     }
 
     #[tokio::test]
@@ -4246,17 +4239,41 @@ mod tests {
         let runner: Arc<dyn crate::core::subagent::SubagentRunner> = Arc::new(StopProbe);
         let out = exec_tool_call(
             &cfg,
+            "subagent",
+            r#"{"action":"stop","label":"x"}"#,
+            Some(&runner),
+            "p1",
+        )
+        .await
+        .expect("subagent stop 应成功");
+        assert!(out.starts_with("stop:p1:"), "{out}");
+        let out = exec_tool_call(
+            &cfg,
+            "subagent",
+            r#"{"action":"list"}"#,
+            Some(&runner),
+            "p1",
+        )
+        .await
+        .expect("subagent list 应成功");
+        assert_eq!(out, "list:p1");
+        let out = exec_tool_call(&cfg, "subagent", r#"{"task":"hi"}"#, Some(&runner), "p1")
+            .await
+            .expect("subagent spawn 应成功");
+        assert_eq!(out, "spawned");
+        let out = exec_tool_call(
+            &cfg,
             "subagent_stop",
             r#"{"label":"x"}"#,
             Some(&runner),
             "p1",
         )
         .await
-        .expect("stop 应成功");
+        .expect("兼容旧 subagent_stop 应成功");
         assert_eq!(out, "stop:p1:{\"label\":\"x\"}", "stop 必须交给派发器");
         let out = exec_tool_call(&cfg, "subagent_spawn", "{}", Some(&runner), "p1")
             .await
-            .expect("spawn 应成功");
+            .expect("兼容旧 subagent_spawn 应成功");
         assert_eq!(out, "spawned", "spawn 分支不能被 stop 抢走");
     }
 }
@@ -4399,7 +4416,6 @@ mod cancel_backfill_tests {
         );
         let channels = LoopChannels {
             primary: ch,
-            fallbacks: Vec::new(),
             downgrade: None,
             vision: None,
             budget_hit: Arc::new(std::sync::atomic::AtomicBool::new(false)),

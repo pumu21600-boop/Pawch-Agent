@@ -7,11 +7,11 @@ description: 创建或保真修改 .xlsx 并保留公式样式与合并单元格
 
 ## 硬约束（先读完再动手）
 
-1. **所有命令用 read_skill 返回的绝对「技能目录」路径开头**；read_file/shell 的相对路径相对**工作区**，不许拿它们读技能文件——必报 os error 2。
+1. **所有命令用 `manage(domain="skill", action="read", name="xlsx")` 返回的绝对「技能目录」路径开头**；read_file/shell 的相对路径相对**工作区**，不许拿它们读技能文件——必报 os error 2。
 2. **只用 `scripts/xlsx.js`，不许自造解析脚本、不许上 Python**（本机没有 Python；pandas/openpyxl 路线直接堵死）。脚本双引擎：`xlsx`(SheetJS) 管 read/make/csv/tocsv，`exceljs` 管 patch。
 3. **改已有表格一律走 `patch` 保真增量改，不要走 `read → 改 JSON → make` 重写**（make 是整表重打，颜色/合并单元格/列宽全丢）。patch 只动 ops 指定的单元格，其余原样。
 4. **默认交付 `<原名>_updated.xlsx` 副本，保原件**；用户明说「原地改/覆盖原文件」才 out 写原路径。
-5. 不用 subagent_spawn 验证；改完 `read <输出> <sheet> 3` 抽查前几行，**再跑 `check.js` 结构验收（上方 patch 步骤）**，check 有 FAIL 就不许收尾。
+5. 不用 subagent 验证；改完 `read <输出> <sheet> 3` 抽查前几行，**再跑 `check.js` 结构验收（上方 patch 步骤）**，check 有 FAIL 就不许收尾。
 6. 依赖缺失先用 ask 工具问用户装到哪里（默认建议 `~/.pawch-agent/skill-modules`，选其他目录时跑脚本要带 `PAWCH_SKILL_MODULES=<目录>`）；装不上停下来如实报告。
 
 ## 0. 环境检测（任务第一步）
@@ -26,7 +26,7 @@ node "<技能目录>\scripts\xlsx.js"
 
 ### 改已有文件（用户最常见场景）
 
-1. `read_skill("xlsx")`（已做，注意返回头部的绝对技能目录）
+1. `manage(domain="skill", action="read", name="xlsx")`（已做，注意返回头部的绝对技能目录）
 2. `node "<技能目录>\scripts\xlsx.js" read <原文件.xlsx>` 先列全部 sheet 与规模，再按需 `read <文件> <sheet> [行数上限]` 出 JSON 摸清结构
 3. 把 ops 写成工作区内 `ops.json`（临时文件用完即删）
 4. `node "<技能目录>\scripts\xlsx.js" patch ops.json <原文件.xlsx> <输出.xlsx>`（输出默认给 `<原名>_updated.xlsx`）

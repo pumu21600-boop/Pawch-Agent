@@ -104,6 +104,9 @@ pub struct SettingsUpdate {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub subagent_timeout_secs: Option<u64>,
+    /// 全局停用的工具名列表（仅由设置 UI 读写，不向 agent settings_schema 暴露）
+    #[serde(default)]
+    pub disabled_tools: Option<Vec<String>>,
 }
 
 /// 供应商预设列表（数据驱动自 providers.json）。
@@ -143,6 +146,213 @@ fn key_hint_of(key: Option<String>) -> String {
 /// Read-only local endpoint; the settings UI and the agent share this one table.
 pub(super) async fn get_settings_schema() -> Json<Value> {
     Json(crate::config::settings_schema::manifest_json())
+}
+
+fn builtin_tool_meta(name: &str) -> (&'static str, &'static str, &'static str) {
+    match name {
+        "read_file" => (
+            "读取文件",
+            "文件与代码",
+            "读取文本文件（行号/切片/大文件分页）或图片",
+        ),
+        "write_file" => ("写入文件", "文件与代码", "新建或覆盖 UTF-8 文本文件"),
+        "edit_file" => ("修改文件", "文件与代码", "局部或批量原子替换文件内容"),
+        "index" => (
+            "代码检索",
+            "文件与代码",
+            "正则搜索、查文件、查符号与 FTS5 代码索引",
+        ),
+        "shell" => (
+            "运行命令",
+            "终端与执行",
+            "沙箱执行终端与 Git 命令（支持后台运行）",
+        ),
+        "task" => (
+            "后台任务",
+            "终端与执行",
+            "查看或终止由 shell 启动的异步后台任务",
+        ),
+        "web_search" => ("网页搜索", "网络", "按关键词搜索网页并可选并发抓正文"),
+        "web_fetch" => (
+            "网页抓取",
+            "网络",
+            "读取网页正文（静态优先、SPA 自动回落渲染）",
+        ),
+        "todo" => ("任务清单", "协作与规划", "创建和更新当前会话的进度清单"),
+        "ask" => ("向你提问", "协作与规划", "遇到歧义或需要拍板时向用户提问"),
+        "memory" => (
+            "记忆管理",
+            "协作与规划",
+            "检索历史会话记录与写入自动记忆 profile.md",
+        ),
+        "subagent" => (
+            "子代理",
+            "协作与规划",
+            "异步派发、查看与停止独立后台子代理（支持 worktree 隔离）",
+        ),
+        "browser" => (
+            "浏览器操控",
+            "环境操控",
+            "控制内置浏览器导航、点击、截图与调试页面",
+        ),
+        "computer" => (
+            "电脑操控",
+            "环境操控",
+            "桌面截屏、键鼠操作、控件查找与启动应用",
+        ),
+        "android" => (
+            "手机操控",
+            "环境操控",
+            "控制安卓模拟器启停、点击、装包与日志查看",
+        ),
+        "self_status" => (
+            "状态查询",
+            "应用自身",
+            "按主题只读查询 Pawch 配置、路径、技能与插件状态",
+        ),
+        "auto" => (
+            "界面操控",
+            "应用自身",
+            "操作 Pawch 侧栏、面板、主题、设置弹窗与 CSS 注入",
+        ),
+        "manage" => (
+            "配置管理",
+            "应用自身",
+            "管理设置、技能、插件、MCP、定时任务与会话",
+        ),
+        _ => ("工具", "其他", ""),
+    }
+}
+
+fn build_tools_inventory(s: &Settings) -> Value {
+    let builtin: Vec<Value> = crate::tools::all()
+        .iter()
+        .map(|spec| {
+            let (label, group, brief) = builtin_tool_meta(spec.name);
+            let enabled = match spec.name {
+                "computer" => {
+                    s.features.computer && !s.disabled_tools.iter().any(|t| t == "computer")
+                }
+                "android" => {
+                    !s.disabled_tools.iter().any(|t| t == "android")
+                        && !s.disabled_plugins.iter().any(|p| p == "android")
+                }
+                other => !s.disabled_tools.iter().any(|t| t == other),
+            };
+            json!({
+                "name": spec.name,
+                "label": label,
+                "group": group,
+                "brief": brief,
+                "description": spec.description,
+                "danger_level": spec.danger_level,
+                "enabled": enabled,
+                "source": "builtin",
+            })
+        })
+        .collect();
+
+    let mcp_count = crate::mcp::tool_definitions().len();
+    let wasm_count = crate::plugin::wasm::tool_definitions().len();
+    let external = vec![
+        json!({
+            "name": "mcp",
+            "label": "MCP 工具",
+            "group": "外部扩展",
+            "brief": format!("总开关：控制所有已接入 MCP 服务的工具调用（当前共 {mcp_count} 个工具，详情见 设置 → MCP）"),
+            "description": "启用或停用全部 mcp__* 外部工具；单个 MCP 服务的连接与启停请到 设置 → MCP 管理。",
+            "enabled": !s.disabled_tools.iter().any(|t| t == "mcp"),
+            "source": "mcp",
+        }),
+        json!({
+            "name": "wasm",
+            "label": "插件工具",
+            "group": "外部扩展",
+            "brief": format!("总开关：控制所有已启用 WASM 插件的工具调用（当前共 {wasm_count} 个工具，详情见 设置 → 插件）"),
+            "description": "启用或停用全部 wasm__* 外部插件工具；插件安装与启停请到 设置 → 插件 管理。",
+            "enabled": !s.disabled_tools.iter().any(|t| t == "wasm"),
+            "source": "wasm",
+        }),
+    ];
+
+    json!({
+        "ok": true,
+        "builtin": builtin,
+        "external": external,
+        "disabled_tools": s.disabled_tools,
+    })
+}
+
+/// GET /api/tools — 列出全部 18 内置工具 + 2 外部扩展总开关（MCP/WASM，合计 20 项）及其启停状态。
+pub(super) async fn list_tools(State(state): State<AppState>) -> Json<Value> {
+    let s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    Json(build_tools_inventory(&s))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ToolToggleReq {
+    pub name: String,
+    pub enabled: bool,
+}
+
+/// POST /api/tools/toggle — 启用或停用单个内置/外部工具（与 features.computer 联动同步）。
+pub(super) async fn toggle_tool(
+    State(state): State<AppState>,
+    Json(req): Json<ToolToggleReq>,
+) -> (StatusCode, Json<Value>) {
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "缺少工具名 name" })),
+        );
+    }
+    let _w = state
+        .settings_write
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = state
+        .settings
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if req.enabled {
+        s.disabled_tools.retain(|t| t != &name);
+        if name == "computer" {
+            s.features.computer = true;
+        } else if name == "android" {
+            s.disabled_plugins.retain(|p| p != "android");
+        }
+    } else {
+        if !s.disabled_tools.iter().any(|t| t == &name) {
+            s.disabled_tools.push(name.clone());
+            s.disabled_tools.sort();
+        }
+        if name == "computer" {
+            s.features.computer = false;
+        }
+    }
+    if let Err(e) = s.save() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        );
+    }
+    *state.settings.write().unwrap_or_else(|e| e.into_inner()) = s.clone();
+    sync_runtime(&s);
+    crate::server::ui_events::emit(json!({
+        "kind": "settings_changed",
+        "keys": ["disabled_tools"],
+    }));
+    observability::event(
+        EventType::State,
+        json!({ "kind": "tools.toggled", "tool": name, "enabled": req.enabled }),
+    );
+    (StatusCode::OK, Json(build_tools_inventory(&s)))
 }
 
 pub(super) async fn get_settings(State(state): State<AppState>) -> Json<Value> {
@@ -223,6 +433,17 @@ pub(crate) fn apply_settings_update(
             return Err(format!("subagent_timeout_secs={v} 不在 0–86400"));
         }
         s.subagent_timeout_secs = Some(v);
+    }
+    if let Some(list) = &req.disabled_tools {
+        let mut clean: Vec<String> = list
+            .iter()
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+        clean.sort();
+        clean.dedup();
+        s.features.computer = !clean.iter().any(|t| t == "computer");
+        s.disabled_tools = clean;
     }
     let mut result = (false, "deepseek".to_string(), "deepseek-chat".to_string());
     if let Some(c) = s.active_mut() {
@@ -389,6 +610,15 @@ pub(super) async fn put_settings(
     }
 
     if let Some(features) = req.features {
+        // 同步「允许Pawch操控电脑」与全局工具开关 disabled_tools["computer"]
+        if !features.computer {
+            if !s.disabled_tools.iter().any(|t| t == "computer") {
+                s.disabled_tools.push("computer".to_string());
+                s.disabled_tools.sort();
+            }
+        } else {
+            s.disabled_tools.retain(|t| t != "computer");
+        }
         s.features = features;
     }
 
@@ -752,7 +982,7 @@ fn config_state_json(s: &Settings, global_budget: u64) -> Value {
     let active = s.active_or_default();
     let preset = gateway::providers::find(&active.provider_id);
     let key = s.get_key();
-    json!({
+    let mut out = json!({
         "ok": true,
         "configs": s.configs.iter().map(|c| {
             let k = s.config_key(c);
@@ -830,7 +1060,9 @@ fn config_state_json(s: &Settings, global_budget: u64) -> Value {
         "max_retries": s.max_retries,
         "subagent_max_concurrent": s.subagent_max_concurrent,
         "subagent_timeout_secs": s.subagent_timeout_secs,
-    })
+    });
+    out["disabled_tools"] = json!(s.disabled_tools);
+    out
 }
 
 /// 生效的思考参数形态（8 大规范词表）：渠道覆盖 > 端点探测。

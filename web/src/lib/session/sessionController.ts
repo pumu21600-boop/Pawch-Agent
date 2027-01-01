@@ -319,7 +319,17 @@ export function createSessionController(deps: SessionControllerDeps) {
       return n ? `${base}-${n}` : base;
     };
     for (const m of msgs) {
-      if (m.model_only) continue;
+      if (m.model_only) {
+        if (m.kind === 'bg_task_wake') {
+          out.push({
+            id: stableId(m),
+            role: 'system',
+            kind: 'wake_break',
+            content: '',
+          });
+        }
+        continue;
+      }
       if (m.role === 'user') {
         const split = deps.splitConvBlocks(deps.contentText(m.content));
         const refSplit = deps.splitRefLine(split.text);

@@ -67,6 +67,7 @@ pub(crate) mod ui_events; // 2026-10-03：服务端→前端 UI 事件流（auto
 mod ui_prefs; // UI 偏好（微调规则/自定义 CSS）落数据目录，迁移/清缓存不丢
 mod update; // 版本更新：检查 Release / 下载（镜像回退 + SHA256）/ 静默安装
 mod usage;
+pub(crate) mod wakeup; // 统一后台任务 / 异步子代理唤醒合批与会话回滚防串台
 mod webpanel;
 pub(crate) mod workspace; // settings 工具的 workspace 动作复用 canon_workspace/apply_workspace // 2026-11-22：安卓模拟器面板（状态/启停/SSE 帧流/坐标回传）
 
@@ -216,6 +217,11 @@ pub fn router(state: AppState, dist_dir: PathBuf) -> Router {
         .route(
             "/api/settings/schema",
             get(crate::server::settings::get_settings_schema),
+        )
+        .route("/api/tools", get(crate::server::settings::list_tools))
+        .route(
+            "/api/tools/toggle",
+            post(crate::server::settings::toggle_tool),
         )
         .route("/api/models", post(list_models))
         .route("/api/models/test", post(test_model))

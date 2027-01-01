@@ -257,9 +257,48 @@ export function messageParts(m) {
   return m.parts && m.parts.length ? m.parts : legacyParts(m);
 }
 
+/// 合并同一轮多步 assistant 的 stats：token 与生成耗时累加，ttft 取平均，元信息取最新。
+/// 与「使用统计」面板按整轮/整会话累加后再算缓存命中率与输出速度保持同一口径。
+export function mergeTurnStats(prev, next) {
+  if (!prev) return next || null;
+  if (!next) return prev;
+  const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const sumField = (k) => {
+    const a = numOrNull(prev[k]);
+    const b = numOrNull(next[k]);
+    if (a == null && b == null) return prev[k] !== undefined ? prev[k] : next[k];
+    return (a ?? 0) + (b ?? 0);
+  };
+  const out = {
+    ...prev,
+    ...next,
+    model: next.model || prev.model,
+    config: next.config || prev.config,
+    provider_id: next.provider_id || prev.provider_id,
+    requests: (numOrNull(prev.requests) ?? 1) + (numOrNull(next.requests) ?? 1),
+  };
+  for (const k of ['prompt_tokens', 'completion_tokens', 'cached_tokens', 'decode_ms', 'gen_ms']) {
+    const v = sumField(k);
+    if (v !== undefined) out[k] = v;
+  }
+  const pSum = numOrNull(prev._ttft_sum) ?? numOrNull(prev.ttft_ms);
+  const pN = numOrNull(prev._ttft_n) ?? (pSum != null ? 1 : 0);
+  const nSum = numOrNull(next._ttft_sum) ?? numOrNull(next.ttft_ms);
+  const nN = numOrNull(next._ttft_n) ?? (nSum != null ? 1 : 0);
+  const totN = pN + nN;
+  if (totN > 0) {
+    const totSum = (pSum ?? 0) + (nSum ?? 0);
+    out._ttft_sum = totSum;
+    out._ttft_n = totN;
+    out.ttft_ms = Math.round(totSum / totN);
+  }
+  return out;
+}
+
 /// 同一轮连续 assistant 并成一个气泡。落盘一步一条是事实源，展示层合并。
 /// 合并规则：content/thinking 拼接、tools 依序合并、parts 依序拼接并重排 toolIndex、
-/// thinkMs 累加；workMs/stats 取收尾那条；ts/id 留第一条。
+/// thinkMs 累加；stats 按整轮累加（token/耗时相加、ttft 平均、元信息取收尾）；
+/// workMs 取收尾那条；ts/id 留第一条。
 /// 引导消息（steered 用户消息）对合并**透明**（2026-10-31 实测：引导在会话文件里
 /// 是真 user——模型上下文需要它，落盘不动；但展示层不能让它把同一轮拆成两半）。
 /// 折叠成 {type:'steer'} part 插进两段 parts 的**边界**——标记就显示在引导发生的
@@ -268,6 +307,7 @@ export function messageParts(m) {
 export function mergeAssistantRun(list) {
   const out = [];
   let pending = []; // 待插入的引导标记（steered user）或轮中压缩标记（compact_marker）
+  let breakRun = false; // 后台任务/子代理唤醒边界：前后助手回复各自独立成气泡，避免重启后折叠吞掉正文
   const takeParts = () => {
     const parts = pending.map((s) =>
       s.kind === 'compact_marker'
@@ -282,12 +322,17 @@ export function mergeAssistantRun(list) {
     pending = [];
   };
   for (const m of list) {
+    if (m.role === 'system' && m.kind === 'wake_break') {
+      flushPending();
+      breakRun = true;
+      continue;
+    }
     if ((m.role === 'user' && m.steered) || (m.role === 'system' && m.kind === 'compact_marker')) {
       pending.push(m);
       continue;
     }
     const prev = out[out.length - 1];
-    if (m.role === 'assistant' && prev && prev.role === 'assistant') {
+    if (m.role === 'assistant' && prev && prev.role === 'assistant' && !breakRun) {
       const prevTools = prev.tools || [];
       const prevParts = (prev.parts && prev.parts.length ? prev.parts : legacyParts(prev)).map((p) => ({ ...p }));
       const steerParts = takeParts();
@@ -305,13 +350,15 @@ export function mergeAssistantRun(list) {
         parts: mergedParts,
         thinkMs: (prev.thinkMs || 0) + (m.thinkMs || 0),
         workMs: m.workMs || prev.workMs,
-        stats: m.stats || prev.stats,
+        stats: mergeTurnStats(prev.stats, m.stats),
       };
     } else if (m.role === 'assistant') {
+      breakRun = false;
       const steerParts = takeParts();
       const own = m.parts && m.parts.length ? m.parts.map((p) => ({ ...p })) : legacyParts(m);
       out.push(steerParts.length ? { ...m, parts: [...steerParts, ...own] } : m);
     } else {
+      breakRun = false;
       flushPending();
       out.push(m);
     }
@@ -735,24 +782,25 @@ export function processSummary(items, workMs = 0) {
 // 自然中文动作名 + 语义图标 + 精简主语（DSH / Claude 风格）：
 // 不把原始 snake_case 工具名或原始 JSON 糊在对话流里，展开详情才看完整参数与输出。
 const TOOL_RULES = [
-  [/^(write_file|write)$/i, '写入', 'write'],
-  [/^(edit_file|edit)$/i, '修改', 'edit'],
-  [/^(read_file|read)$/i, '读取', 'read'],
-  [/^read_page$/i, '读取', 'read_page'],
+  [/^(write_file|write)$/i, '写入文件', 'write'],
+  [/^(edit_file|edit)$/i, '修改文件', 'edit'],
+  [/^(read_file|read)$/i, '读取文件', 'read'],
+  [/^read_page$/i, '读取文件', 'read_page'],
+  [/^index$/i, '代码检索', 'search'],
   [/^search$/i, '搜索', 'search'],
   [/^code_index$/i, '索引', 'code_index'],
   [/^(list_dir|list_files|glob|search_files)$/i, '列出', 'folder'],
-  [/^(shell|bash|run_command|exec)$/i, '运行', 'terminal'],
-  [/^web_search$/i, '搜网页', 'web_search'],
-  [/^web_fetch$/i, '读网页', 'web_fetch'],
-  [/^browser/i, '浏览器', 'browser'],
-  [/^memory/i, '记忆', 'memory'],
+  [/^(shell|bash|run_command|exec)$/i, '运行命令', 'terminal'],
+  [/^web_search$/i, '网页搜索', 'web_search'],
+  [/^web_fetch$/i, '网页抓取', 'web_fetch'],
+  [/^browser/i, '浏览器操控', 'browser'],
+  [/^memory/i, '记忆管理', 'memory'],
   [/^schedule/i, '定时任务', 'calendar'],
   [/^subagent_stop$/i, '停止子代理', 'subagent_stop'],
   [/^spawn_subagent|^subagent/i, '子代理', 'bot'],
-  [/^computer/i, '操作电脑', 'screen'],
-  [/^android/i, '操作手机', 'android'],
-  [/^self_status$/i, '查看状态', 'status'],
+  [/^computer/i, '电脑操控', 'screen'],
+  [/^android/i, '手机操控', 'android'],
+  [/^self_status$/i, '状态查询', 'status'],
   [/^xlsx/i, 'Excel', 'sheet'],
   [/^pptx/i, 'PPT', 'slides'],
   [/^docx/i, 'Word', 'doc'],
@@ -765,11 +813,12 @@ const TOOL_RULES = [
   [/^plugin$/i, '插件', 'plugin'],
   [/^session$/i, '会话', 'session'],
   [/^settings$/i, '设置', 'settings'],
-  [/^auto$/i, '操作界面', 'auto'],
+  [/^manage$/i, '配置管理', 'settings'],
+  [/^auto$/i, '界面操控', 'auto'],
   [/^batch$/i, '批量', 'tool'],
   [/^todo$/i, '任务清单', 'list'],
   [/^task$/i, '后台任务', 'task'],
-  [/^ask$/i, '提问', 'help'],
+  [/^ask$/i, '向你提问', 'help'],
 ];
 
 const BROWSER_ACTION_LABELS = {
@@ -1025,7 +1074,8 @@ export function parseToolFileEntries(name, args, preview, limit = 60) {
     });
   };
 
-  if (/^search$/i.test(n)) {
+  const isIndexGrep = /^index$/i.test(n) && (!o || !o.action || String(o.action).toLowerCase() === 'grep');
+  if (/^search$/i.test(n) || isIndexGrep) {
     // 兼容 rg / 纯 Rust 输出 `src/main.rs:42:...`、Windows 盘符 `C:\repo\a.rs:12:...` 以及历史 `//?/C:/...` UNC 前缀；
     // 即使旧会话/模型参数里残留 files_only:true，只要输出是 path:line:content 格式，仍优先按行匹配拆出干净路径与行号，
     // 避免把整行 `aether-pure.html:398: const ...` 或 `.gitignore:4:*.log` 误当文件名导致图标识别错乱。
@@ -1055,7 +1105,7 @@ export function parseToolFileEntries(name, args, preview, limit = 60) {
     return entries;
   }
 
-  if (/^code_index$/i.test(n)) {
+  if (/^(code_index|index)$/i.test(n)) {
     for (const rawLine of text.split('\n')) {
       const line = rawLine.trim();
       if (!line || line.startsWith('…')) continue;
@@ -1114,7 +1164,7 @@ function searchMetaSummary(o, preview) {
 }
 
 /// 从 `browser` / `computer` / `android` 工具输出里提取保存的截图路径（支持 `/api/workspace/raw?path=...`、
-/// 相对 markdown 图片链接及 `截图已保存：...` 文本）。
+/// 相对 markdown 图片链接、`截图已保存：...` 及 `全尺寸存 ...` / `全图存 ...` 文本）。
 export function extractScreenshotPath(preview) {
   const s = String(preview || '');
   if (!s) return null;
@@ -1124,8 +1174,8 @@ export function extractScreenshotPath(preview) {
   }
   const relMatch = s.match(/!\[[^\]]*\]\(((?:\.agent\/)?screenshots\/[^)\s]+)\)/i);
   if (relMatch) return relMatch[1];
-  const savedMatch = s.match(/截图已保存[：:]\s*(\S+\.(?:png|jpe?g|webp|gif))/i);
-  if (savedMatch) return savedMatch[1];
+  const savedMatch = s.match(/(?:截图已保存[：:]|全尺寸存|全图存)\s*([^\r\n;；,，）)]+\.(?:png|jpe?g|webp|gif))/i);
+  if (savedMatch) return savedMatch[1].trim();
   return null;
 }
 
@@ -1157,11 +1207,47 @@ export function toolMeta(name, args, preview = '') {
     rawSubject = subject;
     const base = fileBaseName(subject);
     if (base) subject = base;
-    if (/^(read_file|read)$/i.test(n)) range = fileLineRange(o, preview);
-    else if (/^read_page$/i.test(n) && o && Number.isFinite(Number(o.page)) && Number(o.page) > 0) {
+    if (/^(read_file|read)$/i.test(n)) {
+      if (o && Number.isFinite(Number(o.page)) && Number(o.page) > 0) {
+        range = `#P${Math.floor(Number(o.page))}`;
+      } else {
+        range = fileLineRange(o, preview);
+      }
+    } else if (/^read_page$/i.test(n) && o && Number.isFinite(Number(o.page)) && Number(o.page) > 0) {
       range = `#P${Math.floor(Number(o.page))}`;
     }
     fileIconSvg = fileTypeIconSvg(rawSubject) || toolIcon('read');
+  } else if (/^index$/i.test(n) && o) {
+    const act = String(o.action || 'grep').toLowerCase();
+    if (act === 'grep') {
+      label = '代码搜索';
+      icon = 'search';
+      const q = cleanSubject(o.query || o.pattern || '');
+      const scope = cleanSubject(o.path || o.glob || '');
+      subject = q || scope || '';
+      rawSubject = q && scope ? `${q} (${scope})` : subject;
+      if (scope && scope !== '.' && scope !== './' && q) {
+        meta = scope;
+      }
+      const sm = searchMetaSummary(o, preview);
+      meta = [meta, sm].filter(Boolean).join(' · ');
+    } else {
+      icon = 'search';
+      const actLabels = { stats: '索引概览', files: '查文件', symbols: '查符号', fts: '索引搜索', search: '索引搜索', sync: '同步索引' };
+      label = actLabels[act] || '索引';
+      subject = cleanSubject(o.query || o.path || o.ext || o.lang || '');
+      rawSubject = subject;
+    }
+    const hits = parseToolFileEntries(n, args, preview, 30);
+    const seen = new Set();
+    const uniq = [];
+    for (const h of hits) {
+      if (seen.has(h.path)) continue;
+      seen.add(h.path);
+      uniq.push(h);
+    }
+    inlineFiles = uniq.slice(0, 2);
+    extraFilesCount = Math.max(0, uniq.length - inlineFiles.length);
   } else if (/^search$/i.test(n) && o) {
     const q = cleanSubject(o.query || o.pattern || '');
     const scope = cleanSubject(o.path || o.glob || '');
@@ -1206,6 +1292,38 @@ export function toolMeta(name, args, preview = '') {
     const extra = cleanSubject(o.text || o.title || o.path || o.combo || o.key || o.hotkey || '');
     subject = extra ? `${actLabel} · ${extra}` : actLabel;
     rawSubject = subject;
+    const shotPath = extractScreenshotPath(preview);
+    if (shotPath) {
+      const base = fileBaseName(shotPath);
+      const ico = fileTypeIconSvg(shotPath) || toolIcon('read');
+      if (act === 'screenshot') {
+        isFile = true;
+        rawSubject = shotPath;
+        subject = base;
+        fileIconSvg = ico;
+      } else if (!inlineFiles.some((f) => f.path === shotPath)) {
+        inlineFiles = [...inlineFiles, { path: shotPath, name: base, dir: '', line: 0, snip: '', iconSvg: ico }];
+      }
+    }
+  } else if (/^android$/i.test(n) && o && (typeof o.method === 'string' || typeof o.action === 'string')) {
+    const rawAct = typeof o.method === 'string' ? o.method : o.action;
+    const act = rawAct.toLowerCase();
+    const extra = cleanSubject(o.text || o.pkg || o.path || o.key || '');
+    subject = extra ? `${rawAct} · ${extra}` : rawAct;
+    rawSubject = subject;
+    const shotPath = extractScreenshotPath(preview);
+    if (shotPath) {
+      const base = fileBaseName(shotPath);
+      const ico = fileTypeIconSvg(shotPath) || toolIcon('read');
+      if (act === 'screenshot') {
+        isFile = true;
+        rawSubject = shotPath;
+        subject = base;
+        fileIconSvg = ico;
+      } else if (!inlineFiles.some((f) => f.path === shotPath)) {
+        inlineFiles = [...inlineFiles, { path: shotPath, name: base, dir: '', line: 0, snip: '', iconSvg: ico }];
+      }
+    }
   } else if (/^browser$/i.test(n) && o && (typeof o.method === 'string' || typeof o.action === 'string')) {
     const rawAct = typeof o.method === 'string' ? o.method : o.action;
     const act = rawAct.toLowerCase();
@@ -1291,13 +1409,69 @@ export function toolMeta(name, args, preview = '') {
       subject = cleanSubject(o.message || o.path || o.branch || '');
       rawSubject = subject;
     }
+  } else if (/^subagent$/i.test(n) && o) {
+    const act = String(o.action || 'spawn').toLowerCase();
+    if (act === 'stop') {
+      label = '停止子代理';
+      icon = 'bot';
+      subject = cleanSubject(o.label || o.dispatch || (o.all ? '全部子代理' : ''));
+      rawSubject = subject;
+    } else if (act === 'list') {
+      label = '查看子代理';
+      icon = 'bot';
+      subject = '';
+      rawSubject = '';
+    } else {
+      label = '子代理';
+      icon = 'bot';
+      subject = cleanSubject(o.label || o.task || '');
+      if (subject.length > 80) subject = subject.slice(0, 80) + '…';
+      rawSubject = subject;
+      if (String(o.isolation || '').toLowerCase() === 'worktree') {
+        meta = 'worktree';
+      }
+    }
+  } else if (/^manage$/i.test(n) && o) {
+    const dom = String(o.domain || '').toLowerCase();
+    const act = String(o.action || '').toLowerCase();
+    if (dom === 'settings') {
+      icon = 'settings';
+      label = '设置';
+      subject = cleanSubject(act);
+    } else if (dom === 'skill') {
+      icon = 'settings';
+      if (act === 'read') {
+        label = '读取技能';
+        subject = cleanSubject(o.ref ? `${o.name || ''} / ${o.ref}` : o.name || '');
+      } else {
+        label = '技能';
+        subject = cleanSubject(o.name || act);
+      }
+    } else if (dom === 'plugin') {
+      icon = 'settings';
+      label = '插件';
+      subject = cleanSubject(o.name || act);
+    } else if (dom === 'mcp') {
+      icon = 'settings';
+      label = 'MCP';
+      subject = cleanSubject(o.name || o.id || (o.server && o.server.name) || act);
+    } else if (dom === 'schedule') {
+      icon = 'settings';
+      label = '定时任务';
+      subject = cleanSubject((o.task && o.task.name) || o.id || act);
+    } else if (dom === 'session') {
+      icon = 'settings';
+      label = '会话';
+      subject = cleanSubject(o.title || o.id || act);
+    }
+    rawSubject = subject;
   } else if (/^todo$/i.test(n) && o && Array.isArray(o.todos)) {
     subject = `${o.todos.length} 项任务`;
     rawSubject = subject;
   } else if (/^(shell|bash|run_command|exec)$/i.test(n) && subject) {
-    // shell 的多行命令：压成一行，保留可读的第一段
-    subject = subject.replace(/\s+/g, ' ').trim();
-    if (subject.length > 90) subject = subject.slice(0, 90) + '…';
+    // shell 的多行命令：压成一行，保留可读的第一段；统一使用 shell 图标，不再切 Git 图标
+    const flat = subject.replace(/\s+/g, ' ').trim();
+    subject = flat.length > 90 ? flat.slice(0, 90) + '…' : flat;
     rawSubject = subject;
   }
 
@@ -1704,9 +1878,11 @@ function processCategoryLabel(item) {
     if (n === 'browser') return '浏览器';
     if (n === 'read_file' || n === 'read_page') return '读文件';
     if (n === 'write_file' || n === 'edit_file') return '写代码';
-    if (n === 'search' || n === 'code_index') return '搜索';
+    if (n === 'index' || n === 'search' || n === 'code_index') return '搜索';
     if (n === 'web_search' || n === 'web_fetch') return '联网';
-    if (n === 'shell' || n === 'git') return '命令';
+    if (n === 'shell' || n === 'git' || n === 'task') return '命令';
+    if (n === 'subagent' || n === 'subagent_spawn' || n === 'subagent_stop') return '子代理';
+    if (n === 'manage' || n === 'settings' || n === 'skill' || n === 'read_skill' || n === 'plugin' || n === 'session') return '管理';
     if (n === 'computer' || n === 'android') return '操控';
     if (n === 'todo' || n === 'ask') return '协作';
     return '工具';
@@ -1778,14 +1954,55 @@ export function splitProcessItems(items, expanded = false, threshold = 9, keepTa
   };
 }
 
-/** 识别后台任务完成自动唤醒的内部 `<system-reminder>` 消息。 */
+/** 识别后台任务 / 异步子代理完成自动唤醒的内部系统通知（含新版统一头与旧版 `<system-reminder>`）。 */
 export function isBgTaskWakeMsg(text) {
-  return /^\s*<system-reminder>\s*后台任务已完成[:：]/.test(String(text || ''));
+  const s = String(text || '');
+  return (
+    /^\s*\[系统通知\s*-\s*非用户输入\]/.test(s) ||
+    /^\s*<system-reminder>\s*后台任务已完成[:：]/.test(s)
+  );
 }
 
-/** 把后台任务完成唤醒的 `<system-reminder>` 压成单行简洁摘要。 */
+/** 根据系统通知内容给出简短徽标文案（子代理 / 后台任务 / 系统通知）。 */
+export function wakeBadgeLabel(text) {
+  const s = String(text || '');
+  if (/以下\s*\d+\s*项后台执行已同时完成/.test(s)) return '系统通知';
+  if (/子代理(?:已完成|执行失败)[:：]/.test(s)) return '子代理';
+  return '后台任务';
+}
+
+/** 把后台任务/异步子代理完成唤醒的系统通知压成单行简洁摘要。 */
 export function parseBgTaskWakeSummary(text) {
   const s = String(text || '');
+  // 1) 并发合批通知
+  const batchMatch = s.match(/以下\s*(\d+)\s*项后台执行已同时完成/);
+  if (batchMatch) {
+    const count = batchMatch[1];
+    const items = [];
+    const re = /---\s*\[\d+\/\d+\]\s*([^：:]+)[：:]\s*([^（(\r\n]+)/g;
+    let m;
+    while ((m = re.exec(s)) && items.length < 3) {
+      items.push(m[2].trim());
+    }
+    return items.length ? `${count} 项已完成 · ${items.join('、')}` : `${count} 项后台执行已完成`;
+  }
+  // 2) 单条异步子代理完成通知
+  const subDone = s.match(/子代理已完成[:：]\s*([^（(\r\n]+)(?:[（(]([^）)\r\n]*)[）)])?/);
+  if (subDone) {
+    const label = subDone[1].trim();
+    const meta = subDone[2] ? subDone[2].trim() : '';
+    const stMatch = meta.match(/状态=([^，,\s]+)/);
+    const durMatch = meta.match(/耗时=([^，,\s]+)/);
+    const parts = [label];
+    if (stMatch) parts.push(stMatch[1]);
+    if (durMatch) parts.push(durMatch[1]);
+    return parts.join(' · ');
+  }
+  const subFail = s.match(/子代理执行失败[:：]\s*([^（(\r\n]+)/);
+  if (subFail) {
+    return `${subFail[1].trim()} · 执行失败`;
+  }
+  // 3) 单条后台 shell 任务完成通知（新版统一头 + 旧版 <system-reminder> 共用）
   const idMatch = s.match(/后台任务已完成[:：]\s*([^\s（(]+)(?:[（(]([^）)]*)[）)])?/);
   const statusMatch = s.match(/状态[:：]\s*([^\n\r]+)/);
   const id = idMatch ? idMatch[1].trim() : '';

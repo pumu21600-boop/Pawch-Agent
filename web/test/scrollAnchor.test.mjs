@@ -129,3 +129,51 @@ test('onManualExpand keeps viewport put and unpins when idle expansion pushes bo
   assert.equal(state.chatPinned, false);
   assert.equal(chatBody.scrollTop, 400);
 });
+
+test('hasPendingMedia detects incomplete images and pending embeds', () => {
+  const { chatBody, ctrl } = makeHarness();
+  let imgs = [{ complete: true }];
+  let embed = null;
+  chatBody.querySelectorAll = (sel) => (sel === 'img' ? imgs : []);
+  chatBody.querySelector = (sel) => (sel === '.md-embed-state' ? embed : null);
+
+  assert.equal(ctrl.hasPendingMedia(chatBody), false);
+
+  imgs = [{ complete: false }];
+  assert.equal(ctrl.hasPendingMedia(chatBody), true);
+
+  imgs = [{ complete: true }];
+  embed = {};
+  assert.equal(ctrl.hasPendingMedia(chatBody), true);
+});
+
+test('settleScrollAnchor follows late screenshot load after stream ends', () => {
+  const listeners = new Map();
+  const prevWindow = globalThis.window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  globalThis.window = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  globalThis.requestAnimationFrame = () => 0;
+  try {
+    const { chatBody, ctrl } = makeHarness({ clientHeight: 800, scrollHeight: 1200, scrollTop: 400, chatPinned: true });
+    chatBody.addEventListener = (type, fn) => { listeners.set(type, fn); };
+    chatBody.removeEventListener = (type) => { listeners.delete(type); };
+    chatBody.querySelectorAll = (sel) => (sel === 'img' ? [{ complete: false }] : []);
+    chatBody.querySelector = () => null;
+
+    ctrl.settleScrollAnchor({ bottom: true, ids: [] }, 's1', 2500, false);
+
+    // Screenshot finishes loading 200ms after stream ends, growing scrollHeight by 420px
+    chatBody.scrollHeight = 1620;
+    const onLoad = listeners.get('load');
+    assert.equal(typeof onLoad, 'function');
+    onLoad();
+
+    assert.equal(chatBody.scrollTop, 820);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.requestAnimationFrame = prevRaf;
+  }
+});

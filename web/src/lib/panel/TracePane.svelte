@@ -114,16 +114,19 @@
         {@const subCount = root.children.filter((c) => c.kind === 'subagent').length}
         <div class="task">
           <button class="task-head" class:open on:click={() => toggleTree(root.id)}>
-            <span class="idx">#{ti + 1}</span>
-            <span class="time">{fmtClock(root.started_at)}</span>
-            <span class="tree-title" title={root.label}>{root.label}</span>
-            {#if st}
-              <span class="st-tag" class:err={root.status === 'failed' || root.status === 'incomplete'}>{st}</span>
-            {/if}
-            <span class="meta">
-              {fmtDur(root.duration_ms)}{#if root.tokens} · {fmtTokens(root.tokens)}{/if}{#if subCount} · {subCount} 子代理{/if}
+            <span class="task-head-main">
+              <span class="idx">#{ti + 1}</span>
+              <span class="tree-title" title={root.label}>{root.label}</span>
+              {#if st}
+                <span class="st-tag" class:err={root.status === 'failed' || root.status === 'incomplete'}>{st}</span>
+              {/if}
+              <svg class="caret" class:open viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><path d="m9 6 6 6-6 6" /></svg>
             </span>
-            <svg class="caret" class:open viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><path d="m9 6 6 6-6 6" /></svg>
+            <span class="task-head-sub">
+              <span class="time">{fmtClock(root.started_at)}</span>
+              <span class="meta-dot">·</span>
+              <span class="meta">{fmtDur(root.duration_ms)}{#if root.tokens} · {fmtTokens(root.tokens)}{/if}{#if subCount} · {subCount} 子代理{/if}</span>
+            </span>
           </button>
           {#if open}
             <div class="tree-body">
@@ -131,6 +134,7 @@
               {#if !root.children.length}
                 <div class="tree-empty-row">本轮无工具或子代理调用</div>
               {:else}
+                <div class="tree-rail">
                 {#each root.children as child (child.id)}
                   {@const isSub = child.kind === 'subagent'}
                   {@const subOpen = isSub && (expandedSubs[child.id] ?? (child.status === 'failed' || child.status === 'running'))}
@@ -138,13 +142,20 @@
                   <div class="tree-branch">
                     {#if isSub}
                       <button type="button" class="tree-row clickable" class:err={child.status === 'failed'} on:click={() => toggleSub(child.id)} title={child.error || child.detail || child.label}>
-                        <span class="t-caret">{subOpen ? '▾' : '▸'}</span>
-                        <span class="t-kind k-sub">子代理</span>
-                        <span class="t-name">{child.label}</span>
-                        {#if cst}<span class="st-tag" class:err={child.status === 'failed'}>{cst}</span>{/if}
-                        <span class="t-bar"><span class="t-fill f-sub" class:f-err={child.status === 'failed'} style={barMetrics(child, root.duration_ms)}></span></span>
-                        <span class="t-dur">{fmtDur(child.duration_ms)}</span>
-                        {#if child.tokens}<span class="t-tok">{fmtTokens(child.tokens)}</span>{/if}
+                        <span class="t-node n-sub" class:n-err={child.status === 'failed'} aria-hidden="true"></span>
+                        <span class="t-main">
+                          <span class="t-top">
+                            <span class="t-sub-badge">子代理</span>
+                            <span class="t-name">{child.label}</span>
+                            {#if cst}<span class="st-tag" class:err={child.status === 'failed'}>{cst}</span>{/if}
+                            <span class="t-caret">{subOpen ? '▾' : '▸'}</span>
+                            <span class="t-dur">{fmtDur(child.duration_ms)}</span>
+                          </span>
+                          {#if child.tokens || child.detail}
+                            <span class="t-arg">{#if child.tokens}{fmtTokens(child.tokens)}{/if}{#if child.tokens && child.detail} · {/if}{child.detail || ''}</span>
+                          {/if}
+                          <span class="t-bar" aria-hidden="true"><span class="t-fill f-sub" class:f-err={child.status === 'failed'} style={barMetrics(child, root.duration_ms)}></span></span>
+                        </span>
                       </button>
                       {#if subOpen}
                         <div class="tree-kids">
@@ -152,28 +163,41 @@
                             <div class="tree-empty-row">无工具调用</div>
                           {:else}
                             {#each child.children as kid (kid.id)}
-                              <div class="tree-row" class:err={kid.status === 'failed'} title={kid.detail || kid.label}>
-                                <span class="t-caret">·</span>
-                                <span class="t-kind" class:k-err={kid.status === 'failed'} class:k-tool={kid.status !== 'failed'}>工具</span>
-                                <span class="t-name">{kid.label}{#if kid.detail}<span class="t-arg"> {kid.detail}</span>{/if}</span>
-                                <span class="t-bar"><span class="t-fill" class:f-err={kid.status === 'failed'} style={barMetrics(kid, root.duration_ms)}></span></span>
-                                <span class="t-dur">{fmtDur(kid.duration_ms)}</span>
+                              <div class="tree-row leaf" class:err={kid.status === 'failed'} title={kid.detail || kid.label}>
+                                <span class="t-node" class:n-err={kid.status === 'failed'} aria-hidden="true"></span>
+                                <span class="t-main">
+                                  <span class="t-top">
+                                    <span class="t-name">{kid.label}</span>
+                                    <span class="t-dur">{fmtDur(kid.duration_ms)}</span>
+                                  </span>
+                                  {#if kid.detail}
+                                    <span class="t-arg">{kid.detail}</span>
+                                  {/if}
+                                  <span class="t-bar" aria-hidden="true"><span class="t-fill" class:f-err={kid.status === 'failed'} style={barMetrics(kid, root.duration_ms)}></span></span>
+                                </span>
                               </div>
                             {/each}
                           {/if}
                         </div>
                       {/if}
                     {:else}
-                      <div class="tree-row" class:err={child.status === 'failed'} title={child.detail || child.label}>
-                        <span class="t-caret">·</span>
-                        <span class="t-kind" class:k-err={child.status === 'failed'} class:k-tool={child.status !== 'failed'}>工具</span>
-                        <span class="t-name">{child.label}{#if child.detail}<span class="t-arg"> {child.detail}</span>{/if}</span>
-                        <span class="t-bar"><span class="t-fill" class:f-err={child.status === 'failed'} style={barMetrics(child, root.duration_ms)}></span></span>
-                        <span class="t-dur">{fmtDur(child.duration_ms)}</span>
+                      <div class="tree-row leaf" class:err={child.status === 'failed'} title={child.detail || child.label}>
+                        <span class="t-node" class:n-err={child.status === 'failed'} aria-hidden="true"></span>
+                        <span class="t-main">
+                          <span class="t-top">
+                            <span class="t-name">{child.label}</span>
+                            <span class="t-dur">{fmtDur(child.duration_ms)}</span>
+                          </span>
+                          {#if child.detail}
+                            <span class="t-arg">{child.detail}</span>
+                          {/if}
+                          <span class="t-bar" aria-hidden="true"><span class="t-fill" class:f-err={child.status === 'failed'} style={barMetrics(child, root.duration_ms)}></span></span>
+                        </span>
                       </div>
                     {/if}
                   </div>
                 {/each}
+                </div>
               {/if}
               </div>
             </div>
@@ -212,16 +236,39 @@
   }
   .task-head {
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    gap: 3px;
     width: 100%;
     background: transparent;
     border: none;
     color: var(--g7);
-    padding: 8px 12px;
+    padding: 9px 12px;
     cursor: pointer;
     font-size: 13px;
     text-align: left;
+  }
+  .task-head-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+  }
+  .task-head-sub {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    min-width: 0;
+    padding-left: 24px;
+    font-size: 11.5px;
+    line-height: 1.3;
+    color: var(--g5);
+    font-variant-numeric: tabular-nums;
+  }
+  .meta-dot {
+    color: var(--g4);
+    flex: none;
   }
   .task-head:hover {
     background: transparent;
@@ -231,22 +278,25 @@
     color: var(--g7);
   }
   .idx {
-    color: var(--g7);
+    color: var(--g6);
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    min-width: 18px;
     flex: none;
   }
-  .task-head.open .idx,
-  .task-head.open .time {
+  .task-head.open .idx {
     color: var(--ref-fg);
   }
   .time {
     font-variant-numeric: tabular-nums;
-    color: var(--g6);
+    color: var(--g5);
     flex: none;
   }
   .tree-title {
-    color: var(--g7);
+    color: var(--g8);
     font-size: 12.5px;
+    font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -263,20 +313,23 @@
   }
   .meta {
     color: var(--g5);
-    font-size: 12px;
+    font-size: 11.5px;
     font-variant-numeric: tabular-nums;
-    flex: none;
-    margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
   }
   .caret {
     color: var(--g5);
     transition: transform 0.15s;
     flex: none;
+    margin-left: auto;
   }
   .caret.open {
     transform: rotate(90deg);
   }
-  /* 展开区：外层保留顶部羽化分隔线，内层 .tree-scroll 固定最大高度（对齐产物 280px）并开启上下边缘柔淡遮罩 */
+  /* 展开区：外层保留顶部羽化分隔线，内层 .tree-scroll 固定最大高度并开启上下边缘柔淡遮罩 */
   .tree-body {
     position: relative;
     padding: 0;
@@ -301,6 +354,21 @@
     background: var(--divider-fade);
     pointer-events: none;
   }
+  .tree-rail {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+  .tree-rail::before {
+    content: "";
+    position: absolute;
+    left: 6px;
+    top: 12px;
+    bottom: 12px;
+    width: 1px;
+    background: var(--divider-fade);
+    pointer-events: none;
+  }
   .tree-branch {
     position: relative;
     border: none;
@@ -309,76 +377,106 @@
     content: "";
     position: absolute;
     top: 0;
-    left: 10px;
-    right: 10px;
+    left: 20px;
+    right: 2px;
     height: 1px;
     background: var(--divider-fade);
     pointer-events: none;
   }
   .tree-row {
     display: flex;
-    align-items: center;
-    gap: 6px;
+    align-items: flex-start;
+    gap: 10px;
     width: 100%;
-    padding: 5px 4px;
+    padding: 7px 4px 7px 2px;
     background: transparent;
     border: none;
-    color: var(--g6);
+    color: var(--g7);
     font-size: 12px;
     text-align: left;
-    border-radius: 6px;
+    border-radius: 7px;
+    min-width: 0;
   }
   .tree-row.clickable {
     cursor: pointer;
+    transition: background-color 0.14s ease;
   }
   .tree-row.clickable:hover {
-    color: var(--g8);
+    background: color-mix(in srgb, var(--g5) 7%, transparent);
+    color: var(--g9);
   }
   .tree-row.err {
     color: var(--tint-red-fg);
   }
   .tree-kids {
     position: relative;
-    padding-left: 16px;
-    margin-bottom: 2px;
+    margin-left: 20px;
+    padding-left: 10px;
+    margin-bottom: 4px;
   }
   .tree-kids::before {
     content: "";
     position: absolute;
-    left: 7px;
-    top: 2px;
-    bottom: 6px;
+    left: 0;
+    top: 4px;
+    bottom: 8px;
     width: 1px;
     background: var(--divider-fade);
     pointer-events: none;
   }
+  .tree-kids .tree-row {
+    padding: 6px 4px;
+  }
+  .t-node {
+    position: relative;
+    width: 7px;
+    height: 7px;
+    margin-left: 1px;
+    margin-top: 5px;
+    border-radius: 50%;
+    background: var(--tint-green-fg);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--tint-green-fg) 18%, transparent);
+    flex: none;
+    z-index: 1;
+  }
+  .t-node.n-sub {
+    width: 8px;
+    height: 8px;
+    margin-left: 0.5px;
+    background: var(--ref-fg);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ref-fg) 20%, transparent);
+  }
+  .t-node.n-err {
+    background: var(--tint-red-fg);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--tint-red-fg) 20%, transparent);
+  }
   .t-caret {
-    width: 12px;
-    text-align: center;
+    font-size: 11px;
     color: var(--g5);
     flex: none;
+    line-height: 1;
   }
-  .t-kind {
-    font-size: 11px;
-    padding: 0 5px;
-    border-radius: 4px;
-    border: 1px solid var(--g3);
+  .t-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .t-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .t-sub-badge {
+    font-size: 10px;
+    padding: 0 6px;
+    border-radius: 99px;
     background: transparent;
-    color: var(--g6);
-    flex: none;
-    line-height: 1.5;
-  }
-  .t-kind.k-sub {
     color: var(--ref-fg);
-    border-color: color-mix(in srgb, var(--ref-fg) 40%, transparent);
-  }
-  .t-kind.k-tool {
-    color: var(--tint-green-fg);
-    border-color: color-mix(in srgb, var(--tint-green-fg) 35%, transparent);
-  }
-  .t-kind.k-err {
-    color: var(--tint-red-fg);
-    border-color: color-mix(in srgb, var(--tint-red-fg) 45%, transparent);
+    flex: none;
+    line-height: 1.65;
   }
   .t-name {
     flex: 1;
@@ -386,43 +484,52 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-weight: 500;
+    color: var(--g8);
+    line-height: 1.35;
+  }
+  .tree-row.err .t-name {
+    color: var(--tint-red-fg);
   }
   .t-arg {
     color: var(--g5);
-    font-size: 11.5px;
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 11px;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
   .t-bar {
-    width: 56px;
-    height: 4px;
+    display: block;
+    width: 100%;
+    height: 3px;
+    margin-top: 2px;
     border-radius: 99px;
-    border: 1px solid var(--g3);
-    background: transparent;
+    background: color-mix(in srgb, var(--g5) 14%, transparent);
     overflow: hidden;
-    flex: none;
   }
   .t-fill {
     display: block;
     height: 100%;
     border-radius: 99px;
-    background: var(--tint-green-fg);
-    opacity: 0.8;
+    background: color-mix(in srgb, var(--tint-green-fg) 82%, transparent);
   }
   .t-fill.f-sub {
-    background: var(--ref-fg);
+    background: color-mix(in srgb, var(--ref-fg) 86%, transparent);
   }
   .t-fill.f-err {
-    background: var(--tint-red-fg);
-  }
-  .t-dur,
-  .t-tok {
-    font-variant-numeric: tabular-nums;
-    color: var(--g5);
-    font-size: 11.5px;
-    flex: none;
-    text-align: right;
+    background: color-mix(in srgb, var(--tint-red-fg) 86%, transparent);
   }
   .t-dur {
-    min-width: 38px;
+    font-variant-numeric: tabular-nums;
+    color: var(--g5);
+    font-size: 11px;
+    flex: none;
+    text-align: right;
+    min-width: 40px;
+    margin-left: auto;
   }
   .tree-empty-row {
     color: var(--g5);

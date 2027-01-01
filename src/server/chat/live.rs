@@ -76,10 +76,14 @@ pub(super) fn publish(live: &TurnLive, v: Value) -> Value {
     live.publish(v)
 }
 
-/// attach 的返回：(after 之后的补发事件, 后续直播订阅)
-pub(super) type LiveAttach = (Vec<Value>, broadcast::Receiver<(u64, Value)>);
+/// attach 的返回：正常续流 或 环形缓冲缺口（需要前端重载完整会话后重附着）。
+pub(super) enum LiveAttach {
+    Stream(Vec<Value>, broadcast::Receiver<(u64, Value)>),
+    Gap { oldest_seq: u64, latest_seq: u64 },
+}
 
-/// 取某个会话的直播：返回补发事件 + 后续订阅。
+/// 取某个会话的直播：返回补发事件 + 后续订阅；若 `after` 落在 4096 环形缓冲被挤掉的缺口里，
+/// 返回 `LiveAttach::Gap`，由 `/api/chat/attach` 下发 `resync_required` 通知前端重载会话。
 /// 没有在跑的轮次返回 None（页面按「已结束」走文件重载）。
 pub(super) fn attach(session: &str, after: u64) -> Option<LiveAttach> {
     let live = live_map()
@@ -87,17 +91,33 @@ pub(super) fn attach(session: &str, after: u64) -> Option<LiveAttach> {
         .unwrap_or_else(|e| e.into_inner())
         .get(session)
         .cloned()?;
+    let latest_seq = live.seq.load(Ordering::SeqCst);
     // 先订阅再取 backlog：两者之间的新事件不会漏（最多在 backlog 里重复一次，
     // 由前端按 seq 幂等忽略）。
     let rx = live.tx.subscribe();
-    let backlog = {
-        let q = live.events.lock().unwrap_or_else(|e| e.into_inner());
-        q.iter()
-            .filter(|(s, _)| *s > after)
-            .map(|(_, v)| v.clone())
-            .collect::<Vec<_>>()
-    };
-    Some((backlog, rx))
+    let q = live.events.lock().unwrap_or_else(|e| e.into_inner());
+    let oldest_seq = q.front().map(|(s, _)| *s);
+    if after > 0 {
+        if let Some(old) = oldest_seq {
+            if after + 1 < old || after > latest_seq {
+                return Some(LiveAttach::Gap {
+                    oldest_seq: old,
+                    latest_seq,
+                });
+            }
+        } else if after > latest_seq {
+            return Some(LiveAttach::Gap {
+                oldest_seq: latest_seq,
+                latest_seq,
+            });
+        }
+    }
+    let backlog = q
+        .iter()
+        .filter(|(s, _)| *s > after)
+        .map(|(_, v)| v.clone())
+        .collect::<Vec<_>>();
+    Some(LiveAttach::Stream(backlog, rx))
 }
 
 /// 一轮结束：只摘自己的槽（迟到的旧轮别把同一会话的新轮摘掉）。
@@ -177,9 +197,15 @@ mod tests {
         let live = begin("sess-live-test");
         publish(&live, json!({ "content": "a" }));
         publish(&live, json!({ "content": "b" }));
-        let (backlog, _rx) = attach("sess-live-test", 0).expect("在跑的一轮");
+        let LiveAttach::Stream(backlog, _rx) = attach("sess-live-test", 0).expect("在跑的一轮")
+        else {
+            panic!("预期正常续流");
+        };
         assert_eq!(backlog.len(), 2);
-        let (after, _rx) = attach("sess-live-test", 1).expect("在跑的一轮");
+        let LiveAttach::Stream(after, _rx) = attach("sess-live-test", 1).expect("在跑的一轮")
+        else {
+            panic!("预期正常续流");
+        };
         assert_eq!(after.len(), 1);
         assert_eq!(after[0]["content"], json!("b"));
         assert!(
@@ -188,5 +214,30 @@ mod tests {
         );
         end("sess-live-test", &live);
         assert!(attach("sess-live-test", 0).is_none(), "结束即摘槽");
+    }
+
+    #[test]
+    fn attach_reports_gap_when_after_falls_behind_ring_buffer() {
+        let sid = "sess-live-gap-test";
+        let live = begin(sid);
+        for i in 0..(KEEP_EVENTS + 25) {
+            publish(&live, json!({ "i": i }));
+        }
+        // oldest_seq = 26, latest_seq = 4121; after = 10 存在缺口（11..=25 已丢）
+        match attach(sid, 10).expect("应返回缺口信号") {
+            LiveAttach::Gap {
+                oldest_seq,
+                latest_seq,
+            } => {
+                assert_eq!(oldest_seq, 26);
+                assert_eq!(latest_seq, (KEEP_EVENTS + 25) as u64);
+            }
+            LiveAttach::Stream(_, _) => panic!("超 4096 缺口时必须触发 Gap"),
+        }
+        // after = 25 恰好紧接 oldest_seq = 26，不缺口
+        assert!(matches!(attach(sid, 25), Some(LiveAttach::Stream(_, _))));
+        // after = 0（首次接管）不触发 Gap
+        assert!(matches!(attach(sid, 0), Some(LiveAttach::Stream(_, _))));
+        end(sid, &live);
     }
 }

@@ -110,7 +110,7 @@ export function createComposerHelpers(deps: ComposerHelpersDeps) {
 
   async function addAttachmentFile(file: File) {
     if (file.size > MAX_ATTACHMENT_BYTES) {
-      await deps.confirmAsk(`文件「${file.name}」超过 25MB 上限`, true);
+      await deps.confirmAsk(`文件「${file.name}」超过 25MB 上限，可直接引用文件路径发送`, true);
       return;
     }
     // 对图片附件进行前端等比缩放与优质压缩（最长边 1536px，符合各大视觉模型规范且规避反代请求体体积限制）

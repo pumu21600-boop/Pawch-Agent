@@ -50,47 +50,25 @@ impl RiskLevel {
 /// 否则未登记工具会走 Dangerous 默认策略（见 `evaluate_risk` 末尾分支）。
 /// 的 MCP 工具接入时同样在此登记。
 const KNOWN_TOOLS: &[&str] = &[
+    // 18 个内置工具（必须与 tools::all() 严格一一对应）
     "read_file",
-    "read_page",
-    "read_skill",
-    "search",
-    "code_index",
-    "web_fetch",
-    "web_search",
     "write_file",
     "edit_file",
+    "index",
     "shell",
-    "git",
-    // 浏览器内核：统一 browser 工具（method 判别；逐方法分级见 evaluate_risk）
-    "browser",
-    // 子代理派发/停止（核心循环拦截，实现见 server/subagent.rs）
-    "subagent_spawn",
-    "subagent_stop",
-    // 2026-10-03 agent 自改设置（get/set；分级与红线见 risk_settings / red_line_hold）
-    "settings",
-    // 2026-12-08 读本应用自身状态（只读快照）
-    "self_status",
-    // 2026-10-03 操作本应用界面（开/关侧栏面板标签；无持久副作用）
-    // 改名：工具名 ui → auto
-    "auto",
-    // 2026-10-03 技能建/改/删正门（复用 skills::save/delete；分级见 evaluate_risk 的 skill 臂）
-    "skill",
-    // 2026-10-03 会话管理（new/open/rename/fork/delete/pin/archive；分级见 session 臂）
-    "session",
-    // 2026-10-04 放开权限轮：第三方插件信任（先审后装；分级见 evaluate_risk 的 plugin 臂）
-    "plugin",
-    // 2026-10-08 记忆库检索（search/recent/similar/read 全只读；分级见 evaluate_risk 的 memory 臂）
-    "memory",
-    // 2026-10-20 操作电脑（截图/键鼠/窗口；按 method 分级，见 evaluate_risk 的 computer 臂）
-    "computer",
-    // 2026-11-22 安卓模拟器（截图/点击/装 APK/logcat/shell；按 method 分级，见 android 臂）
-    "android",
-    // 2026-11-03 任务清单（ZCode TodoWrite 同款：只动会话内清单状态，恒 Safe）
-    "todo",
-    // 异步后台任务管理（list/status/logs 只读 Safe，kill 按 Normal）
     "task",
-    // 2026-11-03 阻塞式提问（ZCode AskUserQuestion 同款：向用户要决策，无副作用）
+    "web_search",
+    "web_fetch",
+    "todo",
     "ask",
+    "memory",
+    "subagent",
+    "browser",
+    "computer",
+    "android",
+    "self_status",
+    "auto",
+    "manage",
 ];
 
 /// 高危程序名（按第一条子命令的程序名 token 精确匹配，小写）。
@@ -276,9 +254,8 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
     }
     match tool_name {
         // 只读工具：恒定 Safe
-        "read_file" | "read_page" | "search" | "code_index" | "web_fetch" | "web_search" => {
-            (RiskLevel::Safe, "只读安全查询操作".into())
-        }
+        "read_file" | "read_page" | "index" | "search" | "code_index" | "web_fetch"
+        | "web_search" => (RiskLevel::Safe, "只读安全查询操作".into()),
 
         // 浏览器内核：统一 browser 工具按 method 分级——只读方法（导航/快照/
         // 列表/等待等）视为只读；click/fill/type/press/select/check/drag/evaluate
@@ -344,11 +321,31 @@ pub fn evaluate_risk(tool_name: &str, args: &Value, workspace_root: &Path) -> (R
         // 读技能：只读 SKILL.md，恒定 Safe
         "read_skill" => (RiskLevel::Safe, "读取技能文件（只读）".into()),
 
-        // 子代理派发：自身只发起一次独立会话（花销与隔离由服务层并发度/审批策略管），
-        // 按常规处理；子代理自己那轮的工具有它自己的审批门（无人值守默认拒绝高危）
+        // 子代理统一管理：spawn 常规；stop / list 只读/无持久副作用恒 Safe
+        "subagent" => {
+            let act = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("spawn")
+                .to_ascii_lowercase();
+            match act.as_str() {
+                "stop" => (RiskLevel::Safe, "停止子代理".into()),
+                "list" => (RiskLevel::Safe, "列出子代理（只读）".into()),
+                "spawn" => (RiskLevel::Normal, "派发子代理任务".into()),
+                _ => (
+                    RiskLevel::Dangerous,
+                    "subagent 缺少合法 action（spawn/stop/list）".into(),
+                ),
+            }
+        }
+        // 旧别名兼容
         "subagent_spawn" => (RiskLevel::Normal, "派发子代理任务".into()),
-        // 停止子代理：只取消本次任务派出的子代理，无持久副作用，恒定 Safe
         "subagent_stop" => (RiskLevel::Safe, "停止子代理".into()),
+
+        // 统一管理入口：按 domain + action 细分风险档位
+        "manage" => risk_manage(args),
 
         // 2026-10-03 agent 自改设置：get 只读；set 按补丁键分级（红线键见 SETTINGS_REDLINE_KEYS）
         "settings" => risk_settings(args),
@@ -565,6 +562,109 @@ fn risk_write_file(args: &Value, workspace_root: &Path) -> (RiskLevel, String) {
     }
 
     (RiskLevel::Normal, format!("项目工作区文件改写: {path_str}"))
+}
+
+/// manage 工具风险分级（按 domain + action 细粒度映射）。
+fn risk_manage(args: &Value) -> (RiskLevel, String) {
+    let domain = args
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match domain.as_str() {
+        "settings" => {
+            let mut mapped = args.clone();
+            if let Some(obj) = mapped.as_object_mut() {
+                match action.as_str() {
+                    "config_new" => {
+                        obj.insert("action".into(), Value::String("config".into()));
+                        obj.insert("op".into(), Value::String("new".into()));
+                    }
+                    "config_delete" => {
+                        obj.insert("action".into(), Value::String("config".into()));
+                        obj.insert("op".into(), Value::String("delete".into()));
+                    }
+                    "memory_reindex" => {
+                        obj.insert("action".into(), Value::String("memory".into()));
+                        obj.insert("op".into(), Value::String("reindex".into()));
+                    }
+                    _ => {
+                        obj.insert("action".into(), Value::String(action));
+                    }
+                }
+            }
+            risk_settings(&mapped)
+        }
+        "skill" => match action.as_str() {
+            "list" => (RiskLevel::Safe, "列出技能（只读）".into()),
+            "read" => (RiskLevel::Safe, "读取技能文件（只读）".into()),
+            "save" => (RiskLevel::Normal, "保存技能（写全局技能根）".into()),
+            "delete" => (RiskLevel::Dangerous, "删除技能（不可逆）".into()),
+            _ => (
+                RiskLevel::Dangerous,
+                "manage(domain=\"skill\") 缺少合法 action（list/read/save/delete）".into(),
+            ),
+        },
+        "plugin" => match action.as_str() {
+            "list" => (RiskLevel::Safe, "列出插件（只读）".into()),
+            "install" => (RiskLevel::Normal, "安装插件（落位即加载）".into()),
+            "enable" | "disable" => (RiskLevel::Normal, "切换插件启停状态".into()),
+            "remove" => (
+                RiskLevel::Dangerous,
+                "删除插件（连目录带文件，不可恢复）".into(),
+            ),
+            _ => (
+                RiskLevel::Dangerous,
+                "manage(domain=\"plugin\") 缺少合法 action（list/install/remove/enable/disable）"
+                    .into(),
+            ),
+        },
+        "mcp" => match action.as_str() {
+            "list" => (RiskLevel::Safe, "列出 MCP server（只读）".into()),
+            "refresh" => (RiskLevel::Normal, "重连 MCP server（重新发现工具）".into()),
+            "save" => (RiskLevel::Normal, "保存 MCP server 配置".into()),
+            "remove" => (RiskLevel::Dangerous, "删除 MCP server 配置".into()),
+            _ => (
+                RiskLevel::Dangerous,
+                "manage(domain=\"mcp\") 缺少合法 action（list/refresh/save/remove）".into(),
+            ),
+        },
+        "schedule" => match action.as_str() {
+            "list" => (RiskLevel::Safe, "列出定时任务（只读）".into()),
+            "save" => (RiskLevel::Normal, "保存定时任务配置".into()),
+            "run" => (
+                RiskLevel::Dangerous,
+                "立即执行定时任务（无头会话真实运行）".into(),
+            ),
+            "delete" => (RiskLevel::Dangerous, "删除定时任务（不可逆）".into()),
+            _ => (
+                RiskLevel::Dangerous,
+                "manage(domain=\"schedule\") 缺少合法 action（list/run/save/delete）".into(),
+            ),
+        },
+        "session" => match action.as_str() {
+            "list" => (RiskLevel::Safe, "列出会话（只读）".into()),
+            "delete" => (RiskLevel::Dangerous, "删除会话（不可逆）".into()),
+            "new" | "open" | "rename" | "fork" | "pin" | "archive" => {
+                (RiskLevel::Normal, "会话管理（界面动作）".into())
+            }
+            _ => (
+                RiskLevel::Dangerous,
+                "manage(domain=\"session\") 缺少合法 action".into(),
+            ),
+        },
+        _ => (
+            RiskLevel::Dangerous,
+            "manage 工具缺少合法 domain（settings/skill/plugin/mcp/schedule/session）".into(),
+        ),
+    }
 }
 
 /// settings 工具风险分级（2026-10-03 agent 自改设置轮）：
@@ -1459,6 +1559,29 @@ pub fn approval_scope(tool_name: &str, args: &Value, risk: RiskLevel) -> String 
                 .unwrap_or("")
                 .to_lowercase();
             format!("git:{tag}:{sub}")
+        }
+        // manage：按 domain + action（settings.set 细化到补丁键）归类
+        "manage" => {
+            let domain = args.get("domain").and_then(|v| v.as_str()).unwrap_or("");
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            if domain == "settings" && action == "set" {
+                let mut keys: Vec<String> = args
+                    .get("patch")
+                    .and_then(|p| p.as_object())
+                    .map(|o| o.keys().cloned().collect())
+                    .unwrap_or_default();
+                keys.sort();
+                format!("manage:{tag}:settings:set:{}", keys.join(","))
+            } else {
+                format!("manage:{tag}:{domain}:{action}")
+            }
+        }
+        "subagent" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("spawn");
+            format!("subagent:{tag}:{action}")
         }
         // settings：按补丁键归类（read-only 档下「放行改 thinking」不代表放行改 roles）；
         // Dangerous（红线键）本就不参与会话内记忆，这里只影响普通键
@@ -2674,7 +2797,6 @@ mod tests {
             ("features.self_mod", json!(false)),
             ("features.galaxy", json!(false)),
             ("roles.summary", json!("cfg-a")),
-            ("roles.fallbacks", json!(["cfg-a"])),
         ] {
             let (r, why) =
                 evaluate_risk("settings", &json!({"action": "set", "patch": {k: v}}), &ws);
@@ -3185,6 +3307,148 @@ mod tests {
         assert_eq!(
             evaluate_risk("auto", &json!({"method": "list_panels"}), &ws()).0,
             RiskLevel::Safe
+        );
+    }
+
+    #[test]
+    fn test_merged_index_subagent_and_manage_risks() {
+        assert_eq!(
+            evaluate_risk("index", &json!({"action": "grep", "query": "foo"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk(
+                "index",
+                &json!({"action": "symbols", "query": "bar"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("subagent", &json!({"task": "investigate"}), &ws()).0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk("subagent", &json!({"action": "stop", "all": true}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk("subagent", &json!({"action": "list"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        // manage 6 个域的分级覆盖
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "settings", "action": "get"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "skill", "action": "read", "name": "docx"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "skill", "action": "delete", "name": "x"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "plugin", "action": "list"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "plugin", "action": "enable", "name": "usage"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "plugin", "action": "remove", "name": "foo"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk("manage", &json!({"domain": "mcp", "action": "list"}), &ws()).0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "mcp", "action": "save", "server": {}}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Normal
+        );
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "mcp", "action": "remove", "name": "x"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "schedule", "action": "list"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "schedule", "action": "run", "id": "1"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
+        );
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "session", "action": "list"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Safe
+        );
+        assert_eq!(
+            evaluate_risk(
+                "manage",
+                &json!({"domain": "session", "action": "delete", "id": "1"}),
+                &ws()
+            )
+            .0,
+            RiskLevel::Dangerous
         );
     }
 }

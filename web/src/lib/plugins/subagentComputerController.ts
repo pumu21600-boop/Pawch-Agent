@@ -39,6 +39,8 @@ export interface SubagentLiveEntry {
   started_at?: number;
   tokens?: number;
   duration_ms?: number;
+  isolation?: string;
+  branch?: string;
 }
 
 export interface SubagentComputerDeps {
@@ -197,6 +199,8 @@ export function createSubagentComputerController(deps: SubagentComputerDeps) {
           started_at: m.started_at || prev.started_at || Date.now(),
           tokens: m.tokens ?? prev.tokens ?? 0,
           duration_ms: m.duration_ms ?? prev.duration_ms ?? 0,
+          isolation: m.isolation || prev.isolation || '',
+          branch: m.branch || prev.branch || '',
         },
       },
     });

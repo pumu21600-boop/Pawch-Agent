@@ -451,7 +451,6 @@ pub(crate) async fn run_headless_inner(
                     &gateway,
                     &agent::LoopChannels {
                         primary: ch.primary.clone(),
-                        fallbacks: ch.fallbacks.clone(),
                         downgrade: ch.downgrade.clone(),
                         // 视觉转写渠道（主模型没勾图片解析时，给截图当眼睛）
                         vision: ch.vision.clone(),
