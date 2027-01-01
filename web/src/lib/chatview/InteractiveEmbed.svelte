@@ -309,7 +309,7 @@
     if (!d || d.type !== 'pawch-embed-resize' || d.id !== embedId) return;
     const h = Number(d.height);
     if (!Number.isFinite(h) || h <= 0) return;
-    const next = Math.max(MIN_H, Math.min(EXPANDED_MAX_H, Math.ceil(h)));
+    const next = Math.max(MIN_H, Math.min(DEFAULT_MAX_H, Math.ceil(h)));
     if (Math.abs(next - frameHeight) >= 2) {
       frameHeight = next;
       savePref({ height: next });
