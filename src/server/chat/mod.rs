@@ -432,10 +432,19 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             crate::tools::workspace_root()
         }
     };
+    let had_stored_wt = existing_session
+        .as_ref()
+        .and_then(|f| f.worktree.as_ref())
+        .is_some();
     let existing_wt = existing_session
         .as_ref()
         .and_then(|f| f.worktree.clone())
         .filter(|wt| std::path::Path::new(&wt.path).is_dir());
+    let mut stale_wt_cleared = false;
+    if had_stored_wt && existing_wt.is_none() {
+        let _ = session.set_worktree(&session_id, None);
+        stale_wt_cleared = true;
+    }
     let active_worktree: Option<crate::worktree::WorktreeInfo> = if let Some(wt) = existing_wt {
         Some(wt)
     } else if req.worktree {
@@ -447,6 +456,23 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                 Some(wt)
             }
             Err(e) => {
+                // 首句建 Worktree 失败（如非 Git 仓库或尚无首次提交）也把用户消息与错误落盘，
+                // 避免用户切去别的会话再切回来时，刚才发的消息和报错凭空消失。
+                if let Some(ref existing) = existing_session
+                    && !req.message.trim().is_empty()
+                {
+                    let mut msgs = existing.messages.clone();
+                    msgs.push(
+                        json!({ "role": "user", "content": req.message.trim(), "ts": now_ms() }),
+                    );
+                    msgs.push(json!({ "role": "system", "content": format!("[错误] {e}"), "display_only": true }));
+                    let _ = session.save_with_workspace(
+                        &session_id,
+                        &msgs,
+                        existing.summary.as_deref(),
+                        Some(&base_ws),
+                    );
+                }
                 return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
             }
         }
@@ -785,7 +811,10 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
     let guard_session = session_id.clone();
     let task_ws = pinned_ws.clone();
     let task_sid = session_id.clone();
-    let task_wt = active_worktree.clone();
+    let mut task_wt = active_worktree.clone();
+    let mut wt_base_head_before = task_wt.as_ref().and_then(|wt| {
+        crate::worktree::branch_head(std::path::Path::new(&wt.repo_root), &wt.base_branch)
+    });
     let task_repo_ws = session_repo_ws.clone();
     tokio::spawn(crate::tools::with_workspace(
         task_ws,
@@ -844,9 +873,11 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
             send(json!({ "error": "消息为空" }));
             return;
         }
-        // 先把会话 id 告诉前端（新建时它还不知道；若启用 Worktree 一并带出）
+        // 先把会话 id 告诉前端（新建时它还不知道；若启用 Worktree 一并带出，若已失效则通知前端清理）
         if let Some(ref wt) = task_wt {
             send(json!({ "session": session_id, "worktree": wt }));
+        } else if stale_wt_cleared {
+            send(json!({ "session": session_id, "worktree": Value::Null }));
         } else {
             send(json!({ "session": session_id }));
         }
@@ -894,7 +925,11 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                     if let Err(e) = session.save_with_workspace(&session_id, &msgs, prior.as_deref(), Some(&task_repo_ws)) {
                         observability::event(EventType::Error, json!({ "message": format!("身份问答落盘失败: {e}") }));
                     } else if let Some(ref wt) = task_wt {
-                        let _ = session.set_worktree(&session_id, Some(wt.clone()));
+                        if std::path::Path::new(&wt.path).is_dir() {
+                            let _ = session.set_worktree(&session_id, Some(wt.clone()));
+                        } else {
+                            let _ = session.set_worktree(&session_id, None);
+                        }
                     }
                     observability::event(
                         EventType::State,
@@ -1583,7 +1618,11 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                         match session.save_with_workspace_brief(&session_id, &messages, None, Some(&task_repo_ws), Some(&brief)) {
                             Ok(()) => {
                                 if let Some(ref wt) = task_wt {
-                                    let _ = session.set_worktree(&session_id, Some(wt.clone()));
+                                    if std::path::Path::new(&wt.path).is_dir() {
+                                        let _ = session.set_worktree(&session_id, Some(wt.clone()));
+                                    } else {
+                                        let _ = session.set_worktree(&session_id, None);
+                                    }
                                 }
                                 observability::event(
                                     EventType::State,
@@ -1715,6 +1754,12 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                 // 发送侧 replay 剥离，不进模型上下文。
                 {
                     let mut snap = last_snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                    // 若在首次 AgentEvent::Snapshot 之前就出错，用本轮 history 兜底，
+                    // 避免只落盘一条孤零零的 [错误] 而丢掉用户刚发的消息。
+                    if snap.is_empty() && !history.is_empty() {
+                        *snap = history.clone();
+                        strip_brief_from_first_user(&mut snap, &brief);
+                    }
                     snap.push(json!({ "role": "system", "content": format!("[错误] {err_text}"), "display_only": true }));
                     restore_orig_user_content(snap.as_mut_slice(), orig_user.as_ref());
                     if let Err(se) = session.save_with_workspace_brief(&session_id, &snap, None, Some(&task_repo_ws), Some(&brief)) {
@@ -1723,9 +1768,35 @@ pub(super) async fn chat(State(state): State<AppState>, Json(req): Json<ChatRequ
                             json!({ "message": format!("会话落盘失败: {se}") }),
                         );
                     } else if let Some(ref wt) = task_wt {
-                        let _ = session.set_worktree(&session_id, Some(wt.clone()));
+                        if std::path::Path::new(&wt.path).is_dir() {
+                            let _ = session.set_worktree(&session_id, Some(wt.clone()));
+                        } else {
+                            let _ = session.set_worktree(&session_id, None);
+                        }
                     }
                 }
+            }
+        }
+        // 本轮若通过 shell 删掉了 Worktree 目录，或已将隔离分支干净合回主分支（主分支前进 + 祖先判定为真 + 工作区干净），
+        // 自动清理残留目录/临时分支、摘掉会话元数据并通知前端隐藏横幅。
+        if let Some(ref wt) = task_wt {
+            let dir_gone = !std::path::Path::new(&wt.path).is_dir();
+            let merged_clean = !dir_gone
+                && wt_base_head_before
+                    .as_deref()
+                    .is_some_and(|before| crate::worktree::is_cleanly_merged(wt, before));
+            if merged_clean {
+                let wt_rm = wt.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::worktree::remove_worktree(&wt_rm, true)
+                })
+                .await;
+            }
+            if dir_gone || merged_clean {
+                let _ = session.set_worktree(&session_id, None);
+                send(json!({ "worktree": Value::Null }));
+                task_wt = None;
+                wt_base_head_before = None;
             }
         }
         // M2 收尾顺序：**先注销占位、再取队列**。顺序反过来的话，「入队后没人取」的窗口

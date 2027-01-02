@@ -16,9 +16,7 @@ pub(crate) fn is_context_overflow_error(msg: &str) -> bool {
     {
         return true;
     }
-    if (lower.contains("context window")
-        || lower.contains("input length")
-        || lower.contains("max_tokens"))
+    if (lower.contains("context window") || lower.contains("input length"))
         && (lower.contains("exceed")
             || lower.contains("limit")
             || lower.contains("too large")
@@ -51,5 +49,8 @@ mod tests {
             "HTTP 401: Incorrect API key provided"
         ));
         assert!(!is_context_overflow_error("HTTP 429: Rate limit reached"));
+        assert!(!is_context_overflow_error(
+            r#"{"error":{"message":"max_tokens exceeds the limit of 65536"}}"#
+        ));
     }
 }

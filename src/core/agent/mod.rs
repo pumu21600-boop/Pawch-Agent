@@ -3526,8 +3526,8 @@ mod tests {
         let sent: Value = serde_json::from_str(body_json).expect("请求体应为 JSON");
         assert_eq!(
             sent.get("max_tokens").and_then(Value::as_u64),
-            Some(12288),
-            "思考开启时 max_tokens 应扩容到 4096+8192"
+            Some(4096),
+            "思考开启时也严格按配置原值发送，不自动扩容"
         );
         let notes = notices.lock().unwrap();
         assert!(

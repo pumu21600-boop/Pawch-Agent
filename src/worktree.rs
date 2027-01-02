@@ -50,6 +50,96 @@ pub(crate) fn strip_win_verbatim(p: PathBuf) -> PathBuf {
     p
 }
 
+/// 若 `dir` 是一个 git worktree（其 `.git` 为指向 `<repo>/.git/worktrees/<name>` 的文件），
+/// 返回对应的主仓库根目录；否则返回 `None`。纯文件读取，零子进程开销。
+pub fn main_repo_root(dir: &Path) -> Option<PathBuf> {
+    let dot_git = dir.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let content = std::fs::read_to_string(&dot_git).ok()?;
+    let raw = content.trim().strip_prefix("gitdir:")?.trim();
+    let gitdir = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        dir.join(raw)
+    };
+    let worktrees_dir = gitdir.parent()?;
+    if worktrees_dir.file_name().and_then(|n| n.to_str()) != Some("worktrees") {
+        return None;
+    }
+    let dot_git_dir = worktrees_dir.parent()?;
+    if dot_git_dir.file_name().and_then(|n| n.to_str()) != Some(".git") {
+        return None;
+    }
+    let repo_root = dot_git_dir.parent()?;
+    if repo_root.is_dir() {
+        Some(strip_win_verbatim(repo_root.to_path_buf()))
+    } else {
+        None
+    }
+}
+
+/// 读取 `repo_root` 中指定分支当前的 commit hash；分支不存在或失败返回 `None`。
+pub fn branch_head(repo_root: &Path, branch: &str) -> Option<String> {
+    let bin = git_bin().ok()?;
+    let b = branch.trim();
+    if b.is_empty() || !repo_root.is_dir() {
+        return None;
+    }
+    run_git(&bin, repo_root, &["rev-parse", "--verify", b])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 判断 Worktree 隔离分支是否已在本轮内干净地合并进了 `base_branch`：
+/// 1. `base_branch` 的 HEAD 相对本轮开始前的 `base_head_before` 确实前进了（避免误删刚建好尚未改动的 Worktree）；
+/// 2. `info.branch` 已是 `info.base_branch` 的祖先（`merge-base --is-ancestor` 为真，所有提交均已合入）；
+/// 3. Worktree 工作区干净无未提交改动（`git status --porcelain` 为空，避免丢失脏文件）。
+pub fn is_cleanly_merged(info: &WorktreeInfo, base_head_before: &str) -> bool {
+    let wt_path = Path::new(&info.path);
+    let repo_root = Path::new(&info.repo_root);
+    if !wt_path.is_dir() || !repo_root.is_dir() || base_head_before.trim().is_empty() {
+        return false;
+    }
+    let Ok(bin) = git_bin() else {
+        return false;
+    };
+    let Some(base_after) = branch_head(repo_root, &info.base_branch) else {
+        return false;
+    };
+    if base_after == base_head_before.trim() {
+        return false;
+    }
+    if run_git(
+        &bin,
+        repo_root,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            &info.branch,
+            &info.base_branch,
+        ],
+    )
+    .is_err()
+    {
+        return false;
+    }
+    // 忽略 Pawch 自身创建的 `.agent/`（影子仓库/截图目录），避免未配置 .gitignore 的仓库永远误判为脏工作区
+    match run_git(&bin, wt_path, &["status", "--porcelain"]) {
+        Ok(out) => out.lines().all(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return true;
+            }
+            let path = line.get(3..).unwrap_or(trimmed).trim().trim_matches('"');
+            path == ".agent" || path.starts_with(".agent/") || path.starts_with(".agent\\")
+        }),
+        Err(_) => false,
+    }
+}
+
 fn git_bin() -> Result<PathBuf, String> {
     crate::tools::git_exe()
 }
@@ -96,9 +186,16 @@ pub fn create_worktree_at(
 ) -> Result<WorktreeInfo, String> {
     let bin = git_bin()?;
     let repo_root = repo_top_level(ws)?;
+    if run_git(&bin, &repo_root, &["rev-parse", "--verify", "HEAD"]).is_err() {
+        return Err(
+            "当前 Git 仓库还没有任何提交，请先做一次初始提交后再启用 Worktree 隔离分支".to_string(),
+        );
+    }
     let base_branch = run_git(&bin, &repo_root, &["symbolic-ref", "--short", "HEAD"])
         .or_else(|_| run_git(&bin, &repo_root, &["rev-parse", "--short", "HEAD"]))
-        .map_err(|_| "当前 Git 仓库还没有任何提交（HEAD 无效），无法创建 Worktree".to_string())?;
+        .map_err(|_| {
+            "当前 Git 仓库还没有任何提交，请先做一次初始提交后再启用 Worktree 隔离分支".to_string()
+        })?;
 
     std::fs::create_dir_all(worktrees_root).map_err(|e| format!("创建 worktrees 目录失败: {e}"))?;
     let wt_path = worktrees_root.join(session_id);
@@ -569,6 +666,69 @@ mod tests {
             run_git(&bin, &repo, &["rev-parse", "--verify", &dirty_info.branch]).is_ok(),
             "改动分支应保留供主任务审阅合并"
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn main_repo_root_resolves_worktree_to_repo_and_ignores_regular_repo() {
+        let tmp = std::env::temp_dir().join(format!(
+            "pawch-wt-mainroot-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let repo = tmp.join("repo");
+        let wts = tmp.join("worktrees");
+        if !init_repo(&repo) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+        assert!(
+            main_repo_root(&repo).is_none(),
+            "主仓库 .git 是目录，不应被识别为 worktree"
+        );
+        let info = create_worktree_at(&repo, "shotroot1", &wts).unwrap();
+        let resolved = main_repo_root(Path::new(&info.path)).expect("worktree 应解析回主仓库");
+        let canon_repo = strip_win_verbatim(std::fs::canonicalize(&repo).unwrap_or(repo.clone()));
+        let canon_res = strip_win_verbatim(std::fs::canonicalize(&resolved).unwrap_or(resolved));
+        assert_eq!(canon_res, canon_repo);
+        let _ = remove_worktree(&info, true);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn is_cleanly_merged_detects_shell_merge_and_guards_untouched_or_dirty() {
+        let tmp = std::env::temp_dir().join(format!(
+            "pawch-wt-cleanmerge-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let repo = tmp.join("repo");
+        let wts = tmp.join("worktrees");
+        if !init_repo(&repo) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return;
+        }
+        let bin = git_bin().unwrap();
+        let info = create_worktree_at(&repo, "mergedetect1", &wts).unwrap();
+        let before = branch_head(&repo, &info.base_branch).unwrap();
+
+        // 1) 刚建好、主分支未动：绝不误判为已合并
+        assert!(!is_cleanly_merged(&info, &before));
+
+        // 2) 在 worktree 提交改动但还没合回主分支：仍为 false
+        std::fs::write(Path::new(&info.path).join("feat.txt"), "hello\n").unwrap();
+        run_git(&bin, Path::new(&info.path), &["add", "-A"]).unwrap();
+        run_git(&bin, Path::new(&info.path), &["commit", "-m", "feat"]).unwrap();
+        assert!(!is_cleanly_merged(&info, &before));
+
+        // 3) 模拟 AI 在主仓执行 git merge pawch/...，但留下未提交脏文件：仍为 false
+        run_git(&bin, &repo, &["merge", &info.branch]).unwrap();
+        std::fs::write(Path::new(&info.path).join("dirty.txt"), "unsaved\n").unwrap();
+        assert!(!is_cleanly_merged(&info, &before));
+
+        // 4) 清理脏文件后：主分支已前进 + 隔离分支已合入 + 工作区干净 => true
+        let _ = std::fs::remove_file(Path::new(&info.path).join("dirty.txt"));
+        assert!(is_cleanly_merged(&info, &before));
+
+        let _ = remove_worktree(&info, true);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

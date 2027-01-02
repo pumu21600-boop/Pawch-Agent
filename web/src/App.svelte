@@ -1414,12 +1414,14 @@
       delete nextOpt[sid];
       worktreeOptIn = nextOpt;
     }
-    rvBaseline = '';
-    rvTaskEnd = '';
-    rvOverview = null;
-    rvFiles = [];
-    rvDiff = {};
-    refreshGitPane(false);
+    if (sid === currentSessionId) {
+      rvBaseline = '';
+      rvTaskEnd = '';
+      rvOverview = null;
+      rvFiles = [];
+      rvDiff = {};
+      refreshGitPane(false);
+    }
   }
 
   async function mergeSessionWorktree() {
@@ -2610,7 +2612,8 @@
   let gitInfo = null; // { is_repo, git_missing, branch, head, dirty, upstream, ahead, behind, files: [{status, path}] }
   async function refreshGit() {
     try {
-      gitInfo = await apiGet('/api/git/status');
+      const sidQ = currentSessionId ? `?session_id=${encodeURIComponent(currentSessionId)}` : '';
+      gitInfo = await apiGet(`/api/git/status${sidQ}`);
     } catch (e) {
       gitInfo = null;
     }
@@ -2857,6 +2860,7 @@
     setGuided: (v) => (guided = v),
     setChatSeq: (fn) => (chatSeq = fn(chatSeq)),
     setWorktreeBySession: (v) => (worktreeBySession = v),
+    clearSessionWorktreeState: (sid) => clearSessionWorktreeState(sid),
     setSessionMsgs: (v) => (sessionMsgs = v),
     setUsageBySession: (fn) => (usageBySession = fn(usageBySession)),
     setCtxUsage: (v) => (ctxUsage = v),
@@ -5474,7 +5478,7 @@
     justify-content: center;
     border: 2px dashed color-mix(in srgb, var(--g5) 70%, transparent);
     border-radius: 14px;
-    background: color-mix(in srgb, var(--g1) 80%, transparent);
+    background: var(--glass-float);
     color: var(--g7);
     font-size: 15px;
     pointer-events: none;

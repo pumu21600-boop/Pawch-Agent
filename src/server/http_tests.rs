@@ -868,3 +868,156 @@ async fn client_log_accepts_payload_and_returns_204() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Worktree 全链路 HTTP 集成测试：
+/// 覆盖建隔离分支 → 写文件/拍快照 → status/changes/overview/diff 全部命中 Worktree →
+/// 回滚检查点不报 bad object → 干净合回主分支后自动清理并让打开会话返回 worktree: null。
+#[tokio::test]
+async fn worktree_full_lifecycle_scopes_git_diff_rollback_and_cleanup() {
+    let _serial = WORKSPACE_SWAP_LOCK.lock().await;
+    let root = test_root("wt-lifecycle");
+    let ws = root.join("repo");
+    let wts = root.join("worktrees");
+    std::fs::create_dir_all(&ws).expect("建仓库目录");
+    let prev = crate::tools::workspace_root();
+    crate::tools::set_workspace_root(&ws);
+
+    if let Ok(bin) = crate::tools::git_exe() {
+        let git = |cwd: &std::path::Path, args: &[&str]| {
+            std::process::Command::new(&bin)
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .expect("执行 git")
+        };
+        assert!(git(&ws, &["init", "--quiet"]).status.success());
+        std::fs::write(ws.join("app.txt"), "v1\n").expect("写初始文件");
+        assert!(git(&ws, &["add", "app.txt"]).status.success());
+        assert!(
+            git(&ws, &["commit", "--quiet", "-m", "init"])
+                .status
+                .success()
+        );
+
+        let state = test_state(&root);
+        let sid = "wt-e2e-session".to_string();
+        let wt = crate::worktree::create_worktree_at(&ws, &sid, &wts).expect("建 worktree");
+        let wt_path = PathBuf::from(&wt.path);
+        let base_before =
+            crate::worktree::branch_head(&ws, &wt.base_branch).expect("读取主分支 HEAD");
+
+        // 写入首条会话消息并绑定 worktree
+        let msgs = vec![
+            json!({ "role": "user", "content": "修改 app.txt" }),
+            json!({ "role": "assistant", "content": "好的" }),
+        ];
+        state
+            .session
+            .save_with_workspace(&sid, &msgs, None, Some(&ws))
+            .expect("保存会话");
+        state
+            .session
+            .set_worktree(&sid, Some(wt.clone()))
+            .expect("绑定 worktree");
+
+        let app = router(state.clone(), root.join("no-dist"));
+
+        // 1) /api/git/status?session_id=... 应返回隔离分支而非主分支
+        let (st_code, st_v) = get(&app, &format!("/api/git/status?session_id={sid}")).await;
+        assert_eq!(st_code, StatusCode::OK, "{st_v}");
+        assert_eq!(
+            st_v["branch"].as_str(),
+            Some(wt.branch.as_str()),
+            "应显示 worktree 隔离分支: {st_v}"
+        );
+
+        // 2) 在 Worktree 拍检查点后改文件，主仓保持干净
+        let cp = crate::recovery::checkpoint(&wt_path, "任务起点", &sid)
+            .expect("拍 worktree 快照")
+            .expect("应返回检查点");
+        std::fs::write(wt_path.join("app.txt"), "v1\nv2\n").expect("修改 worktree 文件");
+
+        // 3) changes / overview / diff 均命中 Worktree 且不报 bad object
+        let (c_code, c_v) = get(
+            &app,
+            &format!("/api/changes?origin=workspace&session_id={sid}"),
+        )
+        .await;
+        assert_eq!(c_code, StatusCode::OK, "{c_v}");
+        assert!(
+            c_v["files"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|f| f["path"] == "app.txt")),
+            "workspace changes 应看到 app.txt: {c_v}"
+        );
+
+        let (ov_code, ov_v) = get(
+            &app,
+            &format!("/api/git/overview?baseline={}&session_id={sid}", cp.id),
+        )
+        .await;
+        assert_eq!(ov_code, StatusCode::OK, "{ov_v}");
+
+        let (d_code, d_v) = get(
+            &app,
+            &format!(
+                "/api/review/diff?baseline={}&path=app.txt&session_id={sid}",
+                cp.id
+            ),
+        )
+        .await;
+        assert_eq!(d_code, StatusCode::OK, "{d_v}");
+        assert!(
+            d_v["diff"].as_str().is_some_and(|t| t.contains("+v2")),
+            "diff 应包含 +v2: {d_v}"
+        );
+
+        // 4) 记录任务结束快照后，会话回滚带 Worktree 检查点应正确恢复 Worktree 文件（不报 bad object）
+        crate::recovery::checkpoint(&wt_path, "任务结束", &sid).expect("拍 worktree 结束快照");
+        let (tr_code, tr_v) = post_json(
+            &app,
+            "/api/sessions/truncate",
+            json!({
+                "id": sid,
+                "mode": "rollback",
+                "user_index": 0,
+                "restore_checkpoint": cp.id,
+            }),
+        )
+        .await;
+        assert_eq!(tr_code, StatusCode::OK, "回滚应成功: {tr_v}");
+        assert_eq!(
+            std::fs::read_to_string(wt_path.join("app.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "v1\n",
+            "回滚后 worktree 文件应恢复为 v1"
+        );
+
+        // 5) 提交改动并干净合回主分支 → is_cleanly_merged 为真 → 清理后打开会话返回 worktree: null
+        std::fs::write(wt_path.join("app.txt"), "v1\nv3\n").expect("写入合并改动");
+        assert!(git(&wt_path, &["add", "app.txt"]).status.success());
+        assert!(
+            git(&wt_path, &["commit", "--quiet", "-m", "v3"])
+                .status
+                .success()
+        );
+        assert!(git(&ws, &["merge", "--quiet", &wt.branch]).status.success());
+        assert!(crate::worktree::is_cleanly_merged(&wt, &base_before));
+        crate::worktree::remove_worktree(&wt, true).expect("清理 worktree");
+
+        let (open_code, open_v) = get(&app, &format!("/api/session?id={sid}")).await;
+        assert_eq!(open_code, StatusCode::OK, "{open_v}");
+        assert!(
+            open_v["worktree"].is_null(),
+            "清理后的会话打开时应返回 worktree: null: {open_v}"
+        );
+    }
+
+    crate::tools::set_workspace_root(&prev);
+    let _ = std::fs::remove_dir_all(&root);
+}

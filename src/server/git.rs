@@ -92,7 +92,7 @@ fn count_text_lines(path: &std::path::Path) -> Option<u64> {
 /// origin=workspace 且不传 baseline = 真仓库相对 HEAD（「未提交改动」档）。
 /// since：只保留**当前文件修改时间 ≥ since** 的条目（产物面板在非 git 工作区用会话开始时间过滤——
 /// 空树基线会把工作区里所有历史文件都算成"本会话产物"，含用户自己拷进来的；2026-11-03 真机实测）。
-fn resolve_git_ws(
+pub(super) fn resolve_git_ws(
     state: &AppState,
     session_id: Option<&String>,
 ) -> (std::path::PathBuf, Option<String>) {
@@ -243,7 +243,8 @@ pub(super) async fn list_artifacts(
     if session.is_empty() {
         return Err(err("缺少 session".into()));
     }
-    let ws = crate::tools::workspace_root().to_path_buf();
+    let sid_owned = session.to_string();
+    let (ws, _) = resolve_git_ws(&state, Some(&sid_owned));
     // 旧会话没有账本（或账本还不是回溯来的）：从影子仓库里本会话自己的检查点链
     // 回溯一次，写进账本再返回。回溯只认「相邻两个本会话提交」之间的 diff，
     // 绝不拿工作区全局状态充数；影子仓库里没有这个会话的提交时返回 None，不写空账本。
@@ -396,9 +397,14 @@ pub(super) async fn review_diff(
 /// GET /api/git/status —— 工作区 git 概览（分支/HEAD/脏文件数/上游领先落后/未提交明细）。
 /// is_repo=false 时分两种：git_missing=true = 机器没装 git（全套 git 功能不可用），
 /// false = 装了 git 但当前工作区不是仓库。前端都要照实说话，不许静默隐藏。
-pub(super) async fn git_status(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
-    let _ = &state;
-    let ws = crate::tools::workspace_root().to_path_buf();
+pub(super) async fn git_status(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> (StatusCode, Json<Value>) {
+    let (ws, _) = resolve_git_ws(
+        &state,
+        params.get("session_id").or_else(|| params.get("session")),
+    );
     match tokio::task::spawn_blocking(move || crate::recovery::status(&ws)).await {
         Ok(s) => (
             StatusCode::OK,
@@ -487,6 +493,9 @@ pub(super) async fn session_worktree_status(
             dirty_count: 0,
             ahead_commits: 0,
         });
+    if !st.exists {
+        let _ = state.session.set_worktree(sid, None);
+    }
     (
         StatusCode::OK,
         Json(json!({

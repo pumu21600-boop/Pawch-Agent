@@ -141,15 +141,22 @@ export function createGitReviewController(deps: GitReviewDeps) {
     deps.activateRpTab('git', true);
   }
 
+  function withSessionId(url: string, sid?: string): string {
+    if (!sid) return url;
+    const sep = url.includes('?') ? '&' : '?';
+    return `${url}${sep}session_id=${encodeURIComponent(sid)}`;
+  }
+
   async function loadGitOverview(taskBase = '', taskEnd = '') {
     try {
       const { currentSessionId } = deps.getState();
       const qs: string[] = [];
       if (taskBase) qs.push(`baseline=${encodeURIComponent(taskBase)}`);
       if (taskBase && taskEnd) qs.push(`end=${encodeURIComponent(taskEnd)}`);
-      if (currentSessionId) qs.push(`session_id=${encodeURIComponent(currentSessionId)}`);
       const q = qs.length ? `?${qs.join('&')}` : '';
-      const r = await gitFetchJson<GitOverviewData & { error?: string }>(`/api/git/overview${q}`);
+      const r = await gitFetchJson<GitOverviewData & { error?: string }>(
+        withSessionId(`/api/git/overview${q}`, currentSessionId)
+      );
       if (r.error) {
         deps.setRvOverview(null);
         return;
@@ -162,13 +169,15 @@ export function createGitReviewController(deps: GitReviewDeps) {
   }
 
   function diffUrlFor(s: GitReviewState, f: ReviewFileItem): string {
-    return s.rvSource === 'cum'
-      ? f.base
-        ? `/api/review/diff?baseline=${encodeURIComponent(f.base)}&path=${encodeURIComponent(f.path)}`
-        : `/api/review/diff?origin=workspace&baseline=${encodeURIComponent(s.rvCumBase || 'HEAD')}&path=${encodeURIComponent(f.path)}`
-      : s.rvSource === 'work'
-        ? `/api/review/diff?origin=workspace&baseline=HEAD&path=${encodeURIComponent(f.path)}`
-        : `/api/review/diff?baseline=${encodeURIComponent(s.rvBaseline)}${s.currentSessionId ? `&session_id=${encodeURIComponent(s.currentSessionId)}` : ''}${deps.taskRunning() ? '' : `&end=${encodeURIComponent(s.rvTaskEnd || s.rvBaseline)}`}&path=${encodeURIComponent(f.path)}`;
+    const base =
+      s.rvSource === 'cum'
+        ? f.base
+          ? `/api/review/diff?baseline=${encodeURIComponent(f.base)}&path=${encodeURIComponent(f.path)}`
+          : `/api/review/diff?origin=workspace&baseline=${encodeURIComponent(s.rvCumBase || 'HEAD')}&path=${encodeURIComponent(f.path)}`
+        : s.rvSource === 'work'
+          ? `/api/review/diff?origin=workspace&baseline=HEAD&path=${encodeURIComponent(f.path)}`
+          : `/api/review/diff?baseline=${encodeURIComponent(s.rvBaseline)}${deps.taskRunning() ? '' : `&end=${encodeURIComponent(s.rvTaskEnd || s.rvBaseline)}`}&path=${encodeURIComponent(f.path)}`;
+    return withSessionId(base, s.currentSessionId);
   }
 
   async function loadRvDiff(f: ReviewFileItem) {
@@ -238,11 +247,10 @@ export function createGitReviewController(deps: GitReviewDeps) {
       const s0 = deps.getState();
       if (s0.rvSource === 'cum' || s0.rvSource === 'work') {
         try {
-          const sidQ = s0.currentSessionId ? `&session_id=${encodeURIComponent(s0.currentSessionId)}` : '';
-          const url =
-            s0.rvSource === 'cum'
-              ? `/api/changes?origin=cumulative${sidQ}`
-              : `/api/changes?origin=workspace${sidQ}`;
+          const url = withSessionId(
+            s0.rvSource === 'cum' ? '/api/changes?origin=cumulative' : '/api/changes?origin=workspace',
+            s0.currentSessionId
+          );
           const r = await gitFetchJson<{ error?: string; files?: ReviewFileItem[]; warning?: string }>(url);
           if (stale()) return;
           if (r.error) {
@@ -455,7 +463,10 @@ export function createGitReviewController(deps: GitReviewDeps) {
         if (base) {
           const endQ = !deps.taskRunning() && end ? `&end=${encodeURIComponent(end)}` : '';
           const r = await gitFetchJson<{ diff?: string }>(
-            `/api/review/diff?baseline=${encodeURIComponent(base)}&path=${encodeURIComponent(normPath)}&origin=shadow${endQ}`
+            withSessionId(
+              `/api/review/diff?baseline=${encodeURIComponent(base)}&path=${encodeURIComponent(normPath)}&origin=shadow${endQ}`,
+              deps.getState().currentSessionId
+            )
           );
           const cache = deps.getState().rpPreviewCache;
           if (r && r.diff && cache[normPath]?.diffTool?.seq === diffTool.seq) {

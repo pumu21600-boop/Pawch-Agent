@@ -43,9 +43,13 @@ pub const IMG_CLOSE: &str = ">>";
 /// 内联给模型的截图宽度上限（超过就最近邻降采样——省 token，UI 细节靠落盘那份）。
 const INLINE_MAX_WIDTH: u32 = 1440;
 
-/// 截图落盘目录（工作区下）。用户可直接翻看，面板也读这里。
+/// 截图落盘目录（工作区下）。用户可直接翻看，面板也读这里；
+/// Worktree 会话下同样落回主仓库，避免清理 Worktree 后截图失联。
 fn shots_dir() -> std::path::PathBuf {
-    crate::tools::workspace_root().join("screenshots")
+    let ws = crate::tools::workspace_root();
+    crate::worktree::main_repo_root(&ws)
+        .unwrap_or(ws)
+        .join("screenshots")
 }
 
 /// 最近一次截图（面板/重开后回看用）。

@@ -2222,9 +2222,12 @@ fn format_shot_line(saved: Option<(String, String)>, silent: bool) -> String {
 
 /// 截图落盘到工作区（2026-10-31：聊天界面显示图片）。
 /// 存到 `<workspace>/.agent/screenshots/` 下，返回 `(工作区相对路径, /api/workspace/raw?path=... URL)`。
+/// 若当前在 git worktree 里跑任务，直接落盘到主仓库的 `.agent/screenshots/`：
+/// 避免 `/api/workspace/raw`（按主工作区解析）404，也避免 worktree 合并/删除后历史截图裂图。
 /// 只用时间戳命名：同一毫秒重复截图会覆盖上一张，不堆垃圾文件。
 fn save_shot_pair(png: &[u8]) -> Option<(String, String)> {
-    let root = crate::tools::workspace_root();
+    let ws = crate::tools::workspace_root();
+    let root = crate::worktree::main_repo_root(&ws).unwrap_or(ws);
     let dir = root.join(".agent").join("screenshots");
     if std::fs::create_dir_all(&dir).is_err() {
         return None;

@@ -40,43 +40,25 @@ fn channel_protocol_follows_config_lock() {
 }
 
 #[test]
-fn thinking_inflates_max_tokens_budget() {
-    // 思考开启时上游把 reasoning+正文算进同一个 max_tokens，用户配的
-    // 「最大输出长度」会被思考吃掉——发送值 = 配置值 + min(max(配置值, 8192), 64k)。
-    // 思考关闭/未配 → 原值（此时上限本就只约束正文）；配置 ≥128k 不扩容。
+fn effective_max_tokens_respects_configured_value() {
+    // 2027-01-02：取消开启思考时暗中翻倍/扩容 max_tokens，严格按用户配置原值发送。
     let mut p = ChatParams {
         max_tokens: Some(4096),
         thinking: Some("high".into()),
         ..Default::default()
     };
-    assert_eq!(effective_max_tokens(&p), Some(12288));
+    assert_eq!(effective_max_tokens(&p), Some(4096));
     p.thinking = Some("on".into());
-    assert_eq!(effective_max_tokens(&p), Some(12288));
+    assert_eq!(effective_max_tokens(&p), Some(4096));
     p.thinking = Some("off".into());
-    assert_eq!(effective_max_tokens(&p), Some(4096), "思考关闭不扩容");
+    assert_eq!(effective_max_tokens(&p), Some(4096));
     p.thinking = None;
-    assert_eq!(effective_max_tokens(&p), Some(4096), "未配思考档位不扩容");
-    p.max_tokens = Some(12600);
+    assert_eq!(effective_max_tokens(&p), Some(4096));
+    p.max_tokens = Some(60_000);
     p.thinking = Some("high".into());
-    assert_eq!(
-        effective_max_tokens(&p),
-        Some(25200),
-        "配置值大于 8192 时按配置值翻倍"
-    );
-    p.max_tokens = Some(100_000);
-    assert_eq!(
-        effective_max_tokens(&p),
-        Some(165_536),
-        "余量封顶 64k：100k 只多给 64k"
-    );
-    p.max_tokens = Some(131_072);
-    assert_eq!(effective_max_tokens(&p), Some(131_072), "配置 ≥128k 不扩容");
+    assert_eq!(effective_max_tokens(&p), Some(60_000));
     p.max_tokens = Some(384_000);
-    assert_eq!(
-        effective_max_tokens(&p),
-        Some(384_000),
-        "巨值配置不再翻倍送出 768000"
-    );
+    assert_eq!(effective_max_tokens(&p), Some(384_000));
     p.max_tokens = None;
     assert_eq!(effective_max_tokens(&p), None);
 }
@@ -1100,35 +1082,22 @@ async fn max_tokens_400_keeps_thinking() {
     let bodies = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let bodies2 = bodies.clone();
     let handle = std::thread::spawn(move || {
-        for i in 0..2 {
-            let (mut s, _) = listener.accept().unwrap();
-            let _ = s.set_nonblocking(false);
-            let raw = read_http_request(&mut s);
-            if let Some(body) = raw.split("\r\n\r\n").nth(1)
-                && let Ok(v) = serde_json::from_str::<Value>(body)
-            {
-                bodies2.lock().unwrap().push(v);
-            }
-            if i == 0 {
-                // 与 deepseek 实际返回同形：拒的是 max_tokens 超限，不是思考字段
-                let err = r#"{"error":{"message":"Invalid max_tokens value, the valid range of max_tokens is [1, 393216]","type":"invalid_request_error"}}"#;
-                let resp = format!(
-                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    err.len(),
-                    err
-                );
-                let _ = s.write_all(resp.as_bytes());
-            } else {
-                let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    chunk.len(),
-                    chunk
-                );
-                let _ = s.write_all(resp.as_bytes());
-            }
-            let _ = s.flush();
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = s.set_nonblocking(false);
+        let raw = read_http_request(&mut s);
+        if let Some(body) = raw.split("\r\n\r\n").nth(1)
+            && let Ok(v) = serde_json::from_str::<Value>(body)
+        {
+            bodies2.lock().unwrap().push(v);
         }
+        let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            chunk.len(),
+            chunk
+        );
+        let _ = s.write_all(resp.as_bytes());
+        let _ = s.flush();
     });
 
     init_logger();
@@ -1136,9 +1105,7 @@ async fn max_tokens_400_keeps_thinking() {
     let gw = Arc::new(Gateway::new());
     let params = ChatParams {
         provider_id: Some("deepseek".into()),
-        // 100k 配置仍会扩容（+64k 封顶 → 165536）：≥128k 的新规则下不再扩容，
-        // 用这个量级保住「400 回退保留思考参数」的路径覆盖。
-        max_tokens: Some(100_000),
+        max_tokens: Some(60_000),
         thinking: Some("max".into()),
         ..Default::default()
     };
@@ -1158,30 +1125,21 @@ async fn max_tokens_400_keeps_thinking() {
     handle.join().unwrap();
 
     let captured = bodies.lock().unwrap().clone();
-    assert_eq!(captured.len(), 2, "应有一次 400 回退重试: {captured:?}");
+    assert_eq!(captured.len(), 1, "取消自动扩容后应一次直达: {captured:?}");
     assert_eq!(
         captured[0]["max_tokens"].as_u64(),
-        Some(165536),
-        "首请求是扩容值（100k + 64k 余量封顶）"
-    );
-    assert_eq!(
-        captured[1]["max_tokens"].as_u64(),
-        Some(100000),
-        "回退重试发配置原值"
+        Some(60_000),
+        "首请求严格按配置原值发送，不扩容"
     );
     assert!(
-        Gateway::body_has_thinking_params(&captured[1]),
-        "回退重试必须保留思考参数: {}",
-        captured[1]
+        Gateway::body_has_thinking_params(&captured[0]),
+        "请求必须保留思考参数: {}",
+        captured[0]
     );
-    assert!(matches!(out, Ok(ChatOutcome::Done(_))), "回退后应成功");
+    assert!(matches!(out, Ok(ChatOutcome::Done(_))), "请求应成功");
     assert!(
         !gw.thinking_is_degraded(&base, "deepseek-flash"),
         "不能误登记成端点拒收思考"
-    );
-    assert!(
-        gw.max_tokens_inflate_rejected(&base, "deepseek-flash"),
-        "应记住该渠道不再扩容"
     );
 }
 

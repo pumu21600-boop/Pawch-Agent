@@ -401,7 +401,6 @@
     right: 8px;
     z-index: 31;
     background: var(--glass-float);
-    backdrop-filter: blur(8px) saturate(125%);
     border: 1px solid var(--g3);
     border-radius: 9px;
     padding: 4px;

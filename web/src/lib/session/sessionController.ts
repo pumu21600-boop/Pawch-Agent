@@ -594,10 +594,17 @@ export function createSessionController(deps: SessionControllerDeps) {
       deps.setCurrentTitle(r.title || s1.sessions.find((x) => x.id === id)?.title || '');
       if (r.worktree) {
         deps.setWorktreeBySession({ ...s1.worktreeBySession, [id]: r.worktree });
-      } else if (s1.worktreeBySession[id]) {
-        const nextWt = { ...s1.worktreeBySession };
-        delete nextWt[id];
-        deps.setWorktreeBySession(nextWt);
+      } else {
+        if (s1.worktreeBySession[id]) {
+          const nextWt = { ...s1.worktreeBySession };
+          delete nextWt[id];
+          deps.setWorktreeBySession(nextWt);
+        }
+        if (s1.worktreeOptIn[id]) {
+          const nextOpt = { ...s1.worktreeOptIn };
+          delete nextOpt[id];
+          deps.setWorktreeOptIn(nextOpt);
+        }
       }
       if (r.usage) {
         deps.setServerUsage({ ...deps.getState().serverUsage, [id]: usageFromServer(r.usage) });

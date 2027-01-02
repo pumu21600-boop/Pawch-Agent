@@ -56,6 +56,48 @@
     Math.max(SIDEBAR_MIN, Number(localStorage.getItem('sidebarW')) || SIDEBAR_MIN),
   );
   let searchOpen = false;
+  // 浮层操作菜单（会话/项目 `...`）脱离 overflow-y: auto 滚动容器渲染，避免被限高列表截断
+  let floatMenuStyle = '';
+  function calcFloatMenuStyle(el, estHeight = 148) {
+    if (!el) return '';
+    const rect = el.getBoundingClientRect();
+    const gap = 4;
+    const right = Math.max(8, Math.round(window.innerWidth - rect.right));
+    if (rect.bottom + gap + estHeight > window.innerHeight - 12 && rect.top > estHeight + 12) {
+      const bottom = Math.max(8, Math.round(window.innerHeight - rect.top + gap));
+      return `position:fixed;right:${right}px;bottom:${bottom}px;top:auto;`;
+    }
+    const top = Math.max(8, Math.round(rect.bottom + gap));
+    return `position:fixed;right:${right}px;top:${top}px;bottom:auto;`;
+  }
+  function openSessMenu(e, id) {
+    if (sessMenuId === id) {
+      sessMenuId = null;
+      return;
+    }
+    projMenuPath = null;
+    floatMenuStyle = calcFloatMenuStyle(e.currentTarget, 148);
+    sessMenuId = id;
+  }
+  function openProjMenu(e, path) {
+    if (projMenuPath === path) {
+      projMenuPath = null;
+      return;
+    }
+    sessMenuId = null;
+    floatMenuStyle = calcFloatMenuStyle(e.currentTarget, 148);
+    projMenuPath = path;
+  }
+  function closeFloatMenusOnScroll() {
+    if (sessMenuId) sessMenuId = null;
+    if (projMenuPath) projMenuPath = null;
+  }
+  $: activeSessMenu = sessMenuId
+    ? displayRows.find((r) => r.type === 'conv' && r.s?.id === sessMenuId)?.s || null
+    : null;
+  $: activeProjMenu = projMenuPath
+    ? displayRows.find((r) => r.type === 'proj' && r.path === projMenuPath) || null
+    : null;
   // 工作区区块收起（2026-12-06 用户）：收起后不显示项目/会话列表，只留「工作区」标题行；
   // 状态存本地，重开侧栏保持。
   const WORK_COLLAPSED_KEY = 'sidebarWorkspaceCollapsed';
@@ -457,7 +499,7 @@
     {/if}
   </div>
 
-  <div class="side-scroll" class:grouped={sidebarView === 'workspace' && !manageMode} bind:this={sideScrollEl}>
+  <div class="side-scroll" class:grouped={sidebarView === 'workspace' && !manageMode} bind:this={sideScrollEl} on:scroll={closeFloatMenusOnScroll}>
     <span
       class="conv-glider"
       class:ready={convGliderReady}
@@ -505,32 +547,13 @@
             </span>
           {:else if row.path !== '__ungrouped__'}
             <span class="proj-side">
-              <button class="row-btn" class:on={projMenuPath === row.path} title="项目操作" on:click|stopPropagation={() => (projMenuPath = projMenuPath === row.path ? null : row.path)}>
+              <button class="row-btn" class:on={projMenuPath === row.path} title="项目操作" on:click|stopPropagation={(e) => openProjMenu(e, row.path)}>
                 <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5.5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="18.5" cy="12" r="1.5"/></svg>
               </button>
               <button class="row-btn" title="在项目内新建会话" on:click|stopPropagation={() => dispatch('new-session-in-project', { path: row.path, active: row.active })}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
               </button>
             </span>
-          {/if}
-          {#if projMenuPath === row.path}
-            <div class="side-menu proj-menu">
-              <button on:click|stopPropagation={() => { projMenuPath = null; dispatch('rename-project', { path: row.path, name: row.name }); }}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16.8 3.7a2.1 2.1 0 0 1 3 3L7.3 19.2 3 20.3l1.1-4.3Z"/><path d="M13.5 20h7"/></svg>
-                重命名项目
-              </button>
-              {#if row.active}
-                <!-- 多文件夹项目（2026-11-04）：只有当前项目能改文件夹（端点按当前工作区生效） -->
-                <button on:click|stopPropagation={() => { projMenuPath = null; dispatch('open-folders'); }}>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3.5 7.2c0-1 .8-1.7 1.7-1.7h4l1.9 2.2h8.2c1 0 1.7.8 1.7 1.7v8.4c0 1-.8 1.7-1.7 1.7H5.2c-1 0-1.7-.8-1.7-1.7Z"/><path d="M3.5 10.5h17"/></svg>
-                  项目文件夹
-                </button>
-              {/if}
-              <button class="danger" on:click|stopPropagation={() => dispatch('remove-project', { path: row.path, name: row.name })}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5h18"/><path d="M8 6.5V4.8A1.3 1.3 0 0 1 9.3 3.5h5.4A1.3 1.3 0 0 1 16 4.8v1.7"/><path d="M5.5 6.5 6.4 19a2 2 0 0 0 2 1.9h7.2a2 2 0 0 0 2-1.9l.9-12.5"/></svg>
-                删除项目
-              </button>
-            </div>
           {/if}
         </div>
       {/if}
@@ -539,7 +562,7 @@
           class="proj-convs"
           class:capped={!!sec.proj}
           use:scrollFade
-          on:scroll={syncConvGlider}
+          on:scroll={() => { syncConvGlider(); closeFloatMenusOnScroll(); }}
         >
           {#each sec.convs as row (row.s.id)}
             {@const s = row.s}
@@ -566,27 +589,11 @@
             <svg class="conv-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-label="已置顶"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
           {/if}
           {#if !manageMode}
-            <button class="conv-more" title="会话操作" on:click|stopPropagation={() => (sessMenuId = sessMenuId === s.id ? null : s.id)}>
+            <button class="conv-more" title="会话操作" on:click|stopPropagation={(e) => openSessMenu(e, s.id)}>
               <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5.5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18.5" cy="12" r="1.6"/></svg>
             </button>
           {/if}
           <span class="conv-time">{relShort(s.updated_at)}</span>
-          {#if sessMenuId === s.id}
-            <div class="side-menu sess-menu">
-              <button on:click|stopPropagation={() => dispatch('toggle-pin', s)}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
-                {s.pinned ? '取消置顶' : '置顶'}
-              </button>
-              <button on:click|stopPropagation={() => { sessMenuId = null; dispatch('rename-session', s); }}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16.8 3.7a2.1 2.1 0 0 1 3 3L7.3 19.2 3 20.3l1.1-4.3Z"/><path d="M13.5 20h7"/></svg>
-                重命名
-              </button>
-              <button class="danger" on:click|stopPropagation={() => dispatch('delete-session', s)}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
-                删除会话
-              </button>
-              </div>
-            {/if}
           </div>
           {/each}
         </div>
@@ -599,6 +606,42 @@
     {/each}
     {/if}
   </div>
+
+  {#if activeSessMenu}
+    <div class="side-menu sess-menu" style={floatMenuStyle}>
+      <button on:click|stopPropagation={() => dispatch('toggle-pin', activeSessMenu)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+        {activeSessMenu.pinned ? '取消置顶' : '置顶'}
+      </button>
+      <button on:click|stopPropagation={() => { sessMenuId = null; dispatch('rename-session', activeSessMenu); }}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16.8 3.7a2.1 2.1 0 0 1 3 3L7.3 19.2 3 20.3l1.1-4.3Z"/><path d="M13.5 20h7"/></svg>
+        重命名
+      </button>
+      <button class="danger" on:click|stopPropagation={() => dispatch('delete-session', activeSessMenu)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+        删除会话
+      </button>
+    </div>
+  {/if}
+  {#if activeProjMenu}
+    <div class="side-menu proj-menu" style={floatMenuStyle}>
+      <button on:click|stopPropagation={() => { projMenuPath = null; dispatch('rename-project', { path: activeProjMenu.path, name: activeProjMenu.name }); }}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16.8 3.7a2.1 2.1 0 0 1 3 3L7.3 19.2 3 20.3l1.1-4.3Z"/><path d="M13.5 20h7"/></svg>
+        重命名项目
+      </button>
+      {#if activeProjMenu.active}
+        <!-- 多文件夹项目（2026-11-04）：只有当前项目能改文件夹（端点按当前工作区生效） -->
+        <button on:click|stopPropagation={() => { projMenuPath = null; dispatch('open-folders'); }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3.5 7.2c0-1 .8-1.7 1.7-1.7h4l1.9 2.2h8.2c1 0 1.7.8 1.7 1.7v8.4c0 1-.8 1.7-1.7 1.7H5.2c-1 0-1.7-.8-1.7-1.7Z"/><path d="M3.5 10.5h17"/></svg>
+          项目文件夹
+        </button>
+      {/if}
+      <button class="danger" on:click|stopPropagation={() => dispatch('remove-project', { path: activeProjMenu.path, name: activeProjMenu.name })}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5h18"/><path d="M8 6.5V4.8A1.3 1.3 0 0 1 9.3 3.5h5.4A1.3 1.3 0 0 1 16 4.8v1.7"/><path d="M5.5 6.5 6.4 19a2 2 0 0 0 2 1.9h7.2a2 2 0 0 0 2-1.9l.9-12.5"/></svg>
+        删除项目
+      </button>
+    </div>
+  {/if}
 
   <div class="side-foot">
     {#if galaxy}
@@ -1349,7 +1392,7 @@
   }
   .side-menu {
     position: absolute;
-    z-index: 40;
+    z-index: 120;
     min-width: 172px;
     background: var(--glass-float);
     border: 1px solid var(--g3);
@@ -1359,8 +1402,7 @@
   }
   .sess-menu,
   .proj-menu {
-    top: calc(100% + 4px);
-    right: 6px;
+    position: fixed;
   }
   .view-menu {
     top: calc(100% + 2px);

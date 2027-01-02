@@ -207,6 +207,7 @@ export interface StreamControllerDeps {
   setGuided: (v: Record<string, { text: string }[]>) => void;
   setChatSeq: (fn: (prev: Record<string, number>) => Record<string, number>) => void;
   setWorktreeBySession: (v: Record<string, unknown>) => void;
+  clearSessionWorktreeState?: (sid: string) => void;
   setSessionMsgs: (v: Record<string, StreamMsg[]>) => void;
   setUsageBySession: (fn: (prev: Record<string, StreamUsageSnapshot>) => Record<string, StreamUsageSnapshot>) => void;
   setCtxUsage: (v: StreamUsageSnapshot['ctx']) => void;
@@ -692,13 +693,29 @@ export function createStreamController(deps: StreamControllerDeps) {
       deps.rekey(skey, d.session);
       skey = d.session;
       ctx.setSkey(skey);
-      if (d.worktree) {
-        deps.setWorktreeBySession({ ...deps.getState().worktreeBySession, [skey]: d.worktree });
+      if ('worktree' in d) {
+        if (d.worktree) {
+          deps.setWorktreeBySession({ ...deps.getState().worktreeBySession, [skey]: d.worktree });
+        } else if (deps.clearSessionWorktreeState) {
+          deps.clearSessionWorktreeState(skey);
+        } else {
+          const next = { ...deps.getState().worktreeBySession };
+          delete next[skey];
+          deps.setWorktreeBySession(next);
+        }
       }
       return;
     }
-    if (d.worktree) {
-      deps.setWorktreeBySession({ ...deps.getState().worktreeBySession, [skey]: d.worktree });
+    if ('worktree' in d) {
+      if (d.worktree) {
+        deps.setWorktreeBySession({ ...deps.getState().worktreeBySession, [skey]: d.worktree });
+      } else if (deps.clearSessionWorktreeState) {
+        deps.clearSessionWorktreeState(skey);
+      } else {
+        const next = { ...deps.getState().worktreeBySession };
+        delete next[skey];
+        deps.setWorktreeBySession(next);
+      }
       return;
     }
     if (d.queued && !ctx.resume) {
@@ -1009,8 +1026,13 @@ export function createStreamController(deps: StreamControllerDeps) {
         try {
           detail = ((await res.json()) as { error?: string }).error || '';
         } catch {}
-        const err = new Error(detail || `HTTP ${res.status}`) as Error & { busy?: boolean; attachGone?: boolean };
+        const err = new Error(detail || `HTTP ${res.status}`) as Error & {
+          busy?: boolean;
+          attachGone?: boolean;
+          serverDetail?: boolean;
+        };
         err.busy = res.status === 409;
+        if (detail) err.serverDetail = true;
         if (resume) err.attachGone = true;
         throw err;
       }
@@ -1076,7 +1098,10 @@ export function createStreamController(deps: StreamControllerDeps) {
         deps.pushMsg(skey, {
           id: deps.nextId(),
           role: 'error',
-          content: errObj?.busy ? errObj.message || String(e) : `[连接错误] ${e}`,
+          content:
+            errObj?.busy || (errObj as { serverDetail?: boolean })?.serverDetail
+              ? errObj.message || String(e)
+              : `[连接错误] ${e}`,
         });
       }
       if (!resume) {

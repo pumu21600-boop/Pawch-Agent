@@ -279,6 +279,14 @@ pub(super) async fn open_session(
             ));
         }
     }
+    let worktree = match f.worktree {
+        Some(wt) if std::path::Path::new(&wt.path).is_dir() => Some(wt),
+        Some(_) => {
+            let _ = state.session.set_worktree(&f.id, None);
+            None
+        }
+        None => None,
+    };
     (
         StatusCode::OK,
         Json(json!({
@@ -288,7 +296,7 @@ pub(super) async fn open_session(
             "summary": f.summary,
             "messages": f.messages,
             "workspace": f.workspace,
-            "worktree": f.worktree,
+            "worktree": worktree,
             // 用量快照：重启/重开后恢复圆环与缓存行（无快照的旧会话为 null，前端按零兜底）
             "usage": f.usage,
             "current_workspace": crate::tools::workspace_root().display().to_string(),
@@ -500,7 +508,8 @@ pub(super) async fn truncate_session(
     }
     // 先恢复文件再截对话：文件恢复失败就整个不动（半回滚比不回滚更坑）
     if !restore_cp.is_empty() {
-        let ws = crate::tools::workspace_root().to_path_buf();
+        let sid_owned = id.to_string();
+        let (ws, _) = crate::server::git::resolve_git_ws(&state, Some(&sid_owned));
         let cp = restore_cp.clone();
         let restored =
             tokio::task::spawn_blocking(move || crate::recovery::restore(&ws, &cp)).await;

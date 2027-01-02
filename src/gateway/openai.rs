@@ -111,33 +111,12 @@ pub fn clamp_prompt_cache_key(session_id: &str) -> String {
         .collect()
 }
 
-/// 思考预算扩容：思考开启时上游把 reasoning+正文一起算进同一个 max_tokens
-/// （StepFun 官方文档：max_tokens 默认 INF、推理深度只有 reasoning_effort 三档、
-/// 没有单独思考预算参数；GLM/DeepSeek/Qwen 同构——共用一个输出上限）。
-/// 用户配的「最大输出长度」本意是正文额度，被思考吃掉半截正文就莫名截断
-/// （2026-09-29 真机实测：step-5-preview + high 档思考，SVG 写到一半被切）。
-/// 配置 `>= 131_072` 不扩容；否则发送值 = `mt + mt.clamp(8192, 65_536)`，给思考留出余量；
-/// 端点硬上限拒收（400）时由 stream_chat 回退配置原值重试，不影响可用性。
-/// 思考关闭 / 未配 max_tokens → 原样返回（此时上限本就只约束正文，语义正确）。
-///
-/// 2026-11-14 收紧扩容幅度：翻倍公式对大配置会送出巨值——真机 deepseek 渠道配
-/// 384000 被翻成 768000，超模型 393216 硬上限吃 400 触发整套回退；且渠道照单
-/// 全收时等于放行超长流，放大读流中断的暴露面。规则改为：配置 ≥128k 不扩容
-/// （这个量级本身已足够思考挥霍）；以下余量封顶 64k。
+/// 请求发送的 `max_tokens` 严格遵循用户配置原值，不再在开启思考时暗中翻倍/扩容：
+/// 过去为防止旧模型 4096 额度被思考吃光而做自动扩容，但屡次导致 60000→120000、
+/// 384000→768000 撞上渠道硬上限报 400（AgnesAI 65536 / DeepSeek 393216）。
+/// 如今统一以用户在「设置 → 模型配置」填写的最大输出为准，所配即所发。
 pub fn effective_max_tokens(params: &ChatParams) -> Option<u64> {
-    let mt = params.max_tokens?;
-    let thinking_on = params
-        .thinking
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|t| !t.is_empty() && t != "off");
-    if !thinking_on {
-        return Some(mt);
-    }
-    if mt >= 131_072 {
-        return Some(mt);
-    }
-    Some(mt.saturating_add(mt.clamp(8192, 65_536)))
+    params.max_tokens
 }
 
 /// 剥掉首个 user 消息之前的 assistant/tool 悬空消息（多选精确删除 user 后的配套，

@@ -25,10 +25,10 @@
          与宿主 App 的 resolveTheme 口径一致，system 也在这解） */
       html.light .card {
         background-color: rgba(255, 255, 255, var(--float-opacity, 0.8));
-        background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 48%, rgba(0, 0, 0, 0.025) 100%);
-        border: 1px solid rgba(0, 0, 0, 0.24);
-        border-bottom-color: rgba(0, 0, 0, 0.36);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68), inset 0 -1px 1.5px rgba(0, 0, 0, 0.06), 0 8px 28px rgba(0, 0, 0, 0.18);
+        border: 1px solid rgba(0, 0, 0, 0.23);
+        border-top-color: rgba(0, 0, 0, 0.24);
+        border-bottom-color: rgba(0, 0, 0, 0.24);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.80), inset 0 -1px 0 rgba(0, 0, 0, 0.05), 0 2px 6px -2px rgba(0, 0, 0, 0.10);
       }
       .card {
         position: absolute;
@@ -36,12 +36,11 @@
         min-width: 180px;
         padding: 4px;
         background-color: rgba(38, 38, 38, var(--float-opacity, 0.8));
-        background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0) 48%, rgba(120, 170, 255, 0.025) 100%);
-        border: 1px solid rgba(255, 255, 255, 0.13);
-        border-top-color: rgba(255, 255, 255, 0.25);
-        border-bottom-color: rgba(255, 255, 255, 0.08);
-        border-radius: 10px;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(255, 255, 255, 0.05), 0 10px 30px rgba(0, 0, 0, 0.55);
+        border: 1px solid rgba(255, 255, 255, 0.15);
+        border-top-color: rgba(255, 255, 255, 0.18);
+        border-bottom-color: rgba(255, 255, 255, 0.14);
+        border-radius: 8px;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13), inset 0 -1px 0 rgba(255, 255, 255, 0.07), 0 2px 7px -2px rgba(0, 0, 0, 0.32);
       }
       .card.show {
         display: block;
@@ -130,12 +129,11 @@
         width: 236px;
         padding: 10px 10px 8px;
         background-color: rgba(38, 38, 38, var(--float-opacity, 0.8));
-        background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0) 48%, rgba(120, 170, 255, 0.025) 100%);
-        border: 1px solid rgba(255, 255, 255, 0.13);
-        border-top-color: rgba(255, 255, 255, 0.25);
-        border-bottom-color: rgba(255, 255, 255, 0.08);
-        border-radius: 10px;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 0 rgba(255, 255, 255, 0.05), 0 10px 30px rgba(0, 0, 0, 0.55);
+        border: 1px solid rgba(255, 255, 255, 0.15);
+        border-top-color: rgba(255, 255, 255, 0.18);
+        border-bottom-color: rgba(255, 255, 255, 0.14);
+        border-radius: 8px;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13), inset 0 -1px 0 rgba(255, 255, 255, 0.07), 0 2px 7px -2px rgba(0, 0, 0, 0.32);
         color: #f3f3f3;
         font-size: 12px;
         z-index: 10;
@@ -145,11 +143,11 @@
       }
       html.light .mp {
         background-color: rgba(255, 255, 255, var(--float-opacity, 0.8));
-        background-image: linear-gradient(155deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 48%, rgba(0, 0, 0, 0.025) 100%);
-        border: 1px solid rgba(0, 0, 0, 0.24);
-        border-bottom-color: rgba(0, 0, 0, 0.36);
+        border: 1px solid rgba(0, 0, 0, 0.23);
+        border-top-color: rgba(0, 0, 0, 0.24);
+        border-bottom-color: rgba(0, 0, 0, 0.24);
         color: #1a1a1a;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68), inset 0 -1px 1.5px rgba(0, 0, 0, 0.06), 0 8px 28px rgba(0, 0, 0, 0.18);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.80), inset 0 -1px 0 rgba(0, 0, 0, 0.05), 0 2px 6px -2px rgba(0, 0, 0, 0.10);
       }
       .mp .mp-title {
         font-weight: 650;
@@ -342,14 +340,22 @@
       // 左上角的坐标，aw/ah = 按钮尺寸，tab = 当前可见标签）。加载即得，无时序竞态。
       // 主题跟宿主 App：以壳随 URL 传入的为准（服务端从当前应用主题算出的权威值）；
       // URL 没带时回落 localStorage（App 存 theme 键），system 再按 OS 深浅色解析
-      try {
-        const mode = params.get('theme') || localStorage.getItem('theme') || 'light';
-        const light = mode === 'light' || (mode === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
-        document.documentElement.classList.toggle('light', light);
-        const rawOpacity = Number(localStorage.getItem('floatOpacity') ?? 80);
-        const floatOpacity = Math.max(0, Math.min(100, Number.isFinite(rawOpacity) ? Math.round(rawOpacity) : 80));
-        document.documentElement.style.setProperty('--float-opacity', String(floatOpacity / 100));
-      } catch {}
+      function syncThemeAndOpacity() {
+        try {
+          const mode = localStorage.getItem('theme') || params.get('theme') || 'light';
+          const light = mode === 'light' || (mode === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
+          document.documentElement.classList.toggle('light', light);
+          const rawOpacity = Number(localStorage.getItem('floatOpacity') ?? 80);
+          const floatOpacity = Math.max(0, Math.min(100, Number.isFinite(rawOpacity) ? Math.round(rawOpacity) : 80));
+          document.documentElement.style.setProperty('--float-opacity', String(floatOpacity / 100));
+        } catch {}
+      }
+      syncThemeAndOpacity();
+      window.addEventListener('storage', (ev) => {
+        if (!ev || ev.key === 'floatOpacity' || ev.key === 'theme' || ev.key === null) {
+          syncThemeAndOpacity();
+        }
+      });
       const MENU_I18N = {
         en: {
           external: 'Open in default browser',
@@ -518,6 +524,7 @@
       }
 
       function place(a) {
+        syncThemeAndOpacity();
         applyMenuLang();
         const minW = a.kind === 'viewport' ? 140 : (a.kind === 'rp-add' ? 168 : 189);
         const cardW = Math.max(minW, card.offsetWidth || minW);

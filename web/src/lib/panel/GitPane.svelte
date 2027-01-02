@@ -777,8 +777,6 @@
        浅色下原来的白边白玻璃叠白面板会隐形；边框用全站控件描边变量，随壁纸/主题自适应。 */
     border: 1px solid var(--settings-nav-line);
     background: linear-gradient(180deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0.06) 100%);
-    backdrop-filter: blur(8px) saturate(130%);
-    -webkit-backdrop-filter: blur(8px) saturate(130%);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.92),
       inset 0 -1px 0 rgba(0, 0, 0, 0.06),
@@ -909,8 +907,6 @@
     /* 同概览胶囊：只做玻璃材质（中性边 + 高光 + 投影），不铺色 */
     border: 1px solid var(--settings-nav-line);
     background: linear-gradient(180deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.05) 100%);
-    backdrop-filter: blur(8px) saturate(130%);
-    -webkit-backdrop-filter: blur(8px) saturate(130%);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.9),
       inset 0 -1px 0 rgba(0, 0, 0, 0.05),
